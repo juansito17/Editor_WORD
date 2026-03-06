@@ -1,7 +1,18 @@
 "use client";
-import React, { useRef, useState } from 'react';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot } from 'lucide-react';
+import React, { useRef, useState, useEffect } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown } from 'lucide-react';
 import { motion } from 'framer-motion';
+
+interface ChatSession {
+  id: string;
+  title: string;
+  docTitle: string;
+  createdAt: number;
+  blocks: any[];
+  chatThread: { role: 'user' | 'assistant'; content: string }[];
+}
 
 // ── Paginación estilo Word ────────────────────────────────────────────────────
 // Altura útil por hoja carta a 96 dpi: 1056px - 2×96px (márgenes 1in) = 864px
@@ -54,6 +65,30 @@ function paginateBlocks(blocks: any[]): any[][] {
   }
   return pages;
 }
+
+function getDocTitle(blocks: any[]): string {
+  if (!blocks || blocks.length === 0) return 'Sin documento';
+  const tp = blocks.find(b => b.type === 'TitlePage');
+  if (tp?.metadata?.title?.trim()) return tp.metadata.title.trim();
+  const h = blocks.find(b => b.type === 'Title' || b.type === 'Heading1');
+  if (h?.text?.trim()) return h.text.trim();
+  return 'Documento sin título';
+}
+
+function smartSessionTitle(thread: { role: string; content: string }[]): string {
+  const userMsgs = thread.filter(m => m.role === 'user' && m.content && m.content !== '__thinking__');
+  if (userMsgs.length === 0) return 'Nueva sesión';
+  let text = userMsgs[0].content.trim().replace(/[.!?\s]+$/, '');
+  if (text.length < 22 && userMsgs[1]) {
+    const extra = userMsgs[1].content.trim().replace(/[.!?\s]+$/, '');
+    text = `${text} · ${extra}`;
+  }
+  if (text.length > 54) {
+    const cut = text.lastIndexOf(' ', 54);
+    text = (cut > 15 ? text.slice(0, cut) : text.slice(0, 54)) + '…';
+  }
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function Home() {
@@ -66,8 +101,73 @@ export default function Home() {
   const [chatMessage, setChatMessage] = useState('');
   const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string }[]>([]);
   const [isChatting, setIsChatting] = useState(false);
+  const [prevBlocks, setPrevBlocks] = useState<any[] | null>(null); // para deshacer
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [currentSessionId, setCurrentSessionId] = useState<string>(() => crypto.randomUUID());
+  const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  // Cargar sesiones guardadas al iniciar
+  useEffect(() => {
+    const stored = localStorage.getItem('apa-sessions');
+    if (stored) {
+      try { setSessions(JSON.parse(stored)); } catch { /* ignore */ }
+    }
+  }, []);
+
+  // Auto-guardar sesión cuando cambia el hilo de chat
+  useEffect(() => {
+    if (!currentSessionId || chatThread.length === 0) return;
+    const session: ChatSession = {
+      id: currentSessionId,
+      title: smartSessionTitle(chatThread),
+      docTitle: getDocTitle(result?.blocks ?? []),
+      createdAt: Date.now(),
+      blocks: result?.blocks ?? [],
+      chatThread,
+    };
+    setSessions(prev => {
+      const idx = prev.findIndex(s => s.id === currentSessionId);
+      const updated = idx >= 0
+        ? prev.map(s => s.id === currentSessionId ? session : s)
+        : [session, ...prev].slice(0, 30);
+      localStorage.setItem('apa-sessions', JSON.stringify(updated));
+      return updated;
+    });
+  }, [chatThread, result, currentSessionId]);
+
+  const createNewSession = (keepBlocks: boolean) => {
+    setCurrentSessionId(crypto.randomUUID());
+    setChatThread([]);
+    setPrevBlocks(null);
+    setChatMessage('');
+    if (!keepBlocks) {
+      setResult(null);
+      setContent('');
+    }
+    setChatView('chat');
+  };
+
+  const restoreSession = (session: ChatSession) => {
+    setCurrentSessionId(session.id);
+    setChatThread(session.chatThread);
+    setResult(session.blocks.length > 0 ? { blocks: session.blocks } : null);
+    setPrevBlocks(null);
+    setChatMessage('');
+    setChatView('chat');
+    setIsChatOpen(true);
+  };
+
+  const deleteSession = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSessions(prev => {
+      const updated = prev.filter(s => s.id !== id);
+      localStorage.setItem('apa-sessions', JSON.stringify(updated));
+      return updated;
+    });
+  };
 
   const scrollToBottom = () => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -162,31 +262,116 @@ export default function Home() {
 
   const handleChatSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatMessage.trim() || !result?.blocks || isChatting) return;
+    if (!chatMessage.trim() || isChatting) return;
 
     const userMsg = chatMessage;
     setChatThread(prev => [...prev, { role: 'user', content: userMsg }]);
     setChatMessage('');
     setIsChatting(true);
 
+    // Insertar placeholder de pensando — se reemplazará con la respuesta animada
+    setChatThread(prev => [...prev, { role: 'assistant', content: '__thinking__' }]);
+
     try {
       const response = await fetch('/api/chat-edit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocks: result.blocks, message: userMsg }),
+        body: JSON.stringify({
+          blocks: result?.blocks ?? [],
+          message: userMsg,
+          history: chatThread.slice(-4).map(m => ({ role: m.role, content: m.content })),
+        }),
       });
 
-      if (!response.ok) throw new Error('Failed to chat-edit');
+      if (!response.ok || !response.body) throw new Error('Failed to chat-edit');
 
-      const data = await response.json();
-      if (data.blocks) {
-        setResult({ blocks: data.blocks });
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamedText = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const payload = JSON.parse(line.slice(6));
+
+            if (payload.error === 'rate_limit') {
+              const wait = payload.waitSeconds ?? 15;
+              const msg = `⏳ Límite de velocidad alcanzado. Por favor espera unos ${wait} segundos e intenta de nuevo.`;
+              setChatThread(prev => {
+                const next = [...prev];
+                next[next.length - 1] = { role: 'assistant', content: msg };
+                return next;
+              });
+              break;
+            }
+
+            if (payload.error) {
+              setChatThread(prev => {
+                const next = [...prev];
+                next[next.length - 1] = { role: 'assistant', content: `❌ ${payload.error}` };
+                return next;
+              });
+              break;
+            }
+
+            // Delta: texto en tiempo real desde el modelo
+            if (payload.delta) {
+              streamedText += payload.delta;
+              setChatThread(prev => {
+                const next = [...prev];
+                next[next.length - 1] = { role: 'assistant', content: streamedText };
+                return next;
+              });
+              scrollToBottom();
+            }
+
+            // Bloques finales → actualizar el documento (solo si blocks no es null)
+            if (payload.blocks && Array.isArray(payload.blocks)) {
+              setPrevBlocks(result?.blocks ?? null);
+              setResult({ blocks: payload.blocks });
+              setIsEditorOpen(false);
+              // Si no llegó ningún delta, mostrar explanation directamente
+              if (!streamedText && payload.explanation) {
+                setChatThread(prev => {
+                  const next = [...prev];
+                  next[next.length - 1] = { role: 'assistant', content: payload.explanation };
+                  return next;
+                });
+                streamedText = payload.explanation;
+              }
+            }
+          } catch { /* ignorar líneas malformadas */ }
+        }
       }
-      setChatThread(prev => [...prev, { role: 'assistant', content: data.explanation || 'Documento actualizado según tus instrucciones.' }]);
+
+      // Si después de todo el stream el último mensaje quedó en estado thinking, poner fallback
+      setChatThread(prev => {
+        const last = prev[prev.length - 1];
+        if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__')) {
+          const next = [...prev];
+          next[next.length - 1] = { role: 'assistant', content: 'Hecho.' };
+          return next;
+        }
+        return prev;
+      });
+
       setTimeout(scrollToBottom, 100);
     } catch (error) {
       console.error(error);
-      setChatThread(prev => [...prev, { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.' }]);
+      setChatThread(prev => {
+        const next = [...prev];
+        next[next.length - 1] = { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.' };
+        return next;
+      });
     } finally {
       setIsChatting(false);
     }
@@ -489,73 +674,257 @@ export default function Home() {
         {/* Right Sidebar: Assistant Chat */}
         {isChatOpen && (
           <aside className="w-96 border-l border-neutral-200 bg-white flex flex-col animate-in slide-in-from-right duration-300 shadow-xl z-20">
-            <div className="p-4 border-b border-neutral-200 bg-neutral-50 flex items-center justify-between">
-              <h3 className="font-bold text-neutral-700 flex items-center space-x-2 text-sm uppercase tracking-wider">
-                <MessageSquare className="w-4 h-4 text-blue-600" />
-                <span>Asistente de Edición</span>
-              </h3>
-              <button onClick={() => setIsChatOpen(false)} className="text-neutral-400 hover:text-neutral-600">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-neutral-50/30">
-              {chatThread.length === 0 && (
-                <div className="text-center py-12 px-6">
-                  <div className="bg-blue-50 w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4">
-                    <Bot className="w-6 h-6 text-blue-600" />
-                  </div>
-                  <h4 className="font-bold text-neutral-800 mb-2">¡Hola!</h4>
-                  <p className="text-xs text-neutral-500 leading-relaxed">
-                    Soy tu copiloto APA. Pídeme que resuma párrafos, corrija citas o ajuste el tono de cualquier sección.
-                  </p>
+            {/* Header con pestañas */}
+            <div className="border-b border-neutral-200 bg-neutral-50">
+              <div className="px-4 pt-3 pb-0 flex items-center justify-between">
+                <div className="flex gap-1">
+                  <button
+                    onClick={() => setChatView('chat')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all ${
+                      chatView === 'chat'
+                        ? 'border-blue-500 text-blue-600 bg-white'
+                        : 'border-transparent text-neutral-400 hover:text-neutral-600'
+                    }`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Chat
+                  </button>
+                  <button
+                    onClick={() => setChatView('history')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all ${
+                      chatView === 'history'
+                        ? 'border-amber-400 text-amber-600 bg-white'
+                        : 'border-transparent text-neutral-400 hover:text-neutral-600'
+                    }`}
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    Historial
+                    {sessions.length > 0 && (
+                      <span className="bg-amber-100 text-amber-600 text-[9px] font-bold px-1.5 py-0.5 rounded-full">{sessions.length}</span>
+                    )}
+                  </button>
                 </div>
-              )}
-              {chatThread.map((msg, i) => (
-                <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div className={`max-w-[90%] p-3 rounded-2xl text-sm shadow-sm ${msg.role === 'user'
-                    ? 'bg-blue-600 text-white rounded-br-none'
-                    : 'bg-white border border-neutral-200 text-neutral-800 rounded-bl-none'
-                    }`}>
-                    <div className="flex items-center space-x-2 mb-1 opacity-70">
-                      {msg.role === 'user' ? <User className="w-3 h-3" /> : <Bot className="w-3 h-3" />}
-                      <span className="text-[9px] uppercase font-bold tracking-widest">
-                        {msg.role === 'user' ? 'Tú' : 'IA'}
-                      </span>
-                    </div>
-                    <p className="leading-relaxed">{msg.content}</p>
-                  </div>
+                <div className="flex items-center gap-1 pb-1">
+                  {chatView === 'chat' && prevBlocks && (
+                    <button
+                      onClick={() => { setResult({ blocks: prevBlocks }); setPrevBlocks(null); }}
+                      className="text-xs text-neutral-400 hover:text-neutral-700 p-1 rounded transition-all"
+                      title="Deshacer último cambio"
+                    >
+                      ↩
+                    </button>
+                  )}
+                  <button onClick={() => setIsChatOpen(false)} className="text-neutral-400 hover:text-neutral-600 p-1">
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
-              ))}
-              {isChatting && (
-                <div className="flex justify-start">
-                  <div className="bg-white border border-neutral-200 p-3 rounded-2xl rounded-bl-none flex items-center space-x-3 shadow-sm">
-                    <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
-                    <span className="text-xs text-neutral-400 font-medium">Refactorizando documento...</span>
-                  </div>
-                </div>
-              )}
-              <div ref={chatEndRef} />
-            </div>
-
-            <form onSubmit={handleChatSubmit} className="p-4 border-t border-neutral-200 bg-white">
-              <div className="relative">
-                <input
-                  type="text"
-                  value={chatMessage}
-                  onChange={(e) => setChatMessage(e.target.value)}
-                  placeholder="Instrucciones para la IA..."
-                  className="w-full pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium"
-                />
-                <button
-                  type="submit"
-                  disabled={!chatMessage.trim() || isChatting}
-                  className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
               </div>
-            </form>
+            </div>
+
+            {/* Vista: Chat */}
+            {chatView === 'chat' && (
+              <>
+                <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-neutral-50/30">
+                  {chatThread.length === 0 && (
+                    <div className="text-center py-8 px-4">
+                      <div className="bg-blue-50 w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                        <Bot className="w-6 h-6 text-blue-600" />
+                      </div>
+                      <h4 className="font-bold text-neutral-800 mb-1">¡Hola!</h4>
+                      <p className="text-xs text-neutral-500 leading-relaxed mb-4">
+                        Puedo crear, editar o mejorar tu documento APA 7.
+                      </p>
+                      <div className="flex flex-col gap-2">
+                        {[
+                          'Agrega una sección de Metodología',
+                          'Añade un Abstract al inicio',
+                          'Crea un documento sobre cambio climático',
+                          'Convierte los párrafos en lista',
+                          'Mejora el tono académico',
+                        ].map(s => (
+                          <button
+                            key={s}
+                            onClick={() => setChatMessage(s)}
+                            className="text-left text-xs bg-white border border-neutral-200 rounded-xl px-3 py-2 hover:border-blue-400 hover:bg-blue-50 transition-all text-neutral-700"
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {chatThread.map((msg, i) => (
+                    <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                      <div className={`max-w-[90%] p-3 rounded-2xl text-sm shadow-sm ${msg.role === 'user'
+                        ? 'bg-blue-600 text-white rounded-br-none'
+                        : 'bg-white border border-neutral-200 text-neutral-800 rounded-bl-none'
+                        }`}>
+                        <div className="flex items-center space-x-2 mb-1 opacity-70">
+                          {msg.role === 'user' ? <User className="w-3 h-3" /> : <Bot className="w-3 h-3" />}
+                          <span className="text-[9px] uppercase font-bold tracking-widest">
+                            {msg.role === 'user' ? 'Tú' : 'IA'}
+                          </span>
+                        </div>
+                        {msg.content === '__thinking__' ? (
+                          <p className="leading-relaxed">
+                            <span className="flex gap-1 items-center py-0.5">
+                              <span className="animate-bounce inline-block w-1.5 h-1.5 bg-current rounded-full" style={{ animationDelay: '0ms' }} />
+                              <span className="animate-bounce inline-block w-1.5 h-1.5 bg-current rounded-full" style={{ animationDelay: '150ms' }} />
+                              <span className="animate-bounce inline-block w-1.5 h-1.5 bg-current rounded-full" style={{ animationDelay: '300ms' }} />
+                            </span>
+                          </p>
+                        ) : msg.role === 'user' ? (
+                          <p className="leading-relaxed">{msg.content}</p>
+                        ) : (
+                          <div className="leading-relaxed">
+                            <ReactMarkdown
+                              remarkPlugins={[remarkGfm]}
+                              components={{
+                                p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-relaxed">{children}</p>,
+                                strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+                                em: ({ children }) => <em className="italic">{children}</em>,
+                                ul: ({ children }) => <ul className="list-disc pl-4 mb-1.5 space-y-0.5">{children}</ul>,
+                                ol: ({ children }) => <ol className="list-decimal pl-4 mb-1.5 space-y-0.5">{children}</ol>,
+                                li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+                                code: ({ children }) => <code className="bg-neutral-100 text-neutral-700 text-[11px] px-1 py-0.5 rounded font-mono">{children}</code>,
+                                blockquote: ({ children }) => <blockquote className="border-l-2 border-neutral-300 pl-2 italic opacity-75 my-1">{children}</blockquote>,
+                                h1: ({ children }) => <p className="font-bold text-sm mb-1">{children}</p>,
+                                h2: ({ children }) => <p className="font-bold text-sm mb-1">{children}</p>,
+                                h3: ({ children }) => <p className="font-semibold text-sm mb-1">{children}</p>,
+                              }}
+                            >
+                              {msg.content}
+                            </ReactMarkdown>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  <div ref={chatEndRef} />
+                </div>
+
+                <div className="px-4 pt-3 pb-0 flex gap-2 border-t border-neutral-100 bg-white">
+                  <button
+                    onClick={() => createNewSession(false)}
+                    className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-neutral-100 text-neutral-600 px-3 py-1.5 rounded-lg hover:bg-blue-50 hover:text-blue-600 font-semibold transition-all border border-neutral-200"
+                  >
+                    <PlusCircle className="w-3 h-3" />
+                    Nuevo lienzo
+                  </button>
+                  <button
+                    onClick={() => createNewSession(true)}
+                    className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-neutral-100 text-neutral-600 px-3 py-1.5 rounded-lg hover:bg-neutral-200 font-semibold transition-all border border-neutral-200"
+                  >
+                    <FilePlus className="w-3 h-3" />
+                    Mismo doc
+                  </button>
+                </div>
+
+                <form onSubmit={handleChatSubmit} className="p-4 pt-2 border-t-0 bg-white">
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={chatMessage}
+                      onChange={(e) => setChatMessage(e.target.value)}
+                      placeholder={result?.blocks ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
+                      className="w-full pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!chatMessage.trim() || isChatting}
+                      className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+
+            {/* Vista: Historial */}
+            {chatView === 'history' && (
+              <div className="flex flex-col flex-1 overflow-hidden">
+                {/* Lista de sesiones */}
+                <div className="flex-1 overflow-y-auto">
+                  {sessions.length === 0 ? (
+                    <div className="text-center py-14 text-neutral-400 text-xs flex flex-col items-center gap-2">
+                      <History className="w-9 h-9 opacity-25" />
+                      <p className="font-semibold">Sin historial aún</p>
+                      <p className="opacity-70 leading-relaxed px-6">Los chats se guardan<br />automáticamente</p>
+                    </div>
+                  ) : (() => {
+                    // Agrupar por docTitle
+                    const groups = new Map<string, ChatSession[]>();
+                    for (const s of sessions) {
+                      const key = s.docTitle ?? 'Sin documento';
+                      if (!groups.has(key)) groups.set(key, []);
+                      groups.get(key)!.push(s);
+                    }
+                    const sortedGroups = [...groups.entries()].sort((a, b) =>
+                      Math.max(...b[1].map(s => s.createdAt)) - Math.max(...a[1].map(s => s.createdAt))
+                    );
+                    return sortedGroups.map(([docTitle, groupSessions]) => {
+                      const isExpanded = !collapsedGroups.has(docTitle);
+                      const hasActive = groupSessions.some(s => s.id === currentSessionId);
+                      return (
+                        <div key={docTitle}>
+                          {/* Cabecera del grupo */}
+                          <button
+                            onClick={() => setCollapsedGroups(prev => {
+                              const next = new Set(prev);
+                              if (next.has(docTitle)) next.delete(docTitle); else next.add(docTitle);
+                              return next;
+                            })}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-left border-b border-neutral-100 bg-neutral-50 hover:bg-neutral-100 transition-all ${
+                              hasActive ? 'text-amber-600' : 'text-neutral-500'
+                            }`}
+                          >
+                            <ChevronDown className={`w-3 h-3 shrink-0 transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
+                            <FileText className="w-3.5 h-3.5 shrink-0" />
+                            <span className="text-xs font-semibold truncate flex-1">{docTitle}</span>
+                            <span className="text-[10px] text-neutral-400 shrink-0 bg-neutral-200 rounded-full px-1.5 py-px">{groupSessions.length}</span>
+                          </button>
+                          {/* Sesiones del grupo */}
+                          {isExpanded && groupSessions.map(session => (
+                            <div
+                              key={session.id}
+                              onClick={() => restoreSession(session)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => e.key === 'Enter' && restoreSession(session)}
+                              className={`w-full text-left pl-8 pr-3 py-2.5 border-b border-neutral-100 hover:bg-amber-50 transition-all group flex items-start justify-between cursor-pointer ${
+                                session.id === currentSessionId ? 'bg-amber-50 border-l-[3px] border-l-amber-400' : ''
+                              }`}
+                            >
+                              <div className="flex-1 min-w-0 pr-1">
+                                <p className="text-xs font-medium text-neutral-800 truncate">{session.title}</p>
+                                <div className="flex items-center gap-2 mt-0.5">
+                                  <span className="text-[10px] text-neutral-400">
+                                    {new Date(session.createdAt).toLocaleDateString('es', { day: '2-digit', month: 'short' })}
+                                    {' · '}
+                                    {new Date(session.createdAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                  {session.chatThread.length > 0 && (
+                                    <span className="text-[10px] text-neutral-400">{Math.floor(session.chatThread.length / 2)} intercambios</span>
+                                  )}
+                                </div>
+                              </div>
+                              <button
+                                onClick={(e) => deleteSession(session.id, e)}
+                                className="opacity-0 group-hover:opacity-100 text-neutral-300 hover:text-red-500 transition-all shrink-0 mt-0.5"
+                                title="Eliminar sesión"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              </div>
+            )}
           </aside>
         )}
       </main>
