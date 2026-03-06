@@ -6,6 +6,7 @@ import { motion } from 'framer-motion';
 export default function Home() {
   const [content, setContent] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [progressStatus, setProgressStatus] = useState('');
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -46,6 +47,7 @@ export default function Home() {
     if (!content.trim()) return;
     setIsProcessing(true);
     setResult(null);
+    setProgressStatus('Iniciando agentes...');
 
     try {
       const response = await fetch('/api/format-apa', {
@@ -54,15 +56,43 @@ export default function Home() {
         body: JSON.stringify({ text: content }),
       });
 
-      if (!response.ok) throw new Error('Error processing document');
+      if (!response.ok || !response.body) throw new Error('Error processing document');
 
-      const data = await response.json();
-      setResult({ blocks: data.blocks || [] });
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const payload = JSON.parse(line.slice(6));
+            if (payload.error) {
+              alert('Error del agente: ' + payload.error);
+            } else if (payload.status) {
+              setProgressStatus(payload.status);
+            }
+            if (payload.blocks) {
+              setResult({ blocks: payload.blocks });
+            }
+          } catch (e) {
+            // Ignore malformed lines
+          }
+        }
+      }
     } catch (error) {
       console.error(error);
       alert('Hubo un error al procesar el documento.');
     } finally {
       setIsProcessing(false);
+      setProgressStatus('');
     }
   };
 
@@ -205,10 +235,19 @@ export default function Home() {
           </div>
           <div className="flex-1 bg-white border border-neutral-200 rounded-xl shadow-sm overflow-hidden relative">
             {isProcessing ? (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-sm z-10">
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-sm z-10 p-8">
                 <Loader2 className="w-8 h-8 text-blue-600 animate-spin mb-4" />
-                <p className="text-neutral-600 font-medium">Auto-estructurando el documento...</p>
-                <p className="text-sm text-neutral-400 mt-2">Identificando títulos, citas y referencias JSON</p>
+                <p className="text-neutral-700 font-semibold text-center mb-1">Procesando con Agentes IA...</p>
+                {progressStatus && (
+                  <motion.p
+                    key={progressStatus}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="text-sm text-blue-600 text-center mt-2 font-mono bg-blue-50 px-3 py-1 rounded-full"
+                  >
+                    ⚙ {progressStatus}
+                  </motion.p>
+                )}
               </div>
             ) : null}
 

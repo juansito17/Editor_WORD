@@ -1,20 +1,56 @@
 import { NextResponse } from 'next/server';
 import { GeminiCliClient } from '@/lib/gemini-cli';
+import { enrichReference } from '@/lib/crossrefAgent';
+
+// Helper to safely split large documents into manageable chunks (~3000 chars)
+function chunkText(text: string, maxLength = 3000): string[] {
+    const paragraphs = text.split(/\n\n+/);
+    const chunks: string[] = [];
+    let currentChunk = '';
+
+    for (const p of paragraphs) {
+        if (currentChunk.length + p.length > maxLength && currentChunk.length > 0) {
+            chunks.push(currentChunk.trim());
+            currentChunk = '';
+        }
+        currentChunk += p + '\n\n';
+    }
+    if (currentChunk.trim().length > 0) {
+        chunks.push(currentChunk.trim());
+    }
+    return chunks;
+}
 
 export async function POST(req: Request) {
-    try {
-        const { text } = await req.json();
+    const { text } = await req.json();
 
-        if (!text) {
-            return NextResponse.json({ error: 'Text is required' }, { status: 400 });
-        }
+    if (!text) {
+        return NextResponse.json({ error: 'Text is required' }, { status: 400 });
+    }
 
-        const client = new GeminiCliClient({
-            apiModelId: "gemini-3-flash-preview",
-            temperature: 0.2,
-        });
+    const stream = new ReadableStream({
+        async start(controller) {
+            const encoder = new TextEncoder();
+            const sendEvent = (payload: any) => {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            };
 
-        const prompt = `Actúa como un editor experto en estilo APA 7ª Edición y como un analizador estructural de documentos.
+            try {
+                const client = new GeminiCliClient({
+                    apiModelId: "gemini-3-flash-preview",
+                    temperature: 0.2,
+                });
+
+                sendEvent({ status: "Cortando documento en pedazos seguros..." });
+                const chunks = chunkText(text, 3500);
+                let allBlocks: any[] = [];
+
+                for (let i = 0; i < chunks.length; i++) {
+                    const currentTextChunk = chunks[i];
+
+                    sendEvent({ status: `Analizando (Actor) parte ${i + 1} de ${chunks.length}...` });
+
+                    const prompt = `Actúa como un editor experto en estilo APA 7ª Edición y como un analizador estructural de documentos.
 Tu tarea es tomar el texto proporcionado, corregir su gramática, asegurar un tono académico formal, aplicar reglas de citas APA 7 y estructurarlo lógicamente.
 
 IMPORTANTE: DEBES DEVOLVER TU RESPUESTA ESTRICTAMENTE COMO UN OBJETO JSON y NADA MÁS.
@@ -52,36 +88,103 @@ Reglas APA 7 para tu análisis:
 - Si detectas información típica de una "Portada" (Título, autor, universidad, materia, fecha) al principio del texto, debes devolver un ÚNICO bloque de tipo "TitlePage" en el que encapsules TODOS esos datos dentro de \`metadata\`.
 - Considera como "BlockQuote" cualquier cita literal que tenga 40 palabras o más.
 - Asegúrate de jerarquizar correctamente (Título general = Title, Secciones = Heading1, sub-secciones = Heading2...). 
-- Si detectas un subtítulo de Nivel 4 ("Heading4") o Nivel 5 ("Heading5") extraelo como tal. Estos subtítulos llevan obligatoriamente un punto final (.) en the "text".
+- Si detectas un subtítulo de Nivel 4 ("Heading4") o Nivel 5 ("Heading5") extraelo como tal. Estos subtítulos llevan obligatoriamente un punto final (.) en el "text".
 - Proporciona cada entrada en la lista de referencias como un bloque "Reference" y rellena sus metadatos.
 
-TEXTO A PROCESAR:
-${text}`;
+TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):
+${currentTextChunk}`;
 
-        const result = await client.generateContent(
-            "Eres un editor experto en normas APA 7ª edición. Responde estrictamente y solamente con un objeto JSON.",
-            [{ role: "user", content: prompt }]
-        );
+                    const result = await client.generateContent(
+                        "Eres un editor experto en normas APA 7ª edición. Responde estrictamente y solamente con un objeto JSON.",
+                        [{ role: "user", content: prompt }]
+                    );
 
-        // It is possible the AI surrounds the json with code blocks. Let's sanitize it.
-        let jsonString = result.text.trim();
-        if (jsonString.startsWith('\`\`\`json')) {
-            jsonString = jsonString.slice(7, -3).trim();
-        } else if (jsonString.startsWith('\`\`\`')) {
-            jsonString = jsonString.slice(3, -3).trim();
+                    let jsonString = result.text.trim();
+                    if (jsonString.startsWith(`\`\`\`json`)) jsonString = jsonString.slice(7, -3).trim();
+                    else if (jsonString.startsWith(`\`\`\``)) jsonString = jsonString.slice(3, -3).trim();
+
+                    let actorBlocks = null;
+                    try {
+                        const parsedResponse = JSON.parse(jsonString);
+                        if (parsedResponse.blocks && Array.isArray(parsedResponse.blocks)) {
+                            actorBlocks = parsedResponse.blocks;
+                        }
+                    } catch (e) {
+                        console.error("Failed to parse Actor JSON at chunk " + i);
+                        continue;
+                    }
+
+                    if (actorBlocks) {
+                        sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
+                        try {
+                            const verificationPrompt = `Eres el "Agente Verificador APA 7".
+Tu tarea es auditar el siguiente documento JSON crudo generado por otro modelo y arreglar cualquier alucinación, error de cita, o estructura inválida.
+
+JSON CRUDO A VERIFICAR:
+${JSON.stringify({ blocks: actorBlocks }, null, 2)}
+
+Reglas de Auditoría Estricta:
+1. Revisa que todas las citas intratextuales tengan el formato APA correcto (Ej: (Pérez, 2023) o Pérez (2023)). 
+2. Asegúrate de que no se hayan inventado referencias bibliográficas que no existan en el texto o viceversa.
+3. El JSON final debe tener la EXACTA misma estructura de { "blocks": [...] } sin perder ningún bloque original, solo corrigiendo el contenido "text" o "metadata" si hallas errores estilísticos APA 7.
+
+DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
+
+                            const verificationResult = await client.generateContent(
+                                "Eres un Agente Verificador estricto. Responde solamente con el objeto JSON auditado.",
+                                [{ role: "user", content: verificationPrompt }]
+                            );
+
+                            let vJsonString = verificationResult.text.trim();
+                            if (vJsonString.startsWith(`\`\`\`json`)) vJsonString = vJsonString.slice(7, -3).trim();
+                            else if (vJsonString.startsWith(`\`\`\``)) vJsonString = vJsonString.slice(3, -3).trim();
+
+                            const verifiedResponse = JSON.parse(vJsonString);
+                            if (verifiedResponse.blocks && Array.isArray(verifiedResponse.blocks)) {
+                                allBlocks = allBlocks.concat(verifiedResponse.blocks);
+                            } else {
+                                allBlocks = allBlocks.concat(actorBlocks);
+                            }
+                        } catch (e) {
+                            allBlocks = allBlocks.concat(actorBlocks);
+                        }
+                    }
+                }
+
+                if (allBlocks.length === 0) {
+                    sendEvent({ error: 'LLM did not return any valid blocks' });
+                    controller.close();
+                    return;
+                }
+
+                const referencesCount = allBlocks.filter(b => b.type === 'Reference').length;
+                if (referencesCount > 0) {
+                    sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
+                    const enrichedBlocks = await Promise.all(allBlocks.map(async (block) => {
+                        if (block.type === 'Reference' && block.metadata) {
+                            block.metadata = await enrichReference(block.metadata);
+                        }
+                        return block;
+                    }));
+                    sendEvent({ status: 'Completado', blocks: enrichedBlocks });
+                } else {
+                    sendEvent({ status: 'Completado', blocks: allBlocks });
+                }
+
+            } catch (error: any) {
+                console.error('Error formatting APA:', error);
+                sendEvent({ error: error.message || 'Internal Server Error' });
+            } finally {
+                controller.close();
+            }
         }
+    });
 
-        let parsedResponse = { blocks: [] };
-        try {
-            parsedResponse = JSON.parse(jsonString);
-        } catch (e) {
-            console.error("Failed to parse JSON form LLM", jsonString);
-            return NextResponse.json({ error: 'LLM did not return valid JSON' }, { status: 500 });
-        }
-
-        return NextResponse.json(parsedResponse);
-    } catch (error: any) {
-        console.error('Error formatting APA:', error);
-        return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });
-    }
+    return new Response(stream, {
+        headers: {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            'Connection': 'keep-alive',
+        },
+    });
 }
