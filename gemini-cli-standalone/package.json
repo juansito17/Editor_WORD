@@ -1,0 +1,20 @@
+{
+  "name": "gemini-cli-standalone",
+  "version": "1.0.0",
+  "description": "Standalone library for accessing Google's Gemini models via OAuth (Gemini CLI method)",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "example": "ts-node example.ts"
+  },
+  "dependencies": {
+    "google-auth-library": "^9.15.0",
+    "gaxios": "^6.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.3.3"
+  }
+}
