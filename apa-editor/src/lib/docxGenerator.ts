@@ -1,4 +1,4 @@
-import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak } from 'docx';
+import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber } from 'docx';
 import JSZip from 'jszip';
 import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
@@ -9,8 +9,26 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         .filter((b: any) => b.type === 'Reference' && b.metadata)
         .map((b: any) => b.metadata);
 
+    let hasInsertedReferencePageBreak = false;
+
     const doc = new Document({
         sections: [{
+            headers: {
+                default: new Header({
+                    children: [
+                        new Paragraph({
+                            alignment: AlignmentType.RIGHT,
+                            children: [
+                                new TextRun({
+                                    children: [PageNumber.CURRENT],
+                                    font: 'Times New Roman',
+                                    size: 24, // 12pt
+                                })
+                            ]
+                        })
+                    ]
+                })
+            },
             properties: {
                 page: {
                     margin: {
@@ -74,8 +92,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     text: text,
                     font: 'Times New Roman',
                     size: 24, // 12pt
-                    bold: ['Title', 'Heading1', 'Heading2', 'Heading3'].includes(block.type),
-                    italics: block.type === 'Heading3',
+                    bold: ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(block.type),
+                    italics: ['Heading3', 'Heading5'].includes(block.type),
                 });
 
                 const paragraphOptions: any = {
@@ -95,6 +113,11 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         // No indent
                         break;
+                    case 'Heading4':
+                    case 'Heading5':
+                        paragraphOptions.alignment = AlignmentType.LEFT;
+                        paragraphOptions.indent = { firstLine: 720 }; // indent 0.5 in
+                        break;
                     case 'BlockQuote': // 40+ words citation
                         paragraphOptions.indent = { left: 720 }; // 0.5 in left indent for whole block
                         break;
@@ -105,6 +128,19 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     default:
                         paragraphOptions.indent = { firstLine: 720 }; // 0.5 in first-line indent
                         break;
+                }
+
+                if (block.type === 'Reference' && !hasInsertedReferencePageBreak) {
+                    hasInsertedReferencePageBreak = true;
+                    return [
+                        new Paragraph({ children: [new PageBreak()] }),
+                        new Paragraph({
+                            children: [new TextRun({ text: "Referencias", font: "Times New Roman", size: 24, bold: true })],
+                            alignment: AlignmentType.CENTER,
+                            spacing: { line: 480, lineRule: 'auto' }
+                        }),
+                        new Paragraph(paragraphOptions)
+                    ];
                 }
 
                 return [new Paragraph(paragraphOptions)];

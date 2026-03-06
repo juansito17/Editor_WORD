@@ -24,7 +24,7 @@ Estructura requerida:
 {
   "blocks": [
     {
-      "type": "TitlePage" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Paragraph" | "BlockQuote" | "Reference",
+      "type": "TitlePage" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference",
       "text": "El texto corregido del bloque",
       "metadata": { // Solo para bloques tipo "Reference" O "TitlePage"
         // Si es Reference:
@@ -51,7 +51,8 @@ Estructura requerida:
 Reglas APA 7 para tu análisis:
 - Si detectas información típica de una "Portada" (Título, autor, universidad, materia, fecha) al principio del texto, debes devolver un ÚNICO bloque de tipo "TitlePage" en el que encapsules TODOS esos datos dentro de \`metadata\`.
 - Considera como "BlockQuote" cualquier cita literal que tenga 40 palabras o más.
-- Asegúrate de jerarquizar correctamente (Título general del documento = Title, Secciones principales = Heading1, sub-secciones = Heading2...).
+- Asegúrate de jerarquizar correctamente (Título general = Title, Secciones = Heading1, sub-secciones = Heading2...). 
+- Si detectas un subtítulo de Nivel 4 ("Heading4") o Nivel 5 ("Heading5") extraelo como tal. Estos subtítulos llevan obligatoriamente un punto final (.) en the "text".
 - Proporciona cada entrada en la lista de referencias como un bloque "Reference" y rellena sus metadatos.
 
 TEXTO A PROCESAR:

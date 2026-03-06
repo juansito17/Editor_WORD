@@ -115,6 +115,10 @@ export default function Home() {
         return <h2 key={index} className={`${baseClasses} font-bold`}>{block.text}</h2>;
       case 'Heading3':
         return <h3 key={index} className={`${baseClasses} font-bold italic`}>{block.text}</h3>;
+      case 'Heading4':
+        return <h4 key={index} className={`${baseClasses} font-bold indent-8`}>{block.text}</h4>;
+      case 'Heading5':
+        return <h5 key={index} className={`${baseClasses} font-bold italic indent-8`}>{block.text}</h5>;
       case 'BlockQuote':
         return <blockquote key={index} className={`${baseClasses} pl-8`}>{block.text}</blockquote>;
       case 'Reference':
