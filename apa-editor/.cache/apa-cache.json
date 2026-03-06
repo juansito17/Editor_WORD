@@ -4,9 +4,9 @@
       "type": "TitlePage",
       "text": "UrabáGo",
       "metadata": {
-        "title": "UrabáGo: Plataforma de Comercio Electrónico para la Centralización Comercial en la Región de Urabá",
+        "title": "UrabáGo: Plataforma de Comercio Electrónico para la Región de Urabá",
         "author": "Jean Pierre Muñoz Roldan y Juan Manuel Peña Úsuga",
-        "affiliation": "Politécnico Colombiano Jaime Isaza Cadavid, Facultad de Ingeniería, Ingeniería Informática",
+        "affiliation": "Politécnico Colombiano Jaime Isaza Cadavid",
         "course": "Formulación y Evaluación de Proyectos TI",
         "instructor": "Nosliu Zeley Velez Llanos",
         "date": "24 de febrero de 2026"
@@ -22,7 +22,7 @@
     },
     {
       "type": "Paragraph",
-      "text": "Desarrollar un aplicativo multiplataforma basado en un modelo de comercio electrónico para centralizar la actividad comercial en la región de Urabá. Esto se logrará mediante la integración de un sistema digital que facilite la adquisición, venta y promoción de productos locales, optimizando el acceso a la oferta regional."
+      "text": "Desarrollar un aplicativo multiplataforma basado en un modelo de comercio electrónico para centralizar la actividad comercial en la región de Urabá. Esto se logrará mediante la integración de un sistema digital diseñado para facilitar la adquisición, comercialización y visibilidad de productos locales."
     },
     {
       "type": "Heading2",
@@ -30,19 +30,19 @@
     },
     {
       "type": "ListItem",
-      "text": "Integrar una pasarela de pagos para optimizar la gestión de transacciones monetarias dentro de la plataforma."
+      "text": "Integrar una pasarela de pagos para optimizar la gestión de transacciones financieras dentro de la plataforma."
     },
     {
       "type": "ListItem",
-      "text": "Diseñar una base de datos relacional en PostgreSQL, empleando la extensión PostGIS para la gestión eficiente de coordenadas geográficas y datos espaciales."
+      "text": "Diseñar una base de datos relacional en PostgreSQL, empleando la extensión PostGIS para la gestión eficiente de coordenadas geográficas en tiempo real."
     },
     {
       "type": "ListItem",
-      "text": "Implementar una interfaz de programación de aplicaciones (API) geográfica para la visualización intuitiva de la ubicación de los comercios."
+      "text": "Implementar una interfaz de programación de aplicaciones (API) geográfica que permita la visualización intuitiva de las ubicaciones comerciales."
     },
     {
       "type": "ListItem",
-      "text": "Incorporar un sistema funcional de compra, venta y calificación para productos y establecimientos comerciales."
+      "text": "Incorporar un sistema integral para la compra, venta y calificación de productos y establecimientos comerciales."
     },
     {
       "type": "Heading1",
@@ -50,19 +50,19 @@
     },
     {
       "type": "Paragraph",
-      "text": "La región de Urabá experimenta un crecimiento comercial constante; no obstante, su visibilidad es limitada. Diversos negocios que satisfacen necesidades específicas, como el sector de dispositivos electrónicos, se concentran en áreas delimitadas. Esta centralización provoca que la población en zonas periféricas desconozca la oferta local y opte por adquirir productos en plataformas externas, tales como Mercado Libre, o en mercados de otras ciudades como Medellín. A esta situación se añade un rezago en la digitalización comercial, lo cual reduce la eficiencia en la experiencia del cliente y dificulta la localización ágil de productos."
+      "text": "La región de Urabá presenta un sector comercial en constante crecimiento; sin embargo, su visibilidad actual es limitada. Existen negocios que satisfacen necesidades específicas, como el sector de la electrónica, los cuales tienden a concentrarse en zonas geográficas delimitadas. Esta situación provoca que la población de áreas periféricas desconozca la oferta local y opte por adquirir productos fuera de la región a través de plataformas externas, tales como Mercado Libre o el comercio de la ciudad de Medellín. A este escenario se suma un rezago en la digitalización comercial, lo cual reduce la eficiencia en la experiencia del cliente y dificulta la localización ágil de productos."
     },
     {
       "type": "Paragraph",
-      "text": "UrabáGo surge como una solución ante este ecosistema fragmentado y la baja agilidad digital. El proyecto centraliza los establecimientos de la región en un aplicativo mediante un sistema integral multicomercio. Al establecer esta plataforma unificada, se pretende vincular la oferta local con la demanda de los habitantes, trasladando el inventario y los servicios de las tiendas físicas a un entorno digital de fácil acceso."
+      "text": "UrabáGo surge como una solución estratégica ante este ecosistema fragmentado y con baja agilidad digital. El proyecto centraliza los comercios regionales en un aplicativo mediante un sistema integral multicomercio. Al establecer esta plataforma unificada, se pretende conectar la oferta local con la demanda de los habitantes, trasladando el inventario y los servicios de las tiendas físicas a un entorno digital de fácil acceso."
     },
     {
       "type": "Paragraph",
-      "text": "La ejecución de este proyecto tendrá un impacto directo en la economía regional. Por una parte, brindará visibilidad a negocios emergentes y potenciará la rentabilidad de los comercios consolidados, eliminando la necesidad de inversiones individuales en desarrollo de software. Para los usuarios, representará una mejora en la comodidad del proceso de compra y un beneficio económico, al disponer de un catálogo de proximidad que incentiva el consumo local."
+      "text": "La implementación de este proyecto generará un impacto directo en la economía local. Por un lado, brindará visibilidad a negocios emergentes y permitirá incrementar la rentabilidad de los comercios ya consolidados, sin que estos requieran invertir individualmente en el desarrollo de aplicaciones propias. Para los usuarios, representará una mayor comodidad en el proceso de adquisición y un ahorro económico, al ofrecer un catálogo de proximidad que fomenta el consumo interno."
     },
     {
       "type": "Paragraph",
-      "text": "En el contexto contemporáneo, la digitalización ha pasado de ser un valor agregado a una necesidad imperativa para el sector comercial. Fomentar el consumo interno mediante herramientas tecnológicas influye directamente en el desarrollo económico de la región de Urabá y constituye un paso fundamental hacia la modernización de sus procesos y habitantes."
+      "text": "En la actualidad, la digitalización ha dejado de ser un valor agregado para convertirse en una necesidad imperativa para el comercio. Fomentar el consumo interno a través de herramientas tecnológicas influye directamente en el crecimiento económico de la región de Urabá y constituye un paso fundamental hacia la modernización tecnológica de sus habitantes."
     }
   ]
 }

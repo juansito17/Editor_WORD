@@ -17,9 +17,13 @@ function estimateBlockHeight(block: any): number {
     case 'Title':
     case 'Heading1': return lineH;
     case 'Heading2': return lineH;
-    case 'Heading3':
+    case 'Abstract':
     case 'Heading4':
-    case 'Heading5': return lineH;
+    case 'Heading5': {
+      // Heading4/5 contienen el texto del párrafo inline — calcular como párrafo normal
+      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
+      return lines * lineH;
+    }
     case 'ListItem': {
       const lines = Math.max(1, Math.ceil((block.text?.length || 0) / (cpl - 4)));
       return lines * lineH;
@@ -248,12 +252,42 @@ export default function Home() {
         return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>{block.text}</p>;
       case 'Heading3':
         return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}>{block.text}</p>;
-      case 'Heading4':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{block.text}</p>;
-      case 'Heading5':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{block.text}</p>;
+    case 'Heading4': {
+      // APA 7: inline con el párrafo — "Nombre del Título. Texto continúa..."
+      const dot4 = block.text?.indexOf('. ');
+      if (dot4 > -1) {
+        return (
+          <p key={index} style={{ ...base, textIndent: '0.5in' }}>
+            <span style={{ fontWeight: 'bold' }}>{block.text.slice(0, dot4 + 1)}</span>
+            {block.text.slice(dot4 + 1)}
+          </p>
+        );
+      }
+      return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{block.text}</p>;
+    }
+    case 'Heading5': {
+      // APA 7: inline, bold+italic, con sangría
+      const dot5 = block.text?.indexOf('. ');
+      if (dot5 > -1) {
+        return (
+          <p key={index} style={{ ...base, textIndent: '0.5in' }}>
+            <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>{block.text.slice(0, dot5 + 1)}</span>
+            {block.text.slice(dot5 + 1)}
+          </p>
+        );
+      }
+      return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{block.text}</p>;
+    }
+    case 'Abstract':
+      // APA 7: título "Abstract" centrado+negrita, párrafo SIN sangría de primera línea
+      return (
+        <div key={index}>
+          <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>Abstract</p>
+          <p style={{ ...base }}>{block.text}</p>
+        </div>
+      );
       case 'BlockQuote':
-        return <p key={index} style={{ ...base, paddingLeft: '0.5in', paddingRight: '0.5in' }}>{block.text}</p>;
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{block.text}</p>;
       case 'Reference':
         return <p key={index} style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{block.text}</p>;
       case 'ListItem':
@@ -416,18 +450,20 @@ export default function Home() {
                 className="w-full max-w-[816px] min-h-[1056px] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8 animate-in fade-in duration-500"
                 style={{ padding: '1in' }}
               >
-                {/* Número de página: top-right en el encabezado (dentro del margen superior) — APA 7 */}
-                <div style={{
-                  position: 'absolute',
-                  top: '0.4in',
-                  right: '1in',
-                  fontFamily: "'Times New Roman', serif",
-                  fontSize: '12pt',
-                  lineHeight: '1',
-                  color: '#000',
-                }}>
-                  {pageIndex + 1}
-                </div>
+                {/* Número de página: top-right — APA 7: portada no lleva número visible */}
+                {pageIndex > 0 && (
+                  <div style={{
+                    position: 'absolute',
+                    top: '0.4in',
+                    right: '1in',
+                    fontFamily: "'Times New Roman', serif",
+                    fontSize: '12pt',
+                    lineHeight: '1',
+                    color: '#000',
+                  }}>
+                    {pageIndex + 1}
+                  </div>
+                )}
 
                 <div className="w-full text-neutral-800">
                   <div className="space-y-0">

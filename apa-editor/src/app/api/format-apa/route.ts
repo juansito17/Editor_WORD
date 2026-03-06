@@ -83,7 +83,7 @@ Estructura requerida:
 {
   "blocks": [
     {
-      "type": "TitlePage" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference" | "ListItem",
+      "type": "TitlePage" | "Abstract" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference" | "ListItem",
       "text": "El texto corregido del bloque",
       "metadata": { // Solo para bloques tipo "Reference" O "TitlePage"
         // Si es Reference:
@@ -107,13 +107,42 @@ Estructura requerida:
   ]
 }
 
-Reglas APA 7 para tu análisis:
-- Si detectas información típica de una "Portada" (Título, autor, universidad, materia, fecha) al principio del texto, debes devolver un ÚNICO bloque de tipo "TitlePage" en el que encapsules TODOS esos datos dentro de \`metadata\`.
-- Considera como "BlockQuote" cualquier cita literal que tenga 40 palabras o más.
-- Asegúrate de jerarquizar correctamente (Título general = Title, Secciones = Heading1, sub-secciones = Heading2...). 
-- Si detectas un subtítulo de Nivel 4 ("Heading4") o Nivel 5 ("Heading5") extraelo como tal. Estos subtítulos llevan obligatoriamente un punto final (.) en el "text".
-- Si detectas ítems de lista (con viñetas •, guiones -, o numeración) dentro de un párrafo o como líneas separadas, DEBES dividirlos en bloques "ListItem" individuales, uno por ítem. El campo "text" debe contener SOLO el texto del ítem, SIN el carácter de viñeta ni guión al inicio.
-- Proporciona cada entrada en la lista de referencias como un bloque "Reference" y rellena sus metadatos.
+Reglas APA 7 estrictas para tu análisis:
+
+PORTADA (TitlePage):
+- Si detectas información de portada (título, autor, universidad, materia, fecha) al inicio, devuelve un ÚNICO bloque "TitlePage" con TODOS esos datos en \`metadata\`.
+- El título de la portada va en negrita y centrado. El resto (autor, afiliación, curso, instructor, fecha) centrado SIN negrita.
+
+RESUMEN / ABSTRACT:
+- Si el texto contiene una sección de Resumen o Abstract, devuelve el contenido como un bloque "Abstract" (solo el texto del resumen, sin incluir la palabra "Abstract" o "Resumen" — esa la pone el código).
+- El abstract no lleva sangría de primera línea.
+
+ENCABEZADOS (APA 7 Niveles 1-5):
+- Nivel 1 ("Heading1"): Centrado, Negrita, Title Case.
+- Nivel 2 ("Heading2"): Alineado a la izquierda, Negrita, Title Case.
+- Nivel 3 ("Heading3"): Alineado a la izquierda, Negrita Cursiva, Title Case.
+- Nivel 4 ("Heading4"): Con sangría de 0.5 pulgadas, Negrita, Title Case, termina con punto (.). El texto del párrafo continúa en la MISMA línea después del punto.
+- Nivel 5 ("Heading5"): Con sangría de 0.5 pulgadas, Negrita Cursiva, Title Case, termina con punto (.). El párrafo continúa en la MISMA línea.
+- IMPORTANTE para Heading 4 y 5: si es posible, fusiona el encabezado con el párrafo que le sigue en un SOLO bloque, usando el formato: "Título del Encabezado. Texto del párrafo que continúa..."
+
+CITAS:
+- Cita intratextual narrativa: Pérez (2023) afirma que...
+- Cita intratextual parentética: ... resultado obtenido (Pérez, 2023).
+- Cita textual de menos de 40 palabras: entre comillas dobles dentro del párrafo.
+- Cita textual de 40 palabras o más: bloque "BlockQuote" con sangría izquierda de 0.5 pulgadas, SIN comillas, SIN sangría de primera línea. Debe incluir la cita parentética (Autor, año, p. X) al final.
+
+LISTAS:
+- Si detectas ítems de lista (viñetas •, guiones -, numeración) dentro de un párrafo o como líneas separadas, DEBES dividirlos en bloques "ListItem" individuales, uno por ítem. El "text" debe contener SOLO el texto del ítem, SIN el carácter de viñeta.
+
+REFERENCIAS:
+- Cada entrada de la lista de referencias es un bloque "Reference" con sangría francesa (hanging indent) de 0.5 pulgadas.
+- Formato autor: Apellido, A. B. (Año). Título en cursiva. Editorial.
+- Rellena los metadatos del bloque Reference correctamente.
+
+ESPACIADO: Doble espacio en TODO el documento, sin espacio adicional entre párrafos.
+FUENTE: Times New Roman, 12 pt.
+MÁRGENES: 1 pulgada en todos los lados.
+SANGRÍA: Primera línea de cada párrafo con sangría de 0.5 pulgadas.
 
 TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):
 ${currentTextChunk}`;

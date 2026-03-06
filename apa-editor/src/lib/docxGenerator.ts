@@ -114,15 +114,54 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         // No indent
                         break;
                     case 'Heading4':
-                    case 'Heading5':
+                    case 'Heading5': {
                         paragraphOptions.alignment = AlignmentType.LEFT;
-                        paragraphOptions.indent = { firstLine: 720 }; // indent 0.5 in
+                        paragraphOptions.indent = { firstLine: 720 };
+                        // APA 7: inline — la parte del título va bold (+ italic en H5), el resto normal
+                        const dotIdx = text.indexOf('. ');
+                        if (dotIdx > -1) {
+                            paragraphOptions.children = [
+                                new TextRun({
+                                    text: text.slice(0, dotIdx + 1),
+                                    font: 'Times New Roman',
+                                    size: 24,
+                                    bold: true,
+                                    italics: block.type === 'Heading5',
+                                }),
+                                new TextRun({
+                                    text: text.slice(dotIdx + 1),
+                                    font: 'Times New Roman',
+                                    size: 24,
+                                }),
+                            ];
+                        }
                         break;
-                    case 'BlockQuote': // 40+ words citation
-                        paragraphOptions.indent = { left: 720 }; // 0.5 in left indent for whole block
+                    }
+                    case 'BlockQuote': // 40+ words citation — APA 7: left 0.5in, NO first-line indent, NO right indent
+                        paragraphOptions.indent = { left: 720 };
+                        break;
+                    case 'Abstract':
+                        // APA 7: sin sangría, se precede con un párrafo de título centrado+bold
+                        paragraphOptions.indent = {}; // sin sangría primera línea
+                        return [
+                            new Paragraph({
+                                children: [new TextRun({ text: 'Abstract', font: 'Times New Roman', size: 24, bold: true })],
+                                alignment: AlignmentType.CENTER,
+                                spacing: { line: 480, lineRule: 'auto' },
+                            }),
+                            new Paragraph(paragraphOptions),
+                        ];
                         break;
                     case 'Reference':
                         paragraphOptions.indent = { hanging: 720 }; // 0.5 in hanging indent
+                        break;
+                    case 'ListItem':
+                        paragraphOptions.indent = { left: 720 }; // 0.5in left indent for list items
+                        // Prepend bullet character
+                        paragraphOptions.children = [
+                            new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: 24 }),
+                            textRun
+                        ];
                         break;
                     case 'Paragraph':
                     default:
