@@ -1,6 +1,19 @@
 import { NextResponse } from 'next/server';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import { enrichReference } from '@/lib/crossrefAgent';
+import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
+
+// Pre-process text: split inline bullet lists ("• item1 • item2") into separate lines
+function normalizeListItems(text: string): string {
+    return text.split('\n').map(line => {
+        const trimmed = line.trim();
+        // If a line has more than one bullet marker, split each into its own line
+        if ((trimmed.match(/•/g) || []).length > 1) {
+            return trimmed.split(/•/).filter(s => s.trim()).map(s => `• ${s.trim()}`).join('\n');
+        }
+        return line;
+    }).join('\n');
+}
 
 // Helper to safely split large documents into manageable chunks (~3000 chars)
 function chunkText(text: string, maxLength = 3000): string[] {
@@ -42,11 +55,21 @@ export async function POST(req: Request) {
                 });
 
                 sendEvent({ status: "Cortando documento en pedazos seguros..." });
-                const chunks = chunkText(text, 3500);
+                const chunks = chunkText(normalizeListItems(text), 3500);
                 let allBlocks: any[] = [];
 
                 for (let i = 0; i < chunks.length; i++) {
                     const currentTextChunk = chunks[i];
+
+                    // Generate hash for this specific chunk and the APA rules
+                    const chunkHash = generateHash(currentTextChunk, "apa7-actor-evaluator-v2");
+                    const cachedResult = getFromCache(chunkHash);
+
+                    if (cachedResult) {
+                        sendEvent({ status: `Caché hit en parte ${i + 1} de ${chunks.length}. Recuperando...` });
+                        allBlocks = allBlocks.concat(cachedResult);
+                        continue;
+                    }
 
                     sendEvent({ status: `Analizando (Actor) parte ${i + 1} de ${chunks.length}...` });
 
@@ -60,7 +83,7 @@ Estructura requerida:
 {
   "blocks": [
     {
-      "type": "TitlePage" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference",
+      "type": "TitlePage" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference" | "ListItem",
       "text": "El texto corregido del bloque",
       "metadata": { // Solo para bloques tipo "Reference" O "TitlePage"
         // Si es Reference:
@@ -89,6 +112,7 @@ Reglas APA 7 para tu análisis:
 - Considera como "BlockQuote" cualquier cita literal que tenga 40 palabras o más.
 - Asegúrate de jerarquizar correctamente (Título general = Title, Secciones = Heading1, sub-secciones = Heading2...). 
 - Si detectas un subtítulo de Nivel 4 ("Heading4") o Nivel 5 ("Heading5") extraelo como tal. Estos subtítulos llevan obligatoriamente un punto final (.) en el "text".
+- Si detectas ítems de lista (con viñetas •, guiones -, o numeración) dentro de un párrafo o como líneas separadas, DEBES dividirlos en bloques "ListItem" individuales, uno por ítem. El campo "text" debe contener SOLO el texto del ítem, SIN el carácter de viñeta ni guión al inicio.
 - Proporciona cada entrada en la lista de referencias como un bloque "Reference" y rellena sus metadatos.
 
 TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):
@@ -116,6 +140,7 @@ ${currentTextChunk}`;
 
                     if (actorBlocks) {
                         sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
+                        let verifiedBlocksForChunk = actorBlocks;
                         try {
                             const verificationPrompt = `Eres el "Agente Verificador APA 7".
 Tu tarea es auditar el siguiente documento JSON crudo generado por otro modelo y arreglar cualquier alucinación, error de cita, o estructura inválida.
@@ -141,13 +166,15 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
 
                             const verifiedResponse = JSON.parse(vJsonString);
                             if (verifiedResponse.blocks && Array.isArray(verifiedResponse.blocks)) {
-                                allBlocks = allBlocks.concat(verifiedResponse.blocks);
-                            } else {
-                                allBlocks = allBlocks.concat(actorBlocks);
+                                verifiedBlocksForChunk = verifiedResponse.blocks;
                             }
                         } catch (e) {
-                            allBlocks = allBlocks.concat(actorBlocks);
+                            // Fallback to actor blocks if verification fails
                         }
+
+                        // Save the winner blocks to cache
+                        setToCache(chunkHash, verifiedBlocksForChunk);
+                        allBlocks = allBlocks.concat(verifiedBlocksForChunk);
                     }
                 }
 

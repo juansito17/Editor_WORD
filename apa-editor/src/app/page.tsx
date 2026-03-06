@@ -1,14 +1,73 @@
 "use client";
 import React, { useRef, useState } from 'react';
-import { FileText, Download, CheckCircle, Loader2, Upload } from 'lucide-react';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot } from 'lucide-react';
 import { motion } from 'framer-motion';
+
+// ── Paginación estilo Word ────────────────────────────────────────────────────
+// Altura útil por hoja carta a 96 dpi: 1056px - 2×96px (márgenes 1in) = 864px
+const PAGE_CONTENT_HEIGHT = 864;
+
+function estimateBlockHeight(block: any): number {
+  // 12pt a 96dpi = 16px; interlineado doble = 32px por línea
+  const lineH = 32;
+  // Área de contenido: 816px - 2×96px márgenes = 624px ÷ ~8px por carácter (TNR 12pt)
+  const cpl = 78;
+  switch (block.type) {
+    case 'TitlePage': return PAGE_CONTENT_HEIGHT; // ocupa la hoja completa → siguiente bloque en página nueva
+    case 'Title':
+    case 'Heading1': return lineH;
+    case 'Heading2': return lineH;
+    case 'Heading3':
+    case 'Heading4':
+    case 'Heading5': return lineH;
+    case 'ListItem': {
+      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / (cpl - 4)));
+      return lines * lineH;
+    }
+    default: {
+      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
+      return lines * lineH;
+    }
+  }
+}
+
+function paginateBlocks(blocks: any[]): any[][] {
+  const pages: any[][] = [[]];
+  let currentH = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const h = estimateBlockHeight(block);
+    const isHeading = ['Title','Heading1','Heading2','Heading3','Heading4','Heading5'].includes(block.type);
+    // Protección viuda/huérfano: si es un encabezado, reservar espacio para él + 1 párrafo siguiente
+    const nextH = isHeading && blocks[i + 1] ? estimateBlockHeight(blocks[i + 1]) : 0;
+    const needed = h + nextH;
+    if (currentH + needed > PAGE_CONTENT_HEIGHT && pages[pages.length - 1].length > 0) {
+      pages.push([]);
+      currentH = 0;
+    }
+    pages[pages.length - 1].push(block);
+    currentH += h;
+  }
+  return pages;
+}
+// ─────────────────────────────────────────────────────────────────────────────
 
 export default function Home() {
   const [content, setContent] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressStatus, setProgressStatus] = useState('');
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
+  const [isEditorOpen, setIsEditorOpen] = useState(true);
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatMessage, setChatMessage] = useState('');
+  const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string }[]>([]);
+  const [isChatting, setIsChatting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const scrollToBottom = () => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -81,6 +140,7 @@ export default function Home() {
             }
             if (payload.blocks) {
               setResult({ blocks: payload.blocks });
+              setIsEditorOpen(false); // Auto-close editor on first result to show canvas
             }
           } catch (e) {
             // Ignore malformed lines
@@ -93,6 +153,38 @@ export default function Home() {
     } finally {
       setIsProcessing(false);
       setProgressStatus('');
+    }
+  };
+
+  const handleChatSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!chatMessage.trim() || !result?.blocks || isChatting) return;
+
+    const userMsg = chatMessage;
+    setChatThread(prev => [...prev, { role: 'user', content: userMsg }]);
+    setChatMessage('');
+    setIsChatting(true);
+
+    try {
+      const response = await fetch('/api/chat-edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blocks: result.blocks, message: userMsg }),
+      });
+
+      if (!response.ok) throw new Error('Failed to chat-edit');
+
+      const data = await response.json();
+      if (data.blocks) {
+        setResult({ blocks: data.blocks });
+      }
+      setChatThread(prev => [...prev, { role: 'assistant', content: data.explanation || 'Documento actualizado según tus instrucciones.' }]);
+      setTimeout(scrollToBottom, 100);
+    } catch (error) {
+      console.error(error);
+      setChatThread(prev => [...prev, { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.' }]);
+    } finally {
+      setIsChatting(false);
     }
   };
 
@@ -123,39 +215,72 @@ export default function Home() {
   };
 
   const renderBlock = (block: any, index: number) => {
-    const baseClasses = "mb-4 text-[12pt] font-serif";
+    // APA 7: Times New Roman 12pt, doble espacio, sin espacio extra entre párrafos
+    const base: React.CSSProperties = {
+      fontFamily: "'Times New Roman', 'Times', serif",
+      fontSize: '12pt',
+      lineHeight: '2',
+      margin: 0,
+      padding: 0,
+      color: '#000',
+    };
+
     switch (block.type) {
-      case 'TitlePage':
+      case 'TitlePage': {
         const m = block.metadata || {};
+        // APA 7: título empieza ~3-4 líneas dobles desde el margen superior
         return (
-          <div key={index} className="flex flex-col items-center justify-center my-12 mb-24 border-b border-neutral-200 pb-12">
-            <h1 className="text-[14pt] font-bold text-center mb-8">{m.title || "Sin Título"}</h1>
-            <p className="text-[12pt] text-center mb-1">{m.author || "Autor Desconocido"}</p>
-            <p className="text-[12pt] text-center mb-1">{m.affiliation || "Institución"}</p>
-            <p className="text-[12pt] text-center mb-1">{m.course || "Curso"}</p>
-            <p className="text-[12pt] text-center mb-1">{m.instructor || "Instructor"}</p>
-            <p className="text-[12pt] text-center">{m.date || "Fecha"}</p>
-            <div className="w-full text-center mt-12 text-sm text-neutral-400 italic">-- Salto de Página --</div>
+          <div key={index} style={{ ...base, paddingTop: 'calc(3 * 2 * 12pt)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0 }}>
+            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{m.title || 'Sin Título'}</p>
+            <p style={{ ...base, textAlign: 'center' }}>&nbsp;</p>
+            <p style={{ ...base, textAlign: 'center' }}>{m.author || ''}</p>
+            <p style={{ ...base, textAlign: 'center' }}>{m.affiliation || ''}</p>
+            <p style={{ ...base, textAlign: 'center' }}>{m.course || ''}</p>
+            <p style={{ ...base, textAlign: 'center' }}>{m.instructor || ''}</p>
+            <p style={{ ...base, textAlign: 'center' }}>{m.date || ''}</p>
           </div>
         );
+      }
       case 'Title':
       case 'Heading1':
-        return <h1 key={index} className={`${baseClasses} text-center font-bold`}>{block.text}</h1>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{block.text}</p>;
       case 'Heading2':
-        return <h2 key={index} className={`${baseClasses} font-bold`}>{block.text}</h2>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>{block.text}</p>;
       case 'Heading3':
-        return <h3 key={index} className={`${baseClasses} font-bold italic`}>{block.text}</h3>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}>{block.text}</p>;
       case 'Heading4':
-        return <h4 key={index} className={`${baseClasses} font-bold indent-8`}>{block.text}</h4>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{block.text}</p>;
       case 'Heading5':
-        return <h5 key={index} className={`${baseClasses} font-bold italic indent-8`}>{block.text}</h5>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{block.text}</p>;
       case 'BlockQuote':
-        return <blockquote key={index} className={`${baseClasses} pl-8`}>{block.text}</blockquote>;
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in', paddingRight: '0.5in' }}>{block.text}</p>;
       case 'Reference':
-        return <p key={index} className={`${baseClasses} pl-8 -indent-8`}>{block.text}</p>;
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{block.text}</p>;
+      case 'ListItem':
+        return (
+          <div key={index} style={{ ...base, display: 'flex', paddingLeft: '0.5in' }}>
+            <span style={{ marginRight: '0.3em', flexShrink: 0 }}>&bull;</span>
+            <span>{block.text.replace(/^[•\-]\s*/, '')}</span>
+          </div>
+        );
       case 'Paragraph':
-      default:
-        return <p key={index} className={`${baseClasses} indent-8`}>{block.text}</p>;
+      default: {
+        // Fallback: bullets inline (• A • B • C)
+        const inlineBullets = block.text?.split(/\s*•\s*/).filter((s: string) => s.trim());
+        if (inlineBullets && inlineBullets.length > 1) {
+          return (
+            <div key={index}>
+              {inlineBullets.map((item: string, i: number) => (
+                <div key={i} style={{ ...base, display: 'flex', paddingLeft: '0.5in' }}>
+                  <span style={{ marginRight: '0.3em', flexShrink: 0 }}>&bull;</span>
+                  <span>{item}</span>
+                </div>
+              ))}
+            </div>
+          );
+        }
+        return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{block.text}</p>;
+      }
     }
   };
 
@@ -199,75 +324,204 @@ export default function Home() {
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg font-medium shadow-sm transition-all flex items-center space-x-2"
             >
               {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-              <span>Auto-Estructurar APA 7</span>
+              <span>Auto-Estructurar</span>
+            </button>
+
+            <div className="h-8 w-px bg-neutral-200 mx-2" />
+
+            <button
+              onClick={() => setIsEditorOpen(!isEditorOpen)}
+              className={`p-2 rounded-lg border transition-all ${isEditorOpen ? 'bg-blue-50 border-blue-200 text-blue-600' : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-50'}`}
+              title="Alternar Editor de Texto"
+            >
+              <FileText className="w-5 h-5" />
+            </button>
+
+            <button
+              onClick={() => setIsChatOpen(!isChatOpen)}
+              className={`p-2 rounded-lg border transition-all ${isChatOpen ? 'bg-blue-50 border-blue-200 text-blue-600' : 'bg-white border-neutral-300 text-neutral-700 hover:bg-neutral-50'}`}
+              title="Abrir Chat con IA"
+            >
+              <MessageSquare className="w-5 h-5" />
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 py-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* Editor (Input) */}
-        <section className="flex flex-col h-[calc(100vh-8rem)]">
-          <h2 className="text-sm font-medium text-neutral-500 mb-3 uppercase tracking-wider">Tu Texto Original</h2>
-          <div className="flex-1 bg-white border border-neutral-200 rounded-xl shadow-sm overflow-hidden focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-transparent transition-all">
+      <main className="flex h-[calc(100vh-4rem)] overflow-hidden bg-neutral-100">
+        {/* Left Sidebar: Original Text Editor */}
+        {isEditorOpen && (
+          <aside className="w-80 border-r border-neutral-200 bg-white flex flex-col animate-in slide-in-from-left duration-300">
+            <div className="p-4 border-b border-neutral-200 bg-neutral-50 flex items-center justify-between">
+              <h2 className="text-xs font-bold text-neutral-500 uppercase tracking-widest">Texto Original</h2>
+              <button onClick={() => setIsEditorOpen(false)} className="text-neutral-400 hover:text-neutral-600 lg:hidden">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             <textarea
-              className="w-full h-full p-6 resize-none focus:outline-none text-neutral-700 leading-relaxed"
-              placeholder="Pega aquí el texto de tu documento o sube tu documento Word..."
+              className="flex-1 p-4 resize-none focus:outline-none text-neutral-700 leading-relaxed text-sm bg-neutral-50/30"
+              placeholder="Pega aquí el texto..."
               value={content}
               onChange={(e) => setContent(e.target.value)}
             />
-          </div>
-        </section>
+          </aside>
+        )}
 
-        {/* Preview (Output) */}
-        <section className="flex flex-col h-[calc(100vh-8rem)]">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-medium text-neutral-500 uppercase tracking-wider">Vista Estructural APA 7</h2>
+        {/* Main Content: The Canvas */}
+        <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4">
+
+          {/* Barra superior con título y botón de exportar */}
+          <div className="w-full max-w-[816px] flex items-center justify-between mb-6">
+            <h2 className="text-xs font-semibold text-neutral-300 uppercase tracking-widest">Vista Estructural APA 7</h2>
             {result && (
               <button
                 onClick={handleDownloadDocx}
-                className="text-sm flex items-center space-x-1 text-blue-600 hover:text-blue-700 font-medium transition-colors"
+                className="text-sm flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-full hover:bg-blue-700 font-semibold transition-all shadow-sm"
               >
                 <Download className="w-4 h-4" />
-                <span>Descargar DOCX Estricto</span>
+                <span>Exportar a Word</span>
               </button>
             )}
           </div>
-          <div className="flex-1 bg-white border border-neutral-200 rounded-xl shadow-sm overflow-hidden relative">
-            {isProcessing ? (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-sm z-10 p-8">
-                <Loader2 className="w-8 h-8 text-blue-600 animate-spin mb-4" />
-                <p className="text-neutral-700 font-semibold text-center mb-1">Procesando con Agentes IA...</p>
+
+          {/* Overlay de carga flotante */}
+          {isProcessing && (
+            <div
+              className="fixed top-16 left-0 right-0 bottom-0 z-50 flex items-center justify-center"
+              style={{ backgroundColor: 'rgba(40,40,40,0.6)', backdropFilter: 'blur(3px)' }}
+            >
+              <div className="bg-white p-8 rounded-2xl shadow-2xl border border-neutral-100 flex flex-col items-center">
+                <Loader2 className="w-12 h-12 text-blue-600 animate-spin mb-6" />
+                <p className="text-neutral-700 font-bold text-lg text-center mb-2">IA en Movimiento</p>
                 {progressStatus && (
-                  <motion.p
+                  <motion.div
                     key={progressStatus}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="text-sm text-blue-600 text-center mt-2 font-mono bg-blue-50 px-3 py-1 rounded-full"
+                    initial={{ opacity: 0, scale: 0.9 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    className="text-xs text-blue-600 text-center font-mono bg-blue-50 border border-blue-100 px-4 py-2 rounded-full flex items-center space-x-2"
                   >
-                    ⚙ {progressStatus}
-                  </motion.p>
+                    <span className="w-2 h-2 bg-blue-400 rounded-full animate-pulse" />
+                    <span>{progressStatus}</span>
+                  </motion.div>
                 )}
               </div>
-            ) : null}
+            </div>
+          )}
 
-            <div className="w-full h-full p-6 overflow-y-auto bg-[#fdfdfd] text-neutral-800 leading-[2em] font-serif">
-              {result && result.blocks ? (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="max-w-[800px] mx-auto"
-                >
-                  {result.blocks.map((block, i) => renderBlock(block, i))}
-                </motion.div>
-              ) : (
-                <div className="h-full flex items-center justify-center text-neutral-400">
-                  <p>Al procesar, los bloques clasificados aparecerán aquí.</p>
+          {/* Hojas de documento (multi-página estilo Word) */}
+          {result?.blocks ? (
+            paginateBlocks(result.blocks).map((pageBlocks, pageIndex) => (
+              <div
+                key={pageIndex}
+                className="w-full max-w-[816px] min-h-[1056px] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8 animate-in fade-in duration-500"
+                style={{ padding: '1in' }}
+              >
+                {/* Número de página: top-right en el encabezado (dentro del margen superior) — APA 7 */}
+                <div style={{
+                  position: 'absolute',
+                  top: '0.4in',
+                  right: '1in',
+                  fontFamily: "'Times New Roman', serif",
+                  fontSize: '12pt',
+                  lineHeight: '1',
+                  color: '#000',
+                }}>
+                  {pageIndex + 1}
+                </div>
+
+                <div className="w-full text-neutral-800">
+                  <div className="space-y-0">
+                    {pageBlocks.map((block, i) => renderBlock(block, i))}
+                  </div>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div
+              className="w-full max-w-[816px] min-h-[1056px] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8"
+              style={{ padding: '1in' }}
+            >
+              <div className="flex flex-col items-center justify-center text-neutral-300 border-2 border-dashed border-neutral-100 rounded-xl py-64">
+                <FileText className="w-16 h-16 mb-4 opacity-20" />
+                <p className="text-lg font-medium">El lienzo está listo</p>
+                <p className="text-sm opacity-60 mt-1">Sube contenido para iniciar la magia APA</p>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Right Sidebar: Assistant Chat */}
+        {isChatOpen && (
+          <aside className="w-96 border-l border-neutral-200 bg-white flex flex-col animate-in slide-in-from-right duration-300 shadow-xl z-20">
+            <div className="p-4 border-b border-neutral-200 bg-neutral-50 flex items-center justify-between">
+              <h3 className="font-bold text-neutral-700 flex items-center space-x-2 text-sm uppercase tracking-wider">
+                <MessageSquare className="w-4 h-4 text-blue-600" />
+                <span>Asistente de Edición</span>
+              </h3>
+              <button onClick={() => setIsChatOpen(false)} className="text-neutral-400 hover:text-neutral-600">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-neutral-50/30">
+              {chatThread.length === 0 && (
+                <div className="text-center py-12 px-6">
+                  <div className="bg-blue-50 w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                    <Bot className="w-6 h-6 text-blue-600" />
+                  </div>
+                  <h4 className="font-bold text-neutral-800 mb-2">¡Hola!</h4>
+                  <p className="text-xs text-neutral-500 leading-relaxed">
+                    Soy tu copiloto APA. Pídeme que resuma párrafos, corrija citas o ajuste el tono de cualquier sección.
+                  </p>
                 </div>
               )}
+              {chatThread.map((msg, i) => (
+                <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div className={`max-w-[90%] p-3 rounded-2xl text-sm shadow-sm ${msg.role === 'user'
+                    ? 'bg-blue-600 text-white rounded-br-none'
+                    : 'bg-white border border-neutral-200 text-neutral-800 rounded-bl-none'
+                    }`}>
+                    <div className="flex items-center space-x-2 mb-1 opacity-70">
+                      {msg.role === 'user' ? <User className="w-3 h-3" /> : <Bot className="w-3 h-3" />}
+                      <span className="text-[9px] uppercase font-bold tracking-widest">
+                        {msg.role === 'user' ? 'Tú' : 'IA'}
+                      </span>
+                    </div>
+                    <p className="leading-relaxed">{msg.content}</p>
+                  </div>
+                </div>
+              ))}
+              {isChatting && (
+                <div className="flex justify-start">
+                  <div className="bg-white border border-neutral-200 p-3 rounded-2xl rounded-bl-none flex items-center space-x-3 shadow-sm">
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
+                    <span className="text-xs text-neutral-400 font-medium">Refactorizando documento...</span>
+                  </div>
+                </div>
+              )}
+              <div ref={chatEndRef} />
             </div>
-          </div>
-        </section>
+
+            <form onSubmit={handleChatSubmit} className="p-4 border-t border-neutral-200 bg-white">
+              <div className="relative">
+                <input
+                  type="text"
+                  value={chatMessage}
+                  onChange={(e) => setChatMessage(e.target.value)}
+                  placeholder="Instrucciones para la IA..."
+                  className="w-full pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium"
+                />
+                <button
+                  type="submit"
+                  disabled={!chatMessage.trim() || isChatting}
+                  className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </div>
+            </form>
+          </aside>
+        )}
       </main>
     </div>
   );
