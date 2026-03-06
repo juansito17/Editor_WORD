@@ -6,7 +6,7 @@ import { motion } from 'framer-motion';
 export default function Home() {
   const [content, setContent] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [result, setResult] = useState<{ text: string; docxUrl?: string } | null>(null);
+  const [result, setResult] = useState<{ text: string; references?: any[]; docxUrl?: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -57,7 +57,7 @@ export default function Home() {
       if (!response.ok) throw new Error('Error processing document');
 
       const data = await response.json();
-      setResult({ text: data.text });
+      setResult({ text: data.formattedText || data.text, references: data.references });
     } catch (error) {
       console.error(error);
       alert('Hubo un error al procesar el documento.');
@@ -73,7 +73,7 @@ export default function Home() {
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: result.text }),
+        body: JSON.stringify({ text: result.text, references: result.references }),
       });
 
       if (!response.ok) throw new Error('Error generating DOCX');
