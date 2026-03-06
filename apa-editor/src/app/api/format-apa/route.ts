@@ -14,25 +14,45 @@ export async function POST(req: Request) {
             temperature: 0.2,
         });
 
-        const prompt = `Actúa como un editor experto en estilo APA 7ª Edición. Tu tarea es formatear, corregir y pulir el siguiente texto siguiendo estrictamente las normas APA 7.
-- Asegúrate de usar gramática correcta y un tono académico formal.
-- Asegúrate de que las citas en el texto sigan las reglas APA 7.
+        const prompt = `Actúa como un editor experto en estilo APA 7ª Edición y como un analizador estructural de documentos.
+Tu tarea es tomar el texto proporcionado, corregir su gramática, asegurar un tono académico formal, aplicar reglas de citas APA 7 y estructurarlo lógicamente.
 
-IMPORTANTE: DEBES DEVOLVER TU RESPUESTA EXTRICTAMENTE EN FORMATO JSON, con la siguiente estructura y NADA MÁS que el JSON (sin \`\`\`json):
+IMPORTANTE: DEBES DEVOLVER TU RESPUESTA ESTRICTAMENTE COMO UN OBJETO JSON y NADA MÁS.
+La estructura debe definir el documento pieza por pieza (bloque a bloque) para que nuestro renderizador pueda maquetarlo con precisión matemática.
+
+Estructura requerida:
 {
-  "formattedText": "El texto completo ya formateado con normas APA (sin incluir la sección de referencias al final si hay, la sección de referencias va en el array)",
-  "references": [
+  "blocks": [
     {
-      "type": "Book", // Puede ser Book, ArticleInAPeriodical, JournalArticle, Report, WebSite
-      "author": "Apellidos, A. B.",
-      "title": "Título de la obra",
-      "year": "2023",
-      "publisher": "Nombre de la editorial",
-      "city": "Ciudad",
-      "url": "https://..."
+      "type": "TitlePage" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Paragraph" | "BlockQuote" | "Reference",
+      "text": "El texto corregido del bloque",
+      "metadata": { // Solo para bloques tipo "Reference" O "TitlePage"
+        // Si es Reference:
+        "type": "Book" | "ArticleInAPeriodical" | "JournalArticle" | "Report" | "WebSite",
+        "author": "Apellidos, A. B.",
+        "title": "Título de la obra",
+        "year": "2023",
+        "publisher": "Nombre de la editorial",
+        "city": "Ciudad",
+        "url": "https://...",
+        
+        // Si el bloque de arriba es "TitlePage" (Portada), llenar estos metadatos extraídos del texto:
+        "title": "Title of the paper",
+        "author": "Author Name",
+        "affiliation": "University / Department",
+        "course": "Course Name",
+        "instructor": "Instructor Name",
+        "date": "Due Date"
+      }
     }
   ]
 }
+
+Reglas APA 7 para tu análisis:
+- Si detectas información típica de una "Portada" (Título, autor, universidad, materia, fecha) al principio del texto, debes devolver un ÚNICO bloque de tipo "TitlePage" en el que encapsules TODOS esos datos dentro de \`metadata\`.
+- Considera como "BlockQuote" cualquier cita literal que tenga 40 palabras o más.
+- Asegúrate de jerarquizar correctamente (Título general del documento = Title, Secciones principales = Heading1, sub-secciones = Heading2...).
+- Proporciona cada entrada en la lista de referencias como un bloque "Reference" y rellena sus metadatos.
 
 TEXTO A PROCESAR:
 ${text}`;
@@ -50,7 +70,7 @@ ${text}`;
             jsonString = jsonString.slice(3, -3).trim();
         }
 
-        let parsedResponse = { formattedText: text, references: [] };
+        let parsedResponse = { blocks: [] };
         try {
             parsedResponse = JSON.parse(jsonString);
         } catch (e) {

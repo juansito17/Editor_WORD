@@ -1,31 +1,38 @@
-import { expect, test, describe } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { generateApaDocxBuffer } from '../src/lib/docxGenerator';
+import JSZip from 'jszip';
 
-describe('APA 7 DOCX Generator', () => {
-    test('should successfully generate a docx buffer from text', async () => {
-        const sampleText = 'Este es un párrafo de prueba normal.\nAquí hay otro párrafo con texto.';
-        const buffer = await generateApaDocxBuffer(sampleText);
-
+describe('docxGenerator', () => {
+    it('should successfully generate a docx buffer from blocks', async () => {
+        const blocks = [
+            { type: 'Heading1', text: 'Introduction' },
+            { type: 'Paragraph', text: 'This is a test paragraph.' }
+        ];
+        const buffer = await generateApaDocxBuffer(blocks);
         expect(buffer).toBeDefined();
         expect(buffer).toBeInstanceOf(Buffer);
-        expect(buffer.length).toBeGreaterThan(0);
+
+        // A valid docx file starts with the local file header signature for a ZIP archive (PK\x03\x04)
+        expect(buffer.toString('hex', 0, 4)).toBe('504b0304');
     });
 
-    test('should handle completely empty text gracefully', async () => {
-        const sampleText = '   \n   ';
-        const buffer = await generateApaDocxBuffer(sampleText);
-
+    it('should handle completely empty blocks gracefully', async () => {
+        const buffer = await generateApaDocxBuffer([]);
         expect(buffer).toBeDefined();
         expect(buffer).toBeInstanceOf(Buffer);
     });
 
-    test('should handle references section correctly', async () => {
-        const referenceText = `Referencias\nSmith, J. (2020). Libro falso. Editorial.`;
-        const buffer = await generateApaDocxBuffer(referenceText);
-
-        // We can't easily parse the generated DOCX binary here using just native Node, 
-        // but we can assert no error is thrown during generation of hanging indents.
+    it('should handle references section correctly', async () => {
+        const blocks = [
+            { type: 'Heading1', text: 'Referencias' },
+            {
+                type: 'Reference',
+                text: 'Smith, J. (2020). Book title. Publisher.',
+                metadata: { type: 'Book', author: 'Smith, J.', year: '2020', title: 'Book title', publisher: 'Publisher' }
+            }
+        ];
+        const buffer = await generateApaDocxBuffer(blocks);
         expect(buffer).toBeDefined();
-        expect(buffer.length).toBeGreaterThan(0);
+        expect(buffer).toBeInstanceOf(Buffer);
     });
 });

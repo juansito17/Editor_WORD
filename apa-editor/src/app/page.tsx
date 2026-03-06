@@ -6,7 +6,7 @@ import { motion } from 'framer-motion';
 export default function Home() {
   const [content, setContent] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [result, setResult] = useState<{ text: string; references?: any[]; docxUrl?: string } | null>(null);
+  const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -57,7 +57,7 @@ export default function Home() {
       if (!response.ok) throw new Error('Error processing document');
 
       const data = await response.json();
-      setResult({ text: data.formattedText || data.text, references: data.references });
+      setResult({ blocks: data.blocks || [] });
     } catch (error) {
       console.error(error);
       alert('Hubo un error al procesar el documento.');
@@ -67,13 +67,13 @@ export default function Home() {
   };
 
   const handleDownloadDocx = async () => {
-    if (!result?.text) return;
+    if (!result?.blocks) return;
 
     try {
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: result.text, references: result.references }),
+        body: JSON.stringify({ blocks: result.blocks }),
       });
 
       if (!response.ok) throw new Error('Error generating DOCX');
@@ -82,7 +82,7 @@ export default function Home() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'Documento_APA7.docx';
+      a.download = 'Documento_APA7_Estructurado.docx';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -92,13 +92,46 @@ export default function Home() {
     }
   };
 
+  const renderBlock = (block: any, index: number) => {
+    const baseClasses = "mb-4 text-[12pt] font-serif";
+    switch (block.type) {
+      case 'TitlePage':
+        const m = block.metadata || {};
+        return (
+          <div key={index} className="flex flex-col items-center justify-center my-12 mb-24 border-b border-neutral-200 pb-12">
+            <h1 className="text-[14pt] font-bold text-center mb-8">{m.title || "Sin Título"}</h1>
+            <p className="text-[12pt] text-center mb-1">{m.author || "Autor Desconocido"}</p>
+            <p className="text-[12pt] text-center mb-1">{m.affiliation || "Institución"}</p>
+            <p className="text-[12pt] text-center mb-1">{m.course || "Curso"}</p>
+            <p className="text-[12pt] text-center mb-1">{m.instructor || "Instructor"}</p>
+            <p className="text-[12pt] text-center">{m.date || "Fecha"}</p>
+            <div className="w-full text-center mt-12 text-sm text-neutral-400 italic">-- Salto de Página --</div>
+          </div>
+        );
+      case 'Title':
+      case 'Heading1':
+        return <h1 key={index} className={`${baseClasses} text-center font-bold`}>{block.text}</h1>;
+      case 'Heading2':
+        return <h2 key={index} className={`${baseClasses} font-bold`}>{block.text}</h2>;
+      case 'Heading3':
+        return <h3 key={index} className={`${baseClasses} font-bold italic`}>{block.text}</h3>;
+      case 'BlockQuote':
+        return <blockquote key={index} className={`${baseClasses} pl-8`}>{block.text}</blockquote>;
+      case 'Reference':
+        return <p key={index} className={`${baseClasses} pl-8 -indent-8`}>{block.text}</p>;
+      case 'Paragraph':
+      default:
+        return <p key={index} className={`${baseClasses} indent-8`}>{block.text}</p>;
+    }
+  };
+
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
       <header className="bg-white border-b border-neutral-200 sticky top-0 z-10">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center space-x-2">
             <FileText className="text-blue-600 w-6 h-6" />
-            <h1 className="text-xl font-semibold tracking-tight">APA 7 Canvas</h1>
+            <h1 className="text-xl font-semibold tracking-tight">APA 7 Canvas <span className="text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded-full ml-2">Agents</span></h1>
           </div>
           <div className="flex items-center space-x-4">
             <a
@@ -132,7 +165,7 @@ export default function Home() {
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg font-medium shadow-sm transition-all flex items-center space-x-2"
             >
               {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-              <span>Aplicar Normas APA 7</span>
+              <span>Auto-Estructurar APA 7</span>
             </button>
           </div>
         </div>
@@ -145,7 +178,7 @@ export default function Home() {
           <div className="flex-1 bg-white border border-neutral-200 rounded-xl shadow-sm overflow-hidden focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-transparent transition-all">
             <textarea
               className="w-full h-full p-6 resize-none focus:outline-none text-neutral-700 leading-relaxed"
-              placeholder="Pega aquí el texto de tu documento, empiez a escribir, o sube tu documento Word..."
+              placeholder="Pega aquí el texto de tu documento o sube tu documento Word..."
               value={content}
               onChange={(e) => setContent(e.target.value)}
             />
@@ -155,14 +188,14 @@ export default function Home() {
         {/* Preview (Output) */}
         <section className="flex flex-col h-[calc(100vh-8rem)]">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-medium text-neutral-500 uppercase tracking-wider">Vista Previa APA 7</h2>
+            <h2 className="text-sm font-medium text-neutral-500 uppercase tracking-wider">Vista Estructural APA 7</h2>
             {result && (
               <button
                 onClick={handleDownloadDocx}
                 className="text-sm flex items-center space-x-1 text-blue-600 hover:text-blue-700 font-medium transition-colors"
               >
                 <Download className="w-4 h-4" />
-                <span>Descargar DOCX</span>
+                <span>Descargar DOCX Estricto</span>
               </button>
             )}
           </div>
@@ -170,23 +203,23 @@ export default function Home() {
             {isProcessing ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 backdrop-blur-sm z-10">
                 <Loader2 className="w-8 h-8 text-blue-600 animate-spin mb-4" />
-                <p className="text-neutral-600 font-medium">Procesando el documento...</p>
-                <p className="text-sm text-neutral-400 mt-2">Aplicando reglas APA 7th Edition</p>
+                <p className="text-neutral-600 font-medium">Auto-estructurando el documento...</p>
+                <p className="text-sm text-neutral-400 mt-2">Identificando títulos, citas y referencias JSON</p>
               </div>
             ) : null}
 
             <div className="w-full h-full p-6 overflow-y-auto bg-[#fdfdfd] text-neutral-800 leading-[2em] font-serif">
-              {result ? (
+              {result && result.blocks ? (
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
-                  className="whitespace-pre-wrap max-w-[800px] mx-auto text-[12pt]"
+                  className="max-w-[800px] mx-auto"
                 >
-                  {result.text}
+                  {result.blocks.map((block, i) => renderBlock(block, i))}
                 </motion.div>
               ) : (
                 <div className="h-full flex items-center justify-center text-neutral-400">
-                  <p>El resultado formateado aparecerá aquí.</p>
+                  <p>Al procesar, los bloques clasificados aparecerán aquí.</p>
                 </div>
               )}
             </div>
