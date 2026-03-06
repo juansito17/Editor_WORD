@@ -85,7 +85,14 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     ];
                 }
 
-                const text = block.text || '';
+                const rawText = block.text || '';
+
+                // Para referencias: insertar zero-width spaces en URLs largas para que
+                // Word pueda hacer line-break y no se salgan del margen de la página.
+                const text = block.type === 'Reference'
+                    ? rawText.replace(/(https?:\/\/[^\s]+)/g, (url: string) =>
+                          url.replace(/([/\-_?&=#.])/g, '\u200B$1'))
+                    : rawText;
 
                 // Base text format
                 const textRun = new TextRun({

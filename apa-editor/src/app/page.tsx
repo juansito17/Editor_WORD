@@ -2,7 +2,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown } from 'lucide-react';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 interface ChatSession {
@@ -76,7 +76,7 @@ function getDocTitle(blocks: any[]): string {
 }
 
 function smartSessionTitle(thread: { role: string; content: string }[]): string {
-  const userMsgs = thread.filter(m => m.role === 'user' && m.content && m.content !== '__thinking__');
+  const userMsgs = thread.filter(m => m.role === 'user' && m.content && m.content !== '__thinking__' && m.content !== '__searching__' && m.content !== '__verifying__');
   if (userMsgs.length === 0) return 'Nueva sesión';
   let text = userMsgs[0].content.trim().replace(/[.!?\s]+$/, '');
   if (text.length < 22 && userMsgs[1]) {
@@ -101,13 +101,42 @@ export default function Home() {
   const [chatMessage, setChatMessage] = useState('');
   const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string }[]>([]);
   const [isChatting, setIsChatting] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const [prevBlocks, setPrevBlocks] = useState<any[] | null>(null); // para deshacer
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => crypto.randomUUID());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatPdfRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const [chatAttachment, setChatAttachment] = useState<{ name: string; text: string } | null>(null);
+  const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
+
+  // ── Settings ────────────────────────────────────────────────
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  type AiProvider = 'gemini-api' | 'gemini-cli';
+  const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
+    if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
+    return 'gemini-api';
+  });
+  const [apiKeyInput, setApiKeyInput] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-gemini-api-key') ?? '';
+    return '';
+  });
+  const [apiKeySaved, setApiKeySaved] = useState(false);
+  const [streamingEnabled, setStreamingEnabled] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-streaming') !== 'false';
+    return true;
+  });
+
+  const saveSettings = () => {
+    localStorage.setItem('apa-ai-provider', aiProvider);
+    localStorage.setItem('apa-gemini-api-key', apiKeyInput.trim());
+    localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
+    setApiKeySaved(true);
+    setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
+  };
 
   // Cargar sesiones guardadas al iniciar
   useEffect(() => {
@@ -260,14 +289,52 @@ export default function Home() {
     }
   };
 
+  const handleChatPdfChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsLoadingAttachment(true);
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const res = await fetch('/api/extract-reference', { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok) { alert(data.error ?? 'Error al leer el PDF.'); return; }
+      setChatAttachment({ name: file.name, text: data.text });
+    } catch {
+      alert('No se pudo procesar el PDF.');
+    } finally {
+      setIsLoadingAttachment(false);
+      // reset input para permitir re-seleccionar el mismo archivo
+      if (chatPdfRef.current) chatPdfRef.current.value = '';
+    }
+  };
+
   const handleChatSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatMessage.trim() || isChatting) return;
+    if ((!chatMessage.trim() && !chatAttachment) || isChatting) return;
 
-    const userMsg = chatMessage;
-    setChatThread(prev => [...prev, { role: 'user', content: userMsg }]);
+    const attachment = chatAttachment;
+    const baseMsg = chatMessage.trim();
+    const userMsg = attachment
+      ? `[PDF adjunto: "${attachment.name}"]
+
+${attachment.text.slice(0, 8000)}${baseMsg ? `
+
+${baseMsg}` : ''}`
+      : baseMsg;
+
+    const displayMsg = attachment
+      ? `📎 ${attachment.name}${baseMsg ? ` — ${baseMsg}` : ''}`
+      : baseMsg;
+
+    setChatThread(prev => [...prev, { role: 'user', content: displayMsg }]);
     setChatMessage('');
+    setChatAttachment(null);
     setIsChatting(true);
+
+    // Crear AbortController para poder cancelar el fetch
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
 
     // Insertar placeholder de pensando — se reemplazará con la respuesta animada
     setChatThread(prev => [...prev, { role: 'assistant', content: '__thinking__' }]);
@@ -276,10 +343,14 @@ export default function Home() {
       const response = await fetch('/api/chat-edit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
         body: JSON.stringify({
           blocks: result?.blocks ?? [],
           message: userMsg,
           history: chatThread.slice(-4).map(m => ({ role: m.role, content: m.content })),
+          provider: aiProvider,
+          apiKey: aiProvider === 'gemini-api' ? (localStorage.getItem('apa-gemini-api-key') ?? '') : undefined,
+          streaming: localStorage.getItem('apa-streaming') !== 'false',
         }),
       });
 
@@ -334,6 +405,24 @@ export default function Home() {
               scrollToBottom();
             }
 
+            // Estado de búsqueda web
+            if (payload.status === 'searching') {
+              setChatThread(prev => {
+                const next = [...prev];
+                next[next.length - 1] = { role: 'assistant', content: '__searching__' };
+                return next;
+              });
+            }
+
+            // Estado de verificación de links
+            if (payload.status === 'verifying') {
+              setChatThread(prev => {
+                const next = [...prev];
+                next[next.length - 1] = { role: 'assistant', content: '__verifying__' };
+                return next;
+              });
+            }
+
             // Bloques finales → actualizar el documento (solo si blocks no es null)
             if (payload.blocks && Array.isArray(payload.blocks)) {
               setPrevBlocks(result?.blocks ?? null);
@@ -356,7 +445,7 @@ export default function Home() {
       // Si después de todo el stream el último mensaje quedó en estado thinking, poner fallback
       setChatThread(prev => {
         const last = prev[prev.length - 1];
-        if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__')) {
+        if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
           const next = [...prev];
           next[next.length - 1] = { role: 'assistant', content: 'Hecho.' };
           return next;
@@ -365,14 +454,27 @@ export default function Home() {
       });
 
       setTimeout(scrollToBottom, 100);
-    } catch (error) {
-      console.error(error);
-      setChatThread(prev => {
-        const next = [...prev];
-        next[next.length - 1] = { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.' };
-        return next;
-      });
+    } catch (error: any) {
+      if (error?.name === 'AbortError') {
+        setChatThread(prev => {
+          const last = prev[prev.length - 1];
+          if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
+            const next = [...prev];
+            next[next.length - 1] = { role: 'assistant', content: '⏹ Generación cancelada.' };
+            return next;
+          }
+          return prev;
+        });
+      } else {
+        console.error(error);
+        setChatThread(prev => {
+          const next = [...prev];
+          next[next.length - 1] = { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.' };
+          return next;
+        });
+      }
     } finally {
+      abortControllerRef.current = null;
       setIsChatting(false);
     }
   };
@@ -409,8 +511,14 @@ export default function Home() {
       fontFamily: "'Times New Roman', 'Times', serif",
       fontSize: '12pt',
       lineHeight: '2',
-      margin: 0,
-      padding: 0,
+      marginTop: 0,
+      marginRight: 0,
+      marginBottom: 0,
+      marginLeft: 0,
+      paddingTop: 0,
+      paddingRight: 0,
+      paddingBottom: 0,
+      paddingLeft: 0,
       color: '#000',
     };
 
@@ -505,6 +613,103 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
+
+      {/* ── Settings Modal ──────────────────────────────────────────── */}
+      {isSettingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px]">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6 flex flex-col gap-5">
+            {/* Header */}
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">Configuración de IA</h2>
+              <button onClick={() => setIsSettingsOpen(false)} className="p-1 rounded-lg text-neutral-500 hover:text-neutral-700 hover:bg-neutral-100 transition-all">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Provider selector */}
+            <div className="flex flex-col gap-2">
+              <p className="text-sm font-medium text-neutral-700">Proveedor</p>
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                <input
+                  type="radio"
+                  name="provider"
+                  value="gemini-api"
+                  checked={aiProvider === 'gemini-api'}
+                  onChange={() => setAiProvider('gemini-api')}
+                  className="mt-0.5 accent-blue-600"
+                />
+                <div>
+                  <p className="text-sm font-medium">Gemini API oficial</p>
+                  <p className="text-xs text-neutral-500">Usa tu propia API key de Google AI Studio, sin límites de OAuth.</p>
+                </div>
+              </label>
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                <input
+                  type="radio"
+                  name="provider"
+                  value="gemini-cli"
+                  checked={aiProvider === 'gemini-cli'}
+                  onChange={() => setAiProvider('gemini-cli')}
+                  className="mt-0.5 accent-blue-600"
+                />
+                <div>
+                  <p className="text-sm font-medium">Gemini CLI (OAuth)</p>
+                  <p className="text-xs text-neutral-500">Usa la sesión iniciada en Gemini CLI. Requiere <code className="bg-neutral-100 px-1 rounded">gemini auth login</code>.</p>
+                </div>
+              </label>
+            </div>
+
+            {/* API Key input (solo para gemini-api) */}
+            {aiProvider === 'gemini-api' && (
+              <div className="flex flex-col gap-1.5">
+                <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
+                  API Key (Google AI Studio)
+                </label>
+                <input
+                  id="api-key-input"
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={e => setApiKeyInput(e.target.value)}
+                  placeholder="AIzaSy..."
+                  className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                />
+                <p className="text-xs text-neutral-400">Si se deja vacío se usa la variable <code className="bg-neutral-100 px-1 rounded">GEMINI_API_KEY</code> del servidor.</p>
+              </div>
+            )}
+
+            {/* Streaming toggle */}
+            <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
+              <div>
+                <p className="text-sm font-medium">Respuesta en tiempo real</p>
+                <p className="text-xs text-neutral-500">Muestra el texto mientras se genera. Desactiva si hay errores de JSON.</p>
+              </div>
+              <button
+                onClick={() => setStreamingEnabled(v => !v)}
+                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${streamingEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
+              >
+                <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${streamingEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+              </button>
+            </div>
+
+            {/* Footer buttons */}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                onClick={() => setIsSettingsOpen(false)}
+                className="px-4 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={saveSettings}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-all flex items-center gap-2"
+              >
+                {apiKeySaved ? <><CheckCircle className="w-4 h-4" /> Guardado</> : 'Guardar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <header className="bg-white border-b border-neutral-200 sticky top-0 z-10">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center space-x-2">
@@ -562,6 +767,14 @@ export default function Home() {
               title="Abrir Chat con IA"
             >
               <MessageSquare className="w-5 h-5" />
+            </button>
+
+            <button
+              onClick={() => setIsSettingsOpen(true)}
+              className="p-2 rounded-lg border border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50 transition-all"
+              title="Configuración"
+            >
+              <Settings className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -766,12 +979,19 @@ export default function Home() {
                           </span>
                         </div>
                         {msg.content === '__thinking__' ? (
-                          <p className="leading-relaxed">
-                            <span className="flex gap-1 items-center py-0.5">
-                              <span className="animate-bounce inline-block w-1.5 h-1.5 bg-current rounded-full" style={{ animationDelay: '0ms' }} />
-                              <span className="animate-bounce inline-block w-1.5 h-1.5 bg-current rounded-full" style={{ animationDelay: '150ms' }} />
-                              <span className="animate-bounce inline-block w-1.5 h-1.5 bg-current rounded-full" style={{ animationDelay: '300ms' }} />
-                            </span>
+                          <p className="leading-relaxed flex items-center gap-1.5 text-xs">
+                            <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
+                            Pensando...
+                          </p>
+                        ) : msg.content === '__searching__' ? (
+                          <p className="leading-relaxed flex items-center gap-1.5 text-xs">
+                            <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
+                            Buscando en internet...
+                          </p>
+                        ) : msg.content === '__verifying__' ? (
+                          <p className="leading-relaxed flex items-center gap-1.5 text-xs">
+                            <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
+                            Verificando links...
                           </p>
                         ) : msg.role === 'user' ? (
                           <p className="leading-relaxed">{msg.content}</p>
@@ -821,21 +1041,59 @@ export default function Home() {
                 </div>
 
                 <form onSubmit={handleChatSubmit} className="p-4 pt-2 border-t-0 bg-white">
-                  <div className="relative">
+                  {/* Chip de adjunto */}
+                  {chatAttachment && (
+                    <div className="flex items-center gap-2 mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700 font-medium">
+                      <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate flex-1">{chatAttachment.name}</span>
+                      <button type="button" onClick={() => setChatAttachment(null)} className="shrink-0 hover:text-blue-900">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <div className="relative flex items-center gap-1">
+                    {/* Input oculto para PDF */}
+                    <input
+                      ref={chatPdfRef}
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      className="hidden"
+                      onChange={handleChatPdfChange}
+                    />
+                    <button
+                      type="button"
+                      title="Adjuntar PDF"
+                      disabled={isChatting || isLoadingAttachment}
+                      onClick={() => chatPdfRef.current?.click()}
+                      className="p-2 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30 shrink-0"
+                    >
+                      {isLoadingAttachment ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
+                    </button>
                     <input
                       type="text"
                       value={chatMessage}
                       onChange={(e) => setChatMessage(e.target.value)}
                       placeholder={result?.blocks ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
-                      className="w-full pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium"
+                      className="flex-1 pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium"
                     />
-                    <button
-                      type="submit"
-                      disabled={!chatMessage.trim() || isChatting}
-                      className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
-                    >
-                      <Send className="w-4 h-4" />
-                    </button>
+                    {isChatting ? (
+                      <button
+                        type="button"
+                        title="Detener generación"
+                        onClick={() => abortControllerRef.current?.abort()}
+                        className="absolute right-2 top-2 p-2 text-red-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
+                      >
+                        <Square className="w-4 h-4 fill-current" />
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        disabled={!chatMessage.trim() && !chatAttachment}
+                        className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
+                      >
+                        <Send className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </form>
               </>

@@ -1,0 +1,345 @@
+/**
+ * referenceTools.ts
+ * Extracción de texto de PDFs y resolución de DOIs/URLs para generar referencias APA 7.
+ * Adaptado de openclaw/src/media/pdf-extract.ts y openclaw/src/agents/tools/web-fetch-utils.ts
+ */
+
+// ── SSRF guard (simplificado) ─────────────────────────────────────────────────
+
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost', 'localhost.localdomain', 'metadata.google.internal',
+]);
+
+const PRIVATE_IP_RE = /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.|0\.0\.0\.0|::1$|fc00:|fe80:)/;
+
+export function isSsrfBlocked(url: string): boolean {
+  try {
+    const { hostname } = new URL(url);
+    if (BLOCKED_HOSTNAMES.has(hostname.toLowerCase())) return true;
+    if (PRIVATE_IP_RE.test(hostname)) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+// ── CrossRef DOI resolver ─────────────────────────────────────────────────────
+
+export interface CrossRefWork {
+  title?: string[];
+  author?: { given?: string; family?: string }[];
+  issued?: { 'date-parts'?: number[][] };
+  'container-title'?: string[];
+  volume?: string;
+  issue?: string;
+  page?: string;
+  DOI?: string;
+  URL?: string;
+  type?: string;
+  publisher?: string;
+  editor?: { given?: string; family?: string }[];
+}
+
+export interface ResolvedReference {
+  type: 'doi' | 'url' | 'pdf';
+  title: string;
+  authors: string;
+  year: string;
+  source: string;
+  doi?: string;
+  url?: string;
+  raw?: CrossRefWork;
+  pdfText?: string;
+}
+
+/** Extrae DOI de un string: soporta 10.xxxx/... puro o URL doi.org */
+export function extractDoi(input: string): string | null {
+  // URL doi.org
+  const doiUrl = input.match(/(?:https?:\/\/)?(?:dx\.)?doi\.org\/(10\.\S+)/i);
+  if (doiUrl) return doiUrl[1].replace(/[.,;)\]]+$/, '');
+  // DOI puro
+  const bare = input.match(/\b(10\.\d{4,}\/\S+)/);
+  if (bare) return bare[1].replace(/[.,;)\]]+$/, '');
+  return null;
+}
+
+/** Formatea apellido, inicial desde objeto autor CrossRef */
+function formatAuthor(a: { given?: string; family?: string }): string {
+  const family = a.family?.trim() ?? '';
+  const given = a.given?.trim() ?? '';
+  const initials = given.split(/\s+/).map(n => n.charAt(0).toUpperCase() + '.').join(' ');
+  return initials ? `${family}, ${initials}` : family;
+}
+
+/** Genera referencia APA 7 en texto plano a partir de metadatos CrossRef */
+export function buildApaFromCrossRef(work: CrossRefWork): string {
+  const authors = (work.author ?? []).map(formatAuthor).join(', ') || 'Autor desconocido';
+  const year = work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 's.f.';
+  const title = work.title?.[0] ?? 'Sin título';
+  const journal = work['container-title']?.[0] ?? work.publisher ?? '';
+  const vol = work.volume ? `, ${work.volume}` : '';
+  const iss = work.issue ? `(${work.issue})` : '';
+  const pages = work.page ? `, ${work.page}` : '';
+  const doi = work.DOI ? ` https://doi.org/${work.DOI}` : (work.URL ? ` ${work.URL}` : '');
+
+  if (work.type === 'book' || work.type === 'monograph') {
+    return `${authors} (${year}). *${title}*. ${journal}.${doi}`;
+  }
+  return `${authors} (${year}). ${title}. *${journal}*${vol}${iss}${pages}.${doi}`;
+}
+
+/** Consulta la API pública de CrossRef para un DOI */
+export async function resolveDoi(doi: string): Promise<ResolvedReference> {
+  const url = `https://api.crossref.org/works/${encodeURIComponent(doi)}`;
+  if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
+
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'APA-Editor/1.0 (mailto:editor@apa-tool.dev)' },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`CrossRef devolvió ${res.status} para DOI ${doi}`);
+
+  const json: { message: CrossRefWork } = await res.json();
+  const work = json.message;
+
+  return {
+    type: 'doi',
+    title: work.title?.[0] ?? 'Sin título',
+    authors: (work.author ?? []).map(formatAuthor).join(', ') || 'Autor desconocido',
+    year: work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 's.f.',
+    source: work['container-title']?.[0] ?? work.publisher ?? '',
+    doi: work.DOI,
+    url: work.URL,
+    raw: work,
+  };
+}
+
+/** Fetch de URL y extracción de texto legible (sin dependencia de readability) */
+export async function fetchUrlText(url: string): Promise<{ text: string; title: string }> {
+  if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
+
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; APA-Editor/1.0)',
+      'Accept': 'text/html,application/xhtml+xml,*/*',
+    },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} al acceder a ${url}`);
+
+  const html = await res.text();
+
+  // Extraer título
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeHtmlEntities(stripTags(titleMatch[1])).trim() : url;
+
+  // Extraer texto legible eliminando scripts, styles y tags
+  let text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '');
+  text = stripTags(text);
+  text = decodeHtmlEntities(text);
+  text = normalizeWhitespace(text);
+
+  return { text: text.slice(0, 8000), title };
+}
+
+function stripTags(html: string): string {
+  return html.replace(/<[^>]+>/g, ' ');
+}
+
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>');
+}
+
+function normalizeWhitespace(s: string): string {
+  return s.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ── Extracción de texto de PDF ────────────────────────────────────────────────
+
+// ── Google Search grounding (via REST directo) ────────────────────────────────
+
+// Dominios irrelevantes para referencias académicas
+const IRRELEVANT_DOMAINS = new Set([
+  'reddit.com', 'wikihow.com', 'quora.com', 'youtube.com', 'facebook.com',
+  'twitter.com', 'instagram.com', 'tiktok.com', 'pinterest.com', 'yahoo.com',
+  'andaluciavuela.es', 'google.com',
+]);
+
+function isDomainRelevant(uri: string): boolean {
+  try {
+    const domain = new URL(uri).hostname.replace(/^www\./, '');
+    return !IRRELEVANT_DOMAINS.has(domain);
+  } catch { return false; }
+}
+
+/**
+ * Resuelve una URL de redirección de Google grounding a su URL final.
+ * Si falla o no es un redirect, devuelve la URL original.
+ */
+async function resolveRedirectUrl(uri: string): Promise<string> {
+  if (!uri.includes('vertexaisearch.cloud.google.com')) return uri;
+  try {
+    const res = await fetch(uri, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(5_000),
+    });
+    return res.url && res.url !== uri ? res.url : uri;
+  } catch {
+    return uri;
+  }
+}
+
+export interface WebSearchResult {
+  text: string;
+  sources: { title: string; uri: string }[];
+}
+
+/**
+ * Realiza una búsqueda web usando Google Search grounding de la Gemini API.
+ * No requiere SDK — solo fetch + GEMINI_API_KEY.
+ */
+export async function webSearch(query: string, userApiKey?: string): Promise<WebSearchResult> {
+  const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new Error('GEMINI_API_KEY no configurada.');
+  if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
+
+  // gemini-2.5-flash-lite soporta grounding y tiene menos rate-limit que los preview
+  const SEARCH_MODELS = ['gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+
+  let lastErr: any;
+
+  for (const model of SEARCH_MODELS) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: query }] }],
+        tools: [{ google_search: {} }],
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      const err = new Error(`Gemini Search devolvió ${res.status} (${model}): ${detail.slice(0, 200)}`);
+      (err as any).status = res.status;
+      if (res.status === 429 || res.status === 503) {
+        lastErr = err;
+        console.warn(`webSearch: ${model} → ${res.status}, trying next fallback...`);
+        continue;
+      }
+      throw err;
+    }
+
+    const json: any = await res.json();
+
+    if (json.error) {
+      const msg = json.error.message || json.error.status || 'unknown';
+      throw new Error(`Gemini Search error (${json.error.code}): ${msg}`);
+    }
+
+    const candidate = json.candidates?.[0];
+    const text: string =
+      candidate?.content?.parts?.map((p: any) => p.text ?? '').join('') ?? '';
+
+    const chunks: { web?: { title?: string; uri?: string } }[] =
+      candidate?.groundingMetadata?.groundingChunks ?? [];
+
+    // Resolver redirects de Google y filtrar dominios irrelevantes
+    const rawSources = chunks
+      .filter(c => c.web?.uri)
+      .map(c => ({ title: c.web?.title ?? '', uri: c.web!.uri! }));
+
+    const resolvedSources = await Promise.all(
+      rawSources.map(async s => ({ title: s.title, uri: await resolveRedirectUrl(s.uri) }))
+    );
+
+    const sources = resolvedSources
+      // Descartar URLs que siguen siendo redirecciones internas de Vertex AI (la resolución falló)
+      .filter(s => !s.uri.includes('vertexaisearch.cloud.google.com'))
+      .filter(s => isDomainRelevant(s.uri))
+      .slice(0, 8);
+
+    return { text, sources };
+  }
+
+  throw lastErr ?? new Error('Todos los modelos de búsqueda no están disponibles.');
+}
+
+// ── Verificación de URLs existentes ──────────────────────────────────────────
+
+export interface UrlVerification {
+  url: string;
+  alive: boolean;
+  status?: number;
+  error?: string;
+}
+
+/**
+ * Verifica si una lista de URLs responden con 2xx/3xx (están vivas).
+ * Usa HEAD con timeout de 8 s para no bloquear demasiado.
+ */
+export async function verifyUrls(urls: string[]): Promise<UrlVerification[]> {
+  return Promise.all(
+    urls.map(async (url): Promise<UrlVerification> => {
+      if (isSsrfBlocked(url)) return { url, alive: false, error: 'URL bloqueada por política de seguridad' };
+      try {
+        const res = await fetch(url, {
+          method: 'HEAD',
+          redirect: 'follow',
+          signal: AbortSignal.timeout(8_000),
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; APA-Editor/1.0)' },
+        });
+        // Si HEAD devuelve 405, intentar con GET (algunos servidores no soportan HEAD)
+        if (res.status === 405) {
+          const res2 = await fetch(url, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: AbortSignal.timeout(8_000),
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; APA-Editor/1.0)' },
+          });
+          return { url, alive: res2.status < 400, status: res2.status };
+        }
+        return { url, alive: res.status < 400, status: res.status };
+      } catch (e: any) {
+        return { url, alive: false, error: e?.message ?? 'Error de conexión' };
+      }
+    })
+  );
+}
+
+// ── Extracción de texto de PDF ────────────────────────────────────────────────
+
+/** Extrae texto de un Buffer de PDF usando pdfjs-dist (sin worker, modo legado) */
+export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
+  // Importación dinámica para evitar problemas de SSR
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs' as any);
+  const pdf = await getDocument({ data: new Uint8Array(buffer), disableWorker: true }).promise;
+
+  const pagesToRead = Math.min(pdf.numPages, maxPages);
+  const parts: string[] = [];
+
+  for (let i = 1; i <= pagesToRead; i++) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    const pageText = content.items
+      .map((item: any) => ('str' in item ? String(item.str) : ''))
+      .filter(Boolean)
+      .join(' ');
+    if (pageText.trim()) parts.push(pageText);
+  }
+
+  return parts.join('\n\n').slice(0, 15_000);
+}
