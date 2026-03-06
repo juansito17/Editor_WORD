@@ -1,0 +1,11 @@
+node_modules/
+.next/
+out/
+build/
+.env*.local
+.vercel
+*.log
+.DS_Store
+dist/
+apa-editor/node_modules/
+apa-editor/.next/
