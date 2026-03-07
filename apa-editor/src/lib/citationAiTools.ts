@@ -1,6 +1,7 @@
 import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
+import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -77,6 +78,8 @@ type InvokeCitationAiInput = {
     blocks: any[];
     provider?: string;
     apiKey?: string;
+    githubToken?: string;
+    copilotModel?: string;
     fallbackModels?: GeminiRestModelId[];
     cliFallbackToApiEnabled?: boolean;
     userMessage?: string;
@@ -293,10 +296,26 @@ async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelI
     return result.text;
 }
 
-async function invokeCitationAi({ mode, blocks, provider, apiKey, fallbackModels, cliFallbackToApiEnabled, userMessage }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?: string): Promise<string> {
+    return invokeCopilotTextCompletion({
+        githubToken: githubToken ?? '',
+        model,
+        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
+        prompt,
+        temperature: 0.1,
+        maxTokens: 8192,
+        signal: AbortSignal.timeout(90_000),
+    });
+}
+
+async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage }: InternalInvokeCitationAiInput): Promise<string> {
     const prompt = mode === 'correct'
         ? buildCorrectionPrompt(blocks, userMessage)
         : buildAuditPrompt(blocks, userMessage);
+
+    if (provider === 'github-copilot') {
+        return invokeGitHubCopilot(prompt, githubToken, copilotModel);
+    }
 
     if (provider === 'gemini-cli') {
         try {
@@ -325,7 +344,9 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
         const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
         try {
             let repairedRaw: string;
-            if (input.provider === 'gemini-cli') {
+            if (input.provider === 'github-copilot') {
+                repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel);
+            } else if (input.provider === 'gemini-cli') {
                 try {
                     repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels);
                 } catch (error) {

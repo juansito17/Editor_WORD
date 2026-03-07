@@ -1,10 +1,15 @@
-import { webSearch, verifyUrls, resolveDoi, buildApaFromCrossRef } from '@/lib/referenceTools';
+import { webSearch, verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { topKByRelevance } from '@/lib/embeddingCache';
 import { jsonrepair } from 'jsonrepair';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+import {
+    createCopilotChatCompletion,
+    extractCopilotToolCalls,
+    streamCopilotTextCompletion,
+} from '@/lib/githubCopilot';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -169,6 +174,23 @@ async function* streamGemini(
     throw lastErr ?? new Error('Todos los modelos de Gemini están no disponibles ahora mismo.');
 }
 
+async function* streamGitHubCopilot(
+    prompt: string,
+    systemPrompt: string,
+    githubToken?: string,
+    copilotModel?: string,
+): AsyncGenerator<string> {
+    yield* streamCopilotTextCompletion({
+        githubToken: githubToken ?? '',
+        model: copilotModel,
+        systemPrompt,
+        prompt,
+        temperature: 0.3,
+        maxTokens: 8192,
+        signal: AbortSignal.timeout(120_000),
+    });
+}
+
 // ── Reparador de JSON malformado ──────────────────────────────────────────────
 // Usa jsonrepair para manejar todos los casos: control chars, comas finales,
 // comillas no escapadas, JSON truncado, texto extra después del JSON, etc.
@@ -244,6 +266,102 @@ function extractRefUrls(blocks: any[]): string[] {
         }
     }
     return [...urls];
+}
+
+function normalizeTextForMatching(value: string): string {
+    return value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function isLikelyFollowUpMessage(message: string): boolean {
+    const trimmed = message.trim();
+    if (!trimmed) return false;
+    if (trimmed.length <= 40) return true;
+    return /\b(eso|esa|ese|esto|lo|la|le|ahi|all[ií]|aqu[ií]|quedo|qued[oó]|repetid[oa]|corrige|arregla|ajusta|ese nombre|la profe|portada)\b/i.test(trimmed);
+}
+
+function buildEffectiveMessage(message: string, history: { role: string; content: string }[]): string {
+    const trimmed = message.trim();
+    if (!isLikelyFollowUpMessage(trimmed) || history.length === 0) {
+        return trimmed;
+    }
+
+    const lastUser = [...history].reverse().find(item => item.role === 'user' && item.content.trim());
+    const lastAssistant = [...history].reverse().find(item => item.role !== 'user' && item.content.trim());
+    const contextParts = [trimmed];
+
+    if (lastUser?.content && normalizeTextForMatching(lastUser.content) !== normalizeTextForMatching(trimmed)) {
+        contextParts.push(`Contexto del pedido anterior: ${lastUser.content.trim()}`);
+    }
+
+    if (lastAssistant?.content) {
+        contextParts.push(`Respuesta anterior de la IA: ${lastAssistant.content.trim()}`);
+    }
+
+    return contextParts.join('\n');
+}
+
+function isReferenceLookupRequest(message: string): boolean {
+    return /\b(doi|url|link|enlace|internet|web|fuente|referencia)\b/i.test(message)
+        && /\b(busca|buscar|encuentra|encontrar|localiza|localizar|consulta|investiga|revisa|verifica|comprueba)\b/i.test(message);
+}
+
+function selectRelevantReferenceBlocks(message: string, blocks: any[]): any[] {
+    const referenceBlocks = Array.isArray(blocks) ? blocks.filter(block => block?.type === 'Reference') : [];
+    if (referenceBlocks.length <= 1) return referenceBlocks;
+
+    const needle = normalizeTextForMatching(message);
+    const scored = referenceBlocks
+        .map(block => {
+            const haystack = normalizeTextForMatching(String(block.text ?? ''));
+            const score = haystack
+                .split(' ')
+                .filter(token => token.length >= 4 && needle.includes(token))
+                .length;
+            return { block, score };
+        })
+        .sort((a, b) => b.score - a.score);
+
+    if ((scored[0]?.score ?? 0) <= 0) return referenceBlocks.slice(0, 1);
+    return scored.filter(item => item.score > 0).slice(0, 2).map(item => item.block);
+}
+
+async function buildPublicReferenceLookupContext(message: string, blocks: any[]): Promise<string> {
+    const references = selectRelevantReferenceBlocks(message, blocks);
+    if (references.length === 0) return '';
+
+    const lookupResults = await Promise.all(references.map(async referenceBlock => {
+        const query = String(referenceBlock.text ?? '').trim();
+        if (!query) return null;
+        try {
+            const match = await searchCrossRefByBibliographicQuery(query);
+            if (!match) return null;
+            const apa = match.raw ? buildApaFromCrossRef(match.raw) : '';
+            return [
+                `Referencia consultada: ${query}`,
+                `Coincidencia encontrada: ${match.title}`,
+                `Autores: ${match.authors}`,
+                `Año: ${match.year}`,
+                `Fuente: ${match.source || 'N/A'}`,
+                `DOI: ${match.doi ?? 'N/A'}`,
+                `URL verificada: ${match.url ?? 'N/A'}`,
+                apa ? `Referencia APA sugerida: ${apa}` : '',
+            ].filter(Boolean).join('\n');
+        } catch (error) {
+            console.warn('public reference lookup failed:', error);
+            return null;
+        }
+    }));
+
+    const entries = lookupResults.filter((entry): entry is string => Boolean(entry));
+    if (entries.length === 0) return '';
+
+    return `\n\nRESULTADOS DE VERIFICACIÓN BIBLIOGRÁFICA PÚBLICA (Crossref):\n${entries.join('\n\n')}\n\nREGLA CRÍTICA: Usa estos DOI o URLs solo si aparecen explícitamente arriba. Si no hay DOI o URL verificada, no la inventes.`;
 }
 
 // ── Edit scope: sección específica vs documento completo ──────────────────────
@@ -547,13 +665,72 @@ async function planToolCallsWithCli(
     }
 }
 
+async function planToolCallsWithCopilot(
+    message: string,
+    docTitle: string,
+    githubToken: string,
+    copilotModel?: string,
+    availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+): Promise<ToolCall[] | null> {
+    const planningPrompt = buildPlanningPrompt(message, docTitle);
+
+    try {
+        const payload = await createCopilotChatCompletion({
+            githubToken,
+            model: copilotModel,
+            messages: [
+                {
+                    role: 'system',
+                    content: 'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin tool calls.',
+                },
+                { role: 'user', content: planningPrompt },
+            ],
+            tools: availableTools.map(tool => ({
+                type: 'function',
+                function: {
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.parameters,
+                },
+            })),
+            toolChoice: 'auto',
+            temperature: 0,
+            maxTokens: 256,
+            signal: AbortSignal.timeout(20_000),
+        });
+
+        return extractCopilotToolCalls(payload);
+    } catch (e) {
+        console.warn('planToolCallsWithCopilot failed, skipping planner:', e);
+        return null;
+    }
+}
+
 export async function planToolCalls(
     message: string,
     docTitle: string,
-    options: { provider?: ToolPlannerProvider; apiKey?: string; fallbackModels?: GeminiRestModelId[]; cliFallbackToApiEnabled?: boolean },
+    options: {
+        provider?: ToolPlannerProvider;
+        apiKey?: string;
+        githubToken?: string;
+        copilotModel?: string;
+        fallbackModels?: GeminiRestModelId[];
+        cliFallbackToApiEnabled?: boolean;
+    },
 ): Promise<ToolCall[] | null> {
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNames = new Set<string>(availableTools.map(tool => tool.name));
+
+    if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
+        const plannedCalls = await planToolCallsWithCopilot(
+            message,
+            docTitle,
+            options.githubToken,
+            options.copilotModel,
+            availableTools,
+        );
+        return plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls;
+    }
 
     if (options.provider === 'gemini-cli') {
         const plannedCalls = await planToolCallsWithCli(
@@ -665,7 +842,18 @@ async function executeTool(
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
-    const { blocks, message, history, provider, apiKey: bodyApiKey, fallbackModels: rawFallbackModels, cliFallbackToApiEnabled = false, streaming = true } = await req.json();
+    const {
+        blocks,
+        message,
+        history,
+        provider,
+        apiKey: bodyApiKey,
+        githubToken,
+        copilotModel,
+        fallbackModels: rawFallbackModels,
+        cliFallbackToApiEnabled = false,
+        streaming = true,
+    } = await req.json();
 
     if (!message) {
         return new Response(sse({ error: 'Message is required' }), {
@@ -686,6 +874,7 @@ export async function POST(req: Request) {
     (async () => {
         try {
             const recentHistory: { role: string; content: string }[] = Array.isArray(history) ? history.slice(-4) : [];
+            const effectiveMessage = buildEffectiveMessage(String(message), recentHistory);
             const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
             const historyText = recentHistory.length > 0
                 ? '\n\nCONVERSACIÓN RECIENTE:\n' + recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content.slice(0, 300)}`).join('\n')
@@ -698,22 +887,24 @@ export async function POST(req: Request) {
             }
 
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
-            const editScope = hasDocument ? classifyEditScope(message) : 'full';
+            const editScope = hasDocument ? classifyEditScope(effectiveMessage) : 'full';
             const sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
 
             // Emitir estado inicial para mantener la conexión viva
             await send({ status: 'thinking' });
 
-            if (needsWordCitationCompatibilityFix(message) && hasDocument) {
+            if (needsWordCitationCompatibilityFix(effectiveMessage) && hasDocument) {
                 await send({ status: 'reviewing_references' });
                 const referenceFix = await runReferenceCorrectionWithAi({
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
-                    userMessage: `${message}. Corrige la sección final de referencias para que los metadatos queden compatibles con Word y APA 7.`,
+                    userMessage: `${effectiveMessage}. Corrige la sección final de referencias para que los metadatos queden compatibles con Word y APA 7.`,
                 });
 
                 await send({ status: 'reviewing_citations' });
@@ -721,9 +912,11 @@ export async function POST(req: Request) {
                     blocks: referenceFix.blocks,
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
-                    userMessage: `${message}. Corrige la citación intratextual para que quede en APA 7 y sea compatible con el reconocimiento de citas de Word.`,
+                    userMessage: `${effectiveMessage}. Corrige la citación intratextual para que quede en APA 7 y sea compatible con el reconocimiento de citas de Word.`,
                 });
 
                 const explanation = [referenceFix.explanation, citationFix.explanation]
@@ -753,9 +946,11 @@ export async function POST(req: Request) {
                 blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
                 ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
                 ?? '';
-            const toolCalls = await planToolCalls(message, docTitle, {
+            const toolCalls = await planToolCalls(effectiveMessage, docTitle, {
                 provider,
                 apiKey: effectiveApiKey,
+                githubToken: githubToken as string | undefined,
+                copilotModel: copilotModel as string | undefined,
                 fallbackModels,
                 cliFallbackToApiEnabled,
             });
@@ -768,9 +963,11 @@ export async function POST(req: Request) {
                             blocks: blocks ?? [],
                             provider,
                             apiKey: bodyApiKey as string | undefined,
+                            githubToken: githubToken as string | undefined,
+                            copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
-                            userMessage: message,
+                            userMessage: effectiveMessage,
                         });
                         continue;
                     }
@@ -780,9 +977,11 @@ export async function POST(req: Request) {
                             blocks: blocks ?? [],
                             provider,
                             apiKey: bodyApiKey as string | undefined,
+                            githubToken: githubToken as string | undefined,
+                            copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
-                            userMessage: message,
+                            userMessage: effectiveMessage,
                         });
                         continue;
                     }
@@ -792,9 +991,11 @@ export async function POST(req: Request) {
                             blocks: blocks ?? [],
                             provider,
                             apiKey: bodyApiKey as string | undefined,
+                            githubToken: githubToken as string | undefined,
+                            copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
-                            userMessage: message,
+                            userMessage: effectiveMessage,
                         });
                         continue;
                     }
@@ -820,52 +1021,58 @@ export async function POST(req: Request) {
                     return;
                 }
             } else {
-            if (needsCitationCorrection(message) && hasDocument) {
+            if (needsCitationCorrection(effectiveMessage) && hasDocument) {
                 await send({ status: 'reviewing_citations' });
                 citationCorrectionResult = await runCitationCorrectionWithAi({
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
-                    userMessage: message,
+                    userMessage: effectiveMessage,
                 });
                 await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
                 return;
             }
 
-            if (needsCitationAudit(message) && hasDocument) {
+            if (needsCitationAudit(effectiveMessage) && hasDocument) {
                 await send({ status: 'auditing_citations' });
                 citationAuditResult = await runCitationAuditWithAi({
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
-                    userMessage: message,
+                    userMessage: effectiveMessage,
                 });
                 await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
                 return;
             }
 
-            if (needsReferenceCorrection(message) && hasDocument) {
+            if (needsReferenceCorrection(effectiveMessage) && hasDocument) {
                 await send({ status: 'reviewing_references' });
                 referenceCorrectionResult = await runReferenceCorrectionWithAi({
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
-                    userMessage: message,
+                    userMessage: effectiveMessage,
                 });
                 await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
                 return;
             }
 
-            if (needsWebSearch(message) && effectiveApiKey) {
+            if (needsWebSearch(effectiveMessage) && effectiveApiKey) {
                 try {
                     await send({ status: 'searching' });
-                    const searchQuery = buildSearchQuery(message, blocks ?? []);
+                    const searchQuery = buildSearchQuery(effectiveMessage, blocks ?? []);
                     const searchResult = await webSearch(searchQuery, effectiveApiKey);
                     if (searchResult.text) {
                         const sourcesList = searchResult.sources
@@ -881,7 +1088,18 @@ export async function POST(req: Request) {
                 }
             }
 
-            if (needsLinkVerification(message) && hasDocument) {
+            if (!webContext && hasDocument && isReferenceLookupRequest(effectiveMessage)) {
+                try {
+                    const publicLookupContext = await buildPublicReferenceLookupContext(effectiveMessage, blocks ?? []);
+                    if (publicLookupContext) {
+                        webContext = publicLookupContext;
+                    }
+                } catch (publicLookupErr) {
+                    console.warn('public reference lookup failed, continuing without:', publicLookupErr);
+                }
+            }
+
+            if (needsLinkVerification(effectiveMessage) && hasDocument) {
                 try {
                     await send({ status: 'verifying' });
                     const urlsToCheck = extractRefUrls(blocks);
@@ -923,7 +1141,7 @@ export async function POST(req: Request) {
                             .trim();
                         try {
                             const selectedIdx = await topKByRelevance({
-                                query: docContext || message,
+                                query: docContext || effectiveMessage,
                                 candidates: refBlocks.map((b: any) => b.text ?? ''),
                                 topK: keepN,
                                 apiKey: effectiveApiKey,
@@ -940,7 +1158,7 @@ export async function POST(req: Request) {
             const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}
 
 INSTRUCCIÓN DEL USUARIO:
-"${message}"
+"${effectiveMessage}"
 
 ${hasDocument
     ? sectionInfo
@@ -997,7 +1215,9 @@ Reglas de bloques APA 7:
             const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible.";
             const messageStream = provider === 'gemini-cli'
                 ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
-                : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels);
+                : provider === 'github-copilot'
+                    ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
+                    : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels);
 
             // Regex flexible: detecta ---JSON--- con cualquier whitespace alrededor
             const SEP_RE = /\r?\n?---JSON---\r?\n?/;

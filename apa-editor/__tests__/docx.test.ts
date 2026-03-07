@@ -36,6 +36,22 @@ describe('docxGenerator', () => {
         expect(buffer).toBeInstanceOf(Buffer);
     });
 
+    it('should serialize references with explicit left and hanging indent in document xml', async () => {
+        const blocks = [
+            {
+                type: 'Reference',
+                text: 'Smith, J. (2020). Book title. Publisher.',
+                metadata: { type: 'Book', author: 'Smith, J.', year: '2020', title: 'Book title', publisher: 'Publisher' }
+            }
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toMatch(/<w:ind[^>]*w:left="720"[^>]*w:hanging="720"|<w:ind[^>]*w:hanging="720"[^>]*w:left="720"/);
+    });
+
     it('should keep a single references heading and sort references alphabetically', async () => {
         const blocks = [
             { type: 'Heading1', text: 'Referencias' },

@@ -1,0 +1,123 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+import {
+    buildCopilotIdeHeaders,
+    deriveCopilotApiBaseUrlFromToken,
+    extractCopilotTextFromCompletion,
+    extractCopilotToolCalls,
+    resolveCopilotApiToken,
+    resolveCopilotChatCompletionUrls,
+    resolveGitHubTokenFromSources,
+} from '../src/lib/githubCopilot';
+import {
+    DEFAULT_GITHUB_COPILOT_MODEL,
+    normalizeGitHubCopilotModel,
+} from '../src/lib/githubCopilotModels';
+
+describe('githubCopilot utils', () => {
+    it('derives the api base url from the proxy endpoint in the token', () => {
+        const token = 'abc123;proxy-ep=proxy.individual.githubcopilot.com;foo=bar';
+        expect(deriveCopilotApiBaseUrlFromToken(token)).toBe('https://api.individual.githubcopilot.com');
+    });
+
+    it('extracts text from OpenAI-compatible completions', () => {
+        const payload = {
+            choices: [
+                {
+                    message: {
+                        content: [
+                            { type: 'text', text: 'Hola ' },
+                            { type: 'text', text: 'mundo' },
+                        ],
+                    },
+                },
+            ],
+        };
+
+        expect(extractCopilotTextFromCompletion(payload)).toBe('Hola mundo');
+    });
+
+    it('extracts tool calls and parses JSON arguments', () => {
+        const payload = {
+            choices: [
+                {
+                    message: {
+                        tool_calls: [
+                            {
+                                function: {
+                                    name: 'verify_links',
+                                    arguments: '{"urls":[]}',
+                                },
+                            },
+                        ],
+                    },
+                },
+            ],
+        };
+
+        expect(extractCopilotToolCalls(payload)).toEqual([
+            {
+                name: 'verify_links',
+                args: { urls: [] },
+            },
+        ]);
+    });
+
+    it('falls back to the default model when the input is unknown', () => {
+        expect(normalizeGitHubCopilotModel('modelo-inexistente')).toBe(DEFAULT_GITHUB_COPILOT_MODEL);
+    });
+
+    it('uses an environment token when no explicit GitHub token is provided', () => {
+        expect(resolveGitHubTokenFromSources({ env: { GH_TOKEN: 'gh-env-token' } as unknown as NodeJS.ProcessEnv })).toEqual({
+            token: 'gh-env-token',
+            source: 'env:GH_TOKEN',
+        });
+    });
+
+    it('uses a valid cached copilot token without requiring a GitHub token', async () => {
+        const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-cache-'));
+        const cachePath = path.join(cacheDir, 'github-copilot.token.json');
+
+        await fs.writeFile(cachePath, JSON.stringify({
+            token: 'cached-token;proxy-ep=proxy.individual.githubcopilot.com',
+            expiresAt: Date.now() + 60 * 60 * 1000,
+            updatedAt: Date.now(),
+        }), 'utf8');
+
+        const resolved = await resolveCopilotApiToken({ cachePath });
+        expect(resolved.source).toBe(`cache:${cachePath}`);
+        expect(resolved.baseUrl).toBe('https://api.individual.githubcopilot.com');
+    });
+
+    it('tries both copilot completion route variants', () => {
+        expect(resolveCopilotChatCompletionUrls('https://api.individual.githubcopilot.com')).toEqual([
+            'https://api.individual.githubcopilot.com/chat/completions',
+            'https://api.individual.githubcopilot.com/v1/chat/completions',
+        ]);
+    });
+
+    it('includes IDE auth headers required by copilot completions', () => {
+        expect(buildCopilotIdeHeaders()).toMatchObject({
+            'Editor-Version': expect.stringMatching(/^vscode\//),
+            'Editor-Plugin-Version': expect.stringMatching(/^github\.copilot-chat\//),
+            'User-Agent': expect.stringMatching(/^GitHubCopilotChat\//),
+            'OpenAI-Intent': 'conversation-panel',
+            'Copilot-Integration-Id': 'vscode-chat',
+        });
+    });
+
+    it('explains that 404 usually means the GitHub token is not compatible with copilot_internal', async () => {
+        await expect(resolveCopilotApiToken({
+            githubToken: 'ghp_test_token',
+            fetchImpl: async () => new Response('{"message":"Not Found"}', {
+                status: 404,
+                headers: { 'Content-Type': 'application/json' },
+            }) as Response,
+            cachePath: path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-cache-')), 'github-copilot.token.json'),
+        })).rejects.toThrow(/PAT clásico|fine-grained|copilot_internal/i);
+    });
+});

@@ -414,4 +414,62 @@ describe('format-apa route', () => {
         expect(fetchMock).toHaveBeenCalledTimes(2);
         expect(finalPayload.blocks[0].text).toBe('Texto verificado por REST.');
     });
+
+    it('should tolerate fenced JSON and extra prose from the actor and evaluator', async () => {
+        generateContentMock
+            .mockResolvedValueOnce({
+                text: [
+                    'Aqui tienes el resultado solicitado:',
+                    '```json',
+                    '{',
+                    '  "blocks": [',
+                    '    { "type": "Paragraph", "text": "Texto actor con ruido." }',
+                    '  ]',
+                    '}',
+                    '```',
+                ].join('\n'),
+            })
+            .mockResolvedValueOnce({
+                text: [
+                    'Revision completa.',
+                    '{',
+                    '  "blocks": [',
+                    '    { "type": "Paragraph", "text": "Texto evaluado con ruido." }',
+                    '  ]',
+                    '}',
+                    'Fin.',
+                ].join('\n'),
+            });
+
+        runReferenceCorrectionWithAiMock.mockResolvedValue({
+            blocks: [{ type: 'Paragraph', text: 'Texto evaluado con ruido.' }],
+            explanation: 'Sin referencias.',
+            modifiedBlocks: 0,
+            updates: [],
+        });
+
+        runCitationCorrectionWithAiMock.mockResolvedValue({
+            blocks: [{ type: 'Paragraph', text: 'Texto evaluado con ruido.' }],
+            explanation: 'Sin citas.',
+            modifiedBlocks: 0,
+            updates: [],
+        });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text: 'Texto con formato libre',
+                provider: 'gemini-cli',
+            }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+
+        expect(response.status).toBe(200);
+        expect(finalPayload.blocks[0].text).toBe('Texto evaluado con ruido.');
+    });
 });

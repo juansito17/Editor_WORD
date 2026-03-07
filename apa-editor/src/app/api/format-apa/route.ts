@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
+import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import { enrichReference } from '@/lib/crossrefAgent';
 import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
 import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 
-type AiProvider = 'gemini-api' | 'gemini-cli';
+type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -102,9 +104,23 @@ async function invokeModel(
     prompt: string,
     provider: AiProvider,
     apiKey?: string,
+    githubToken?: string,
+    copilotModel?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     cliFallbackToApiEnabled = false,
 ): Promise<string> {
+    if (provider === 'github-copilot') {
+        return invokeCopilotTextCompletion({
+            githubToken: githubToken ?? '',
+            model: copilotModel,
+            systemPrompt,
+            prompt,
+            temperature: 0.2,
+            maxTokens: 8192,
+            signal: AbortSignal.timeout(120_000),
+        });
+    }
+
     if (provider === 'gemini-cli') {
         const cliModels = buildGeminiCliOptions(fallbackModels);
         const client = new GeminiCliClient({
@@ -160,11 +176,48 @@ function chunkText(text: string, maxLength = 3000): string[] {
     return chunks;
 }
 
+function stripCodeFences(value: string): string {
+    return value
+        .trim()
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+}
+
+function extractJsonObject(raw: string): string {
+    const cleaned = stripCodeFences(raw);
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start === -1 || end === -1 || end < start) {
+        throw new Error('La respuesta del modelo no contiene un objeto JSON completo.');
+    }
+    return cleaned.slice(start, end + 1);
+}
+
+function parseBlocksJson(raw: string): any[] {
+    const parsed = JSON.parse(jsonrepair(extractJsonObject(raw))) as { blocks?: unknown };
+    if (!Array.isArray(parsed.blocks)) {
+        throw new Error('El JSON del modelo no contiene un arreglo blocks válido.');
+    }
+    return parsed.blocks;
+}
+
 export async function POST(req: Request) {
-    const { text, provider = 'gemini-cli', apiKey, fallbackModels: rawFallbackModels, cliFallbackToApiEnabled = false } = await req.json() as {
+    const {
+        text,
+        provider = 'gemini-cli',
+        apiKey,
+        githubToken,
+        copilotModel,
+        fallbackModels: rawFallbackModels,
+        cliFallbackToApiEnabled = false,
+    } = await req.json() as {
         text?: string;
         provider?: AiProvider;
         apiKey?: string;
+        githubToken?: string;
+        copilotModel?: string;
         fallbackModels?: GeminiRestModelId[];
         cliFallbackToApiEnabled?: boolean;
     };
@@ -288,22 +341,20 @@ ${currentTextChunk}`;
                         prompt,
                         provider,
                         apiKey,
+                        githubToken,
+                        copilotModel,
                         fallbackModels,
                         cliFallbackToApiEnabled,
                     );
 
-                    let jsonString = rawActorResult.trim();
-                    if (jsonString.startsWith(`\`\`\`json`)) jsonString = jsonString.slice(7, -3).trim();
-                    else if (jsonString.startsWith(`\`\`\``)) jsonString = jsonString.slice(3, -3).trim();
-
                     let actorBlocks = null;
                     try {
-                        const parsedResponse = JSON.parse(jsonString);
-                        if (parsedResponse.blocks && Array.isArray(parsedResponse.blocks)) {
-                            actorBlocks = parsedResponse.blocks;
-                        }
+                        actorBlocks = parseBlocksJson(rawActorResult);
                     } catch (e) {
-                        console.error("Failed to parse Actor JSON at chunk " + i);
+                        console.error("Failed to parse Actor JSON at chunk " + i, {
+                            error: e instanceof Error ? e.message : String(e),
+                            preview: rawActorResult.slice(0, 400),
+                        });
                         continue;
                     }
 
@@ -329,20 +380,16 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                                 verificationPrompt,
                                 provider,
                                 apiKey,
+                                githubToken,
+                                copilotModel,
                                 fallbackModels,
                                 cliFallbackToApiEnabled,
                             );
 
-                            let vJsonString = verificationResult.trim();
-                            if (vJsonString.startsWith(`\`\`\`json`)) vJsonString = vJsonString.slice(7, -3).trim();
-                            else if (vJsonString.startsWith(`\`\`\``)) vJsonString = vJsonString.slice(3, -3).trim();
-
-                            const verifiedResponse = JSON.parse(vJsonString);
-                            if (verifiedResponse.blocks && Array.isArray(verifiedResponse.blocks)) {
-                                verifiedBlocksForChunk = verifiedResponse.blocks;
-                            }
+                            verifiedBlocksForChunk = parseBlocksJson(verificationResult);
                         } catch (e) {
                             // Fallback to actor blocks if verification fails
+                            console.warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
                         }
 
                         // Save the winner blocks to cache
@@ -375,6 +422,8 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                             blocks: finalBlocks,
                             provider,
                             apiKey,
+                            githubToken,
+                            copilotModel,
                             fallbackModels,
                             cliFallbackToApiEnabled,
                             userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
@@ -390,6 +439,8 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                             blocks: finalBlocks,
                             provider,
                             apiKey,
+                            githubToken,
+                            copilotModel,
                             fallbackModels,
                             cliFallbackToApiEnabled,
                             userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',

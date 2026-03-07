@@ -732,7 +732,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         ];
                         break;
                     case 'Reference':
-                        paragraphOptions.indent = { hanging: 720 }; // 0.5 in hanging indent
+                        paragraphOptions.indent = { left: 720, hanging: 720 }; // 0.5 in hanging indent from the 1in page margin
                         break;
                     case 'ListItem':
                         paragraphOptions.indent = { left: 720 }; // 0.5in left indent for list items

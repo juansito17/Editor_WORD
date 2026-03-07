@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { webSearch } from '../src/lib/referenceTools';
+import { webSearch, searchCrossRefByBibliographicQuery } from '../src/lib/referenceTools';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -101,5 +101,41 @@ describe('webSearch()', () => {
 
     expect(result.text).toBe('Sin fuentes.');
     expect(result.sources).toHaveLength(0);
+  });
+
+  it('busca coincidencias bibliográficas en Crossref sin requerir GEMINI_API_KEY', async () => {
+    vi.unstubAllEnvs();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          message: {
+            items: [
+              {
+                title: ['E-commerce 2021: business, technology, society'],
+                author: [
+                  { family: 'Laudon', given: 'Kenneth C.' },
+                  { family: 'Traver', given: 'Carol G.' },
+                ],
+                issued: { 'date-parts': [[2021]] },
+                publisher: 'Pearson',
+                DOI: '10.9999/example-doi',
+                URL: 'https://doi.org/10.9999/example-doi',
+                type: 'book',
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await searchCrossRefByBibliographicQuery('Laudon Traver 2021 E-commerce negocios tecnologia sociedad');
+
+    expect(result).toEqual(expect.objectContaining({
+      title: 'E-commerce 2021: business, technology, society',
+      year: '2021',
+      doi: '10.9999/example-doi',
+      url: 'https://doi.org/10.9999/example-doi',
+    }));
   });
 });

@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { requiresReferenceReview } from '@/lib/referenceReview';
+import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -130,7 +131,7 @@ export default function Home() {
 
   // ── Settings ────────────────────────────────────────────────
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  type AiProvider = 'gemini-api' | 'gemini-cli';
+  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot';
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
     if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
     return 'gemini-api';
@@ -140,6 +141,27 @@ export default function Home() {
     return '';
   });
   const [apiKeySaved, setApiKeySaved] = useState(false);
+  const [githubCopilotTokenInput, setGithubCopilotTokenInput] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-github-copilot-token') ?? '';
+    return '';
+  });
+  const [githubCopilotAuthState, setGithubCopilotAuthState] = useState<{
+    deviceCode: string;
+    userCode: string;
+    verificationUri: string;
+    expiresAt: number;
+    intervalMs: number;
+    status: 'idle' | 'authorizing' | 'authorized' | 'expired' | 'denied' | 'error';
+    message?: string;
+  } | null>(null);
+  const githubCopilotPollAbortRef = useRef<AbortController | null>(null);
+  const [githubCopilotModel, setGithubCopilotModel] = useState<GitHubCopilotModelId>(() => {
+    if (typeof window === 'undefined') return DEFAULT_GITHUB_COPILOT_MODEL;
+    const stored = localStorage.getItem('apa-github-copilot-model');
+    return GITHUB_COPILOT_MODEL_OPTIONS.includes(stored as GitHubCopilotModelId)
+      ? stored as GitHubCopilotModelId
+      : DEFAULT_GITHUB_COPILOT_MODEL;
+  });
   const [cliUseApiForWebTools, setCliUseApiForWebTools] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-use-api-tools') === 'true';
     return false;
@@ -178,6 +200,8 @@ export default function Home() {
   const saveSettings = () => {
     localStorage.setItem('apa-ai-provider', aiProvider);
     localStorage.setItem('apa-gemini-api-key', apiKeyInput.trim());
+    localStorage.setItem('apa-github-copilot-token', githubCopilotTokenInput.trim());
+    localStorage.setItem('apa-github-copilot-model', githubCopilotModel);
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
@@ -206,6 +230,7 @@ export default function Home() {
 
   const getEffectiveApiKeyForRequest = () => {
     if (aiProvider === 'gemini-api') return getAuxiliaryApiKey();
+    if (aiProvider === 'github-copilot') return getAuxiliaryApiKey();
     if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
     return undefined;
   };
@@ -224,6 +249,110 @@ export default function Home() {
       setIsClearingCache(false);
     }
   };
+
+  const handleStartGitHubCopilotLogin = async () => {
+    githubCopilotPollAbortRef.current?.abort();
+    githubCopilotPollAbortRef.current = null;
+    setGithubCopilotAuthState(null);
+
+    try {
+      const response = await fetch('/api/github-copilot/device/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'No se pudo iniciar el login con GitHub.');
+
+      const authState = {
+        deviceCode: payload.deviceCode as string,
+        userCode: payload.userCode as string,
+        verificationUri: payload.verificationUri as string,
+        expiresAt: Number(payload.expiresAt),
+        intervalMs: Math.max(1000, Number(payload.interval ?? 5) * 1000),
+        status: 'authorizing' as const,
+        message: 'Esperando autorización en GitHub...',
+      };
+
+      setGithubCopilotAuthState(authState);
+
+      const abortController = new AbortController();
+      githubCopilotPollAbortRef.current = abortController;
+
+      while (!abortController.signal.aborted && Date.now() < authState.expiresAt) {
+        await new Promise(resolve => setTimeout(resolve, authState.intervalMs));
+
+        const pollResponse = await fetch('/api/github-copilot/device/poll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceCode: authState.deviceCode }),
+          signal: abortController.signal,
+        });
+        const pollPayload = await pollResponse.json();
+        if (!pollResponse.ok) throw new Error(pollPayload.error ?? 'No se pudo completar el login con GitHub.');
+
+        if (pollPayload.status === 'authorized' && typeof pollPayload.accessToken === 'string') {
+          setGithubCopilotTokenInput(pollPayload.accessToken);
+          localStorage.setItem('apa-github-copilot-token', pollPayload.accessToken);
+          setGithubCopilotAuthState({
+            ...authState,
+            status: 'authorized',
+            message: 'GitHub autorizado. El token OAuth ya quedó cargado en la configuración.',
+          });
+          githubCopilotPollAbortRef.current = null;
+          return;
+        }
+
+        if (pollPayload.status === 'expired') {
+          setGithubCopilotAuthState({
+            ...authState,
+            status: 'expired',
+            message: 'El código expiró. Inicia el login otra vez.',
+          });
+          githubCopilotPollAbortRef.current = null;
+          return;
+        }
+
+        if (pollPayload.status === 'denied') {
+          setGithubCopilotAuthState({
+            ...authState,
+            status: 'denied',
+            message: 'La autorización fue cancelada en GitHub.',
+          });
+          githubCopilotPollAbortRef.current = null;
+          return;
+        }
+      }
+
+      setGithubCopilotAuthState(prev => prev ? {
+        ...prev,
+        status: 'expired',
+        message: 'El código expiró. Inicia el login otra vez.',
+      } : prev);
+      githubCopilotPollAbortRef.current = null;
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
+      setGithubCopilotAuthState(prev => prev ? {
+        ...prev,
+        status: 'error',
+        message: error?.message ?? 'No se pudo iniciar el login con GitHub.',
+      } : {
+        deviceCode: '',
+        userCode: '',
+        verificationUri: '',
+        expiresAt: 0,
+        intervalMs: 5000,
+        status: 'error',
+        message: error?.message ?? 'No se pudo iniciar el login con GitHub.',
+      });
+      githubCopilotPollAbortRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      githubCopilotPollAbortRef.current?.abort();
+    };
+  }, []);
 
   // Cargar sesiones guardadas al iniciar
   useEffect(() => {
@@ -336,6 +465,8 @@ export default function Home() {
           text: content,
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
+          githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
+          copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
           fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
         }),
@@ -443,6 +574,8 @@ ${baseMsg}` : ''}`
           history: chatThread.slice(-4).map(m => ({ role: m.role, content: m.content })),
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
+          githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
+          copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
           fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
@@ -745,6 +878,27 @@ ${baseMsg}` : ''}`
     }
   };
 
+  const hasGitHubCopilotSession = githubCopilotTokenInput.trim().length > 0 || githubCopilotAuthState?.status === 'authorized';
+  const githubCopilotSessionTone = githubCopilotAuthState?.status === 'error'
+    ? 'border-red-200 bg-red-50'
+    : githubCopilotAuthState?.status === 'expired' || githubCopilotAuthState?.status === 'denied'
+      ? 'border-amber-200 bg-amber-50'
+      : hasGitHubCopilotSession
+        ? 'border-emerald-200 bg-emerald-50'
+        : 'border-neutral-200 bg-white';
+  const githubCopilotSessionLabel = githubCopilotAuthState?.status === 'authorized'
+    ? 'Sesion iniciada'
+    : hasGitHubCopilotSession
+      ? 'Token cargado'
+      : githubCopilotAuthState?.status === 'authorizing'
+        ? 'Esperando autorizacion'
+        : 'Sin sesion';
+  const githubCopilotSessionMessage = githubCopilotAuthState?.status === 'authorized'
+    ? (githubCopilotAuthState.message ?? 'La sesion OAuth ya esta activa para Copilot.')
+    : hasGitHubCopilotSession
+      ? 'Ya hay un token de GitHub cargado en la configuracion. Puedes usar Copilot sin repetir el login.'
+      : 'Obtiene un token OAuth compatible con el exchange de Copilot sin usar un PAT.';
+
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
 
@@ -769,7 +923,7 @@ ${baseMsg}` : ''}`
                 >
                   <div>
                     <p className="text-sm font-medium">Proveedor</p>
-                    <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : 'Gemini CLI (OAuth)'}</p>
+                    <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : aiProvider === 'gemini-cli' ? 'Gemini CLI (OAuth)' : 'GitHub Copilot (VS Code / OpenAI-compatible)'}</p>
                   </div>
                   <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.provider ? 'rotate-180' : ''}`} />
                 </button>
@@ -803,6 +957,20 @@ ${baseMsg}` : ''}`
                         <p className="text-xs text-neutral-500">Usa la sesión iniciada en Gemini CLI. Requiere <span className="bg-neutral-100 px-1 rounded font-mono">gemini auth login</span>.</p>
                       </div>
                     </label>
+                    <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                      <input
+                        type="radio"
+                        name="provider"
+                        value="github-copilot"
+                        checked={aiProvider === 'github-copilot'}
+                        onChange={() => setAiProvider('github-copilot')}
+                        className="mt-0.5 accent-blue-600"
+                      />
+                      <div>
+                        <p className="text-sm font-medium">GitHub Copilot</p>
+                        <p className="text-xs text-neutral-500">Usa el endpoint OpenAI-compatible de Copilot. Puede tomar el token desde el campo, desde GITHUB_TOKEN o GH_TOKEN, o desde un token interno válido en cache.</p>
+                      </div>
+                    </label>
                   </div>
                 )}
               </div>
@@ -820,6 +988,94 @@ ${baseMsg}` : ''}`
                 </button>
                 {settingsSectionsOpen.access && (
                   <div className="px-4 pb-4 flex flex-col gap-3 border-t border-neutral-100">
+                    {aiProvider === 'github-copilot' && (
+                      <>
+                        <div className="flex flex-col gap-1.5 mt-3">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-token-input">
+                            Token GitHub para Copilot
+                          </label>
+                          <input
+                            id="github-copilot-token-input"
+                            type="password"
+                            value={githubCopilotTokenInput}
+                            onChange={e => setGithubCopilotTokenInput(e.target.value)}
+                            placeholder="Opcional: ghu_..., github_pat_..., o déjalo vacío si usas GITHUB_TOKEN / GH_TOKEN"
+                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                          />
+                          <p className="text-xs text-neutral-400">La sesión autenticada de la extensión de VS Code no es reutilizable directamente desde esta app. Si el campo está vacío, la app intentará usar GITHUB_TOKEN, GH_TOKEN o un token interno de Copilot todavía válido en cache.</p>
+                        </div>
+
+                        <div className={`flex flex-col gap-2 rounded-xl border p-3 transition-colors ${githubCopilotSessionTone}`}>
+                          <div className="flex items-center justify-between gap-3">
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <p className="text-sm font-medium text-neutral-700">Login GitHub para Copilot</p>
+                                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${hasGitHubCopilotSession ? 'bg-emerald-100 text-emerald-700' : githubCopilotAuthState?.status === 'authorizing' ? 'bg-blue-100 text-blue-700' : 'bg-neutral-100 text-neutral-600'}`}>
+                                  {githubCopilotSessionLabel}
+                                </span>
+                              </div>
+                              <p className="text-xs text-neutral-500">{githubCopilotSessionMessage}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleStartGitHubCopilotLogin}
+                              className={`rounded-lg px-3 py-2 text-sm font-medium text-white transition-colors ${hasGitHubCopilotSession ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'}`}
+                            >
+                              {hasGitHubCopilotSession ? 'Volver a iniciar' : 'Iniciar login'}
+                            </button>
+                          </div>
+
+                          {hasGitHubCopilotSession && (
+                            <div className="rounded-lg border border-emerald-200 bg-white/80 px-3 py-2 text-sm text-emerald-800">
+                              <div className="flex items-center gap-2 font-medium">
+                                <CheckCircle className="h-4 w-4" />
+                                Sesion lista para usar GitHub Copilot
+                              </div>
+                              <p className="mt-1 text-xs text-emerald-700">
+                                La app ya detecta un token guardado. Solo reinicia el login si quieres reemplazar la sesion actual.
+                              </p>
+                            </div>
+                          )}
+
+                          {githubCopilotAuthState?.userCode && githubCopilotAuthState?.verificationUri && (
+                            <div className="rounded-lg bg-blue-50 border border-blue-100 p-3 text-sm text-neutral-700">
+                              <p className="font-medium text-neutral-800">1. Abre este enlace</p>
+                              <a
+                                href={githubCopilotAuthState.verificationUri}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-blue-700 underline break-all"
+                              >
+                                {githubCopilotAuthState.verificationUri}
+                              </a>
+                              <p className="mt-2 font-medium text-neutral-800">2. Ingresa este código</p>
+                              <p className="mt-1 inline-flex rounded-md bg-white border border-blue-200 px-3 py-2 font-mono text-base tracking-widest">
+                                {githubCopilotAuthState.userCode}
+                              </p>
+                              <p className="mt-2 text-xs text-neutral-500">{githubCopilotAuthState.message}</p>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-model-input">
+                            Modelo de Copilot
+                          </label>
+                          <select
+                            id="github-copilot-model-input"
+                            value={githubCopilotModel}
+                            onChange={e => setGithubCopilotModel(e.target.value as GitHubCopilotModelId)}
+                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                          >
+                            {GITHUB_COPILOT_MODEL_OPTIONS.map(model => (
+                              <option key={model} value={model}>{model}</option>
+                            ))}
+                          </select>
+                          <p className="text-xs text-neutral-400">La disponibilidad real depende de tu plan de Copilot. Si uno falla, cambia a otro del listado.</p>
+                        </div>
+                      </>
+                    )}
+
                     {aiProvider === 'gemini-cli' && (
                       <>
                         <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
@@ -850,7 +1106,7 @@ ${baseMsg}` : ''}`
                       </>
                     )}
 
-                    {(aiProvider === 'gemini-api' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                    {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
                       <div className="flex flex-col gap-1.5">
                         <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
                           {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
@@ -866,7 +1122,9 @@ ${baseMsg}` : ''}`
                         <p className="text-xs text-neutral-400">
                           {aiProvider === 'gemini-api'
                             ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
-                            : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
+                            : aiProvider === 'github-copilot'
+                              ? 'Se usa solo para búsqueda web y herramientas auxiliares que todavía dependen de Google AI Studio.'
+                              : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
                         </p>
                       </div>
                     )}

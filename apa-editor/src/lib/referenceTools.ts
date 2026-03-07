@@ -52,6 +52,16 @@ export interface ResolvedReference {
   pdfText?: string;
 }
 
+export interface CrossRefSearchHit {
+  title: string;
+  authors: string;
+  year: string;
+  source: string;
+  doi?: string;
+  url?: string;
+  raw: CrossRefWork;
+}
+
 function formatAuthorList(authors: { given?: string; family?: string }[] = []): string {
   const formatted = authors
     .map(formatAuthor)
@@ -156,6 +166,76 @@ export async function resolveDoi(doi: string): Promise<ResolvedReference> {
     doi: work.DOI,
     url: work.URL,
     raw: work,
+  };
+}
+
+function normalizeSearchString(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function scoreCrossRefWork(work: CrossRefWork, query: string): number {
+  const normalizedQuery = normalizeSearchString(query);
+  const title = normalizeSearchString(work.title?.[0] ?? '');
+  const authors = normalizeSearchString(formatAuthorList(work.author ?? []));
+  const publisher = normalizeSearchString(work.publisher ?? '');
+  const year = work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? '';
+
+  let score = 0;
+  if (title && normalizedQuery.includes(title)) score += 8;
+  if (title) {
+    const titleTokens = title.split(' ').filter(token => token.length >= 4);
+    score += titleTokens.filter(token => normalizedQuery.includes(token)).length;
+  }
+  if (authors) {
+    const authorTokens = authors.split(' ').filter(token => token.length >= 4);
+    score += authorTokens.filter(token => normalizedQuery.includes(token)).length * 2;
+  }
+  if (publisher && normalizedQuery.includes(publisher)) score += 2;
+  if (year && normalizedQuery.includes(year)) score += 2;
+  if (work.DOI) score += 1;
+  if (work.URL) score += 1;
+  return score;
+}
+
+export async function searchCrossRefByBibliographicQuery(query: string): Promise<CrossRefSearchHit | null> {
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) return null;
+
+  const url = `https://api.crossref.org/works?rows=5&query.bibliographic=${encodeURIComponent(trimmedQuery)}`;
+  if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
+
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'APA-Editor/1.0 (mailto:editor@apa-tool.dev)' },
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (!res.ok) throw new Error(`CrossRef devolvió ${res.status} para la búsqueda bibliográfica.`);
+
+  const json: { message?: { items?: CrossRefWork[] } } = await res.json();
+  const items = json.message?.items ?? [];
+  if (items.length === 0) return null;
+
+  const ranked = [...items]
+    .map(item => ({ item, score: scoreCrossRefWork(item, trimmedQuery) }))
+    .sort((a, b) => b.score - a.score);
+
+  const best = ranked[0]?.item;
+  if (!best) return null;
+
+  return {
+    title: best.title?.[0] ?? 'Sin título',
+    authors: formatAuthorList(best.author ?? []),
+    year: best.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
+    source: best['container-title']?.[0] ?? best.publisher ?? '',
+    doi: best.DOI,
+    url: getAccessUrl(best),
+    raw: best,
   };
 }
 
