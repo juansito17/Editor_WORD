@@ -2,6 +2,8 @@ import { webSearch, verifyUrls, resolveDoi, buildApaFromCrossRef } from '@/lib/r
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import { topKByRelevance } from '@/lib/embeddingCache';
 import { jsonrepair } from 'jsonrepair';
+import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
+import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 
 // ── Utilidades ────────────────────────────────────────────────────────────────
 
@@ -148,8 +150,29 @@ function buildSearchQuery(message: string, blocks: any[]): string {
 
 const VERIFY_LINKS_RE = /\b(verifica|verificar|comprueba|comprobar|entra a|visita|checa|revisa|comprueba|confirma|valida|existen|funcionan|están?(\s+activ|\s+viv|\s+roto|\s+muerto|\s+disponible)|links? (rotos?|muertos?|inválidos?|que no existen?|que fallen?)|urls? (rotas?|muertas?|inválidas?)|404|dead links?)\b/i;
 
+const CORRECT_CITATIONS_RE = /\b(corrige|corregir|ajusta|ajustar|normaliza|normalizar|revisa|revisar|arregla|arreglar|pon|poner)\b.{0,50}\b(citas?|citaciones?|citas intratextuales|citas en el texto|in-text citations?)\b|\b(citas?|citaciones?)\b.{0,50}\b(apa\s*7|apa7|seg[uú]n las referencias|teniendo en cuenta las referencias)\b/i;
+const AUDIT_CITATIONS_RE = /\b(verifica|verificar|revisa|revisar|detecta|detectar|identifica|identificar|encuentra|encontrar|audita|auditar|busca|buscar|comprueba|comprobar)\b.{0,70}\b(citas?|citaciones?|citas intratextuales|citas en el texto)\b.{0,70}\b(sin referencia|sin referencias|no respaldadas|no respaldados|faltantes|faltan|inconsistentes|huérfanas|huerfanas|que no estén en las referencias|que no aparezcan en las referencias)\b|\b(citas?|citaciones?)\b.{0,70}\b(sin referencia|sin referencias|no respaldadas|no respaldados|faltantes|huérfanas|huerfanas)\b/i;
+const CORRECT_REFERENCES_RE = /\b(corrige|corregir|ajusta|ajustar|normaliza|normalizar|revisa|revisar|arregla|arreglar|formatea|formatear|depura|depurar)\b.{0,60}\b(referencias|bibliograf[íi]a|fuentes bibliogr[aá]ficas|lista de referencias)\b|\b(referencias|bibliograf[íi]a)\b.{0,60}\b(apa\s*7|apa7|formato|formatear|corregir|normalizar)\b/i;
+const WORD_CITATION_ISSUE_RE = /\b(word)\b.{0,80}\b(no\s+me\s+la\s+detecta|no\s+detecta|no\s+reconoce|no\s+la\s+reconoce|no\s+me\s+la\s+reconoce|detectar|reconocer)\b|\b(cita|citaci[oó]n|laudon|traver)\b.{0,80}\b(word)\b.{0,80}\b(no\s+detecta|no\s+reconoce)\b/i;
+
 function needsLinkVerification(message: string): boolean {
     return VERIFY_LINKS_RE.test(message);
+}
+
+function needsCitationCorrection(message: string): boolean {
+    return CORRECT_CITATIONS_RE.test(message);
+}
+
+function needsCitationAudit(message: string): boolean {
+    return AUDIT_CITATIONS_RE.test(message);
+}
+
+function needsReferenceCorrection(message: string): boolean {
+    return CORRECT_REFERENCES_RE.test(message);
+}
+
+function needsWordCitationCompatibilityFix(message: string): boolean {
+    return WORD_CITATION_ISSUE_RE.test(message);
 }
 
 /** Extrae todas las URLs http(s) de un array de bloques Reference */
@@ -244,7 +267,27 @@ interface ToolCall {
     args: Record<string, unknown>;
 }
 
-const TOOL_DECLARATIONS = [
+type ToolPlannerProvider = 'gemini-api' | 'gemini-cli' | string | undefined;
+
+type ToolName =
+    | 'web_search'
+    | 'verify_links'
+    | 'resolve_doi'
+    | 'correct_in_text_citations'
+    | 'audit_in_text_citations'
+    | 'correct_references';
+
+type ToolDeclaration = {
+    name: ToolName;
+    description: string;
+    parameters: {
+        type: 'object';
+        properties: Record<string, unknown>;
+        required?: string[];
+    };
+};
+
+const TOOL_DECLARATIONS: ToolDeclaration[] = [
     {
         name: 'web_search',
         description:
@@ -291,20 +334,68 @@ const TOOL_DECLARATIONS = [
             required: ['doi'],
         },
     },
-] as const;
+    {
+        name: 'correct_in_text_citations',
+        description:
+            'Corrige todas las citas intratextuales del documento en formato APA 7 usando como fuente de verdad las referencias finales ya presentes en el documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o revisar las citas del texto.',
+        parameters: {
+            type: 'object',
+            properties: {},
+        },
+    },
+    {
+        name: 'audit_in_text_citations',
+        description:
+            'Detecta las citas intratextuales del documento que no tienen respaldo en las referencias finales. Úsala cuando el usuario pida revisar, detectar o auditar citas faltantes, huérfanas o no respaldadas.',
+        parameters: {
+            type: 'object',
+            properties: {},
+        },
+    },
+    {
+        name: 'correct_references',
+        description:
+            'Corrige la lista final de referencias en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía.',
+        parameters: {
+            type: 'object',
+            properties: {},
+        },
+    },
+];
+
+function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider; apiKey?: string }): ToolDeclaration[] {
+    const hasRestApiKey = Boolean(options.apiKey?.trim());
+
+    return TOOL_DECLARATIONS.filter(tool => {
+        if (tool.name === 'web_search' && !hasRestApiKey) {
+            return false;
+        }
+        return true;
+    });
+}
 
 /**
  * Llama a Gemini (planificación, sin streaming) para decidir qué herramientas
  * son necesarias dado el mensaje del usuario y el contexto del documento.
  * Falla de forma segura devolviendo [] si la llamada no tiene éxito.
  */
-async function planToolCalls(message: string, docTitle: string, apiKey: string): Promise<ToolCall[]> {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`;
+function buildPlanningPrompt(message: string, docTitle: string): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
-    const planningPrompt =
+    return (
         `${context}Mensaje del usuario: "${message}"\n\n` +
         `¿Necesitas alguna herramienta para responder correctamente? ` +
-        `Si el usuario solo pide editar texto o consultar el contenido del documento, no llames ninguna herramienta.`;
+        `Si el usuario solo pide editar texto o consultar el contenido del documento, no llames ninguna herramienta.`
+    );
+}
+
+async function planToolCallsWithRest(
+    message: string,
+    docTitle: string,
+    apiKey: string,
+    availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+): Promise<ToolCall[] | null> {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`;
+    const planningPrompt = buildPlanningPrompt(message, docTitle);
 
     try {
         const res = await fetch(endpoint, {
@@ -312,7 +403,7 @@ async function planToolCalls(message: string, docTitle: string, apiKey: string):
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
-                tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+                tools: [{ functionDeclarations: availableTools }],
                 toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
                 generationConfig: { temperature: 0.0, maxOutputTokens: 256 },
             }),
@@ -321,7 +412,7 @@ async function planToolCalls(message: string, docTitle: string, apiKey: string):
 
         if (!res.ok) {
             console.warn(`planToolCalls: HTTP ${res.status}`);
-            return [];
+            return null;
         }
 
         const json = await res.json();
@@ -333,9 +424,82 @@ async function planToolCalls(message: string, docTitle: string, apiKey: string):
                 args: (p.functionCall.args ?? {}) as Record<string, unknown>,
             }));
     } catch (e) {
-        console.warn('planToolCalls failed, skipping tools:', e);
-        return [];
+        console.warn('planToolCallsWithRest failed, skipping planner:', e);
+        return null;
     }
+}
+
+async function planToolCallsWithCli(
+    message: string,
+    docTitle: string,
+    availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+): Promise<ToolCall[] | null> {
+    const client = new GeminiCliClient({
+        apiModelId: 'gemini-2.5-flash-lite',
+        temperature: 0,
+        maxOutputTokens: 256,
+        enableGoogleSearch: false,
+    });
+    const planningPrompt = buildPlanningPrompt(message, docTitle);
+
+    try {
+        const toolCalls: ToolCall[] = [];
+        for await (const chunk of client.createMessage(
+            'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin function calls.',
+            [{ role: 'user', content: planningPrompt }],
+            availableTools.map(tool => ({
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+            })),
+        )) {
+            if (chunk.type !== 'tool_calls') continue;
+
+            const functionCall = chunk.tool_call?.function;
+            if (!functionCall?.name) continue;
+
+            let args: Record<string, unknown> = {};
+            const rawArgs = functionCall.arguments;
+            if (typeof rawArgs === 'string' && rawArgs.trim()) {
+                try {
+                    args = JSON.parse(rawArgs) as Record<string, unknown>;
+                } catch {
+                    args = {};
+                }
+            }
+
+            toolCalls.push({
+                name: String(functionCall.name),
+                args,
+            });
+        }
+
+        return toolCalls;
+    } catch (e) {
+        console.warn('planToolCallsWithCli failed, skipping planner:', e);
+        return null;
+    }
+}
+
+export async function planToolCalls(
+    message: string,
+    docTitle: string,
+    options: { provider?: ToolPlannerProvider; apiKey?: string },
+): Promise<ToolCall[] | null> {
+    const availableTools = getAvailableToolDeclarations(options);
+    const availableToolNames = new Set<string>(availableTools.map(tool => tool.name));
+
+    if (options.provider === 'gemini-cli') {
+        const plannedCalls = await planToolCallsWithCli(message, docTitle, availableTools);
+        return plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls;
+    }
+
+    if (options.apiKey) {
+        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools);
+        return plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls;
+    }
+
+    return null;
 }
 
 /** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
@@ -346,6 +510,9 @@ async function executeTool(
     send: (data: object) => Promise<void>,
 ): Promise<string> {
     if (call.name === 'web_search') {
+        if (!apiKey) {
+            return '';
+        }
         await send({ status: 'searching' });
         try {
             const query = String(call.args.query ?? '');
@@ -464,31 +631,150 @@ export async function POST(req: Request) {
             // Emitir estado inicial para mantener la conexión viva
             await send({ status: 'thinking' });
 
+            if (needsWordCitationCompatibilityFix(message) && hasDocument) {
+                await send({ status: 'reviewing_references' });
+                const referenceFix = await runReferenceCorrectionWithAi({
+                    blocks: blocks ?? [],
+                    provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    userMessage: `${message}. Corrige la sección final de referencias para que los metadatos queden compatibles con Word y APA 7.`,
+                });
+
+                await send({ status: 'reviewing_citations' });
+                const citationFix = await runCitationCorrectionWithAi({
+                    blocks: referenceFix.blocks,
+                    provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    userMessage: `${message}. Corrige la citación intratextual para que quede en APA 7 y sea compatible con el reconocimiento de citas de Word.`,
+                });
+
+                const explanation = [referenceFix.explanation, citationFix.explanation]
+                    .filter(Boolean)
+                    .join(' ')
+                    .trim();
+
+                await send({
+                    blocks: citationFix.blocks,
+                    explanation: explanation || 'Revisé referencias y citas para mejorar la compatibilidad con Word.',
+                    referenceReview: referenceFix,
+                    citationReview: citationFix,
+                });
+                return;
+            }
+
             // ── Herramientas AI: agentic tool loop ──────────────────────────────────────────────────────────────
             let webContext = '';
             let verifyContext = '';
             let doiContext = '';
+            let citationCorrectionResult: Awaited<ReturnType<typeof runCitationCorrectionWithAi>> | null = null;
+            let citationAuditResult: Awaited<ReturnType<typeof runCitationAuditWithAi>> | null = null;
+            let referenceCorrectionResult: Awaited<ReturnType<typeof runReferenceCorrectionWithAi>> | null = null;
 
             const effectiveApiKey = (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
-            if (provider !== 'gemini-cli' && effectiveApiKey) {
-                const docTitle =
-                    blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
-                    ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
-                    ?? '';
-                const toolCalls = await planToolCalls(message, docTitle, effectiveApiKey);
+            const docTitle =
+                blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
+                ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
+                ?? '';
+            const toolCalls = await planToolCalls(message, docTitle, {
+                provider,
+                apiKey: effectiveApiKey,
+            });
+
+            if (toolCalls !== null) {
                 for (const call of toolCalls) {
-                    const result = await executeTool(call, blocks ?? [], bodyApiKey as string | undefined, send);
+                    if (call.name === 'correct_in_text_citations') {
+                        await send({ status: 'reviewing_citations' });
+                        citationCorrectionResult = await runCitationCorrectionWithAi({
+                            blocks: blocks ?? [],
+                            provider,
+                            apiKey: bodyApiKey as string | undefined,
+                            userMessage: message,
+                        });
+                        continue;
+                    }
+                    if (call.name === 'audit_in_text_citations') {
+                        await send({ status: 'auditing_citations' });
+                        citationAuditResult = await runCitationAuditWithAi({
+                            blocks: blocks ?? [],
+                            provider,
+                            apiKey: bodyApiKey as string | undefined,
+                            userMessage: message,
+                        });
+                        continue;
+                    }
+                    if (call.name === 'correct_references') {
+                        await send({ status: 'reviewing_references' });
+                        referenceCorrectionResult = await runReferenceCorrectionWithAi({
+                            blocks: blocks ?? [],
+                            provider,
+                            apiKey: bodyApiKey as string | undefined,
+                            userMessage: message,
+                        });
+                        continue;
+                    }
+                    const result = await executeTool(call, blocks ?? [], effectiveApiKey, send);
                     if (!result) continue;
                     if (call.name === 'web_search') webContext = `\n\n${result}`;
                     else if (call.name === 'verify_links') verifyContext = `\n\n${result}`;
                     else if (call.name === 'resolve_doi') doiContext = `\n\n${result}`;
                 }
+
+                if (citationCorrectionResult && toolCalls.every(call => call.name === 'correct_in_text_citations')) {
+                    await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
+                    return;
+                }
+
+                if (citationAuditResult && toolCalls.every(call => call.name === 'audit_in_text_citations')) {
+                    await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
+                    return;
+                }
+
+                if (referenceCorrectionResult && toolCalls.every(call => call.name === 'correct_references')) {
+                    await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
+                    return;
+                }
             } else {
-            if (needsWebSearch(message)) {
+            if (needsCitationCorrection(message) && hasDocument) {
+                await send({ status: 'reviewing_citations' });
+                citationCorrectionResult = await runCitationCorrectionWithAi({
+                    blocks: blocks ?? [],
+                    provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    userMessage: message,
+                });
+                await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
+                return;
+            }
+
+            if (needsCitationAudit(message) && hasDocument) {
+                await send({ status: 'auditing_citations' });
+                citationAuditResult = await runCitationAuditWithAi({
+                    blocks: blocks ?? [],
+                    provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    userMessage: message,
+                });
+                await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
+                return;
+            }
+
+            if (needsReferenceCorrection(message) && hasDocument) {
+                await send({ status: 'reviewing_references' });
+                referenceCorrectionResult = await runReferenceCorrectionWithAi({
+                    blocks: blocks ?? [],
+                    provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    userMessage: message,
+                });
+                await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
+                return;
+            }
+
+            if (needsWebSearch(message) && effectiveApiKey) {
                 try {
                     await send({ status: 'searching' });
                     const searchQuery = buildSearchQuery(message, blocks ?? []);
-                    const searchResult = await webSearch(searchQuery, bodyApiKey);
+                    const searchResult = await webSearch(searchQuery, effectiveApiKey);
                     if (searchResult.text) {
                         const sourcesList = searchResult.sources
                             .slice(0, 8)
@@ -608,8 +894,11 @@ Reglas de bloques APA 7:
 - Heading4/5: inline con el párrafo, empieza con "Nombre del Título. Texto continúa..."
 - Paragraph: sangría primera línea 0.5in.
 - BlockQuote: citas ≥40 palabras, sangría izquierda 0.5in, sin comillas.
-- Reference: sangría francesa 0.5in, formato: Apellido, A. (Año). *Título*. Editorial. URL
-  Incluir SIEMPRE el campo "metadata" con: {"type":"Book"|"JournalArticle"|"WebSite"|"Report", "author":"Apellido, A.", "year":"2023", "title":"Título sin cursiva", "publisher":"Editorial", "city":"Ciudad", "url":"https://..."}
+- Reference: sangría francesa 0.5in. El formato cambia según la fuente.
+    Libro: Apellido, A. (Año). *Título*. Editorial.
+    Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45-67. https://doi.org/...
+    Web: Autor u organización. (Año). Título de la página. Sitio web. URL
+    Incluir SIEMPRE el campo "metadata" con: {"type":"Book"|"JournalArticle"|"WebSite"|"Report", "author":"Apellido, A.", "year":"2023", "title":"Título sin cursiva", "publisher":"Editorial", "journal":"Revista o sitio", "volume":"12", "issue":"3", "pages":"45-67", "doi":"10.1234/abcd", "city":"Ciudad", "url":"https://..."}
 - ListItem: solo el texto del ítem, sin viñeta.`;
 
             // Streaming real: los tokens llegan conforme el modelo los genera

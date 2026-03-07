@@ -1,4 +1,5 @@
 export type GeminiCliModelId =
+	| "gemini-2.5-flash-lite"
 	| "gemini-2.5-flash"
 	| "gemini-2.5-pro"
 	| "gemini-3-flash-preview"
@@ -23,6 +24,20 @@ export interface ModelInfo {
 export const geminiCliDefaultModelId: GeminiCliModelId = "gemini-2.5-flash"
 
 export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
+	"gemini-2.5-flash-lite": {
+		maxTokens: 65536,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		inputPrice: 0,
+		outputPrice: 0,
+		thinkingConfig: {
+			thinkingBudget: 4096,
+			supportsThinking: true,
+		},
+		description: "Gemini 2.5 Flash Lite",
+	},
 	"gemini-2.5-flash": {
 		maxTokens: 65536,
 		contextWindow: 1_048_576,

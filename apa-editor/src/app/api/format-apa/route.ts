@@ -2,6 +2,76 @@ import { NextResponse } from 'next/server';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import { enrichReference } from '@/lib/crossrefAgent';
 import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
+import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
+import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+
+type AiProvider = 'gemini-api' | 'gemini-cli';
+
+const GEMINI_MODELS = [
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-pro',
+];
+
+async function invokeGeminiRest(systemPrompt: string, prompt: string, userApiKey?: string): Promise<string> {
+    const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+        throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
+    }
+
+    let lastError: Error | null = null;
+
+    for (const model of GEMINI_MODELS) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                generationConfig: {
+                    temperature: 0.2,
+                    maxOutputTokens: 8192,
+                    responseMimeType: 'application/json',
+                },
+            }),
+            signal: AbortSignal.timeout(120_000),
+        });
+
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            const error = new Error(`Gemini REST error ${response.status} (${model}): ${detail || 'sin detalle'}`);
+            if (response.status === 429 || response.status === 503) {
+                lastError = error;
+                continue;
+            }
+            throw error;
+        }
+
+        const json = await response.json();
+        const text = json.candidates?.[0]?.content?.parts?.map((part: any) => part?.text ?? '').join('') ?? '';
+        if (text.trim()) {
+            return text;
+        }
+        lastError = new Error(`Gemini REST no devolvió contenido (${model}).`);
+    }
+
+    throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles ahora mismo.');
+}
+
+async function invokeModel(systemPrompt: string, prompt: string, provider: AiProvider, apiKey?: string): Promise<string> {
+    if (provider === 'gemini-cli') {
+        const client = new GeminiCliClient({
+            apiModelId: 'gemini-3-flash-preview',
+            temperature: 0.2,
+        });
+
+        const result = await client.generateContent(systemPrompt, [{ role: 'user', content: prompt }]);
+        return result.text;
+    }
+
+    return invokeGeminiRest(systemPrompt, prompt, apiKey);
+}
 
 // Pre-process text: split inline bullet lists ("• item1 • item2") into separate lines
 function normalizeListItems(text: string): string {
@@ -35,7 +105,11 @@ function chunkText(text: string, maxLength = 3000): string[] {
 }
 
 export async function POST(req: Request) {
-    const { text } = await req.json();
+    const { text, provider = 'gemini-cli', apiKey } = await req.json() as {
+        text?: string;
+        provider?: AiProvider;
+        apiKey?: string;
+    };
 
     if (!text) {
         return NextResponse.json({ error: 'Text is required' }, { status: 400 });
@@ -49,11 +123,6 @@ export async function POST(req: Request) {
             };
 
             try {
-                const client = new GeminiCliClient({
-                    apiModelId: "gemini-3-flash-preview",
-                    temperature: 0.2,
-                });
-
                 sendEvent({ status: "Cortando documento en pedazos seguros..." });
                 const chunks = chunkText(normalizeListItems(text), 3500);
                 let allBlocks: any[] = [];
@@ -92,6 +161,11 @@ Estructura requerida:
         "title": "Título de la obra",
         "year": "2023",
         "publisher": "Nombre de la editorial",
+                "journal": "Nombre de la revista o sitio",
+                "volume": "12",
+                "issue": "3",
+                "pages": "45-67",
+                "doi": "10.1234/abcd",
         "city": "Ciudad",
         "url": "https://...",
         
@@ -136,8 +210,11 @@ LISTAS:
 
 REFERENCIAS:
 - Cada entrada de la lista de referencias es un bloque "Reference" con sangría francesa (hanging indent) de 0.5 pulgadas.
-- Formato autor: Apellido, A. B. (Año). Título en cursiva. Editorial.
-- Rellena los metadatos del bloque Reference correctamente.
+- El formato depende del tipo de fuente. Ejemplos válidos:
+    Libro: Apellido, A. A. (2023). *Título del libro*. Editorial.
+    Artículo: Apellido, A. A. (2023). Título del artículo. *Revista Académica, 12*(3), 45-67. https://doi.org/...
+    Web: Autor u organización. (2023). Título de la página. Sitio web. URL
+- Rellena los metadatos del bloque Reference correctamente y usa journal, volume, issue, pages y doi cuando existan.
 
 ESPACIADO: Doble espacio en TODO el documento, sin espacio adicional entre párrafos.
 FUENTE: Times New Roman, 12 pt.
@@ -147,12 +224,14 @@ SANGRÍA: Primera línea de cada párrafo con sangría de 0.5 pulgadas.
 TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):
 ${currentTextChunk}`;
 
-                    const result = await client.generateContent(
-                        "Eres un editor experto en normas APA 7ª edición. Responde estrictamente y solamente con un objeto JSON.",
-                        [{ role: "user", content: prompt }]
+                    const rawActorResult = await invokeModel(
+                        'Eres un editor experto en normas APA 7ª edición. Responde estrictamente y solamente con un objeto JSON.',
+                        prompt,
+                        provider,
+                        apiKey,
                     );
 
-                    let jsonString = result.text.trim();
+                    let jsonString = rawActorResult.trim();
                     if (jsonString.startsWith(`\`\`\`json`)) jsonString = jsonString.slice(7, -3).trim();
                     else if (jsonString.startsWith(`\`\`\``)) jsonString = jsonString.slice(3, -3).trim();
 
@@ -184,12 +263,14 @@ Reglas de Auditoría Estricta:
 
 DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
 
-                            const verificationResult = await client.generateContent(
-                                "Eres un Agente Verificador estricto. Responde solamente con el objeto JSON auditado.",
-                                [{ role: "user", content: verificationPrompt }]
+                            const verificationResult = await invokeModel(
+                                'Eres un Agente Verificador estricto. Responde solamente con el objeto JSON auditado.',
+                                verificationPrompt,
+                                provider,
+                                apiKey,
                             );
 
-                            let vJsonString = verificationResult.text.trim();
+                            let vJsonString = verificationResult.trim();
                             if (vJsonString.startsWith(`\`\`\`json`)) vJsonString = vJsonString.slice(7, -3).trim();
                             else if (vJsonString.startsWith(`\`\`\``)) vJsonString = vJsonString.slice(3, -3).trim();
 
@@ -214,18 +295,45 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                 }
 
                 const referencesCount = allBlocks.filter(b => b.type === 'Reference').length;
+                let finalBlocks = allBlocks;
+
                 if (referencesCount > 0) {
                     sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
-                    const enrichedBlocks = await Promise.all(allBlocks.map(async (block) => {
+                    finalBlocks = await Promise.all(allBlocks.map(async (block) => {
                         if (block.type === 'Reference' && block.metadata) {
-                            block.metadata = await enrichReference(block.metadata);
+                            return { ...block, metadata: await enrichReference(block.metadata) };
                         }
                         return block;
                     }));
-                    sendEvent({ status: 'Completado', blocks: enrichedBlocks });
-                } else {
-                    sendEvent({ status: 'Completado', blocks: allBlocks });
+
+                    sendEvent({ status: 'Revisando referencias con IA especializada...' });
+                    try {
+                        const referenceReview = await runReferenceCorrectionWithAi({
+                            blocks: finalBlocks,
+                            provider,
+                            apiKey,
+                            userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
+                        });
+                        finalBlocks = referenceReview.blocks;
+                    } catch (referenceError) {
+                        console.warn('Reference AI review failed during format-apa, keeping enriched blocks:', referenceError);
+                    }
+
+                    sendEvent({ status: 'Revisando citas con IA especializada...' });
+                    try {
+                        const citationReview = await runCitationCorrectionWithAi({
+                            blocks: finalBlocks,
+                            provider,
+                            apiKey,
+                            userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
+                        });
+                        finalBlocks = citationReview.blocks;
+                    } catch (citationError) {
+                        console.warn('Citation AI review failed during format-apa, keeping enriched blocks:', citationError);
+                    }
                 }
+
+                sendEvent({ status: 'Completado', blocks: finalBlocks });
 
             } catch (error: any) {
                 console.error('Error formatting APA:', error);

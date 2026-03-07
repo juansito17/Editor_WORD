@@ -49,3 +49,12 @@ export function setToCache(hash: string, data: any) {
     cache[hash] = data;
     saveCache(cache);
 }
+
+export function clearCache() {
+    try {
+        saveCache({});
+    } catch (e) {
+        console.error('Error clearing cache:', e);
+        throw e;
+    }
+}

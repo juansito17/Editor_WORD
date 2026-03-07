@@ -1,0 +1,316 @@
+import { jsonrepair } from 'jsonrepair';
+import { GeminiCliClient } from '@/lib/gemini-cli';
+
+type CitationToolMode = 'correct' | 'audit';
+
+type CitationTextBlock = {
+    blockIndex: number;
+    type: string;
+    text: string;
+};
+
+type CitationReferenceBlock = {
+    blockIndex: number;
+    text: string;
+    metadata?: Record<string, unknown>;
+};
+
+type CitationAiUpdate = {
+    blockIndex: number;
+    newText: string;
+    reason?: string;
+};
+
+export type CitationAiCorrectionResult = {
+    blocks: any[];
+    explanation: string;
+    modifiedBlocks: number;
+    updates: CitationAiUpdate[];
+};
+
+export type CitationAiIssue = {
+    citationText: string;
+    reason: string;
+    blockIndex: number;
+    blockType: string;
+    suggestedReference?: string;
+};
+
+export type CitationAiAuditResult = {
+    explanation: string;
+    totalCitationsReviewed: number;
+    unmatchedCitations: number;
+    issues: CitationAiIssue[];
+};
+
+type InvokeCitationAiInput = {
+    blocks: any[];
+    provider?: string;
+    apiKey?: string;
+    userMessage?: string;
+};
+
+type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
+    mode: CitationToolMode;
+};
+
+const GEMINI_MODEL = 'gemini-2.5-pro';
+const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem']);
+
+function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[]; references: CitationReferenceBlock[] } {
+    const textBlocks = blocks
+        .map((block, index) => ({ block, index }))
+        .filter(({ block }) => TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string')
+        .map(({ block, index }) => ({
+            blockIndex: index,
+            type: String(block.type),
+            text: String(block.text),
+        }));
+
+    const references = blocks
+        .map((block, index) => ({ block, index }))
+        .filter(({ block }) => block?.type === 'Reference')
+        .map(({ block, index }) => ({
+            blockIndex: index,
+            text: String(block.text ?? ''),
+            metadata: block?.metadata && typeof block.metadata === 'object' ? block.metadata : undefined,
+        }));
+
+    return { textBlocks, references };
+}
+
+function stripCodeFences(value: string): string {
+    return value
+        .trim()
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+}
+
+function extractJsonObject(raw: string): string {
+    const cleaned = stripCodeFences(raw);
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start === -1 || end === -1 || end < start) {
+        throw new Error('La IA no devolvió un objeto JSON válido para la revisión de citas.');
+    }
+    return cleaned.slice(start, end + 1);
+}
+
+function parseAiJson<T>(raw: string): T {
+    return JSON.parse(jsonrepair(extractJsonObject(raw))) as T;
+}
+
+function buildExpectedJsonShape(mode: CitationToolMode): string {
+    if (mode === 'correct') {
+        return [
+            '{',
+            '  "explanation": "resumen breve en español",',
+            '  "updates": [',
+            '    { "blockIndex": 3, "newText": "texto corregido", "reason": "qué corregiste" }',
+            '  ]',
+            '}',
+        ].join('\n');
+    }
+
+    return [
+        '{',
+        '  "explanation": "resumen breve en español",',
+        '  "totalCitationsReviewed": 12,',
+        '  "issues": [',
+        '    {',
+        '      "blockIndex": 3,',
+        '      "blockType": "Paragraph",',
+        '      "citationText": "(Pérez, 2024)",',
+        '      "reason": "No existe una referencia final compatible",',
+        '      "suggestedReference": "opcional"',
+        '    }',
+        '  ]',
+        '}',
+    ].join('\n');
+}
+
+function buildJsonRepairPrompt(mode: CitationToolMode, rawResponse: string): string {
+    return [
+        'Convierte la siguiente respuesta en un objeto JSON válido y nada más.',
+        'No añadas comentarios, explicaciones, markdown ni bloques de código.',
+        'Si faltan campos opcionales, usa arrays vacíos o valores razonables sin inventar contenido no presente.',
+        'Respeta exactamente esta forma esperada:',
+        buildExpectedJsonShape(mode),
+        'Respuesta original a reparar:',
+        rawResponse,
+    ].join('\n\n');
+}
+
+function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
+    const context = buildCitationContext(blocks);
+    return [
+        'Eres un revisor experto en citación APA 7.',
+        'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
+        'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
+        'Regla crítica: en citas parentéticas con dos autores usa "&"; en citas narrativas en español puedes usar "y". Si el usuario menciona Word, prioriza una salida compatible con el reconocimiento de citas de Word.',
+        'No modifiques la bibliografía final. Solo puedes sugerir cambios en bloques de texto.',
+        'Si una cita es ambigua y no puedes corregirla con suficiente confianza a partir de las referencias finales, déjala intacta y explícalo.',
+        'No inventes referencias ni autores.',
+        userMessage ? `Solicitud del usuario: ${userMessage}` : '',
+        'Devuelve ESTRICTAMENTE un objeto JSON con esta forma:',
+        '{',
+        '  "explanation": "resumen breve en español",',
+        '  "updates": [',
+        '    { "blockIndex": 3, "newText": "texto corregido", "reason": "qué corregiste" }',
+        '  ]',
+        '}',
+        'Incluye SOLO los bloques que realmente cambian.',
+        'Contexto del documento para revisar:',
+        JSON.stringify(context),
+    ].filter(Boolean).join('\n\n');
+}
+
+function buildAuditPrompt(blocks: any[], userMessage?: string): string {
+    const context = buildCitationContext(blocks);
+    return [
+        'Eres un auditor experto en citación APA 7.',
+        'Debes inspeccionar todas las citas intratextuales del documento y compararlas contra la bibliografía final.',
+        'Debes contemplar casos complejos: autores corporativos, siglas, nombres institucionales largos, autores múltiples, et al., conectores en español e inglés y pequeñas variaciones de puntuación.',
+        'Marca solo los casos que no tengan respaldo claro en las referencias finales o cuya correspondencia sea demasiado ambigua.',
+        'No inventes referencias.',
+        userMessage ? `Solicitud del usuario: ${userMessage}` : '',
+        'Devuelve ESTRICTAMENTE un objeto JSON con esta forma:',
+        '{',
+        '  "explanation": "resumen breve en español",',
+        '  "totalCitationsReviewed": 12,',
+        '  "issues": [',
+        '    {',
+        '      "blockIndex": 3,',
+        '      "blockType": "Paragraph",',
+        '      "citationText": "(Pérez, 2024)",',
+        '      "reason": "No existe una referencia final compatible",',
+        '      "suggestedReference": "opcional"',
+        '    }',
+        '  ]',
+        '}',
+        'Contexto del documento para auditar:',
+        JSON.stringify(context),
+    ].filter(Boolean).join('\n\n');
+}
+
+async function invokeGeminiRest(prompt: string, apiKey: string): Promise<string> {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+    const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' },
+        }),
+        signal: AbortSignal.timeout(90_000),
+    });
+
+    if (!response.ok) {
+        const detail = await response.text().catch(() => '');
+        throw new Error(`Gemini REST error ${response.status}: ${detail || 'sin detalle'}`);
+    }
+
+    const json = await response.json();
+    const text = json.candidates?.[0]?.content?.parts?.map((part: any) => part?.text ?? '').join('') ?? '';
+    if (!text.trim()) {
+        throw new Error('La IA no devolvió contenido para la revisión de citas.');
+    }
+    return text;
+}
+
+async function invokeGeminiCli(prompt: string): Promise<string> {
+    const client = new GeminiCliClient({
+        apiModelId: 'gemini-3-flash-preview',
+        temperature: 0.1,
+        maxOutputTokens: 8192,
+    });
+    const result = await client.generateContent(
+        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
+        [{ role: 'user', content: prompt }],
+    );
+    if (!result.text.trim()) {
+        throw new Error('Gemini CLI no devolvió contenido para la revisión de citas.');
+    }
+    return result.text;
+}
+
+async function invokeCitationAi({ mode, blocks, provider, apiKey, userMessage }: InternalInvokeCitationAiInput): Promise<string> {
+    const prompt = mode === 'correct'
+        ? buildCorrectionPrompt(blocks, userMessage)
+        : buildAuditPrompt(blocks, userMessage);
+
+    if (provider === 'gemini-cli' || !apiKey) {
+        return invokeGeminiCli(prompt);
+    }
+
+    return invokeGeminiRest(prompt, apiKey);
+}
+
+async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCitationAiInput): Promise<T> {
+    try {
+        return parseAiJson<T>(raw);
+    } catch (parseError) {
+        const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
+        try {
+            const repairedRaw = input.provider === 'gemini-cli' || !input.apiKey
+                ? await invokeGeminiCli(repairPrompt)
+                : await invokeGeminiRest(repairPrompt, input.apiKey);
+            return parseAiJson<T>(repairedRaw);
+        } catch {
+            throw parseError;
+        }
+    }
+}
+
+export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput): Promise<CitationAiCorrectionResult> {
+    const internalInput: InternalInvokeCitationAiInput = { ...input, mode: 'correct' };
+    const raw = await invokeCitationAi(internalInput);
+    const parsed = await parseCitationAiResponse<{ explanation?: string; updates?: CitationAiUpdate[] }>(raw, internalInput);
+    const updates = Array.isArray(parsed.updates)
+        ? parsed.updates.filter(update => Number.isInteger(update?.blockIndex) && typeof update?.newText === 'string')
+        : [];
+
+    let modifiedBlocks = 0;
+    const updatedBlocks = input.blocks.map((block, index) => {
+        const update = updates.find(item => item.blockIndex === index);
+        if (!update) return block;
+        if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') return block;
+        if (update.newText === block.text) return block;
+        modifiedBlocks += 1;
+        return { ...block, text: update.newText };
+    });
+
+    return {
+        blocks: updatedBlocks,
+        explanation: parsed.explanation?.trim() || (modifiedBlocks > 0
+            ? `La IA revisó las citas intratextuales y aplicó cambios en ${modifiedBlocks} bloque${modifiedBlocks === 1 ? '' : 's'}.`
+            : 'La IA revisó las citas intratextuales y no detectó cambios seguros para aplicar.'),
+        modifiedBlocks,
+        updates,
+    };
+}
+
+export async function runCitationAuditWithAi(input: InvokeCitationAiInput): Promise<CitationAiAuditResult> {
+    const internalInput: InternalInvokeCitationAiInput = { ...input, mode: 'audit' };
+    const raw = await invokeCitationAi(internalInput);
+    const parsed = await parseCitationAiResponse<{ explanation?: string; totalCitationsReviewed?: number; issues?: CitationAiIssue[] }>(raw, internalInput);
+    const issues = Array.isArray(parsed.issues)
+        ? parsed.issues.filter(issue => Number.isInteger(issue?.blockIndex) && typeof issue?.citationText === 'string' && typeof issue?.reason === 'string')
+        : [];
+
+    return {
+        explanation: parsed.explanation?.trim() || (issues.length > 0
+            ? `La IA detectó ${issues.length} cita${issues.length === 1 ? '' : 's'} con problemas frente a la bibliografía final.`
+            : 'La IA revisó las citas intratextuales y no detectó problemas claros frente a la bibliografía final.'),
+        totalCitationsReviewed: typeof parsed.totalCitationsReviewed === 'number' ? parsed.totalCitationsReviewed : 0,
+        unmatchedCitations: issues.length,
+        issues,
+    };
+}
+
+export const citationAiPromptBuilders = {
+    buildCorrectionPrompt,
+    buildAuditPrompt,
+};

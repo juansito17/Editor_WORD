@@ -52,6 +52,34 @@ export interface ResolvedReference {
   pdfText?: string;
 }
 
+function formatAuthorList(authors: { given?: string; family?: string }[] = []): string {
+  const formatted = authors
+    .map(formatAuthor)
+    .filter(Boolean);
+
+  if (formatted.length === 0) return 'Autor desconocido';
+  if (formatted.length === 1) return formatted[0];
+  if (formatted.length <= 20) {
+    return `${formatted.slice(0, -1).join(', ')}, & ${formatted.at(-1)}`;
+  }
+
+  return `${formatted.slice(0, 19).join(', ')}, ... ${formatted.at(-1)}`;
+}
+
+function getAccessUrl(work: CrossRefWork): string {
+  if (work.DOI) return `https://doi.org/${work.DOI}`;
+  return work.URL?.trim() ?? '';
+}
+
+function joinApaSegments(segments: Array<string | undefined>): string {
+  return segments
+    .map(segment => segment?.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+\./g, '.')
+    .trim();
+}
+
 /** Extrae DOI de un string: soporta 10.xxxx/... puro o URL doi.org */
 export function extractDoi(input: string): string | null {
   // URL doi.org
@@ -73,19 +101,36 @@ function formatAuthor(a: { given?: string; family?: string }): string {
 
 /** Genera referencia APA 7 en texto plano a partir de metadatos CrossRef */
 export function buildApaFromCrossRef(work: CrossRefWork): string {
-  const authors = (work.author ?? []).map(formatAuthor).join(', ') || 'Autor desconocido';
-  const year = work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 's.f.';
+  const authors = formatAuthorList(work.author ?? []);
+  const year = work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.';
   const title = work.title?.[0] ?? 'Sin título';
   const journal = work['container-title']?.[0] ?? work.publisher ?? '';
-  const vol = work.volume ? `, ${work.volume}` : '';
-  const iss = work.issue ? `(${work.issue})` : '';
-  const pages = work.page ? `, ${work.page}` : '';
-  const doi = work.DOI ? ` https://doi.org/${work.DOI}` : (work.URL ? ` ${work.URL}` : '');
+  const locator = getAccessUrl(work);
 
   if (work.type === 'book' || work.type === 'monograph') {
-    return `${authors} (${year}). *${title}*. ${journal}.${doi}`;
+    return joinApaSegments([
+      `${authors} (${year}).`,
+      `*${title}*.`,
+      journal ? `${journal}.` : '',
+      locator,
+    ]);
   }
-  return `${authors} (${year}). ${title}. *${journal}*${vol}${iss}${pages}.${doi}`;
+
+  const volumeIssue = [work.volume, work.issue ? `(${work.issue})` : '']
+    .filter(Boolean)
+    .join('');
+  const journalSegment = journal
+    ? `*${journal}${volumeIssue ? `, ${volumeIssue}` : ''}*${work.page ? `, ${work.page}` : ''}.`
+    : work.page
+      ? `${work.page}.`
+      : '';
+
+  return joinApaSegments([
+    `${authors} (${year}).`,
+    `${title}.`,
+    journalSegment,
+    locator,
+  ]);
 }
 
 /** Consulta la API pública de CrossRef para un DOI */
@@ -105,8 +150,8 @@ export async function resolveDoi(doi: string): Promise<ResolvedReference> {
   return {
     type: 'doi',
     title: work.title?.[0] ?? 'Sin título',
-    authors: (work.author ?? []).map(formatAuthor).join(', ') || 'Autor desconocido',
-    year: work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 's.f.',
+    authors: formatAuthorList(work.author ?? []),
+    year: work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
     source: work['container-title']?.[0] ?? work.publisher ?? '',
     doi: work.DOI,
     url: work.URL,

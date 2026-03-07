@@ -17,11 +17,91 @@ const CODE_ASSIST_API_VERSION = "v1internal"
 
 export interface GeminiCliClientOptions {
 	apiModelId?: string
+	fallbackModelIds?: GeminiCliModelId[]
 	geminiCliOAuthPath?: string
 	geminiCliProjectId?: string
 	temperature?: number
 	maxOutputTokens?: number
 	thinkingBudget?: number
+	enableGoogleSearch?: boolean
+}
+
+const DEFAULT_FALLBACK_MODEL_IDS: GeminiCliModelId[] = [
+	"gemini-2.5-flash-lite",
+	"gemini-2.5-pro",
+]
+
+const modelCooldownUntil = new Map<GeminiCliModelId, number>()
+
+function getModelCooldownRemainingMs(modelId: GeminiCliModelId, now = Date.now()): number {
+	const cooldownUntil = modelCooldownUntil.get(modelId) ?? 0
+	return Math.max(0, cooldownUntil - now)
+}
+
+function getRetryAfterMs(error: any): number | null {
+	const retryAfter =
+		error?.headers?.["retry-after"] ||
+		error?.headers?.["x-ratelimit-reset"] ||
+		error?.headers?.["ratelimit-reset"] ||
+		error?.retryAfter
+
+	if (retryAfter === undefined || retryAfter === null) {
+		return null
+	}
+
+	const retryValue = parseInt(String(retryAfter), 10)
+	if (!Number.isFinite(retryValue) || retryValue <= 0) {
+		return null
+	}
+
+	if (retryValue > Date.now() / 1000) {
+		return Math.max(0, retryValue * 1000 - Date.now())
+	}
+
+	return retryValue * 1000
+}
+
+function registerModelCooldown(error: any, fallbackModelId: GeminiCliModelId): void {
+	const status = error?.status ?? error?.response?.status
+	if (status !== 429) {
+		return
+	}
+
+	const retryAfterMs = getRetryAfterMs(error)
+	if (!retryAfterMs || retryAfterMs <= 0) {
+		return
+	}
+
+	const rawModelId = String(error?.model || error?.requestedModel || fallbackModelId)
+	const resolvedModelId = getModel(rawModelId).id
+	const cooldownUntil = Date.now() + retryAfterMs
+	const existingCooldown = modelCooldownUntil.get(resolvedModelId) ?? 0
+
+	if (cooldownUntil > existingCooldown) {
+		modelCooldownUntil.set(resolvedModelId, cooldownUntil)
+	}
+}
+
+function buildAllModelsCoolingDownError(modelIds: GeminiCliModelId[]): Error {
+	const remainingTimes = modelIds
+		.map((modelId) => getModelCooldownRemainingMs(modelId))
+		.filter((remaining) => remaining > 0)
+
+	const minRemainingMs = remainingTimes.length > 0 ? Math.min(...remainingTimes) : 0
+	const retryAfterSeconds = Math.max(1, Math.ceil(minRemainingMs / 1000))
+	const error = new Error(`Rate Limit Exceeded: todos los modelos disponibles están en enfriamiento. Reintenta en ${retryAfterSeconds}s.`)
+	;(error as any).status = 429
+	;(error as any).retryAfter = retryAfterSeconds
+	;(error as any).requestedModel = modelIds[0]
+	return error
+}
+
+export function __resetGeminiCliModelCooldowns(): void {
+	modelCooldownUntil.clear()
+}
+
+export function __setGeminiCliModelCooldown(modelId: GeminiCliModelId, retryAfterSeconds: number): void {
+	modelCooldownUntil.set(modelId, Date.now() + retryAfterSeconds * 1000)
 }
 
 interface InternalStreamChunk {
@@ -58,10 +138,40 @@ export class GeminiCliClient {
 	 * Create a streaming message using the Gemini CLI OAuth API
 	 */
 	async *createMessage(systemPrompt: string, messages: ClineStorageMessage[], tools?: ClineTool[], signal?: AbortSignal): AsyncGenerator<ApiStreamChunk> {
-		yield* withRetry(
-			() => this._createMessageInternal(systemPrompt, messages, tools, signal),
-			{ maxRetries: 2, baseDelay: 2000, maxDelay: 10000 },
-		)
+		const modelSequence = this.getModelSequence()
+		const availableModelSequence = modelSequence.filter((modelId) => getModelCooldownRemainingMs(modelId) === 0)
+		let lastError: unknown = null
+
+		if (availableModelSequence.length === 0) {
+			throw buildAllModelsCoolingDownError(modelSequence)
+		}
+
+		for (let index = 0; index < availableModelSequence.length; index++) {
+			const modelId = availableModelSequence[index]
+			const isLastModel = index === availableModelSequence.length - 1
+
+			try {
+				yield* withRetry(
+					() => this._createMessageInternal(systemPrompt, messages, tools, signal, modelId),
+					{ maxRetries: isLastModel ? 2 : 1, baseDelay: 2000, maxDelay: 10000 },
+				)
+				return
+			} catch (error) {
+				lastError = error
+				registerModelCooldown(error, modelId)
+				if (!this.shouldTryNextModel(error) || index === availableModelSequence.length - 1) {
+					throw error
+				}
+
+				console.warn(
+					`[GeminiCLI] Model ${(error as any)?.requestedModel || modelId} exhausted or unavailable. Trying ${availableModelSequence[index + 1]}...`,
+				)
+			}
+		}
+
+		if (lastError) {
+			throw lastError
+		}
 	}
 
 	/**
@@ -92,12 +202,18 @@ export class GeminiCliClient {
 		}
 	}
 
-	private async *_createMessageInternal(systemPrompt: string, messages: ClineStorageMessage[], tools?: ClineTool[], signal?: AbortSignal): AsyncGenerator<ApiStreamChunk> {
+	private async *_createMessageInternal(
+		systemPrompt: string,
+		messages: ClineStorageMessage[],
+		tools?: ClineTool[],
+		signal?: AbortSignal,
+		modelOverride?: GeminiCliModelId,
+	): AsyncGenerator<ApiStreamChunk> {
 		await this.oauthManager.initializeAuth()
 		const projectId = await this.projectDiscovery.discoverProjectId(this.options.geminiCliProjectId)
 
 		const contents = messages.map(convertAnthropicMessageToGemini)
-		const { id: modelId, info: modelInfo } = getModel(this.options.apiModelId)
+		const { id: modelId, info: modelInfo } = getModel(modelOverride || this.options.apiModelId)
 
 		const generationConfig: any = {
 			temperature: this.options.temperature ?? 1.0,
@@ -123,7 +239,9 @@ export class GeminiCliClient {
 				})),
 			})
 		}
-		googleTools.push({ googleSearch: {} })
+		if (this.options.enableGoogleSearch) {
+			googleTools.push({ googleSearch: {} })
+		}
 
 		const fullSystemPrompt = `${getGeminiSystemPrompt()}\n\n${systemPrompt}`
 		const streamRequest: any = {
@@ -176,8 +294,29 @@ export class GeminiCliClient {
 				}
 			}
 		} catch (error: any) {
+			error.requestedModel = modelId
 			handleApiError(error)
 		}
+	}
+
+	private getModelSequence(): GeminiCliModelId[] {
+		const primaryModel = getModel(this.options.apiModelId).id
+		const fallbackModelIds = this.options.fallbackModelIds?.length
+			? this.options.fallbackModelIds
+			: DEFAULT_FALLBACK_MODEL_IDS
+
+		return Array.from(new Set([primaryModel, ...fallbackModelIds]))
+	}
+
+	private shouldTryNextModel(error: unknown): boolean {
+		const status = (error as any)?.status ?? (error as any)?.response?.status
+		const message = String((error as any)?.message ?? "")
+
+		if (status === 429 || status === 503) {
+			return true
+		}
+
+		return /resource_exhausted|rate.?limit|too many requests|quota exceeded|unavailable|overloaded/i.test(message)
 	}
 
 	private async _makeStreamingRequest(streamRequest: any, signal?: AbortSignal) {

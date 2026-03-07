@@ -1,0 +1,130 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '../src/lib/citationAiTools';
+
+const generateContentMock = vi.fn();
+
+vi.mock('@/lib/gemini-cli', () => ({
+    GeminiCliClient: class {
+        generateContent = generateContentMock;
+    },
+}));
+
+describe('citationAiTools', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        generateContentMock.mockReset();
+    });
+
+    it('should apply AI-driven citation corrections returned by Gemini CLI', async () => {
+        generateContentMock.mockResolvedValue({
+            text: JSON.stringify({
+                explanation: 'La IA corrigió una cita narrativa y una cita parentética.',
+                updates: [
+                    {
+                        blockIndex: 0,
+                        newText: 'La evidencia reciente respalda el hallazgo (Laudon & Traver, 2021).',
+                        reason: 'Normalicé autores y puntuación según APA 7.',
+                    },
+                ],
+            }),
+        });
+
+        const blocks = [
+            { type: 'Paragraph', text: 'La evidencia reciente respalda el hallazgo (Laudon y Traver,2021).' },
+            { type: 'Reference', text: 'Laudon, K. C., & Traver, C. G. (2021).', metadata: { author: 'Laudon, K. C., Traver, C. G.', year: '2021' } },
+        ];
+
+        const result = await runCitationCorrectionWithAi({
+            blocks,
+            provider: 'gemini-cli',
+            userMessage: 'corrige las citas del texto',
+        });
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('La evidencia reciente respalda el hallazgo (Laudon & Traver, 2021).');
+        expect(result.explanation).toContain('corrigió');
+        expect(generateContentMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('should repair a non-JSON Gemini CLI response with a second structured pass', async () => {
+        generateContentMock
+            .mockResolvedValueOnce({
+                text: 'He revisado las citas. Detecté una corrección necesaria en el primer bloque.',
+            })
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    explanation: 'La IA corrigió la salida tras una segunda pasada estructurada.',
+                    updates: [
+                        {
+                            blockIndex: 0,
+                            newText: 'La evidencia reciente respalda el hallazgo (Laudon & Traver, 2021).',
+                            reason: 'Normalicé autores y puntuación según APA 7.',
+                        },
+                    ],
+                }),
+            });
+
+        const blocks = [
+            { type: 'Paragraph', text: 'La evidencia reciente respalda el hallazgo (Laudon y Traver,2021).' },
+            { type: 'Reference', text: 'Laudon, K. C., & Traver, C. G. (2021).', metadata: { author: 'Laudon, K. C., Traver, C. G.', year: '2021' } },
+        ];
+
+        const result = await runCitationCorrectionWithAi({
+            blocks,
+            provider: 'gemini-cli',
+            userMessage: 'corrige las citas del texto',
+        });
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('La evidencia reciente respalda el hallazgo (Laudon & Traver, 2021).');
+        expect(generateContentMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('should parse AI-driven citation audit results returned by Gemini REST', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                candidates: [
+                    {
+                        content: {
+                            parts: [
+                                {
+                                    text: JSON.stringify({
+                                        explanation: 'La IA detectó una cita sin respaldo en la bibliografía final.',
+                                        totalCitationsReviewed: 3,
+                                        issues: [
+                                            {
+                                                blockIndex: 0,
+                                                blockType: 'Paragraph',
+                                                citationText: '(Pérez, 2024)',
+                                                reason: 'No existe una referencia final compatible.',
+                                                suggestedReference: 'Revisar si la fuente correcta era (Laudon & Traver, 2021).',
+                                            },
+                                        ],
+                                    }),
+                                },
+                            ],
+                        },
+                    },
+                ],
+            }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await runCitationAuditWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'La adopción digital aceleró el comercio electrónico (Pérez, 2024).' },
+                { type: 'Reference', text: 'Laudon, K. C., & Traver, C. G. (2021).', metadata: { author: 'Laudon, K. C., Traver, C. G.', year: '2021' } },
+            ],
+            provider: 'gemini-rest',
+            apiKey: 'test-key',
+            userMessage: 'audita las citas sin respaldo',
+        });
+
+        expect(result.totalCitationsReviewed).toBe(3);
+        expect(result.unmatchedCitations).toBe(1);
+        expect(result.issues[0].citationText).toBe('(Pérez, 2024)');
+        expect(result.explanation).toContain('detectó');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+});

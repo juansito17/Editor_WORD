@@ -354,6 +354,10 @@ export function handleApiError(error: any): never {
 	if (error instanceof Error) {
 		let status = (error as any).response?.status || 500
 		let message = error.message
+		const responseHeaders = (error as any)?.response?.headers
+		const requestedModel = (error as any)?.requestedModel
+		const retryAfterSeconds = extractRateLimitResetSeconds(error)
+		const rateLimitModel = extractRateLimitModel(error)
 
 		switch (status) {
 			case 400:
@@ -401,9 +405,52 @@ export function handleApiError(error: any): never {
 		}
 		const enhancedError = new Error(message)
 			; (enhancedError as any).status = status
+			; (enhancedError as any).headers = responseHeaders
+		if (requestedModel) {
+			; (enhancedError as any).requestedModel = requestedModel
+		}
+		if (rateLimitModel) {
+			; (enhancedError as any).model = rateLimitModel
+		}
+		if (typeof retryAfterSeconds === "number") {
+			; (enhancedError as any).retryAfter = retryAfterSeconds
+		}
 		throw enhancedError
 	}
 	throw error
+}
+
+function extractRateLimitResetSeconds(error: any): number | undefined {
+	const candidates = [
+		error?.response?.data?.error?.message,
+		error?.message,
+	]
+
+	for (const candidate of candidates) {
+		const message = String(candidate ?? "")
+		const match = message.match(/reset after\s+(\d+)s/i)
+		if (match) {
+			return parseInt(match[1], 10)
+		}
+	}
+
+	return undefined
+}
+
+function extractRateLimitModel(error: any): string | undefined {
+	const details = error?.response?.data?.error?.details
+	if (!Array.isArray(details)) {
+		return undefined
+	}
+
+	for (const detail of details) {
+		const model = detail?.metadata?.model
+		if (typeof model === "string" && model.trim()) {
+			return model
+		}
+	}
+
+	return undefined
 }
 
 // ─── Retry Logic ─────────────────────────────────────────────────────────────

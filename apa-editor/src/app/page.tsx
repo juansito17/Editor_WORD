@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { requiresReferenceReview } from '@/lib/referenceReview';
 
 interface ChatSession {
   id: string;
@@ -125,17 +126,47 @@ export default function Home() {
     return '';
   });
   const [apiKeySaved, setApiKeySaved] = useState(false);
+  const [cliUseApiForWebTools, setCliUseApiForWebTools] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-use-api-tools') === 'true';
+    return false;
+  });
   const [streamingEnabled, setStreamingEnabled] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-streaming') !== 'false';
     return true;
   });
+  const [isClearingCache, setIsClearingCache] = useState(false);
+  const [cacheActionMessage, setCacheActionMessage] = useState<string | null>(null);
 
   const saveSettings = () => {
     localStorage.setItem('apa-ai-provider', aiProvider);
     localStorage.setItem('apa-gemini-api-key', apiKeyInput.trim());
+    localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
     setApiKeySaved(true);
     setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
+  };
+
+  const getAuxiliaryApiKey = () => localStorage.getItem('apa-gemini-api-key') ?? '';
+
+  const getEffectiveApiKeyForRequest = () => {
+    if (aiProvider === 'gemini-api') return getAuxiliaryApiKey();
+    if (aiProvider === 'gemini-cli' && cliUseApiForWebTools) return getAuxiliaryApiKey();
+    return undefined;
+  };
+
+  const handleClearCache = async () => {
+    setIsClearingCache(true);
+    setCacheActionMessage(null);
+    try {
+      const response = await fetch('/api/clear-cache', { method: 'POST' });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error ?? 'No se pudo limpiar el cache.');
+      setCacheActionMessage(payload.message ?? 'Cache limpiado correctamente.');
+    } catch (error: any) {
+      setCacheActionMessage(error?.message ?? 'No se pudo limpiar el cache.');
+    } finally {
+      setIsClearingCache(false);
+    }
   };
 
   // Cargar sesiones guardadas al iniciar
@@ -245,7 +276,11 @@ export default function Home() {
       const response = await fetch('/api/format-apa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: content }),
+        body: JSON.stringify({
+          text: content,
+          provider: aiProvider,
+          apiKey: getEffectiveApiKeyForRequest(),
+        }),
       });
 
       if (!response.ok || !response.body) throw new Error('Error processing document');
@@ -349,7 +384,7 @@ ${baseMsg}` : ''}`
           message: userMsg,
           history: chatThread.slice(-4).map(m => ({ role: m.role, content: m.content })),
           provider: aiProvider,
-          apiKey: aiProvider === 'gemini-api' ? (localStorage.getItem('apa-gemini-api-key') ?? '') : undefined,
+          apiKey: getEffectiveApiKeyForRequest(),
           streaming: localStorage.getItem('apa-streaming') !== 'false',
         }),
       });
@@ -360,6 +395,7 @@ ${baseMsg}` : ''}`
       const decoder = new TextDecoder();
       let buffer = '';
       let streamedText = '';
+      let finalExplanation = '';
 
       while (true) {
         const { done, value } = await reader.read();
@@ -392,6 +428,10 @@ ${baseMsg}` : ''}`
                 return next;
               });
               break;
+            }
+
+            if (payload.explanation && typeof payload.explanation === 'string') {
+              finalExplanation = payload.explanation;
             }
 
             // Delta: texto en tiempo real desde el modelo
@@ -438,6 +478,15 @@ ${baseMsg}` : ''}`
                 streamedText = payload.explanation;
               }
             }
+
+            if (!payload.blocks && !streamedText && payload.explanation) {
+              setChatThread(prev => {
+                const next = [...prev];
+                next[next.length - 1] = { role: 'assistant', content: payload.explanation };
+                return next;
+              });
+              streamedText = payload.explanation;
+            }
           } catch { /* ignorar líneas malformadas */ }
         }
       }
@@ -447,7 +496,7 @@ ${baseMsg}` : ''}`
         const last = prev[prev.length - 1];
         if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
           const next = [...prev];
-          next[next.length - 1] = { role: 'assistant', content: 'Hecho.' };
+          next[next.length - 1] = { role: 'assistant', content: finalExplanation || 'No se aplicaron cambios visibles.' };
           return next;
         }
         return prev;
@@ -598,7 +647,16 @@ ${baseMsg}` : ''}`
       case 'BlockQuote':
         return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{renderInline(block.text)}</p>;
       case 'Reference':
-        return <p key={index} style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{renderInline(block.text)}</p>;
+        return (
+          <div key={index}>
+            <p style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{renderInline(block.text)}</p>
+            {block.metadata && requiresReferenceReview(block.metadata) && (
+              <p style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
+                Revisar referencia: faltan datos o la clasificación puede ser ambigua.
+              </p>
+            )}
+          </div>
+        );
       case 'ListItem':
         return (
           <div key={index} style={{ ...base, display: 'flex', paddingLeft: '0.5in' }}>
@@ -676,10 +734,25 @@ ${baseMsg}` : ''}`
             </div>
 
             {/* API Key input (solo para gemini-api) */}
-            {aiProvider === 'gemini-api' && (
+            {aiProvider === 'gemini-cli' && (
+              <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
+                <div>
+                  <p className="text-sm font-medium">Usar API auxiliar para herramientas web</p>
+                  <p className="text-xs text-neutral-500">Permite que Gemini CLI use tu API key solo para búsqueda en internet y herramientas REST que la requieran.</p>
+                </div>
+                <button
+                  onClick={() => setCliUseApiForWebTools(v => !v)}
+                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliUseApiForWebTools ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                >
+                  <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliUseApiForWebTools ? 'translate-x-5' : 'translate-x-0'}`} />
+                </button>
+              </div>
+            )}
+
+            {(aiProvider === 'gemini-api' || (aiProvider === 'gemini-cli' && cliUseApiForWebTools)) && (
               <div className="flex flex-col gap-1.5">
                 <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
-                  API Key (Google AI Studio)
+                  {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
                 </label>
                 <input
                   id="api-key-input"
@@ -689,7 +762,11 @@ ${baseMsg}` : ''}`
                   placeholder="AIzaSy..."
                   className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
                 />
-                <p className="text-xs text-neutral-400">Si se deja vacío se usa la variable <code className="bg-neutral-100 px-1 rounded">GEMINI_API_KEY</code> del servidor.</p>
+                <p className="text-xs text-neutral-400">
+                  {aiProvider === 'gemini-api'
+                    ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
+                    : 'Se usará solo para búsqueda web y herramientas REST cuando el proveedor principal sea Gemini CLI.'}
+                </p>
               </div>
             )}
 
@@ -705,6 +782,25 @@ ${baseMsg}` : ''}`
               >
                 <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${streamingEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
               </button>
+            </div>
+
+            <div className="flex flex-col gap-2 p-3 rounded-xl border border-neutral-200">
+              <div>
+                <p className="text-sm font-medium">Cache del servidor</p>
+                <p className="text-xs text-neutral-500">Borra los resultados guardados de Auto-Estructurar y revisiones para forzar un reprocesado completo.</p>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  onClick={handleClearCache}
+                  disabled={isClearingCache}
+                  className="px-3 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                >
+                  {isClearingCache ? <><Loader2 className="w-4 h-4 animate-spin" /> Limpiando...</> : 'Limpiar cache'}
+                </button>
+                {cacheActionMessage && (
+                  <p className="text-xs text-neutral-500 text-right">{cacheActionMessage}</p>
+                )}
+              </div>
             </div>
 
             {/* Footer buttons */}
@@ -864,8 +960,8 @@ ${baseMsg}` : ''}`
                 className="w-full max-w-[816px] min-h-[1056px] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8 animate-in fade-in duration-500"
                 style={{ padding: '1in' }}
               >
-                {/* Número de página: top-right — APA 7: portada no lleva número visible */}
-                {pageIndex > 0 && (
+                {/* Número de página: top-right — APA 7 estudiantil incluye la página 1 en la portada */}
+                {
                   <div style={{
                     position: 'absolute',
                     top: '0.4in',
@@ -877,7 +973,7 @@ ${baseMsg}` : ''}`
                   }}>
                     {pageIndex + 1}
                   </div>
-                )}
+                }
 
                 <div className="w-full text-neutral-800">
                   <div className="space-y-0">

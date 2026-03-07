@@ -1,3 +1,171 @@
+import { generateHash, getFromCache, setToCache } from './cacheManager';
+
+type CrossRefItem = {
+    type?: string;
+    DOI?: string;
+    URL?: string;
+    publisher?: string;
+    volume?: string;
+    issue?: string;
+    page?: string;
+    title?: string[];
+    author?: Array<{ given?: string; family?: string; name?: string }>;
+    'container-title'?: string[];
+    'published-print'?: { 'date-parts'?: number[][] };
+    'published-online'?: { 'date-parts'?: number[][] };
+    published?: { 'date-parts'?: number[][] };
+};
+
+function mapCrossRefTypeToWordSourceType(type?: string): string | undefined {
+    switch (type) {
+        case 'book':
+        case 'monograph':
+            return 'Book';
+        case 'journal-article':
+            return 'JournalArticle';
+        case 'report':
+            return 'Report';
+        default:
+            return undefined;
+    }
+}
+
+function normalizeText(value?: string): string {
+    return (value ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/https?:\/\/\S+/g, ' ')
+        .replace(/[^a-z0-9]+/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLocaleLowerCase();
+}
+
+function tokenize(value?: string): string[] {
+    return normalizeText(value)
+        .split(' ')
+        .filter(token => token.length > 2);
+}
+
+function getPublishedYear(item: CrossRefItem): string | undefined {
+    const published = item['published-print'] || item['published-online'] || item.published;
+    return published?.['date-parts']?.[0]?.[0]?.toString();
+}
+
+function getReferenceAuthorCues(author?: string): string[] {
+    if (!author?.trim()) return [];
+
+    const normalizedAuthor = author.replace(/\s*&\s*/g, ', ').trim();
+    const firstSegment = normalizedAuthor.split(',')[0]?.trim() ?? '';
+    const cues = [normalizedAuthor, firstSegment].filter(Boolean);
+
+    return [...new Set(cues.map(normalizeText).filter(Boolean))];
+}
+
+function getCrossRefAuthorCues(item: CrossRefItem): string[] {
+    const authorCues = (item.author ?? [])
+        .flatMap(author => [author.family, author.name, [author.given, author.family].filter(Boolean).join(' ')])
+        .map(normalizeText)
+        .filter(Boolean);
+
+    if (item.publisher) {
+        authorCues.push(normalizeText(item.publisher));
+    }
+
+    return [...new Set(authorCues)];
+}
+
+function getJaccardScore(left: string[], right: string[]): number {
+    if (left.length === 0 || right.length === 0) return 0;
+
+    const leftSet = new Set(left);
+    const rightSet = new Set(right);
+    const intersection = [...leftSet].filter(token => rightSet.has(token)).length;
+    const union = new Set([...leftSet, ...rightSet]).size;
+
+    return union === 0 ? 0 : intersection / union;
+}
+
+function getTitleScore(title: string, item: CrossRefItem): number {
+    const candidateTitle = item.title?.[0] ?? '';
+    const normalizedTitle = normalizeText(title);
+    const normalizedCandidate = normalizeText(candidateTitle);
+
+    if (!normalizedTitle || !normalizedCandidate) return 0;
+    if (normalizedTitle === normalizedCandidate) return 1;
+    if (normalizedCandidate.includes(normalizedTitle) || normalizedTitle.includes(normalizedCandidate)) {
+        return 0.92;
+    }
+
+    return getJaccardScore(tokenize(normalizedTitle), tokenize(normalizedCandidate));
+}
+
+function getAuthorScore(author: string | undefined, item: CrossRefItem): number {
+    const referenceCues = getReferenceAuthorCues(author);
+    if (referenceCues.length === 0) return 0.5;
+
+    const candidateCues = getCrossRefAuthorCues(item);
+    if (candidateCues.length === 0) return 0;
+
+    let best = 0;
+    for (const referenceCue of referenceCues) {
+        for (const candidateCue of candidateCues) {
+            if (candidateCue === referenceCue) return 1;
+            if (candidateCue.includes(referenceCue) || referenceCue.includes(candidateCue)) {
+                best = Math.max(best, 0.95);
+                continue;
+            }
+            best = Math.max(best, getJaccardScore(tokenize(referenceCue), tokenize(candidateCue)));
+        }
+    }
+
+    return best;
+}
+
+function shouldAttemptCrossRefLookup(referenceData: any): boolean {
+    if (referenceData?.doi) return true;
+
+    const sourceType = referenceData?.type;
+    if (!sourceType) return true;
+
+    return ['Book', 'JournalArticle', 'ArticleInAPeriodical'].includes(sourceType);
+}
+
+function selectBestMatch(referenceData: any, items: CrossRefItem[]): CrossRefItem | null {
+    const desiredYear = referenceData.year && referenceData.year !== 'n.d.' ? String(referenceData.year) : '';
+
+    let best: { item: CrossRefItem; score: number; titleScore: number; authorScore: number; yearMatches: boolean } | null = null;
+
+    for (const item of items) {
+        const titleScore = getTitleScore(referenceData.title, item);
+        const authorScore = getAuthorScore(referenceData.author, item);
+        const itemYear = getPublishedYear(item) ?? '';
+        const yearMatches = !desiredYear || desiredYear === itemYear;
+        const yearScore = !desiredYear ? 0.5 : yearMatches ? 1 : 0;
+        const score = titleScore * 0.7 + authorScore * 0.2 + yearScore * 0.1;
+
+        if (!best || score > best.score) {
+            best = { item, score, titleScore, authorScore, yearMatches };
+        }
+    }
+
+    if (!best) return null;
+    if (best.titleScore < 0.72) return null;
+    if (referenceData.author && best.authorScore < 0.55) return null;
+    if (desiredYear && !best.yearMatches && best.titleScore < 0.95) return null;
+    if (best.score < 0.74) return null;
+
+    return best.item;
+}
+
+function normalizeDoi(value?: string): string {
+    return (value ?? '').trim().replace(/^https?:\/\/doi\.org\//i, '').toLocaleLowerCase();
+}
+
+function shouldUsePersistentCache(): boolean {
+    return process.env.VITEST !== 'true';
+}
+
 export async function enrichReference(referenceData: any): Promise<any> {
     const enriched = { ...referenceData };
 
@@ -6,15 +174,40 @@ export async function enrichReference(referenceData: any): Promise<any> {
         return enriched;
     }
 
-    try {
-        // Build the CrossRef API query
-        // Crossref recommends adding mailto for polite pool, but we'll use a generic one for this demo
-        let queryUrl = `https://api.crossref.org/works?query.title=${encodeURIComponent(enriched.title)}&rows=1&mailto=openclaw.apa@example.com`;
+    if (!shouldAttemptCrossRefLookup(enriched)) {
+        return enriched;
+    }
 
-        if (enriched.author) {
-            // Take just the first author's last name for better fuzzy matching
-            const firstAuthor = enriched.author.split(',')[0].trim();
-            queryUrl += `&query.author=${encodeURIComponent(firstAuthor)}`;
+    const cacheKey = generateHash(
+        JSON.stringify({
+            type: enriched.type,
+            author: enriched.author,
+            title: enriched.title,
+            year: enriched.year,
+            doi: normalizeDoi(enriched.doi),
+        }),
+        'crossref-enrichment-v2'
+    );
+    if (shouldUsePersistentCache()) {
+        const cached = getFromCache(cacheKey);
+        if (cached) {
+            return { ...cached };
+        }
+    }
+
+    try {
+        let queryUrl = '';
+        const normalizedExistingDoi = normalizeDoi(enriched.doi);
+
+        if (normalizedExistingDoi) {
+            queryUrl = `https://api.crossref.org/works/${encodeURIComponent(normalizedExistingDoi)}?mailto=openclaw.apa@example.com`;
+        } else {
+            queryUrl = `https://api.crossref.org/works?query.title=${encodeURIComponent(enriched.title)}&rows=5&mailto=openclaw.apa@example.com`;
+
+            if (enriched.author) {
+                const firstAuthor = enriched.author.split(',')[0].trim();
+                queryUrl += `&query.author=${encodeURIComponent(firstAuthor)}`;
+            }
         }
 
         const response = await fetch(queryUrl, {
@@ -28,44 +221,73 @@ export async function enrichReference(referenceData: any): Promise<any> {
 
         if (!response.ok) {
             console.warn(`CrossRef API returned ${response.status}`);
+            if (shouldUsePersistentCache()) {
+                setToCache(cacheKey, enriched);
+            }
             return enriched; // Fallback to original
         }
 
         const data = await response.json();
 
-        // Ensure we got items back
-        if (data.message && data.message.items && data.message.items.length > 0) {
-            const bestMatch = data.message.items[0];
+        const items: CrossRefItem[] = Array.isArray(data.message?.items)
+            ? data.message.items
+            : data.message
+                ? [data.message]
+                : [];
 
-            // Enrich DOI if we didn't have one or if crossed has the official one
-            if (bestMatch.DOI) {
-                enriched.url = `https://doi.org/${bestMatch.DOI}`;
+        const bestMatch = normalizedExistingDoi
+            ? items[0]
+            : selectBestMatch(enriched, items);
+
+        if (bestMatch) {
+            const mappedType = mapCrossRefTypeToWordSourceType(bestMatch.type);
+            const hasExactDoiMatch = Boolean(normalizedExistingDoi && normalizeDoi(bestMatch.DOI) === normalizedExistingDoi);
+
+            if (mappedType && !enriched.type) {
+                enriched.type = mappedType;
             }
 
-            // Enrich Publisher
-            if (bestMatch.publisher) {
+            if (bestMatch.DOI && (!enriched.doi || hasExactDoiMatch)) {
+                enriched.doi = bestMatch.DOI;
+                enriched.url = `https://doi.org/${bestMatch.DOI}`;
+            } else if (!enriched.url && bestMatch.URL) {
+                enriched.url = bestMatch.URL;
+            }
+
+            if (bestMatch.publisher && (!enriched.publisher || hasExactDoiMatch)) {
                 enriched.publisher = bestMatch.publisher;
             }
 
-            // Enrich Year based on published-print or published-online
-            const published = bestMatch['published-print'] || bestMatch['published-online'] || bestMatch['published'];
-            if (published && published['date-parts'] && published['date-parts'][0]) {
-                enriched.year = published['date-parts'][0][0].toString();
+            const publishedYear = getPublishedYear(bestMatch);
+            if (publishedYear && (!enriched.year || enriched.year === 'n.d.' || hasExactDoiMatch)) {
+                enriched.year = publishedYear;
             }
 
-            // If it's a journal article, try to get the container-title (Magazine/Journal Name)
             if (bestMatch['container-title'] && bestMatch['container-title'].length > 0) {
-                // We map this temporarily inside publisher or city if standard APA requires the Journal name
-                // For 'ArticleInAPeriodical' or 'JournalArticle', publisher holds the journal name in our current simplified Word XML mapper.
                 if (['ArticleInAPeriodical', 'JournalArticle'].includes(enriched.type)) {
-                    enriched.publisher = bestMatch['container-title'][0];
+                    enriched.journal = enriched.journal || bestMatch['container-title'][0];
                 }
+            }
+
+            if (bestMatch.volume && !enriched.volume) {
+                enriched.volume = bestMatch.volume;
+            }
+
+            if (bestMatch.issue && !enriched.issue) {
+                enriched.issue = bestMatch.issue;
+            }
+
+            if (bestMatch.page && !enriched.pages) {
+                enriched.pages = bestMatch.page;
             }
         }
 
     } catch (e) {
         console.warn("CrossRef enrichment failed for:", enriched.title, e);
-        // Silently fail and return original data so we don't break the formatting process
+    }
+
+    if (shouldUsePersistentCache()) {
+        setToCache(cacheKey, enriched);
     }
 
     return enriched;

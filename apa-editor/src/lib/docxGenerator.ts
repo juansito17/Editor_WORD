@@ -3,40 +3,398 @@ import JSZip from 'jszip';
 import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
 
+export type ReferenceMetadata = {
+    type?: string;
+    author?: string;
+    year?: string;
+    title?: string;
+    publisher?: string;
+    city?: string;
+    url?: string;
+    journal?: string;
+    volume?: string;
+    issue?: string;
+    pages?: string;
+    doi?: string;
+};
+
+const WORD_CITATION_LCID = '1033';
+
+function pickDefinedReferenceFields(reference: ReferenceMetadata): ReferenceMetadata {
+    return Object.fromEntries(
+        Object.entries(reference).filter(([, value]) => value !== undefined && value !== null && value !== '')
+    ) as ReferenceMetadata;
+}
+
+function resolveReferenceMetadata(block: any): ReferenceMetadata {
+    const metadata = (block?.metadata ?? {}) as ReferenceMetadata;
+    const text = typeof block?.text === 'string' ? block.text.trim() : '';
+
+    if (!text) {
+        return metadata;
+    }
+
+    const parsed = parseReferenceText(text);
+    const parsedFields = pickDefinedReferenceFields(parsed);
+
+    if (Object.keys(parsedFields).length === 0) {
+        return metadata;
+    }
+
+    // For references, the rendered text is the closest source of truth.
+    // Parsed fields from text should override conflicting LLM metadata.
+    return {
+        ...metadata,
+        ...parsedFields,
+    };
+}
+
+function normalizeSourceType(type?: string): string {
+    switch (type) {
+        case 'JournalArticle':
+        case 'ArticleInAPeriodical':
+        case 'Book':
+        case 'Report':
+        case 'InternetSite':
+        case 'DocumentFromInternetSite':
+            return type;
+        case 'WebSite':
+            return 'InternetSite';
+        default:
+            return 'Book';
+    }
+}
+
+function normalizeYear(year?: string): string {
+    if (!year) return 'n.d.';
+    return year.replace(/^s\.f\.$/i, 'n.d.');
+}
+
+function getReferenceSortKey(ref: ReferenceMetadata): string {
+    return [ref.author ?? '', ref.title ?? '', normalizeYear(ref.year)]
+        .join('|')
+        .toLocaleLowerCase();
+}
+
+function isReferenceHeadingBlock(block: any): boolean {
+    return ['Heading1', 'Heading2'].includes(block?.type) && /^(referencias|references)$/i.test((block?.text ?? '').trim());
+}
+
+function isEmptyParagraphBlock(block: any): boolean {
+    return block?.type === 'Paragraph' && typeof block?.text === 'string' && block.text.trim().length === 0;
+}
+
+function splitAuthors(author: string): Array<{ last?: string; first?: string; corporate?: string }> {
+    const normalized = author
+        .replace(/\s+&\s+/g, ', ')
+        .replace(/\s+and\s+/gi, ', ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const matches = [...normalized.matchAll(/([^,]+),\s*([^,]+?\.)/g)]
+        .map(match => ({ last: match[1].trim(), first: match[2].trim() }))
+        .filter(person => person.last);
+
+    if (matches.length > 0) return matches;
+    return normalized ? [{ corporate: normalized }] : [];
+}
+
+function normalizeCitationKey(value: string): string {
+    return value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\[[^\]]+\]/g, '')
+        .replace(/\bet\s+al\.?/gi, 'et al')
+        .replace(/[“”"'()\[\].,:;]+/g, ' ')
+        .replace(/\s*&\s*/g, ' & ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLocaleLowerCase();
+}
+
+function getCorporateCitationAliases(corporate: string): string[] {
+    const aliases = new Set<string>();
+    const cleanedCorporate = corporate.trim().replace(/\.$/, '');
+    const words = cleanedCorporate
+        .split(/\s+/)
+        .map(word => word.replace(/[^A-Za-zÁ-ÚÑá-úñ]/g, ''))
+        .filter(Boolean);
+    const significantWords = words.filter(word => !/^(de|del|la|las|los|y|e|and|of|the)$/i.test(word));
+
+    aliases.add(cleanedCorporate);
+
+    if (significantWords.length >= 2) {
+        aliases.add(significantWords.map(word => word[0].toUpperCase()).join(''));
+    }
+
+    if (significantWords.length >= 2 && significantWords[0].length >= 3) {
+        aliases.add(
+            `${significantWords[0].slice(0, 3)}${significantWords.slice(1).map(word => word[0].toUpperCase()).join('')}`
+        );
+    }
+
+    return [...aliases];
+}
+
+function getReferenceCitationAliases(ref: ReferenceMetadata): string[] {
+    if (!ref.author?.trim()) return [];
+
+    const authors = splitAuthors(ref.author);
+    if (authors.length === 0) return [];
+
+    if (authors[0].corporate) {
+        return getCorporateCitationAliases(authors[0].corporate);
+    }
+
+    const aliases = new Set<string>();
+    const surnames = authors
+        .map(author => author.last?.trim())
+        .filter((surname): surname is string => Boolean(surname));
+
+    if (surnames.length > 0) aliases.add(surnames[0]);
+    if (surnames.length >= 2) {
+        aliases.add(`${surnames[0]} & ${surnames[1]}`);
+        aliases.add(`${surnames[0]} and ${surnames[1]}`);
+        aliases.add(`${surnames[0]} y ${surnames[1]}`);
+    }
+    if (surnames.length >= 3) {
+        aliases.add(`${surnames[0]} et al.`);
+    }
+
+    return [...aliases];
+}
+
+function buildReferencePlainText(ref: ReferenceMetadata): string {
+    const author = ref.author?.trim() || 'Autor desconocido';
+    const year = normalizeYear(ref.year);
+    const title = ref.title?.trim() || 'Sin título';
+    const url = ref.url?.trim() || (ref.doi ? `https://doi.org/${ref.doi}` : '');
+    const type = normalizeSourceType(ref.type);
+
+    if (type === 'JournalArticle' || type === 'ArticleInAPeriodical') {
+        const journal = ref.journal?.trim() || ref.publisher?.trim() || '';
+        const volumeIssue = [ref.volume?.trim(), ref.issue?.trim() ? `(${ref.issue.trim()})` : '']
+            .filter(Boolean)
+            .join('');
+        const articleTail = [journal, volumeIssue].filter(Boolean).join(', ');
+        const pages = ref.pages?.trim() ? `, ${ref.pages.trim()}` : '';
+        return [
+            `${author} (${year}). ${title}.`,
+            articleTail ? `${articleTail}${pages}.` : (ref.pages?.trim() ? `${ref.pages.trim()}.` : ''),
+            url,
+        ].filter(Boolean).join(' ').trim();
+    }
+
+    const publisher = ref.publisher?.trim() || '';
+    return [
+        `${author} (${year}). ${title}.`,
+        publisher ? `${publisher}.` : '',
+        url,
+    ].filter(Boolean).join(' ').trim();
+}
+
+function buildReferenceRuns(ref: ReferenceMetadata): TextRun[] {
+    const author = ref.author?.trim() || 'Autor desconocido';
+    const year = normalizeYear(ref.year);
+    const title = ref.title?.trim() || 'Sin título';
+    const url = ref.url?.trim() || (ref.doi ? `https://doi.org/${ref.doi}` : '');
+    const base = { font: 'Times New Roman' as const, size: 24 };
+    const runs: TextRun[] = [new TextRun({ text: `${author} (${year}). `, ...base })];
+    const type = normalizeSourceType(ref.type);
+
+    if (type === 'JournalArticle' || type === 'ArticleInAPeriodical') {
+        const journal = ref.journal?.trim() || ref.publisher?.trim() || '';
+        const volume = ref.volume?.trim() || '';
+        const issue = ref.issue?.trim() || '';
+        const pages = ref.pages?.trim() || '';
+
+        runs.push(new TextRun({ text: `${title}. `, ...base }));
+        if (journal) {
+            const journalText = volume ? `${journal}, ${volume}` : journal;
+            runs.push(new TextRun({ text: journalText, ...base, italics: true }));
+            if (issue) runs.push(new TextRun({ text: `(${issue})`, ...base }));
+            if (pages) runs.push(new TextRun({ text: `, ${pages}`, ...base }));
+            runs.push(new TextRun({ text: '. ', ...base }));
+        } else if (pages) {
+            runs.push(new TextRun({ text: `${pages}. `, ...base }));
+        }
+    } else {
+        runs.push(new TextRun({ text: title, ...base, italics: true }));
+        runs.push(new TextRun({ text: '. ', ...base }));
+        if (ref.publisher?.trim()) {
+            runs.push(new TextRun({ text: `${ref.publisher.trim()}. `, ...base }));
+        }
+    }
+
+    if (url) {
+        runs.push(new TextRun({ text: url, ...base }));
+    }
+
+    return runs;
+}
+
+function cleanTrailingPeriod(value: string): string {
+    return value.trim().replace(/\.$/, '').trim();
+}
+
+function cleanAuthorSegment(value: string): string {
+    return value.trim().replace(/,\s*$/, '');
+}
+
+function getDoiFromReferenceText(text: string): string {
+    const doiMatch = text.match(/(?:https?:\/\/)?(?:dx\.)?doi\.org\/(10\.\S+)|\b(10\.\d{4,}\/\S+)/i);
+    const raw = doiMatch?.[1] ?? doiMatch?.[2] ?? '';
+    return raw.replace(/[.,;)\]]+$/, '');
+}
+
+function looksLikeReport(author: string, title: string, publisher: string, url: string): boolean {
+    const joined = `${title} ${publisher}`.toLocaleLowerCase();
+    return /(report|informe|reporte|guideline|guidelines|standard|white paper|brief|assessment|policy|framework|bulletin|review)/i.test(joined);
+}
+
+function looksLikeWebsite(url: string, journal: string, volume: string, pages: string): boolean {
+    return Boolean(url) && !journal && !volume && !pages;
+}
+
+function parseJournalTail(tail: string): Pick<ReferenceMetadata, 'journal' | 'volume' | 'issue' | 'pages'> | null {
+    const normalizedTail = cleanTrailingPeriod(tail);
+    const articleMatch = normalizedTail.match(/^(.+?)(?:,\s*(\d+))?(?:\(([^)]+)\))?(?:,\s*([A-Z]?\d+(?:\s*[-–]\s*[A-Z]?\d+)?))?$/);
+    if (!articleMatch) return null;
+
+    const journal = cleanTrailingPeriod(articleMatch[1] ?? '');
+    const volume = cleanTrailingPeriod(articleMatch[2] ?? '');
+    const issue = cleanTrailingPeriod(articleMatch[3] ?? '');
+    const pages = cleanTrailingPeriod(articleMatch[4] ?? '');
+
+    if (!journal) return null;
+    if (!volume && !issue && !pages) return null;
+
+    return { journal, volume, issue, pages };
+}
+
+function parseBookSectionTail(tail: string): Pick<ReferenceMetadata, 'publisher' | 'pages'> | null {
+    if (!/^In\s+/i.test(tail)) return null;
+
+    const pages = tail.match(/\(pp?\.\s*([^)]+)\)/i)?.[1]?.trim() ?? '';
+    const publisher = cleanTrailingPeriod(tail.split(/\.\s+/).at(-1) ?? '');
+
+    if (!publisher) return null;
+    return { publisher, pages };
+}
+
 /** Extrae autor, año, título y editorial de un texto de referencia en formato APA 7. */
-function parseReferenceText(text: string): { author: string; year: string; title: string; publisher: string; url: string } {
+export function parseReferenceText(text: string): ReferenceMetadata {
     const clean = text.replace(/\*([^*]+)\*/g, '$1').trim(); // quitar markdown *cursiva*
 
     // Extraer URL primero (puede estar en cualquier posición al final)
     const urlMatch = clean.match(/(https?:\/\/\S+)/);
     const url = urlMatch ? urlMatch[1].replace(/\.?$/, '') : '';
+    const doi = getDoiFromReferenceText(clean);
     const withoutUrl = clean.replace(/\s*https?:\/\/\S+/g, '').trim();
+
+    const articlePattern = withoutUrl.match(/^(.+?)\((\d{4}[a-z]?|n\.d\.)\)\.\s*(.+?)\.\s*(.+)$/);
+    if (articlePattern) {
+        const author = cleanAuthorSegment(articlePattern[1]);
+        const year = articlePattern[2].trim();
+        const title = cleanTrailingPeriod(articlePattern[3]);
+        const tail = cleanTrailingPeriod(articlePattern[4]);
+        const journalTail = parseJournalTail(tail);
+        const bookSectionTail = parseBookSectionTail(tail);
+
+        if (journalTail) {
+            return {
+                type: 'JournalArticle',
+                author,
+                year,
+                title,
+                journal: journalTail.journal,
+                volume: journalTail.volume,
+                issue: journalTail.issue,
+                pages: journalTail.pages,
+                url,
+                doi,
+            };
+        }
+
+        if (bookSectionTail) {
+            return {
+                type: 'Book',
+                author,
+                year,
+                title,
+                publisher: bookSectionTail.publisher,
+                pages: bookSectionTail.pages,
+                url,
+                doi,
+            };
+        }
+
+        const segments = tail.split(/\.\s+/).map(cleanTrailingPeriod).filter(Boolean);
+        const publisher = segments[0] ?? '';
+
+        if (looksLikeReport(author, title, publisher, url)) {
+            return {
+                type: 'Report',
+                author,
+                year,
+                title,
+                publisher,
+                url,
+                doi,
+            };
+        }
+
+        if (looksLikeWebsite(url, '', '', '')) {
+            return {
+                type: 'InternetSite',
+                author,
+                year,
+                title,
+                publisher,
+                url,
+                doi,
+            };
+        }
+    }
 
     // Patrón: "Autor, A. B. (Año). Título. Editorial."
     const m = withoutUrl.match(/^(.+?)\((\d{4}[a-z]?|n\.d\.)\)\.\s*(.+?)\s*\.\s*([^\.]+)\.?\s*$/);
     if (m) {
+        const author = cleanAuthorSegment(m[1]);
+        const year = m[2].trim();
+        const title = cleanTrailingPeriod(m[3]);
+        const publisher = cleanTrailingPeriod(m[4]);
+        const type = looksLikeReport(author, title, publisher, url) ? 'Report' : looksLikeWebsite(url, '', '', '') ? 'InternetSite' : 'Book';
         return {
-            author: m[1].trim().replace(/,\s*$/, ''),
-            year: m[2].trim(),
-            title: m[3].trim().replace(/\.$/, ''),
-            publisher: m[4].trim().replace(/\.$/, ''),
+            type,
+            author,
+            year,
+            title,
+            publisher,
             url,
+            doi,
         };
     }
 
     // Fallback: al menos extraer autor y año
     const m2 = withoutUrl.match(/^(.+?)\((\d{4}[a-z]?|n\.d\.)\)\.\s*(.+)/);
     if (m2) {
+        const author = cleanAuthorSegment(m2[1]);
+        const year = m2[2].trim();
+        const title = cleanTrailingPeriod(m2[3]);
+        const type = looksLikeWebsite(url, '', '', '') ? 'InternetSite' : looksLikeReport(author, title, '', url) ? 'Report' : 'Book';
         return {
-            author: m2[1].trim().replace(/,\s*$/, ''),
-            year: m2[2].trim(),
-            title: m2[3].trim().replace(/\.$/, ''),
+            type,
+            author,
+            year,
+            title,
             publisher: '',
             url,
+            doi,
         };
     }
 
-    return { author: '', year: '', title: clean.slice(0, 200), publisher: '', url };
+    return { type: looksLikeWebsite(url, '', '', '') ? 'InternetSite' : 'Book', author: '', year: 'n.d.', title: clean.slice(0, 200), publisher: '', url, doi };
 }
 
 /**
@@ -51,6 +409,35 @@ function parseCitationRuns(
 ): (TextRun | SimpleField)[] {
     interface CiteMatch { start: number; end: number; fullText: string; instr: string; }
 
+    function getAuthorCueCandidates(authorCue: string): string[] {
+        const normalized = normalizeCitationKey(authorCue);
+        const candidates = new Set<string>();
+        const words = normalized.split(' ').filter(Boolean);
+
+        if (normalized) candidates.add(normalized);
+
+        for (let start = 1; start < words.length; start++) {
+            candidates.add(words.slice(start).join(' '));
+        }
+
+        const trimmedLeadIn = normalized.replace(/^(segun|según|de acuerdo con|according to)\s+/i, '').replace(/^(la|el|los|las)\s+/i, '');
+        if (trimmedLeadIn) candidates.add(trimmedLeadIn);
+
+        return [...candidates].filter(Boolean);
+    }
+
+    function resolveCitationTag(authorCue: string, year: string): string | null {
+        for (const candidate of getAuthorCueCandidates(authorCue)) {
+            const withYear = tagMap.get(`${candidate}_${year}`);
+            if (withYear) return withYear;
+
+            const withoutYear = tagMap.get(candidate);
+            if (withoutYear) return withoutYear;
+        }
+
+        return null;
+    }
+
     // Construye la instrucción CITATION para uno o varios autores separados por ";"
     function buildInstr(inner: string): string | null {
         const parts = inner.split(';').map(s => s.trim());
@@ -58,19 +445,19 @@ function parseCitationRuns(
         for (const part of parts) {
             const yearM = part.match(/(\d{4}[a-z]?|n\.d\.)/);
             const year = yearM?.[1] ?? '';
-            const firstName = part.split(/[,&]/)[0].trim();
-            const tag = tagMap.get(`${firstName}_${year}`) ?? tagMap.get(firstName);
+            const authorCue = part.replace(/,?\s*(?:n\.d\.|\d{4}[a-z]?)(?:.*)?$/i, '').trim();
+            const tag = resolveCitationTag(authorCue, year);
             if (tag && !tags.includes(tag)) tags.push(tag);
         }
         if (tags.length === 0) return null;
-        // CITATION Ref1 \l 9226 \m Ref2 \m Ref3 …
-        return ` CITATION ${tags[0]} \\l 9226 ${tags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ';
+        // CITATION Ref1 \l 1033 \m Ref2 \m Ref3 …
+        return ` CITATION ${tags[0]} \\l ${WORD_CITATION_LCID} ${tags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ';
     }
 
     const allMatches: CiteMatch[] = [];
 
     // Patrón 1 — Cita parentética: (García, 2023) / (García & López, 2023) / (García, 2023; López, 2021)
-    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{1,80},\s*(?:n\.d\.|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
+    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{1,140},\s*(?:n\.d\.|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
     let m: RegExpExecArray | null;
     while ((m = PAREN_RE.exec(text)) !== null) {
         const instr = buildInstr(m[1]);
@@ -80,15 +467,14 @@ function parseCitationRuns(
     // Patrón 2 — Cita narrativa: García (2023) / García et al. (2023) / García & López (2023)
     // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
     const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
-    const NARR_RE = /([A-ZÁ-ÚÑ][a-zá-úñ]+(?:\s+et\s+al\.)?(?:\s*&\s*[A-ZÁ-ÚÑ][a-zá-úñ]+)?)\s+(\(\d{4}[a-z]?(?:,\s*p{1,2}\.\s*\d[\d\u2013-]*)?\))/g;
+    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:\s+(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:n\.d\.|\d{4}[a-z]?)(?:,\s*p{1,2}\.\s*\d[\d\u2013-]*)?\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
         if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
-        const year = m[2].match(/\d{4}[a-z]?/)?.[0] ?? '';
-        const firstName = m[1].replace(/\s+et\s+al\./i, '').split(/\s*&\s*/)[0].trim();
-        const tag = tagMap.get(`${firstName}_${year}`) ?? tagMap.get(firstName);
+        const year = m[2].match(/n\.d\.|\d{4}[a-z]?/)?.[0] ?? '';
+        const tag = resolveCitationTag(m[1], year);
         if (tag) {
-            allMatches.push({ start: m.index, end: m.index + m[0].length, fullText: m[0], instr: ` CITATION ${tag} \\l 9226 ` });
+            allMatches.push({ start: m.index, end: m.index + m[0].length, fullText: m[0], instr: ` CITATION ${tag} \\l ${WORD_CITATION_LCID} ` });
         }
     }
 
@@ -108,6 +494,22 @@ function parseCitationRuns(
 }
 
 export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
+    const firstReferenceIndex = blocks.findIndex((b: any) => b.type === 'Reference');
+    let referenceSectionStartIndex = -1;
+
+    if (firstReferenceIndex > 0) {
+        for (let index = firstReferenceIndex - 1; index >= 0; index--) {
+            const block = blocks[index];
+            if (isReferenceHeadingBlock(block)) {
+                referenceSectionStartIndex = index;
+                break;
+            }
+            if (!isEmptyParagraphBlock(block)) {
+                break;
+            }
+        }
+    }
+
     // Extract references: prefer metadata; fall back to parsing the text string
     const referenceBlocks = blocks.filter((b: any) => b.type === 'Reference');
     console.log(`[docxGenerator] Total blocks: ${blocks.length}, Reference blocks: ${referenceBlocks.length}`);
@@ -115,30 +517,60 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         console.log('[docxGenerator] First ref block:', JSON.stringify(referenceBlocks[0]).slice(0, 200));
     }
 
-    const references = referenceBlocks
+    const normalizedReferences = referenceBlocks
         .filter((b: any) => b.metadata || b.text)
-        .map((b: any) => b.metadata ?? parseReferenceText(b.text ?? ''));
+        .map((b: any) => resolveReferenceMetadata(b))
+        .map((ref: ReferenceMetadata) => ({ ...ref, type: normalizeSourceType(ref.type), year: normalizeYear(ref.year) }));
+
+    const references = [...normalizedReferences]
+        .sort((a, b) => getReferenceSortKey(a).localeCompare(getReferenceSortKey(b)));
+
+    const sortedReferenceBlocks = references.map((ref) => ({
+        type: 'Reference',
+        metadata: ref,
+        text: buildReferencePlainText(ref),
+    }));
+
+    const hasReferences = sortedReferenceBlocks.length > 0;
+    const contentBlocks = hasReferences
+        ? blocks.filter((block: any, index: number) => {
+            if (block.type === 'Reference') return false;
+            if (index === referenceSectionStartIndex && isReferenceHeadingBlock(block)) return false;
+            if (referenceSectionStartIndex !== -1 && index > referenceSectionStartIndex && index < firstReferenceIndex && isEmptyParagraphBlock(block)) {
+                return false;
+            }
+            return true;
+        })
+        : blocks;
+
+    const documentBlocks = hasReferences
+        ? [
+            ...contentBlocks,
+            { type: 'Heading1', text: 'Referencias', __generatedReferenceHeading: true },
+            ...sortedReferenceBlocks,
+        ]
+        : blocks;
 
     console.log(`[docxGenerator] References for XML injection: ${references.length}`);
+    if (normalizedReferences.length > 0) {
+        console.log('[docxGenerator] First normalized input ref:', JSON.stringify(normalizedReferences[0]).slice(0, 200));
+    }
     if (references.length > 0) {
-        console.log('[docxGenerator] First parsed ref:', JSON.stringify(references[0]).slice(0, 200));
+        console.log('[docxGenerator] First alphabetical ref:', JSON.stringify(references[0]).slice(0, 200));
     }
 
     // Build citation tag map: "LastName_Year" → "Ref1", also "LastName" → "Ref1" as fallback
     const tagMap = new Map<string, string>();
     references.forEach((ref, i) => {
         const tag = `Ref${i + 1}`;
-        if (ref.author) {
-            const lastName = String(ref.author).split(',')[0].trim();
-            const year = String(ref.year ?? '');
-            if (lastName) {
-                tagMap.set(`${lastName}_${year}`, tag);
-                tagMap.set(lastName, tag); // fallback without year
-            }
-        }
+        const year = normalizeYear(String(ref.year ?? ''));
+        getReferenceCitationAliases(ref).forEach(alias => {
+            const normalizedAlias = normalizeCitationKey(alias);
+            if (!normalizedAlias) return;
+            tagMap.set(`${normalizedAlias}_${year}`, tag);
+            tagMap.set(normalizedAlias, tag);
+        });
     });
-
-    let hasInsertedReferencePageBreak = false;
 
     const doc = new Document({
         sections: [{
@@ -168,7 +600,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     },
                 },
             },
-            children: blocks.flatMap((block: any) => {
+            children: documentBlocks.flatMap((block: any, index: number) => {
                 // --- Special Handling for Title Page ---
                 if (block.type === 'TitlePage') {
                     const m = block.metadata || {};
@@ -214,7 +646,12 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     ];
                 }
 
-                const rawText = block.text || '';
+                const referenceMeta: ReferenceMetadata | null = block.type === 'Reference'
+                    ? resolveReferenceMetadata(block)
+                    : null;
+                const rawText = block.type === 'Reference' && referenceMeta
+                    ? buildReferencePlainText(referenceMeta)
+                    : block.text || '';
 
                 // Para referencias: insertar zero-width spaces en URLs largas para que
                 // Word pueda hacer line-break y no se salgan del margen de la página.
@@ -229,11 +666,13 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 const baseRunProps = { font: 'Times New Roman' as const, size: 24, bold: isBold, italics: isItalic };
 
                 // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año)
-                const hasCitations = ['Paragraph', 'Abstract', 'BlockQuote', 'ListItem'].includes(block.type);
+                const hasCitations = ['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5'].includes(block.type);
                 const textRun = new TextRun({ text, ...baseRunProps });
 
                 const paragraphOptions: any = {
-                    children: hasCitations
+                    children: block.type === 'Reference' && referenceMeta
+                        ? buildReferenceRuns(referenceMeta)
+                        : hasCitations
                         ? parseCitationRuns(text, tagMap, baseRunProps)
                         : [textRun],
                     spacing: { line: 480, lineRule: 'auto' }, // APA double spacing everywhere
@@ -258,6 +697,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         // APA 7: inline — la parte del título va bold (+ italic en H5), el resto normal
                         const dotIdx = text.indexOf('. ');
                         if (dotIdx > -1) {
+                            const continuationText = text.slice(dotIdx + 2);
                             paragraphOptions.children = [
                                 new TextRun({
                                     text: text.slice(0, dotIdx + 1),
@@ -267,10 +707,11 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                                     italics: block.type === 'Heading5',
                                 }),
                                 new TextRun({
-                                    text: text.slice(dotIdx + 1),
+                                    text: ' ',
                                     font: 'Times New Roman',
                                     size: 24,
                                 }),
+                                ...parseCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: 24 }),
                             ];
                         }
                         break;
@@ -307,16 +748,13 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         break;
                 }
 
-                if (block.type === 'Reference' && !hasInsertedReferencePageBreak) {
-                    hasInsertedReferencePageBreak = true;
+                if (block.__generatedReferenceHeading) {
+                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const needsPageBreak = previousBlock && previousBlock.type !== 'TitlePage';
+
                     return [
-                        new Paragraph({ children: [new PageBreak()] }),
-                        new Paragraph({
-                            children: [new TextRun({ text: "Referencias", font: "Times New Roman", size: 24, bold: true })],
-                            alignment: AlignmentType.CENTER,
-                            spacing: { line: 480, lineRule: 'auto' }
-                        }),
-                        new Paragraph(paragraphOptions)
+                        ...(needsPageBreak ? [new Paragraph({ children: [new PageBreak()] })] : []),
+                        new Paragraph(paragraphOptions),
                     ];
                 }
 
@@ -347,24 +785,35 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         const tag = `Ref${index + 1}`;
         const source = root.ele('b:Source');
         source.ele('b:Tag').txt(tag).up()
-            .ele('b:SourceType').txt(ref.type || 'Book').up();
+            .ele('b:SourceType').txt(normalizeSourceType(ref.type)).up()
+            .ele('b:LCID').txt(WORD_CITATION_LCID).up();
 
         if (ref.author) {
-            // Parse "Apellido, A. B." into Last / First parts
-            const authorStr = String(ref.author);
-            const commaIdx = authorStr.indexOf(',');
-            const last = commaIdx >= 0 ? authorStr.slice(0, commaIdx).trim() : authorStr.trim();
-            const first = commaIdx >= 0 ? authorStr.slice(commaIdx + 1).trim() : '';
-            const person = source.ele('b:Author').ele('b:Author').ele('b:NameList').ele('b:Person');
-            person.ele('b:Last').txt(last).up();
-            if (first) person.ele('b:First').txt(first).up();
-            person.up().up().up().up();
+            const authorNode = source.ele('b:Author').ele('b:Author');
+            const authors = splitAuthors(String(ref.author));
+            if (authors.some(author => author.corporate)) {
+                authorNode.ele('b:Corporate').txt(authors[0].corporate ?? '').up();
+            } else {
+                const nameList = authorNode.ele('b:NameList');
+                authors.forEach(author => {
+                    const person = nameList.ele('b:Person');
+                    if (author.last) person.ele('b:Last').txt(author.last).up();
+                    if (author.first) person.ele('b:First').txt(author.first).up();
+                    person.up();
+                });
+                nameList.up();
+            }
+            authorNode.up().up();
         }
 
         if (ref.title) source.ele('b:Title').txt(String(ref.title)).up();
         if (ref.year) source.ele('b:Year').txt(String(ref.year)).up();
         if (ref.publisher) source.ele('b:Publisher').txt(String(ref.publisher)).up();
         if (ref.city) source.ele('b:City').txt(String(ref.city)).up();
+        if (ref.journal) source.ele('b:JournalName').txt(String(ref.journal)).up();
+        if (ref.volume) source.ele('b:Volume').txt(String(ref.volume)).up();
+        if (ref.issue) source.ele('b:Issue').txt(String(ref.issue)).up();
+        if (ref.pages) source.ele('b:Pages').txt(String(ref.pages)).up();
         if (ref.url) source.ele('b:URL').txt(String(ref.url)).up();
     });
 

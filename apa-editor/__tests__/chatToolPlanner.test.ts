@@ -1,0 +1,161 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const createMessageMock = vi.fn();
+const clientOptionsMock: any[] = [];
+
+vi.mock('@/lib/gemini-cli', () => ({
+    GeminiCliClient: class {
+        constructor(options?: any) {
+            clientOptionsMock.push(options ?? {});
+        }
+
+        createMessage = createMessageMock;
+    },
+}));
+
+vi.mock('@/lib/referenceTools', () => ({
+    webSearch: vi.fn(),
+    verifyUrls: vi.fn(),
+    resolveDoi: vi.fn(),
+    buildApaFromCrossRef: vi.fn(),
+}));
+
+vi.mock('@/lib/embeddingCache', () => ({
+    topKByRelevance: vi.fn(),
+}));
+
+vi.mock('@/lib/citationAiTools', () => ({
+    runCitationAuditWithAi: vi.fn(),
+    runCitationCorrectionWithAi: vi.fn(),
+}));
+
+vi.mock('@/lib/referenceAiTools', () => ({
+    runReferenceCorrectionWithAi: vi.fn(),
+}));
+
+describe('chat tool planner', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        createMessageMock.mockReset();
+        clientOptionsMock.length = 0;
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('should plan tool calls through Gemini API', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                candidates: [
+                    {
+                        content: {
+                            parts: [
+                                {
+                                    functionCall: {
+                                        name: 'web_search',
+                                        args: { query: 'referencias bibliográficas comercio electrónico' },
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                ],
+            }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls('agrega referencias reales', 'Comercio electrónico en Colombia', {
+            provider: 'gemini-api',
+            apiKey: 'test-key',
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'web_search',
+                args: { query: 'referencias bibliográficas comercio electrónico' },
+            },
+        ]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('should plan tool calls through Gemini CLI function calling', async () => {
+        createMessageMock.mockImplementation(async function* () {
+            yield {
+                type: 'tool_calls',
+                tool_call: {
+                    function: {
+                        name: 'verify_links',
+                        arguments: JSON.stringify({ urls: [] }),
+                    },
+                },
+            };
+        });
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls('verifica los links de las referencias', 'Documento de prueba', {
+            provider: 'gemini-cli',
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'verify_links',
+                args: { urls: [] },
+            },
+        ]);
+        expect(createMessageMock).toHaveBeenCalledTimes(1);
+        expect(clientOptionsMock[0]).toEqual(expect.objectContaining({ enableGoogleSearch: false }));
+    });
+
+    it('should not expose web search to Gemini CLI planner when no REST api key is available', async () => {
+        createMessageMock.mockImplementation(async function* () {
+            yield {
+                type: 'text',
+                text: 'sin herramientas',
+            };
+        });
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        await planToolCalls('busca referencias reales', 'Documento de prueba', {
+            provider: 'gemini-cli',
+        });
+
+        expect(createMessageMock).toHaveBeenCalledTimes(1);
+        expect(clientOptionsMock[0]).toEqual(expect.objectContaining({ enableGoogleSearch: false }));
+        const toolDefinitions = createMessageMock.mock.calls[0][2] as Array<{ name: string }>;
+        expect(toolDefinitions.some(tool => tool.name === 'web_search')).toBe(false);
+    });
+
+    it('should expose web search to Gemini CLI planner when a REST api key is available', async () => {
+        createMessageMock.mockImplementation(async function* () {
+            yield {
+                type: 'tool_calls',
+                tool_call: {
+                    function: {
+                        name: 'web_search',
+                        arguments: JSON.stringify({ query: 'fuentes reales sobre ecommerce' }),
+                    },
+                },
+            };
+        });
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls('busca referencias reales', 'Documento de prueba', {
+            provider: 'gemini-cli',
+            apiKey: 'test-key',
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'web_search',
+                args: { query: 'fuentes reales sobre ecommerce' },
+            },
+        ]);
+        expect(clientOptionsMock[0]).toEqual(expect.objectContaining({ enableGoogleSearch: false }));
+        const toolDefinitions = createMessageMock.mock.calls[0][2] as Array<{ name: string }>;
+        expect(toolDefinitions.some(tool => tool.name === 'web_search')).toBe(true);
+    });
+});

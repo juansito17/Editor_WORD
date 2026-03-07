@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest';
+import JSZip from 'jszip';
+import { parseReferenceText } from '../src/lib/docxGenerator';
+import { generateApaDocxBuffer } from '../src/lib/docxGenerator';
+import { apaReferenceFixtures } from './fixtures/apaReferenceFixtures';
+import { apaAmbiguousReferenceFixtures } from './fixtures/apaAmbiguousReferenceFixtures';
+import { getReferenceReviewFlags } from '../src/lib/referenceReview';
+
+describe('APA regression fixtures', () => {
+    it.each(apaReferenceFixtures)('should keep parsing fixture $id stable', ({ raw, expected }) => {
+        const parsed = parseReferenceText(raw);
+
+        expect(parsed.type).toBe(expected.type);
+        if (expected.author) expect(parsed.author).toBe(expected.author);
+        if (expected.year) expect(parsed.year).toBe(expected.year);
+        if (expected.title) expect(parsed.title).toBe(expected.title);
+        if (expected.publisher) expect(parsed.publisher).toBe(expected.publisher);
+        if (expected.journal) expect(parsed.journal).toBe(expected.journal);
+        if (expected.volume) expect(parsed.volume).toBe(expected.volume);
+        if (expected.issue) expect(parsed.issue).toBe(expected.issue);
+        if (expected.pages) expect(parsed.pages).toBe(expected.pages);
+        if (expected.doi) expect(parsed.doi).toBe(expected.doi);
+        if (expected.url) expect(parsed.url).toBe(expected.url);
+    });
+
+    it('should generate bibliography xml for all regression fixtures without losing source types', async () => {
+        const blocks = apaReferenceFixtures.map(fixture => ({
+            type: 'Reference',
+            metadata: parseReferenceText(fixture.raw),
+        }));
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
+
+        expect((bibliographyXml.match(/<b:Source>/g) ?? [])).toHaveLength(apaReferenceFixtures.length);
+        expect(bibliographyXml).toContain('<b:SourceType>Book</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>JournalArticle</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>InternetSite</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>Report</b:SourceType>');
+    });
+
+    it.each(apaReferenceFixtures)('should preserve xml fingerprint for fixture $id', async ({ raw, xmlContains = [] }) => {
+        const blocks = [{ type: 'Reference', metadata: parseReferenceText(raw) }];
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
+
+        xmlContains.forEach(fragment => {
+            expect(bibliographyXml).toContain(fragment);
+        });
+    });
+
+    it.each(apaAmbiguousReferenceFixtures)('should flag ambiguous fixture $id for review', ({ raw, expectedSignals }) => {
+        const parsed = parseReferenceText(raw);
+        const signals = getReferenceReviewFlags(parsed);
+
+        if (expectedSignals.missingAuthor) expect(signals.missingAuthor).toBe(true);
+        if (expectedSignals.missingYear) expect(signals.missingYear).toBe(true);
+        if (expectedSignals.missingSourceContainer) expect(signals.missingSourceContainer).toBe(true);
+        if (expectedSignals.genericFallbackType) expect(signals.genericFallbackType).toBe(true);
+    });
+
+    it('should keep incomplete institutional reports as Report instead of downgrading to Book', () => {
+        const parsed = parseReferenceText('Cámara Colombiana de Comercio Electrónico. (2025). Informe de la industria de comercio electrónico en Colombia.');
+
+        expect(parsed.type).toBe('Report');
+        expect(parsed.author).toBe('Cámara Colombiana de Comercio Electrónico.');
+        expect(parsed.title).toBe('Informe de la industria de comercio electrónico en Colombia');
+        expect(parsed.publisher).toBe('');
+    });
+});
