@@ -64,5 +64,270 @@
       "type": "Paragraph",
       "text": "En la actualidad, la digitalización ha dejado de ser un valor agregado para convertirse en una necesidad imperativa para el comercio. Fomentar el consumo interno a través de herramientas tecnológicas influye directamente en el crecimiento económico de la región de Urabá y constituye un paso fundamental hacia la modernización tecnológica de sus habitantes."
     }
+  ],
+  "3015d3840089f602b067a54337649cb6fd629b302ea012d126591634988a3484": [
+    {
+      "type": "TitlePage",
+      "text": "UrabáGo: Centralización del Comercio Regional mediante una Plataforma E-commerce",
+      "metadata": {
+        "title": "UrabáGo: Centralización del Comercio Regional mediante una Plataforma E-commerce",
+        "author": "Jean Pierre Muñoz Roldán y Juan Manuel Peña Úsuga",
+        "affiliation": "Facultad de Ingeniería, Politécnico Colombiano Jaime Isaza Cadavid",
+        "course": "Formulación y Evaluación de Proyectos de TI",
+        "instructor": "Nosliu Zeley Vélez Llanos",
+        "date": "24 de febrero de 2026"
+      }
+    },
+    {
+      "type": "Heading1",
+      "text": "Objetivos"
+    },
+    {
+      "type": "Heading2",
+      "text": "Objetivo General"
+    },
+    {
+      "type": "Paragraph",
+      "text": "Desarrollar una aplicación multiplataforma de comercio electrónico orientada a la centralización del intercambio comercial en la región de Urabá. Esto se logrará mediante la integración de un ecosistema digital que facilite la adquisición, comercialización y visibilización de productos locales."
+    },
+    {
+      "type": "Heading2",
+      "text": "Objetivos Específicos"
+    },
+    {
+      "type": "ListItem",
+      "text": "Integrar una pasarela de pagos para facilitar la gestión de transacciones financieras dentro de la plataforma."
+    },
+    {
+      "type": "ListItem",
+      "text": "Diseñar una base de datos relacional en PostgreSQL, empleando la extensión PostGIS para la gestión eficiente de datos geoespaciales."
+    },
+    {
+      "type": "ListItem",
+      "text": "Implementar una interfaz de programación de aplicaciones (API) geográfica para la visualización intuitiva de ubicaciones."
+    },
+    {
+      "type": "ListItem",
+      "text": "Incorporar un sistema de gestión de transacciones y calificación para productos y establecimientos comerciales."
+    },
+    {
+      "type": "Heading1",
+      "text": "Justificación"
+    },
+    {
+      "type": "Paragraph",
+      "text": "La región de Urabá experimenta un crecimiento comercial sostenido; no obstante, la visibilidad de este sector es limitada. Existen negocios que satisfacen necesidades específicas, como el sector de la electrónica, que se concentran en zonas geográficas delimitadas. Esta situación provoca que la población de áreas periféricas desconozca la oferta local y opte por adquirir productos a través de plataformas externas, tales como Mercado Libre o el comercio de la ciudad de Medellín. A este fenómeno se suma un rezago en la digitalización comercial, lo cual resta eficiencia a la experiencia del cliente y dificulta la búsqueda ágil de productos."
+    },
+    {
+      "type": "Paragraph",
+      "text": "UrabáGo surge como una solución integral ante este ecosistema fragmentado y con baja agilidad digital. El proyecto centraliza los establecimientos de la región en una aplicación mediante un sistema multicomercio. Al establecer esta plataforma unificada, se pretende conectar la oferta local con la demanda de los habitantes, trasladando el inventario y los servicios de las tiendas físicas a un entorno digital de fácil acceso."
+    },
+    {
+      "type": "Paragraph",
+      "text": "La implementación de este proyecto generará un impacto directo en la economía regional. Por un lado, brindará visibilidad a negocios emergentes y permitirá incrementar la rentabilidad de los comercios consolidados, eliminando la necesidad de inversiones individuales en el desarrollo de aplicaciones propias. Para los usuarios, representará una mayor comodidad en el proceso de adquisición y un ahorro económico al disponer de un catálogo de proximidad que fomenta el consumo local."
+    },
+    {
+      "type": "Paragraph",
+      "text": "En la actualidad, la digitalización ha dejado de ser un valor agregado para convertirse en una necesidad imperativa para el comercio. Fomentar el consumo interno a través de herramientas tecnológicas influye directamente en el crecimiento económico de la región de Urabá y constituye un paso fundamental hacia la modernización tecnológica de sus habitantes."
+    },
+    {
+      "type": "Heading1",
+      "text": "Estudio de Mercado"
+    },
+    {
+      "type": "Heading2",
+      "text": "Sector Económico"
+    },
+    {
+      "type": "Paragraph",
+      "text": "El proyecto UrabáGo se inscribe en el sector económico terciario (servicios), específicamente en el subsector de las Tecnologías de la Información y las Comunicaciones (TIC) y el comercio electrónico (e-commerce). Este sector se define como el ecosistema de empresas y plataformas que facilitan la comercialización de bienes y servicios a través de redes informáticas y dispositivos móviles, optimizando la conexión entre la oferta —comerciantes locales, restaurantes y prestadores de servicios— y la demanda —consumidores finales— mediante soluciones digitales y logística de última milla (Laudon y Traver, 2021)."
+    }
+  ],
+  "29199f24dc876907d1de1701db540eeed48d723f43ce89133731da888e5994b7": [
+    {
+      "type": "Paragraph",
+      "text": "Durante el último quinquenio, el sector del comercio electrónico y las plataformas de Tecnologías de la Información y las Comunicaciones (TIC) en Colombia han experimentado una evolución sin precedentes."
+    },
+    {
+      "type": "Heading4",
+      "text": "Periodo 2021-2022. Tras la aceleración impulsada por la pandemia de COVID-19, el sector consolidó el cambio en los hábitos de los consumidores. Las compras en línea dejaron de ser una alternativa de emergencia para convertirse en un comportamiento de consumo habitual."
+    },
+    {
+      "type": "Heading4",
+      "text": "Periodo 2023-2024. Se evidenció una fase de maduración tecnológica. La penetración de teléfonos inteligentes (smartphones) y la expansión de la red 4G, junto con los inicios de la implementación de la tecnología 5G en el país, permitieron que el comercio electrónico se descentralizara, migrando desde las ciudades principales (Bogotá, Medellín y Cali) hacia ciudades intermedias y regiones estratégicas como el Urabá (Ministerio de Tecnologías de la Información y las Comunicaciones [MinTIC], 2024)."
+    },
+    {
+      "type": "Heading4",
+      "text": "Periodo 2025-2026. El estado actual del sector está marcado por el Quick Commerce (comercio rápido), la integración de inteligencia artificial para la personalización de la experiencia de usuario y un enfoque robusto en la logística hiperlocal, con el fin de satisfacer a un consumidor que exige inmediatez y conveniencia (Cámara Colombiana de Comercio Electrónico [CCCE], 2025)."
+    },
+    {
+      "type": "Paragraph",
+      "text": "El comercio electrónico en Colombia ha mantenido tasas de crecimiento sostenidas de dos dígitos en los últimos años. Según la CCCE (2025), las ventas minoristas en línea representan una porción cada vez más significativa del Producto Interno Bruto (PIB) comercial del país. Las razones fundamentales de este comportamiento se describen a continuación:"
+    },
+    {
+      "type": "ListItem",
+      "text": "Inclusión financiera y fintech: La masificación de billeteras digitales (como Nequi y Daviplata) y pasarelas de pago ha facilitado que la población tradicionalmente no bancarizada pueda realizar transacciones en línea (Colombia Fintech, 2023)."
+    },
+    {
+      "type": "ListItem",
+      "text": "Penetración de internet móvil: El aumento sostenido de conexiones a internet móvil de banda ancha ha democratizado el acceso a las plataformas de consumo."
+    },
+    {
+      "type": "ListItem",
+      "text": "Conveniencia y ahorro de tiempo: El consumidor actual valora la optimización de su tiempo y prefiere asumir el costo de envío para recibir productos directamente en su domicilio u oficina."
+    },
+    {
+      "type": "Heading2",
+      "text": "Principales Productos y Necesidades del Mercado del Sector"
+    },
+    {
+      "type": "Heading3",
+      "text": "Productos Principales"
+    },
+    {
+      "type": "Paragraph",
+      "text": "Entre los productos destacados se encuentran las plataformas de marketplace (donde convergen múltiples vendedores), aplicaciones de delivery (entrega de alimentos y bienes de consumo masivo), billeteras digitales y software de gestión logística (SaaS)."
+    },
+    {
+      "type": "Heading3",
+      "text": "Necesidades del Mercado"
+    },
+    {
+      "type": "ListItem",
+      "text": "Logística de última milla eficiente: Garantizar entregas rápidas y en condiciones óptimas."
+    },
+    {
+      "type": "ListItem",
+      "text": "Seguridad y confianza: Implementar protocolos de protección de datos personales y transacciones seguras para mitigar la desconfianza del consumidor."
+    },
+    {
+      "type": "ListItem",
+      "text": "Digitalización de las Mipymes locales: Las micro, pequeñas y medianas empresas en regiones como el Urabá requieren acompañamiento y plataformas intuitivas para la transición digital, dada su carencia de infraestructura propia para la distribución."
+    },
+    {
+      "type": "Paragraph",
+      "text": "A nivel nacional y regional, el mercado de las plataformas de delivery y comercio electrónico está liderado por los siguientes actores:"
+    },
+    {
+      "type": "ListItem",
+      "text": "Rappi: Principal referente y unicornio colombiano, competidor directo bajo el modelo de SuperApp y entregas a domicilio de alimentos, supermercados y farmacia."
+    },
+    {
+      "type": "ListItem",
+      "text": "MercadoLibre: Líder en la compra y venta de productos de retail con una infraestructura logística robusta en todo el territorio nacional."
+    },
+    {
+      "type": "ListItem",
+      "text": "PedidosYa y Didi Food: Competidores destacados en el segmento de entrega de alimentos preparados, con estrategias de expansión agresivas en ciudades intermedias."
+    },
+    {
+      "type": "Heading1",
+      "text": "Referencias"
+    },
+    {
+      "type": "Reference",
+      "text": "Cámara Colombiana de Comercio Electrónico. (2025). Informe de la industria de comercio electrónico en Colombia.",
+      "metadata": {
+        "type": "Report",
+        "author": "Cámara Colombiana de Comercio Electrónico",
+        "title": "Informe de la industria de comercio electrónico en Colombia",
+        "year": "2025",
+        "publisher": null
+      }
+    },
+    {
+      "type": "Reference",
+      "text": "Colombia Fintech. (2023). Evolución de las billeteras digitales y la inclusión financiera en el mercado colombiano.",
+      "metadata": {
+        "type": "Report",
+        "author": "Colombia Fintech",
+        "title": "Evolución de las billeteras digitales y la inclusión financiera en el mercado colombiano",
+        "year": "2023",
+        "publisher": null
+      }
+    },
+    {
+      "type": "Reference",
+      "text": "Ministerio de Tecnologías de la Información y las Comunicaciones. (2024). Reporte de conectividad y penetración de TIC en las regiones de Colombia.",
+      "metadata": {
+        "type": "Report",
+        "author": "Ministerio de Tecnologías de la Información y las Comunicaciones",
+        "title": "Reporte de conectividad y penetración de TIC en las regiones de Colombia",
+        "year": "2024",
+        "publisher": null
+      }
+    }
+  ],
+  "75f62390cb882b161db45dd31a7c4b9db99f5b17cd25ff2539d72f0390b62e09": [
+    {
+      "type": "Heading2",
+      "text": "Competencia Indirecta e Informal"
+    },
+    {
+      "type": "Paragraph",
+      "text": "En regiones en desarrollo como Urabá, un referente competitivo significativo lo constituyen los grupos de comercio en redes sociales (e.g., Facebook, WhatsApp), los cuales son gestionados mediante empresas de mensajería tradicional o servicios de mototaxismo local."
+    },
+    {
+      "type": "Heading1",
+      "text": "Referencias"
+    },
+    {
+      "type": "Reference",
+      "text": "Cámara Colombiana de Comercio Electrónico. (2025). Informe anual del comportamiento del eCommerce en Colombia. CCCE. https://www.ccce.org.co/",
+      "metadata": {
+        "type": "Report",
+        "author": "Cámara Colombiana de Comercio Electrónico",
+        "title": "Informe anual del comportamiento del eCommerce en Colombia",
+        "year": "2025",
+        "publisher": "CCCE",
+        "url": "https://www.ccce.org.co/"
+      }
+    },
+    {
+      "type": "Reference",
+      "text": "Colombia Fintech. (2023). Evolución de los pagos digitales y la inclusión financiera en Colombia. Asociación Colombia Fintech. https://www.colombiafintech.co/",
+      "metadata": {
+        "type": "Report",
+        "author": "Colombia Fintech",
+        "title": "Evolución de los pagos digitales y la inclusión financiera en Colombia",
+        "year": "2023",
+        "publisher": "Asociación Colombia Fintech",
+        "url": "https://www.colombiafintech.co/"
+      }
+    },
+    {
+      "type": "Reference",
+      "text": "Laudon, K. C., y Traver, C. G. (2021). E-commerce: Negocios, tecnología, sociedad (16.ª ed.). Pearson Educación.",
+      "metadata": {
+        "type": "Book",
+        "author": "Laudon, K. C., y Traver, C. G.",
+        "title": "E-commerce: Negocios, tecnología, sociedad",
+        "year": "2021",
+        "publisher": "Pearson Educación"
+      }
+    },
+    {
+      "type": "Reference",
+      "text": "Ministerio de Tecnologías de la Información y las Comunicaciones. (2024). Boletín trimestral de las TIC: Cifras de penetración de internet y telefonía móvil en Colombia. Gobierno de Colombia. https://colombiatic.mintic.gov.co/",
+      "metadata": {
+        "type": "Report",
+        "author": "Ministerio de Tecnologías de la Información y las Comunicaciones",
+        "title": "Boletín trimestral de las TIC: Cifras de penetración de internet y telefonía móvil en Colombia",
+        "year": "2024",
+        "publisher": "Gobierno de Colombia",
+        "url": "https://colombiatic.mintic.gov.co/"
+      }
+    },
+    {
+      "type": "Reference",
+      "text": "Departamento Administrativo Nacional de Estadística. (2020). Clasificación Industrial Internacional Uniforme de todas las actividades económicas. Revisión 4 adaptada para Colombia (CIIU Rev. 4 A.C.). https://www.dane.gov.co/files/sen/nomenclatura/ciiu/CIIU_Rev_4_AC2020.pdf",
+      "metadata": {
+        "type": "WebSite",
+        "author": "Departamento Administrativo Nacional de Estadística",
+        "title": "Clasificación Industrial Internacional Uniforme de todas las actividades económicas. Revisión 4 adaptada para Colombia (CIIU Rev. 4 A.C.)",
+        "year": "2020",
+        "url": "https://www.dane.gov.co/files/sen/nomenclatura/ciiu/CIIU_Rev_4_AC2020.pdf"
+      }
+    }
   ]
 }

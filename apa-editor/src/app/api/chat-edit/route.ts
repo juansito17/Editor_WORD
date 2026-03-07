@@ -1,5 +1,6 @@
-import { webSearch, verifyUrls } from '@/lib/referenceTools';
+import { webSearch, verifyUrls, resolveDoi, buildApaFromCrossRef } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
+import { topKByRelevance } from '@/lib/embeddingCache';
 import { jsonrepair } from 'jsonrepair';
 
 // ── Utilidades ────────────────────────────────────────────────────────────────
@@ -33,7 +34,7 @@ async function* streamGeminiCli(prompt: string, systemPrompt: string): AsyncGene
 const GEMINI_MODELS = [
     'gemini-3-flash-preview',
     'gemini-2.5-flash-lite',
-    'gemini-3.1-pro-preview',
+    'gemini-2.5-pro',
 ];
 
 async function* streamGemini(prompt: string, systemPrompt: string, userApiKey?: string): AsyncGenerator<string> {
@@ -165,6 +166,262 @@ function extractRefUrls(blocks: any[]): string[] {
     return [...urls];
 }
 
+// ── Edit scope: sección específica vs documento completo ──────────────────────
+
+/** Extrae el número de ítems a conservar del mensaje del usuario, si está presente. */
+function extractKeepCount(msg: string): number | null {
+    const wordMap: Record<string, number> = {
+        'una': 1, 'uno': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
+        'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9, 'diez': 10,
+    };
+    const m = msg.match(
+        /\b(?:solo?|únicamente|conserva[r]?|deja[r]?|mantén|manten|keep|dejar)\s+(?:solo?\s+)?(\d+|una?|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\b/i,
+    );
+    if (!m) return null;
+    const raw = m[1].toLowerCase();
+    return wordMap[raw] ?? (parseInt(raw, 10) || null);
+}
+
+type EditScope = 'full' | 'references' | 'abstract' | 'introduction' | 'conclusion';
+
+/** Detecta si el mensaje apunta a una sección específica del documento (sin llamada extra al LLM). */
+function classifyEditScope(message: string): EditScope {
+    const m = message.toLowerCase();
+    if (/\b(referencia[s]?|bibliograf[íi]a|bibliograph[yi]|fuentes?\s+bibliográficas?|reference[s]?)\b/.test(m)) return 'references';
+    // "abstract" como sección — excluye "un abstract" o "crea abstract" (serían sección nueva = full scope)
+    if (/\b(abstract)\b/.test(m) && !/\b(crea(r)?|agrega(r)?|añade|añadir|genera(r)?|incluye|incluir)\s+(un\s+)?abstract\b/.test(m)) return 'abstract';
+    if (/\bintroducci[oó]n\b/.test(m)) return 'introduction';
+    if (/\bconclusio?n(es)?\b/.test(m)) return 'conclusion';
+    return 'full';
+}
+
+interface SectionInfo { section: any[]; start: number; end: number; }
+
+/**
+ * Extrae el rango de bloques de la sección detectada.
+ * Returns null si la sección no existe en el documento (fallback a full).
+ */
+function extractSection(scope: EditScope, blocks: any[]): SectionInfo | null {
+    if (scope === 'full' || !blocks.length) return null;
+
+    if (scope === 'references') {
+        // Empieza en el primer bloque Reference o en el heading "Referencias / References"
+        const start = blocks.findIndex(b =>
+            b.type === 'Reference' ||
+            (['Heading1', 'Heading2'].includes(b.type) && /referencias|references/i.test(b.text ?? ''))
+        );
+        if (start === -1) return null;
+        return { section: blocks.slice(start), start, end: blocks.length - 1 };
+    }
+
+    const headingRe: Record<string, RegExp> = {
+        abstract: /\b(abstract|resumen)\b/i,
+        introduction: /\bintroducci[oó]n\b/i,
+        conclusion: /\bconclusio?n(es)?\b/i,
+    };
+    const re = headingRe[scope];
+    if (!re) return null;
+
+    const headingIdx = blocks.findIndex(b =>
+        ['Heading1', 'Heading2', 'Heading3'].includes(b.type) && re.test(b.text ?? '')
+    );
+    if (headingIdx === -1) return null;
+
+    // El siguiente heading del mismo nivel o superior marca el fin de la sección
+    const headingLevel = parseInt((blocks[headingIdx].type as string).replace('Heading', ''), 10);
+    let end = blocks.length - 1;
+    for (let i = headingIdx + 1; i < blocks.length; i++) {
+        const hMatch = (blocks[i].type as string).match(/^Heading(\d)$/);
+        if (hMatch && parseInt(hMatch[1], 10) <= headingLevel) { end = i - 1; break; }
+    }
+    return { section: blocks.slice(headingIdx, end + 1), start: headingIdx, end };
+}
+
+// ── Herramientas AI (function calling) ────────────────────────────────────────
+
+interface ToolCall {
+    name: string;
+    args: Record<string, unknown>;
+}
+
+const TOOL_DECLARATIONS = [
+    {
+        name: 'web_search',
+        description:
+            'Busca en internet referencias bibliográficas académicas, datos actualizados, autores, publicaciones, estadísticas o cualquier información factual verificada. Úsala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites información que no tienes disponible. También úsala cuando el usuario pida agregar o incluir referencias sin especificar cuáles.',
+        parameters: {
+            type: 'object',
+            properties: {
+                query: {
+                    type: 'string',
+                    description: 'Consulta de búsqueda optimizada. Incluye el tema del documento para obtener referencias relevantes.',
+                },
+            },
+            required: ['query'],
+        },
+    },
+    {
+        name: 'verify_links',
+        description:
+            'Verifica si las URLs presentes en las referencias del documento están activas (HTTP 200) o muertas (404, timeout, error). Úsala cuando el usuario pida verificar, comprobar, revisar o chequear los links, URLs o referencias del documento.',
+        parameters: {
+            type: 'object',
+            properties: {
+                urls: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Lista de URLs HTTP(S) a verificar. Puede estar vacía; en ese caso se extraerán automáticamente del documento.',
+                },
+            },
+            required: ['urls'],
+        },
+    },
+    {
+        name: 'resolve_doi',
+        description:
+            'Obtiene los metadatos completos (autores, año, título, revista, volumen, páginas, DOI) de un artículo científico a partir de su DOI. Úsala cuando el usuario proporcione un DOI o cuando necesites completar o verificar datos bibliográficos de una referencia específica.',
+        parameters: {
+            type: 'object',
+            properties: {
+                doi: {
+                    type: 'string',
+                    description: 'DOI del artículo (ej: 10.1038/nature12345 o https://doi.org/10.1038/nature12345)',
+                },
+            },
+            required: ['doi'],
+        },
+    },
+] as const;
+
+/**
+ * Llama a Gemini (planificación, sin streaming) para decidir qué herramientas
+ * son necesarias dado el mensaje del usuario y el contexto del documento.
+ * Falla de forma segura devolviendo [] si la llamada no tiene éxito.
+ */
+async function planToolCalls(message: string, docTitle: string, apiKey: string): Promise<ToolCall[]> {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`;
+    const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
+    const planningPrompt =
+        `${context}Mensaje del usuario: "${message}"\n\n` +
+        `¿Necesitas alguna herramienta para responder correctamente? ` +
+        `Si el usuario solo pide editar texto o consultar el contenido del documento, no llames ninguna herramienta.`;
+
+    try {
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
+                tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+                toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+                generationConfig: { temperature: 0.0, maxOutputTokens: 256 },
+            }),
+            signal: AbortSignal.timeout(20_000),
+        });
+
+        if (!res.ok) {
+            console.warn(`planToolCalls: HTTP ${res.status}`);
+            return [];
+        }
+
+        const json = await res.json();
+        const parts: any[] = json.candidates?.[0]?.content?.parts ?? [];
+        return parts
+            .filter((p: any) => p.functionCall)
+            .map((p: any) => ({
+                name: p.functionCall.name as string,
+                args: (p.functionCall.args ?? {}) as Record<string, unknown>,
+            }));
+    } catch (e) {
+        console.warn('planToolCalls failed, skipping tools:', e);
+        return [];
+    }
+}
+
+/** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
+async function executeTool(
+    call: ToolCall,
+    blocks: any[],
+    apiKey: string | undefined,
+    send: (data: object) => Promise<void>,
+): Promise<string> {
+    if (call.name === 'web_search') {
+        await send({ status: 'searching' });
+        try {
+            const query = String(call.args.query ?? '');
+            const result = await webSearch(query, apiKey);
+            const sourcesList = result.sources
+                .slice(0, 8)
+                .map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`)
+                .join('\n');
+            await send({ status: 'thinking' });
+            return [
+                'RESULTADOS DE BÚSQUEDA WEB (información real verificada por Google Search):',
+                result.text.slice(0, 6000),
+                '\nFUENTES REALES (URLs exactas obtenidas de la búsqueda — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):',
+                sourcesList,
+                '\nREGLA CRÍTICA: Si el usuario pide referencias o fuentes, SOLO usa las URLs que aparecen en la lista de FUENTES REALES de arriba. NUNCA generes URLs que no estén en esa lista.',
+            ].join('\n');
+        } catch (e) {
+            await send({ status: 'thinking' });
+            console.warn('web_search tool failed:', e);
+            return 'La búsqueda web no pudo completarse. Responde con la información que tengas disponible.';
+        }
+    }
+
+    if (call.name === 'verify_links') {
+        await send({ status: 'verifying' });
+        try {
+            const urlsArg = Array.isArray(call.args.urls) ? (call.args.urls as string[]) : [];
+            const urlsToCheck = urlsArg.length > 0 ? urlsArg : extractRefUrls(blocks);
+            if (urlsToCheck.length === 0) {
+                await send({ status: 'thinking' });
+                return 'No se encontraron URLs en los bloques de Referencia del documento actual.';
+            }
+            const results = await verifyUrls(urlsToCheck);
+            const lines = results.map(r =>
+                r.alive
+                    ? `✅ ${r.url} → HTTP ${r.status} (activa)`
+                    : `❌ ${r.url} → ${r.error ?? `HTTP ${r.status}`} (inactiva)`,
+            );
+            await send({ status: 'thinking' });
+            return [
+                'VERIFICACIÓN REAL DE URLs (comprobadas mediante HTTP — resultados 100% reales, no inferidos):',
+                lines.join('\n'),
+                '\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina o corrige las referencias cuya URL esté marcada con ❌. Si la fuente sigue siendo válida pero la URL falló, mantén la referencia SIN URL.',
+            ].join('\n');
+        } catch (e) {
+            await send({ status: 'thinking' });
+            console.warn('verify_links tool failed:', e);
+            return 'No se pudieron verificar los links en este momento.';
+        }
+    }
+
+    if (call.name === 'resolve_doi') {
+        try {
+            const doi = String(call.args.doi ?? '');
+            const resolved = await resolveDoi(doi);
+            const apa = resolved.raw ? buildApaFromCrossRef(resolved.raw) : '';
+            return [
+                `METADATOS DOI ${doi}:`,
+                `Título: ${resolved.title}`,
+                `Autores: ${resolved.authors}`,
+                `Año: ${resolved.year}`,
+                `Fuente: ${resolved.source}`,
+                `DOI: ${resolved.doi ?? 'N/A'}`,
+                `URL: ${resolved.url ?? 'N/A'}`,
+                apa ? `\nReferencia APA 7 generada:\n${apa}` : '',
+            ].filter(Boolean).join('\n');
+        } catch (e) {
+            console.warn('resolve_doi tool failed:', e);
+            return `No se pudieron obtener los metadatos del DOI ${call.args.doi}.`;
+        }
+    }
+
+    console.warn(`executeTool: herramienta desconocida "${call.name}"`);
+    return '';
+}
+
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
@@ -198,13 +455,35 @@ export async function POST(req: Request) {
             if (hasDocument && blocks.length > 60) {
                 blocksPayload = [...blocks.slice(0, 40), ...blocks.slice(-10)];
             }
-            const blocksJson = hasDocument ? JSON.stringify(blocksPayload) : null;
+
+            // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
+            const editScope = hasDocument ? classifyEditScope(message) : 'full';
+            const sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
+            // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
 
             // Emitir estado inicial para mantener la conexión viva
             await send({ status: 'thinking' });
 
-            // ── Búsqueda web opcional ────────────────────────────────────────────────────────────────────────────
+            // ── Herramientas AI: agentic tool loop ──────────────────────────────────────────────────────────────
             let webContext = '';
+            let verifyContext = '';
+            let doiContext = '';
+
+            const effectiveApiKey = (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
+            if (provider !== 'gemini-cli' && effectiveApiKey) {
+                const docTitle =
+                    blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
+                    ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
+                    ?? '';
+                const toolCalls = await planToolCalls(message, docTitle, effectiveApiKey);
+                for (const call of toolCalls) {
+                    const result = await executeTool(call, blocks ?? [], bodyApiKey as string | undefined, send);
+                    if (!result) continue;
+                    if (call.name === 'web_search') webContext = `\n\n${result}`;
+                    else if (call.name === 'verify_links') verifyContext = `\n\n${result}`;
+                    else if (call.name === 'resolve_doi') doiContext = `\n\n${result}`;
+                }
+            } else {
             if (needsWebSearch(message)) {
                 try {
                     await send({ status: 'searching' });
@@ -224,8 +503,6 @@ export async function POST(req: Request) {
                 }
             }
 
-            // ── Verificación de URLs en referencias ─────────────────────────────────────────────────────────────
-            let verifyContext = '';
             if (needsLinkVerification(message) && hasDocument) {
                 try {
                     await send({ status: 'verifying' });
@@ -247,13 +524,50 @@ export async function POST(req: Request) {
                 }
             }
 
-            const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}
+            }
+
+            // ── Pre-filtrado semántico de referencias ─────────────────────────────────────────
+            // Si el usuario pide conservar N referencias, usamos embeddings para elegir
+            // las más relevantes al documento ANTES de enviarlas al LLM.
+            let focusedBlocks: any[] = sectionInfo ? sectionInfo.section : blocksPayload;
+            if (editScope === 'references' && sectionInfo && effectiveApiKey) {
+                const keepN = extractKeepCount(message);
+                if (keepN !== null) {
+                    const headingBlocks = sectionInfo.section.filter((b: any) => b.type !== 'Reference');
+                    const refBlocks = sectionInfo.section.filter((b: any) => b.type === 'Reference');
+                    if (refBlocks.length > keepN) {
+                        const docContext = (blocks ?? [])
+                            .filter((b: any) => ['TitlePage', 'Title', 'Heading1', 'Paragraph'].includes(b.type))
+                            .slice(0, 5)
+                            .map((b: any) => b.text ?? b.metadata?.title ?? '')
+                            .join(' ')
+                            .slice(0, 600)
+                            .trim();
+                        try {
+                            const selectedIdx = await topKByRelevance({
+                                query: docContext || message,
+                                candidates: refBlocks.map((b: any) => b.text ?? ''),
+                                topK: keepN,
+                                apiKey: effectiveApiKey,
+                            });
+                            focusedBlocks = [...headingBlocks, ...selectedIdx.map(i => refBlocks[i])];
+                        } catch (embErr) {
+                            console.warn('Embedding pre-filter failed, using full section:', embErr);
+                        }
+                    }
+                }
+            }
+            const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
+
+            const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}
 
 INSTRUCCIÓN DEL USUARIO:
 "${message}"
 
 ${hasDocument
-    ? `DOCUMENTO ACTUAL (JSON compacto):\n${blocksJson}`
+    ? sectionInfo
+        ? `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`
+        : `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`
     : `No hay documento cargado aún. Si el usuario pide crear uno, genera los bloques desde cero.`}
 
 TAREAS:
@@ -265,7 +579,9 @@ TAREAS:
 
    B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
       Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "elimina la conclusión", "mejora el tono", "reescribe el párrafo 2", "más formal".
-      → Ejecuta la modificación y devuelve los bloques actualizados.
+      ${sectionInfo
+        ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones. El servidor reconstruirá el documento completo automáticamente.`
+        : `→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque que no hayas modificado.`}
 
    C) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas, mensajes sin relación.
       Ejemplos: "hola", "ok", "sí", "¿?".
@@ -277,11 +593,13 @@ TAREAS:
 5. NUNCA inventes URLs. Esto es crítico y se aplica SIEMPRE, con o sin búsqueda web. Si el usuario pide "fuentes reales" o "referencias reales", las URLs que incluyas deben provenir EXCLUSIVAMENTE de la sección "FUENTES REALES" del contexto de búsqueda adjunto. Si no hay ninguna URL verificada disponible, incluye la referencia completa SIN URL (autor, año, título, editorial) — una referencia sin URL es correcta en APA 7 y es infinitamente preferible a una URL inventada o genérica. Bajo NINGUNA circunstancia generes URLs como "https://www.ministerio.gov.co", "https://www.entidad.org" u otras que no provengan de la búsqueda real.
 
 RESPONDE EN DOS PARTES:
-1. Primero escribe tu respuesta en español de forma natural y conversacional (puede ser larga si la consulta lo requiere).
+1. Primero escribe tu respuesta en español de forma natural y conversacional.
+   - Para tipo B (modificaste el documento): OBLIGATORIO detallar qué cambiaste. Indica cuántos bloques se modificaron, qué tipo de correcciones aplicaste (formato, puntuación, datos bibliográficos, URLs, etc.) y cualquier observación relevante. Mínimo 3 oraciones. NO escribas solo "Hecho." ni respuestas de una sola palabra.
+   - Para tipo A/C (no modificaste el documento): Responde directamente la consulta o pide aclaración. Puede ser tan larga como sea necesario.
 2. Luego escribe exactamente en su propia línea, sin nada más: ---JSON---
 3. Luego el JSON puro sin texto extra ni markdown ni bloques de código.
-   - Si modificaste el documento (tipo B): {"blocks":[...],"explanation":"resumen de 1-2 oraciones de lo que hiciste"}
-   - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":"mismo texto de tu respuesta"}
+   - Si modificaste el documento (tipo B): {"blocks":[...],"explanation":""}
+   - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":""}
 
 Reglas de bloques APA 7:
 - Heading1: centrado, negrita.
@@ -290,7 +608,8 @@ Reglas de bloques APA 7:
 - Heading4/5: inline con el párrafo, empieza con "Nombre del Título. Texto continúa..."
 - Paragraph: sangría primera línea 0.5in.
 - BlockQuote: citas ≥40 palabras, sangría izquierda 0.5in, sin comillas.
-- Reference: sangría francesa 0.5in, formato: Apellido, A. (Año). Título. Editorial.
+- Reference: sangría francesa 0.5in, formato: Apellido, A. (Año). *Título*. Editorial. URL
+  Incluir SIEMPRE el campo "metadata" con: {"type":"Book"|"JournalArticle"|"WebSite"|"Report", "author":"Apellido, A.", "year":"2023", "title":"Título sin cursiva", "publisher":"Editorial", "city":"Ciudad", "url":"https://..."}
 - ListItem: solo el texto del ítem, sin viñeta.`;
 
             // Streaming real: los tokens llegan conforme el modelo los genera
@@ -351,8 +670,16 @@ Reglas de bloques APA 7:
             } else {
                 const parsed = JSON.parse(jsonrepair(jsonRaw.slice(jStart, jEnd + 1)));
                 const explanation = (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : parsed.explanation ?? 'Hecho.').trim();
-                // blocks puede ser null (consulta sin modificar el documento) o un array
-                await send({ blocks: parsed.blocks ?? null, explanation });
+                // Si fue un edit de sección, parcha los bloques devueltos en el documento completo
+                let finalBlocks: any[] | null = parsed.blocks ?? null;
+                if (finalBlocks && sectionInfo) {
+                    finalBlocks = [
+                        ...blocks.slice(0, sectionInfo.start),
+                        ...finalBlocks,
+                        ...blocks.slice(sectionInfo.end + 1),
+                    ];
+                }
+                await send({ blocks: finalBlocks, explanation });
             }
 
         } catch (err: any) {

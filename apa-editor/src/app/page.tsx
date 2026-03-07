@@ -505,6 +505,22 @@ ${baseMsg}` : ''}`
     }
   };
 
+  /** Convierte Markdown inline (*italic*, **bold**, ***bold-italic***) a elementos React. */
+  const renderInline = (text: string): React.ReactNode => {
+    if (!text) return text;
+    const parts = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_)/);
+    if (parts.length === 1) return text;
+    return parts.map((part, i) => {
+      if (part.startsWith('***') && part.endsWith('***'))
+        return <strong key={i}><em>{part.slice(3, -3)}</em></strong>;
+      if (part.startsWith('**') && part.endsWith('**'))
+        return <strong key={i}>{part.slice(2, -2)}</strong>;
+      if ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_')))
+        return <em key={i}>{part.slice(1, -1)}</em>;
+      return part;
+    });
+  };
+
   const renderBlock = (block: any, index: number) => {
     // APA 7: Times New Roman 12pt, doble espacio, sin espacio extra entre párrafos
     const base: React.CSSProperties = {
@@ -540,23 +556,23 @@ ${baseMsg}` : ''}`
       }
       case 'Title':
       case 'Heading1':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{block.text}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{renderInline(block.text)}</p>;
       case 'Heading2':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>{block.text}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>{renderInline(block.text)}</p>;
       case 'Heading3':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}>{block.text}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}>{renderInline(block.text)}</p>;
     case 'Heading4': {
       // APA 7: inline con el párrafo — "Nombre del Título. Texto continúa..."
       const dot4 = block.text?.indexOf('. ');
       if (dot4 > -1) {
         return (
           <p key={index} style={{ ...base, textIndent: '0.5in' }}>
-            <span style={{ fontWeight: 'bold' }}>{block.text.slice(0, dot4 + 1)}</span>
-            {block.text.slice(dot4 + 1)}
+            <span style={{ fontWeight: 'bold' }}>{renderInline(block.text.slice(0, dot4 + 1))}</span>
+            {renderInline(block.text.slice(dot4 + 1))}
           </p>
         );
       }
-      return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{block.text}</p>;
+      return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
     }
     case 'Heading5': {
       // APA 7: inline, bold+italic, con sangría
@@ -564,30 +580,30 @@ ${baseMsg}` : ''}`
       if (dot5 > -1) {
         return (
           <p key={index} style={{ ...base, textIndent: '0.5in' }}>
-            <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>{block.text.slice(0, dot5 + 1)}</span>
-            {block.text.slice(dot5 + 1)}
+            <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>{renderInline(block.text.slice(0, dot5 + 1))}</span>
+            {renderInline(block.text.slice(dot5 + 1))}
           </p>
         );
       }
-      return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{block.text}</p>;
+      return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
     }
     case 'Abstract':
       // APA 7: título "Abstract" centrado+negrita, párrafo SIN sangría de primera línea
       return (
         <div key={index}>
           <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>Abstract</p>
-          <p style={{ ...base }}>{block.text}</p>
+          <p style={{ ...base }}>{renderInline(block.text)}</p>
         </div>
       );
       case 'BlockQuote':
-        return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{block.text}</p>;
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{renderInline(block.text)}</p>;
       case 'Reference':
-        return <p key={index} style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{block.text}</p>;
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{renderInline(block.text)}</p>;
       case 'ListItem':
         return (
           <div key={index} style={{ ...base, display: 'flex', paddingLeft: '0.5in' }}>
             <span style={{ marginRight: '0.3em', flexShrink: 0 }}>&bull;</span>
-            <span>{block.text.replace(/^[•\-]\s*/, '')}</span>
+            <span>{renderInline(block.text.replace(/^[•\-]\s*/, ''))}</span>
           </div>
         );
       case 'Paragraph':
@@ -606,7 +622,7 @@ ${baseMsg}` : ''}`
             </div>
           );
         }
-        return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{block.text}</p>;
+        return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
       }
     }
   };
