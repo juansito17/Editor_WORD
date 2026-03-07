@@ -4,16 +4,54 @@ import { enrichReference } from '@/lib/crossrefAgent';
 import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
 import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 
 type AiProvider = 'gemini-api' | 'gemini-cli';
 
-const GEMINI_MODELS = [
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+
+const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
 ];
 
-async function invokeGeminiRest(systemPrompt: string, prompt: string, userApiKey?: string): Promise<string> {
+function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
+    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
+    const filtered = input
+        .map(value => String(value).trim())
+        .filter((value): value is GeminiRestModelId => allowed.has(value));
+    const deduped = Array.from(new Set(filtered));
+    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+}
+
+function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
+    apiModelId: GeminiCliModelId;
+    fallbackModelIds: GeminiCliModelId[];
+} {
+    const normalized = fallbackModels.length > 0 ? fallbackModels : DEFAULT_GEMINI_REST_FALLBACK_MODELS;
+    return {
+        apiModelId: normalized[0],
+        fallbackModelIds: normalized.slice(1),
+    };
+}
+
+function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
+    if (!enabled) return false;
+    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
+
+    const status = (error as any)?.status ?? (error as any)?.response?.status;
+    const message = String((error as any)?.message ?? '');
+    return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
+}
+
+async function invokeGeminiRest(
+    systemPrompt: string,
+    prompt: string,
+    userApiKey?: string,
+    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+): Promise<string> {
     const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) {
         throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
@@ -21,7 +59,7 @@ async function invokeGeminiRest(systemPrompt: string, prompt: string, userApiKey
 
     let lastError: Error | null = null;
 
-    for (const model of GEMINI_MODELS) {
+    for (const model of fallbackModels) {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
         const response = await fetch(endpoint, {
             method: 'POST',
@@ -59,18 +97,36 @@ async function invokeGeminiRest(systemPrompt: string, prompt: string, userApiKey
     throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles ahora mismo.');
 }
 
-async function invokeModel(systemPrompt: string, prompt: string, provider: AiProvider, apiKey?: string): Promise<string> {
+async function invokeModel(
+    systemPrompt: string,
+    prompt: string,
+    provider: AiProvider,
+    apiKey?: string,
+    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    cliFallbackToApiEnabled = false,
+): Promise<string> {
     if (provider === 'gemini-cli') {
+        const cliModels = buildGeminiCliOptions(fallbackModels);
         const client = new GeminiCliClient({
-            apiModelId: 'gemini-3-flash-preview',
+            apiModelId: cliModels.apiModelId,
+            fallbackModelIds: cliModels.fallbackModelIds,
             temperature: 0.2,
         });
 
-        const result = await client.generateContent(systemPrompt, [{ role: 'user', content: prompt }]);
-        return result.text;
+        try {
+            const result = await client.generateContent(systemPrompt, [{ role: 'user', content: prompt }]);
+            return result.text;
+        } catch (error) {
+            if (!canFallbackFromCliToApi(error, cliFallbackToApiEnabled, apiKey)) {
+                throw error;
+            }
+
+            console.warn('Gemini CLI exhausted during format-apa. Falling back to Gemini API.');
+            return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels);
+        }
     }
 
-    return invokeGeminiRest(systemPrompt, prompt, apiKey);
+    return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels);
 }
 
 // Pre-process text: split inline bullet lists ("• item1 • item2") into separate lines
@@ -105,11 +161,14 @@ function chunkText(text: string, maxLength = 3000): string[] {
 }
 
 export async function POST(req: Request) {
-    const { text, provider = 'gemini-cli', apiKey } = await req.json() as {
+    const { text, provider = 'gemini-cli', apiKey, fallbackModels: rawFallbackModels, cliFallbackToApiEnabled = false } = await req.json() as {
         text?: string;
         provider?: AiProvider;
         apiKey?: string;
+        fallbackModels?: GeminiRestModelId[];
+        cliFallbackToApiEnabled?: boolean;
     };
+    const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
 
     if (!text) {
         return NextResponse.json({ error: 'Text is required' }, { status: 400 });
@@ -229,6 +288,8 @@ ${currentTextChunk}`;
                         prompt,
                         provider,
                         apiKey,
+                        fallbackModels,
+                        cliFallbackToApiEnabled,
                     );
 
                     let jsonString = rawActorResult.trim();
@@ -268,6 +329,8 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                                 verificationPrompt,
                                 provider,
                                 apiKey,
+                                fallbackModels,
+                                cliFallbackToApiEnabled,
                             );
 
                             let vJsonString = verificationResult.trim();
@@ -312,6 +375,8 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                             blocks: finalBlocks,
                             provider,
                             apiKey,
+                            fallbackModels,
+                            cliFallbackToApiEnabled,
                             userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
                         });
                         finalBlocks = referenceReview.blocks;
@@ -325,6 +390,8 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                             blocks: finalBlocks,
                             provider,
                             apiKey,
+                            fallbackModels,
+                            cliFallbackToApiEnabled,
                             userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                         });
                         finalBlocks = citationReview.blocks;

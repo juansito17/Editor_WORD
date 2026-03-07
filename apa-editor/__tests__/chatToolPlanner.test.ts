@@ -158,4 +158,47 @@ describe('chat tool planner', () => {
         const toolDefinitions = createMessageMock.mock.calls[0][2] as Array<{ name: string }>;
         expect(toolDefinitions.some(tool => tool.name === 'web_search')).toBe(true);
     });
+
+    it('should fall back to Gemini API planner when Gemini CLI planner is exhausted and fallback is enabled', async () => {
+        createMessageMock.mockImplementation(async function* () {
+            throw Object.assign(new Error('Rate Limit Exceeded'), { status: 429 });
+        });
+
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                candidates: [
+                    {
+                        content: {
+                            parts: [
+                                {
+                                    functionCall: {
+                                        name: 'verify_links',
+                                        args: { urls: [] },
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                ],
+            }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls('verifica los links de las referencias', 'Documento de prueba', {
+            provider: 'gemini-cli',
+            apiKey: 'test-key',
+            cliFallbackToApiEnabled: true,
+            fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'],
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'verify_links',
+                args: { urls: [] },
+            },
+        ]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
 });

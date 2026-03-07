@@ -1,9 +1,48 @@
 import { webSearch, verifyUrls, resolveDoi, buildApaFromCrossRef } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
+import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { topKByRelevance } from '@/lib/embeddingCache';
 import { jsonrepair } from 'jsonrepair';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+
+const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-pro',
+];
+
+function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
+    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
+    const filtered = input
+        .map(value => String(value).trim())
+        .filter((value): value is GeminiRestModelId => allowed.has(value));
+    const deduped = Array.from(new Set(filtered));
+    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+}
+
+function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
+    apiModelId: GeminiCliModelId;
+    fallbackModelIds: GeminiCliModelId[];
+} {
+    const normalized = fallbackModels.length > 0 ? fallbackModels : DEFAULT_GEMINI_REST_FALLBACK_MODELS;
+    return {
+        apiModelId: normalized[0],
+        fallbackModelIds: normalized.slice(1),
+    };
+}
+
+function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
+    if (!enabled) return false;
+    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
+
+    const status = (error as any)?.status ?? (error as any)?.response?.status;
+    const message = String((error as any)?.message ?? '');
+    return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
+}
 
 // ── Utilidades ────────────────────────────────────────────────────────────────
 
@@ -22,30 +61,48 @@ function classifyError(err: any): 'rate_limit' | 'auth' | 'timeout' | 'unknown' 
 
 // ── Streaming via Gemini CLI (OAuth) ────────────────────────────────────────
 
-async function* streamGeminiCli(prompt: string, systemPrompt: string): AsyncGenerator<string> {
-    const client = new GeminiCliClient();
+async function* streamGeminiCli(
+    prompt: string,
+    systemPrompt: string,
+    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    apiKey?: string,
+    cliFallbackToApiEnabled = false,
+): AsyncGenerator<string> {
+    const cliModels = buildGeminiCliOptions(fallbackModels);
+    const client = new GeminiCliClient({
+        apiModelId: cliModels.apiModelId,
+        fallbackModelIds: cliModels.fallbackModelIds,
+    });
     const messages = [{ role: 'user' as const, content: prompt }];
-    for await (const chunk of client.createMessage(systemPrompt, messages)) {
-        if (chunk.type === 'text' && chunk.text) yield chunk.text;
+    try {
+        for await (const chunk of client.createMessage(systemPrompt, messages)) {
+            if (chunk.type === 'text' && chunk.text) yield chunk.text;
+        }
+    } catch (error) {
+        if (!canFallbackFromCliToApi(error, cliFallbackToApiEnabled, apiKey)) {
+            throw error;
+        }
+
+        console.warn('Gemini CLI exhausted during chat stream. Falling back to Gemini API.');
+        yield* streamGemini(prompt, systemPrompt, apiKey, fallbackModels);
     }
 }
 
 // ── Streaming directo a Gemini REST API ───────────────────────────────────────
 
 // Ordered fallback list: preview first, stable models as backup
-const GEMINI_MODELS = [
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-];
-
-async function* streamGemini(prompt: string, systemPrompt: string, userApiKey?: string): AsyncGenerator<string> {
+async function* streamGemini(
+    prompt: string,
+    systemPrompt: string,
+    userApiKey?: string,
+    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+): AsyncGenerator<string> {
     const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
 
     let lastErr: any;
 
-    for (const model of GEMINI_MODELS) {
+    for (const model of fallbackModels) {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${apiKey}&alt=sse`;
 
         const res = await fetch(endpoint, {
@@ -433,9 +490,14 @@ async function planToolCallsWithCli(
     message: string,
     docTitle: string,
     availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    apiKey?: string,
+    cliFallbackToApiEnabled = false,
 ): Promise<ToolCall[] | null> {
+    const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
-        apiModelId: 'gemini-2.5-flash-lite',
+        apiModelId: cliModels.apiModelId,
+        fallbackModelIds: cliModels.fallbackModelIds,
         temperature: 0,
         maxOutputTokens: 256,
         enableGoogleSearch: false,
@@ -476,6 +538,10 @@ async function planToolCallsWithCli(
 
         return toolCalls;
     } catch (e) {
+        if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
+            console.warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
+            return planToolCallsWithRest(message, docTitle, apiKey, availableTools);
+        }
         console.warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
     }
@@ -484,13 +550,20 @@ async function planToolCallsWithCli(
 export async function planToolCalls(
     message: string,
     docTitle: string,
-    options: { provider?: ToolPlannerProvider; apiKey?: string },
+    options: { provider?: ToolPlannerProvider; apiKey?: string; fallbackModels?: GeminiRestModelId[]; cliFallbackToApiEnabled?: boolean },
 ): Promise<ToolCall[] | null> {
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNames = new Set<string>(availableTools.map(tool => tool.name));
 
     if (options.provider === 'gemini-cli') {
-        const plannedCalls = await planToolCallsWithCli(message, docTitle, availableTools);
+        const plannedCalls = await planToolCallsWithCli(
+            message,
+            docTitle,
+            availableTools,
+            normalizeGeminiRestFallbackModels(options.fallbackModels),
+            options.apiKey,
+            Boolean(options.cliFallbackToApiEnabled),
+        );
         return plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls;
     }
 
@@ -592,7 +665,7 @@ async function executeTool(
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
-    const { blocks, message, history, provider, apiKey: bodyApiKey, streaming = true } = await req.json();
+    const { blocks, message, history, provider, apiKey: bodyApiKey, fallbackModels: rawFallbackModels, cliFallbackToApiEnabled = false, streaming = true } = await req.json();
 
     if (!message) {
         return new Response(sse({ error: 'Message is required' }), {
@@ -613,6 +686,7 @@ export async function POST(req: Request) {
     (async () => {
         try {
             const recentHistory: { role: string; content: string }[] = Array.isArray(history) ? history.slice(-4) : [];
+            const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
             const historyText = recentHistory.length > 0
                 ? '\n\nCONVERSACIÓN RECIENTE:\n' + recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content.slice(0, 300)}`).join('\n')
                 : '';
@@ -637,6 +711,8 @@ export async function POST(req: Request) {
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
                     userMessage: `${message}. Corrige la sección final de referencias para que los metadatos queden compatibles con Word y APA 7.`,
                 });
 
@@ -645,6 +721,8 @@ export async function POST(req: Request) {
                     blocks: referenceFix.blocks,
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
                     userMessage: `${message}. Corrige la citación intratextual para que quede en APA 7 y sea compatible con el reconocimiento de citas de Word.`,
                 });
 
@@ -678,6 +756,8 @@ export async function POST(req: Request) {
             const toolCalls = await planToolCalls(message, docTitle, {
                 provider,
                 apiKey: effectiveApiKey,
+                fallbackModels,
+                cliFallbackToApiEnabled,
             });
 
             if (toolCalls !== null) {
@@ -688,6 +768,8 @@ export async function POST(req: Request) {
                             blocks: blocks ?? [],
                             provider,
                             apiKey: bodyApiKey as string | undefined,
+                            fallbackModels,
+                            cliFallbackToApiEnabled,
                             userMessage: message,
                         });
                         continue;
@@ -698,6 +780,8 @@ export async function POST(req: Request) {
                             blocks: blocks ?? [],
                             provider,
                             apiKey: bodyApiKey as string | undefined,
+                            fallbackModels,
+                            cliFallbackToApiEnabled,
                             userMessage: message,
                         });
                         continue;
@@ -708,6 +792,8 @@ export async function POST(req: Request) {
                             blocks: blocks ?? [],
                             provider,
                             apiKey: bodyApiKey as string | undefined,
+                            fallbackModels,
+                            cliFallbackToApiEnabled,
                             userMessage: message,
                         });
                         continue;
@@ -740,6 +826,8 @@ export async function POST(req: Request) {
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
                     userMessage: message,
                 });
                 await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
@@ -752,6 +840,8 @@ export async function POST(req: Request) {
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
                     userMessage: message,
                 });
                 await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
@@ -764,6 +854,8 @@ export async function POST(req: Request) {
                     blocks: blocks ?? [],
                     provider,
                     apiKey: bodyApiKey as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
                     userMessage: message,
                 });
                 await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
@@ -904,8 +996,8 @@ Reglas de bloques APA 7:
             // Streaming real: los tokens llegan conforme el modelo los genera
             const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible.";
             const messageStream = provider === 'gemini-cli'
-                ? streamGeminiCli(prompt, systemPrompt)
-                : streamGemini(prompt, systemPrompt, bodyApiKey);
+                ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
+                : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels);
 
             // Regex flexible: detecta ---JSON--- con cualquier whitespace alrededor
             const SEP_RE = /\r?\n?---JSON---\r?\n?/;

@@ -6,6 +6,20 @@ import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, 
 import { motion } from 'framer-motion';
 import { requiresReferenceReview } from '@/lib/referenceReview';
 
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+
+const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+];
+
+const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+];
+
 interface ChatSession {
   id: string;
   title: string;
@@ -130,9 +144,33 @@ export default function Home() {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-use-api-tools') === 'true';
     return false;
   });
+  const [cliFallbackToApiEnabled, setCliFallbackToApiEnabled] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-fallback-to-api') === 'true';
+    return false;
+  });
   const [streamingEnabled, setStreamingEnabled] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-streaming') !== 'false';
     return true;
+  });
+  const [geminiCliFallbackModels, setGeminiCliFallbackModels] = useState<GeminiRestModelId[]>(() => {
+    if (typeof window === 'undefined') return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    try {
+      const stored = localStorage.getItem('apa-gemini-cli-fallback-models') ?? localStorage.getItem('apa-gemini-api-fallback-models');
+      if (!stored) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      const parsed = JSON.parse(stored);
+      if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_REST_MODEL_OPTIONS.includes(value));
+      return filtered.length > 0 ? Array.from(new Set(filtered)) : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    } catch {
+      return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    }
+  });
+  const [settingsSectionsOpen, setSettingsSectionsOpen] = useState<Record<string, boolean>>({
+    provider: true,
+    access: true,
+    fallback: false,
+    behavior: false,
+    cache: false,
   });
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [cacheActionMessage, setCacheActionMessage] = useState<string | null>(null);
@@ -141,16 +179,34 @@ export default function Home() {
     localStorage.setItem('apa-ai-provider', aiProvider);
     localStorage.setItem('apa-gemini-api-key', apiKeyInput.trim());
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
+    localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
+    localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
+    localStorage.removeItem('apa-gemini-api-fallback-models');
     setApiKeySaved(true);
     setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
+  };
+
+  const toggleGeminiCliFallbackModel = (model: GeminiRestModelId) => {
+    setGeminiCliFallbackModels(prev => {
+      const hasModel = prev.includes(model);
+      if (hasModel) {
+        if (prev.length === 1) return prev;
+        return prev.filter(item => item !== model);
+      }
+      return [...prev, model];
+    });
+  };
+
+  const toggleSettingsSection = (section: string) => {
+    setSettingsSectionsOpen(prev => ({ ...prev, [section]: !prev[section] }));
   };
 
   const getAuxiliaryApiKey = () => localStorage.getItem('apa-gemini-api-key') ?? '';
 
   const getEffectiveApiKeyForRequest = () => {
     if (aiProvider === 'gemini-api') return getAuxiliaryApiKey();
-    if (aiProvider === 'gemini-cli' && cliUseApiForWebTools) return getAuxiliaryApiKey();
+    if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
     return undefined;
   };
 
@@ -280,6 +336,8 @@ export default function Home() {
           text: content,
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
+          fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
+          cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
         }),
       });
 
@@ -385,6 +443,8 @@ ${baseMsg}` : ''}`
           history: chatThread.slice(-4).map(m => ({ role: m.role, content: m.content })),
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
+          fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
+          cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
         }),
       });
@@ -690,121 +750,231 @@ ${baseMsg}` : ''}`
 
       {/* ── Settings Modal ──────────────────────────────────────────── */}
       {isSettingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px]">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6 flex flex-col gap-5">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-[2px] px-4 py-6">
+          <div className="min-h-full flex items-start justify-center py-2 sm:items-center">
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md h-[calc(100dvh-5rem)] max-h-[calc(100dvh-5rem)] p-6 flex min-h-0 flex-col gap-5 overflow-hidden">
             {/* Header */}
-            <div className="flex items-center justify-between">
+            <div className="shrink-0 flex items-center justify-between">
               <h2 className="text-lg font-semibold">Configuración de IA</h2>
               <button onClick={() => setIsSettingsOpen(false)} className="p-1 rounded-lg text-neutral-500 hover:text-neutral-700 hover:bg-neutral-100 transition-all">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Provider selector */}
-            <div className="flex flex-col gap-2">
-              <p className="text-sm font-medium text-neutral-700">Proveedor</p>
-              <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
-                <input
-                  type="radio"
-                  name="provider"
-                  value="gemini-api"
-                  checked={aiProvider === 'gemini-api'}
-                  onChange={() => setAiProvider('gemini-api')}
-                  className="mt-0.5 accent-blue-600"
-                />
-                <div>
-                  <p className="text-sm font-medium">Gemini API oficial</p>
-                  <p className="text-xs text-neutral-500">Usa tu propia API key de Google AI Studio, sin límites de OAuth.</p>
-                </div>
-              </label>
-              <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
-                <input
-                  type="radio"
-                  name="provider"
-                  value="gemini-cli"
-                  checked={aiProvider === 'gemini-cli'}
-                  onChange={() => setAiProvider('gemini-cli')}
-                  className="mt-0.5 accent-blue-600"
-                />
-                <div>
-                  <p className="text-sm font-medium">Gemini CLI (OAuth)</p>
-                  <p className="text-xs text-neutral-500">Usa la sesión iniciada en Gemini CLI. Requiere <code className="bg-neutral-100 px-1 rounded">gemini auth login</code>.</p>
-                </div>
-              </label>
-            </div>
-
-            {/* API Key input (solo para gemini-api) */}
-            {aiProvider === 'gemini-cli' && (
-              <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
-                <div>
-                  <p className="text-sm font-medium">Usar API auxiliar para herramientas web</p>
-                  <p className="text-xs text-neutral-500">Permite que Gemini CLI use tu API key solo para búsqueda en internet y herramientas REST que la requieran.</p>
-                </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 space-y-3">
+              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
                 <button
-                  onClick={() => setCliUseApiForWebTools(v => !v)}
-                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliUseApiForWebTools ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                  onClick={() => toggleSettingsSection('provider')}
+                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
                 >
-                  <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliUseApiForWebTools ? 'translate-x-5' : 'translate-x-0'}`} />
+                  <div>
+                    <p className="text-sm font-medium">Proveedor</p>
+                    <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : 'Gemini CLI (OAuth)'}</p>
+                  </div>
+                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.provider ? 'rotate-180' : ''}`} />
                 </button>
+                {settingsSectionsOpen.provider && (
+                  <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
+                    <label className="flex items-start gap-3 p-3 mt-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                      <input
+                        type="radio"
+                        name="provider"
+                        value="gemini-api"
+                        checked={aiProvider === 'gemini-api'}
+                        onChange={() => setAiProvider('gemini-api')}
+                        className="mt-0.5 accent-blue-600"
+                      />
+                      <div>
+                        <p className="text-sm font-medium">Gemini API oficial</p>
+                        <p className="text-xs text-neutral-500">Usa tu propia API key de Google AI Studio, sin límites de OAuth.</p>
+                      </div>
+                    </label>
+                    <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                      <input
+                        type="radio"
+                        name="provider"
+                        value="gemini-cli"
+                        checked={aiProvider === 'gemini-cli'}
+                        onChange={() => setAiProvider('gemini-cli')}
+                        className="mt-0.5 accent-blue-600"
+                      />
+                      <div>
+                        <p className="text-sm font-medium">Gemini CLI (OAuth)</p>
+                        <p className="text-xs text-neutral-500">Usa la sesión iniciada en Gemini CLI. Requiere <span className="bg-neutral-100 px-1 rounded font-mono">gemini auth login</span>.</p>
+                      </div>
+                    </label>
+                  </div>
+                )}
               </div>
-            )}
 
-            {(aiProvider === 'gemini-api' || (aiProvider === 'gemini-cli' && cliUseApiForWebTools)) && (
-              <div className="flex flex-col gap-1.5">
-                <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
-                  {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
-                </label>
-                <input
-                  id="api-key-input"
-                  type="password"
-                  value={apiKeyInput}
-                  onChange={e => setApiKeyInput(e.target.value)}
-                  placeholder="AIzaSy..."
-                  className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
-                />
-                <p className="text-xs text-neutral-400">
-                  {aiProvider === 'gemini-api'
-                    ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
-                    : 'Se usará solo para búsqueda web y herramientas REST cuando el proveedor principal sea Gemini CLI.'}
-                </p>
-              </div>
-            )}
-
-            {/* Streaming toggle */}
-            <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
-              <div>
-                <p className="text-sm font-medium">Respuesta en tiempo real</p>
-                <p className="text-xs text-neutral-500">Muestra el texto mientras se genera. Desactiva si hay errores de JSON.</p>
-              </div>
-              <button
-                onClick={() => setStreamingEnabled(v => !v)}
-                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${streamingEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
-              >
-                <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${streamingEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2 p-3 rounded-xl border border-neutral-200">
-              <div>
-                <p className="text-sm font-medium">Cache del servidor</p>
-                <p className="text-xs text-neutral-500">Borra los resultados guardados de Auto-Estructurar y revisiones para forzar un reprocesado completo.</p>
-              </div>
-              <div className="flex items-center justify-between gap-3">
+              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
                 <button
-                  onClick={handleClearCache}
-                  disabled={isClearingCache}
-                  className="px-3 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                  onClick={() => toggleSettingsSection('access')}
+                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
                 >
-                  {isClearingCache ? <><Loader2 className="w-4 h-4 animate-spin" /> Limpiando...</> : 'Limpiar cache'}
+                  <div>
+                    <p className="text-sm font-medium">Acceso y claves</p>
+                    <p className="text-xs text-neutral-500">API key principal o auxiliar según el proveedor.</p>
+                  </div>
+                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.access ? 'rotate-180' : ''}`} />
                 </button>
-                {cacheActionMessage && (
-                  <p className="text-xs text-neutral-500 text-right">{cacheActionMessage}</p>
+                {settingsSectionsOpen.access && (
+                  <div className="px-4 pb-4 flex flex-col gap-3 border-t border-neutral-100">
+                    {aiProvider === 'gemini-cli' && (
+                      <>
+                        <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                          <div>
+                            <p className="text-sm font-medium">Usar API auxiliar para herramientas web</p>
+                            <p className="text-xs text-neutral-500">Permite que Gemini CLI use tu API key solo para búsqueda en internet y herramientas REST que la requieran.</p>
+                          </div>
+                          <button
+                            onClick={() => setCliUseApiForWebTools(v => !v)}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliUseApiForWebTools ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                          >
+                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliUseApiForWebTools ? 'translate-x-5' : 'translate-x-0'}`} />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
+                          <div>
+                            <p className="text-sm font-medium">Usar Gemini API si Gemini CLI falla</p>
+                            <p className="text-xs text-neutral-500">Si todos los modelos OAuth fallan con límite o indisponibilidad, hace un último intento por Gemini API. Requiere API key auxiliar o GEMINI_API_KEY en el servidor.</p>
+                          </div>
+                          <button
+                            onClick={() => setCliFallbackToApiEnabled(v => !v)}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliFallbackToApiEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                          >
+                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliFallbackToApiEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                          </button>
+                        </div>
+                      </>
+                    )}
+
+                    {(aiProvider === 'gemini-api' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
+                          {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
+                        </label>
+                        <input
+                          id="api-key-input"
+                          type="password"
+                          value={apiKeyInput}
+                          onChange={e => setApiKeyInput(e.target.value)}
+                          placeholder="AIzaSy..."
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        />
+                        <p className="text-xs text-neutral-400">
+                          {aiProvider === 'gemini-api'
+                            ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
+                            : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {aiProvider === 'gemini-cli' && (
+                <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+                  <button
+                    onClick={() => toggleSettingsSection('fallback')}
+                    className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+                  >
+                    <div>
+                      <p className="text-sm font-medium">Fallback de Gemini CLI</p>
+                      <p className="text-xs text-neutral-500">{geminiCliFallbackModels.length} modelo(s) activo(s).</p>
+                    </div>
+                    <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.fallback ? 'rotate-180' : ''}`} />
+                  </button>
+                  {settingsSectionsOpen.fallback && (
+                    <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
+                      <p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad. El primero queda como prioridad principal.</p>
+                      {GEMINI_REST_MODEL_OPTIONS.map(model => (
+                        <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                          <input
+                            type="checkbox"
+                            checked={geminiCliFallbackModels.includes(model)}
+                            onChange={() => toggleGeminiCliFallbackModel(model)}
+                            className="mt-0.5 accent-blue-600"
+                          />
+                          <div>
+                            <p className="text-sm font-medium">{model}</p>
+                            <p className="text-xs text-neutral-500">{geminiCliFallbackModels[0] === model ? 'Activo · prioridad alta' : geminiCliFallbackModels.includes(model) ? 'Activo' : 'Desactivado'}</p>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+                <button
+                  onClick={() => toggleSettingsSection('behavior')}
+                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+                >
+                  <div>
+                    <p className="text-sm font-medium">Comportamiento</p>
+                    <p className="text-xs text-neutral-500">Streaming y forma de respuesta.</p>
+                  </div>
+                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.behavior ? 'rotate-180' : ''}`} />
+                </button>
+                {settingsSectionsOpen.behavior && (
+                  <div className="px-4 pb-4 border-t border-neutral-100">
+                    <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                      <div>
+                        <p className="text-sm font-medium">Respuesta en tiempo real</p>
+                        <p className="text-xs text-neutral-500">Muestra el texto mientras se genera. Desactiva si hay errores de JSON.</p>
+                      </div>
+                      <button
+                        onClick={() => setStreamingEnabled(v => !v)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${streamingEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                      >
+                        <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${streamingEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+                <button
+                  onClick={() => toggleSettingsSection('cache')}
+                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+                >
+                  <div>
+                    <p className="text-sm font-medium">Cache del servidor</p>
+                    <p className="text-xs text-neutral-500">Limpieza manual de resultados guardados.</p>
+                  </div>
+                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.cache ? 'rotate-180' : ''}`} />
+                </button>
+                {settingsSectionsOpen.cache && (
+                  <div className="px-4 pb-4 border-t border-neutral-100">
+                    <div className="flex flex-col gap-2 p-3 mt-3 rounded-xl border border-neutral-200">
+                      <div>
+                        <p className="text-sm font-medium">Cache del servidor</p>
+                        <p className="text-xs text-neutral-500">Borra los resultados guardados de Auto-Estructurar y revisiones para forzar un reprocesado completo.</p>
+                      </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <button
+                          onClick={handleClearCache}
+                          disabled={isClearingCache}
+                          className="px-3 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                        >
+                          {isClearingCache ? <><Loader2 className="w-4 h-4 animate-spin" /> Limpiando...</> : 'Limpiar cache'}
+                        </button>
+                        {cacheActionMessage && (
+                          <p className="text-xs text-neutral-500 text-right">{cacheActionMessage}</p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
 
             {/* Footer buttons */}
-            <div className="flex justify-end gap-2 pt-1">
+            <div className="shrink-0 flex justify-end gap-2 pt-1">
               <button
                 onClick={() => setIsSettingsOpen(false)}
                 className="px-4 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all"
@@ -817,6 +987,7 @@ ${baseMsg}` : ''}`
               >
                 {apiKeySaved ? <><CheckCircle className="w-4 h-4" /> Guardado</> : 'Guardar'}
               </button>
+            </div>
             </div>
           </div>
         </div>
@@ -915,7 +1086,7 @@ ${baseMsg}` : ''}`
         <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4">
 
           {/* Barra superior con título y botón de exportar */}
-          <div className="w-full max-w-[816px] flex items-center justify-between mb-6">
+          <div className="w-full max-w-204 flex items-center justify-between mb-6">
             <h2 className="text-xs font-semibold text-neutral-300 uppercase tracking-widest">Vista Estructural APA 7</h2>
             {result && (
               <button
@@ -957,7 +1128,7 @@ ${baseMsg}` : ''}`
             paginateBlocks(result.blocks).map((pageBlocks, pageIndex) => (
               <div
                 key={pageIndex}
-                className="w-full max-w-[816px] min-h-[1056px] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8 animate-in fade-in duration-500"
+                className="w-full max-w-204 min-h-264 bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8 animate-in fade-in duration-500"
                 style={{ padding: '1in' }}
               >
                 {/* Número de página: top-right — APA 7 estudiantil incluye la página 1 en la portada */}
@@ -984,7 +1155,7 @@ ${baseMsg}` : ''}`
             ))
           ) : (
             <div
-              className="w-full max-w-[816px] min-h-[1056px] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8"
+              className="w-full max-w-204 min-h-264 bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8"
               style={{ padding: '1in' }}
             >
               <div className="flex flex-col items-center justify-center text-neutral-300 border-2 border-dashed border-neutral-100 rounded-xl py-64">

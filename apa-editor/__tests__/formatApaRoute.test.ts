@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const generateContentMock = vi.fn();
+const clientOptionsMock: any[] = [];
 const enrichReferenceMock = vi.fn();
 const getFromCacheMock = vi.fn();
 const setToCacheMock = vi.fn();
@@ -9,6 +10,10 @@ const runCitationCorrectionWithAiMock = vi.fn();
 
 vi.mock('@/lib/gemini-cli', () => ({
     GeminiCliClient: class {
+        constructor(options?: any) {
+            clientOptionsMock.push(options ?? {});
+        }
+
         generateContent = generateContentMock;
     },
 }));
@@ -42,6 +47,7 @@ describe('format-apa route', () => {
     beforeEach(() => {
         vi.resetModules();
         generateContentMock.mockReset();
+        clientOptionsMock.length = 0;
         enrichReferenceMock.mockReset();
         getFromCacheMock.mockReset();
         setToCacheMock.mockReset();
@@ -280,7 +286,12 @@ describe('format-apa route', () => {
         const req = new Request('http://localhost/api/format-apa', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: 'Texto con referencia', provider: 'gemini-api', apiKey: 'test-key' }),
+            body: JSON.stringify({
+                text: 'Texto con referencia',
+                provider: 'gemini-api',
+                apiKey: 'test-key',
+                fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'],
+            }),
         });
 
         const response = await POST(req);
@@ -289,9 +300,118 @@ describe('format-apa route', () => {
 
         expect(response.status).toBe(200);
         expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(String(fetchMock.mock.calls[0][0])).toContain('gemini-2.5-flash-lite');
+        expect(String(fetchMock.mock.calls[1][0])).toContain('gemini-2.5-flash-lite');
         expect(generateContentMock).not.toHaveBeenCalled();
-        expect(runReferenceCorrectionWithAiMock).toHaveBeenCalledWith(expect.objectContaining({ provider: 'gemini-api', apiKey: 'test-key' }));
-        expect(runCitationCorrectionWithAiMock).toHaveBeenCalledWith(expect.objectContaining({ provider: 'gemini-api', apiKey: 'test-key' }));
+        expect(clientOptionsMock).toHaveLength(0);
+        expect(runReferenceCorrectionWithAiMock).toHaveBeenCalledWith(expect.objectContaining({ provider: 'gemini-api', apiKey: 'test-key', fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'] }));
+        expect(runCitationCorrectionWithAiMock).toHaveBeenCalledWith(expect.objectContaining({ provider: 'gemini-api', apiKey: 'test-key', fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'] }));
         expect(finalPayload.blocks[0].text).toBe('Texto final corregido.');
+    });
+
+    it('should pass custom fallback order to Gemini CLI when provider is gemini-cli', async () => {
+        generateContentMock
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [{ type: 'Paragraph', text: 'Texto estructurado.' }],
+                }),
+            })
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [{ type: 'Paragraph', text: 'Texto evaluado.' }],
+                }),
+            });
+
+        runReferenceCorrectionWithAiMock.mockResolvedValue({
+            blocks: [{ type: 'Paragraph', text: 'Texto evaluado.' }],
+            explanation: 'Sin cambios en referencias.',
+            modifiedBlocks: 0,
+            updates: [],
+        });
+
+        runCitationCorrectionWithAiMock.mockResolvedValue({
+            blocks: [{ type: 'Paragraph', text: 'Texto evaluado.' }],
+            explanation: 'Sin cambios en citas.',
+            modifiedBlocks: 0,
+            updates: [],
+        });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text: 'Texto con referencia',
+                provider: 'gemini-cli',
+                fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'],
+            }),
+        });
+
+        const response = await POST(req);
+
+        expect(response.status).toBe(200);
+        expect(clientOptionsMock[0]).toEqual(expect.objectContaining({
+            apiModelId: 'gemini-2.5-flash-lite',
+            fallbackModelIds: ['gemini-2.5-pro'],
+        }));
+    });
+
+    it('should fall back from Gemini CLI to Gemini API when enabled', async () => {
+        const cliError = Object.assign(new Error('Rate Limit Exceeded'), { status: 429 });
+        generateContentMock.mockRejectedValue(cliError);
+
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    candidates: [
+                        { content: { parts: [{ text: JSON.stringify({ blocks: [{ type: 'Paragraph', text: 'Texto actor por REST.' }] }) }] } },
+                    ],
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    candidates: [
+                        { content: { parts: [{ text: JSON.stringify({ blocks: [{ type: 'Paragraph', text: 'Texto verificado por REST.' }] }) }] } },
+                    ],
+                }),
+            });
+        vi.stubGlobal('fetch', fetchMock);
+
+        runReferenceCorrectionWithAiMock.mockResolvedValue({
+            blocks: [{ type: 'Paragraph', text: 'Texto verificado por REST.' }],
+            explanation: 'Sin referencias.',
+            modifiedBlocks: 0,
+            updates: [],
+        });
+        runCitationCorrectionWithAiMock.mockResolvedValue({
+            blocks: [{ type: 'Paragraph', text: 'Texto verificado por REST.' }],
+            explanation: 'Sin citas.',
+            modifiedBlocks: 0,
+            updates: [],
+        });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text: 'Texto con referencia',
+                provider: 'gemini-cli',
+                apiKey: 'test-key',
+                cliFallbackToApiEnabled: true,
+                fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'],
+            }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+
+        expect(response.status).toBe(200);
+        expect(generateContentMock).toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(finalPayload.blocks[0].text).toBe('Texto verificado por REST.');
     });
 });

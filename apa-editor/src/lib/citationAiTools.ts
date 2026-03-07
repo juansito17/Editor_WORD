@@ -1,5 +1,35 @@
 import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
+import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
+
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+
+const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-pro',
+];
+
+function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
+    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
+    const filtered = input
+        .map(value => String(value).trim())
+        .filter((value): value is GeminiRestModelId => allowed.has(value));
+    const deduped = Array.from(new Set(filtered));
+    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+}
+
+function buildGeminiCliOptions(fallbackModels?: GeminiRestModelId[]): {
+    apiModelId: GeminiCliModelId;
+    fallbackModelIds: GeminiCliModelId[];
+} {
+    const normalized = normalizeGeminiRestFallbackModels(fallbackModels);
+    return {
+        apiModelId: normalized[0],
+        fallbackModelIds: normalized.slice(1),
+    };
+}
 
 type CitationToolMode = 'correct' | 'audit';
 
@@ -47,6 +77,8 @@ type InvokeCitationAiInput = {
     blocks: any[];
     provider?: string;
     apiKey?: string;
+    fallbackModels?: GeminiRestModelId[];
+    cliFallbackToApiEnabled?: boolean;
     userMessage?: string;
 };
 
@@ -54,7 +86,6 @@ type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
     mode: CitationToolMode;
 };
 
-const GEMINI_MODEL = 'gemini-2.5-pro';
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem']);
 
 function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[]; references: CitationReferenceBlock[] } {
@@ -77,6 +108,15 @@ function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[];
         }));
 
     return { textBlocks, references };
+}
+
+function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
+    if (!enabled) return false;
+    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
+
+    const status = (error as any)?.status ?? (error as any)?.response?.status;
+    const message = String((error as any)?.message ?? '');
+    return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
 }
 
 function stripCodeFences(value: string): string {
@@ -195,34 +235,51 @@ function buildAuditPrompt(blocks: any[], userMessage?: string): string {
     ].filter(Boolean).join('\n\n');
 }
 
-async function invokeGeminiRest(prompt: string, apiKey: string): Promise<string> {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
-    const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' },
-        }),
-        signal: AbortSignal.timeout(90_000),
-    });
+async function invokeGeminiRest(
+    prompt: string,
+    apiKey: string,
+    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+): Promise<string> {
+    let lastError: Error | null = null;
 
-    if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        throw new Error(`Gemini REST error ${response.status}: ${detail || 'sin detalle'}`);
+    for (const model of fallbackModels) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' },
+            }),
+            signal: AbortSignal.timeout(90_000),
+        });
+
+        if (!response.ok) {
+            const detail = await response.text().catch(() => '');
+            const error = new Error(`Gemini REST error ${response.status} (${model}): ${detail || 'sin detalle'}`);
+            if (response.status === 429 || response.status === 503) {
+                lastError = error;
+                continue;
+            }
+            throw error;
+        }
+
+        const json = await response.json();
+        const text = json.candidates?.[0]?.content?.parts?.map((part: any) => part?.text ?? '').join('') ?? '';
+        if (text.trim()) {
+            return text;
+        }
+        lastError = new Error(`La IA no devolvió contenido para la revisión de citas (${model}).`);
     }
 
-    const json = await response.json();
-    const text = json.candidates?.[0]?.content?.parts?.map((part: any) => part?.text ?? '').join('') ?? '';
-    if (!text.trim()) {
-        throw new Error('La IA no devolvió contenido para la revisión de citas.');
-    }
-    return text;
+    throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles para la revisión de citas.');
 }
 
-async function invokeGeminiCli(prompt: string): Promise<string> {
+async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelId[]): Promise<string> {
+    const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
-        apiModelId: 'gemini-3-flash-preview',
+        apiModelId: cliModels.apiModelId,
+        fallbackModelIds: cliModels.fallbackModelIds,
         temperature: 0.1,
         maxOutputTokens: 8192,
     });
@@ -236,16 +293,29 @@ async function invokeGeminiCli(prompt: string): Promise<string> {
     return result.text;
 }
 
-async function invokeCitationAi({ mode, blocks, provider, apiKey, userMessage }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeCitationAi({ mode, blocks, provider, apiKey, fallbackModels, cliFallbackToApiEnabled, userMessage }: InternalInvokeCitationAiInput): Promise<string> {
     const prompt = mode === 'correct'
         ? buildCorrectionPrompt(blocks, userMessage)
         : buildAuditPrompt(blocks, userMessage);
 
-    if (provider === 'gemini-cli' || !apiKey) {
-        return invokeGeminiCli(prompt);
+    if (provider === 'gemini-cli') {
+        try {
+            return await invokeGeminiCli(prompt, fallbackModels);
+        } catch (error) {
+            if (!canFallbackFromCliToApi(error, Boolean(cliFallbackToApiEnabled), apiKey)) {
+                throw error;
+            }
+
+            console.warn('Gemini CLI exhausted during citation review. Falling back to Gemini API.');
+            return invokeGeminiRest(prompt, apiKey ?? '', normalizeGeminiRestFallbackModels(fallbackModels));
+        }
     }
 
-    return invokeGeminiRest(prompt, apiKey);
+    if (!apiKey) {
+        return invokeGeminiCli(prompt, fallbackModels);
+    }
+
+    return invokeGeminiRest(prompt, apiKey, normalizeGeminiRestFallbackModels(fallbackModels));
 }
 
 async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCitationAiInput): Promise<T> {
@@ -254,9 +324,22 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
     } catch (parseError) {
         const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
         try {
-            const repairedRaw = input.provider === 'gemini-cli' || !input.apiKey
-                ? await invokeGeminiCli(repairPrompt)
-                : await invokeGeminiRest(repairPrompt, input.apiKey);
+            let repairedRaw: string;
+            if (input.provider === 'gemini-cli') {
+                try {
+                    repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels);
+                } catch (error) {
+                    if (!canFallbackFromCliToApi(error, Boolean(input.cliFallbackToApiEnabled), input.apiKey)) {
+                        throw error;
+                    }
+
+                    repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels));
+                }
+            } else if (!input.apiKey) {
+                repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels);
+            } else {
+                repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels));
+            }
             return parseAiJson<T>(repairedRaw);
         } catch {
             throw parseError;
