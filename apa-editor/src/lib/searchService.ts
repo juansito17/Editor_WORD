@@ -1,5 +1,11 @@
 import { generateHash, getFromCache, setToCache } from './cacheManager';
-import { fetchUrlText, publicReferenceSearch, webSearch, type WebSearchModelId } from '@/lib/referenceTools';
+import {
+    fetchUrlText,
+    isGeminiQuotaExceededError,
+    publicReferenceSearch,
+    webSearch,
+    type WebSearchModelId,
+} from '@/lib/referenceTools';
 
 const WEB_SEARCH_RE = /\b(busca|buscar|encuentra|encontrar|localiza|localizar|googlea|investiga|investigar|consulta en internet|referencia de|autor de|artículo de|paper de|doi de|libro de|publicación de|fuente sobre|información sobre|qué dice|quién escribió|año de publicación|cuándo se publicó|datos (de|del|sobre|actualizados)|cifras (de|del|sobre)|estadísticas|estadística|fuente(s)? primaria|dato(s)? actualizado|reciente(s)?|último(s)? informe|último(s)? reporte|noticias (de|sobre)|según (el|la|los|las)|informe (de|del|sobre)|reporte (de|del|sobre)|índice (de|del)|porcentaje (de|del)|tasa (de|del)|crecimiento (de|del)|mercado (de|del)|sector (de|del)|fuente(s)? real(es)?|referencia(s)? real(es)?|fuente(s)? de verdad|referencia(s)? de verdad|fuente(s)? verdadera(s)?|fuente(s)? válida(s)?|fuente(s)? verificada(s)?|fuente(s)? existente(s)?|fuente(s)? bibliográfica(s)?|referencia(s)? bibliográfica(s)?)\b|\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|añade|suma)\b.{0,60}\b(fuentes?|referencias?)\b/i;
 const ADD_REFS_RE = /\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|suma|dame|sugiere|genera|crea|necesito)\b.{0,60}\b(fuentes?|referencias?)\b|\b(fuentes?|referencias?)\b.{0,40}\b(real(es)?|de verdad|verdadera(s)?|válida(s)?|verificada(s)?|existente(s)?|bibliográfica(s)?|académica(s)?)\b/i;
@@ -220,14 +226,30 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
         ? webSearch(query, apiKey, preferredModel)
         : publicReferenceSearch(query);
 
-    const entries = await Promise.all(queries.map(async query => ({
-        query,
-        result: await executeSearch(query),
-    })));
+    let entries: Array<{ query: string; result: SearchContextResult }> = [];
+    let finalMode: 'google' | 'public' = mode;
+
+    try {
+        entries = await Promise.all(queries.map(async query => ({
+            query,
+            result: await executeSearch(query),
+        })));
+    } catch (error) {
+        if (mode === 'google' && isGeminiQuotaExceededError(error)) {
+            console.warn('performWebSearch: Gemini quota exhausted; switching to public bibliographic fallback.');
+            finalMode = 'public';
+            entries = await Promise.all(queries.map(async query => ({
+                query,
+                result: await publicReferenceSearch(query),
+            })));
+        } else {
+            throw error;
+        }
+    }
 
     return {
         result: await enrichWebSearchResult(mergeWebSearchResults(entries)),
-        mode,
+        mode: finalMode,
     };
 }
 

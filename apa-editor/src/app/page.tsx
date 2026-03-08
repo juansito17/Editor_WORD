@@ -84,6 +84,11 @@ function paginateBlocks(blocks: any[]): any[][] {
   let currentH = 0;
   let referencesSectionStarted = false;
 
+  const isHeadingBlock = (block: any): boolean =>
+    ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(block?.type);
+
+  const isListItemBlock = (block: any): boolean => block?.type === 'ListItem';
+
   const isReferencesHeading = (block: any): boolean => {
     if (!block || typeof block !== 'object') return false;
     const isHeading = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(String(block.type));
@@ -113,10 +118,18 @@ function paginateBlocks(blocks: any[]): any[][] {
     }
 
     const h = estimateBlockHeight(block);
-    const isHeading = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(block.type);
-    // Protección viuda/huérfano: si es un encabezado, reservar espacio para él + 1 párrafo siguiente
-    const nextH = isHeading && blocks[i + 1] ? estimateBlockHeight(blocks[i + 1]) : 0;
-    const needed = h + nextH;
+    const nextBlock = blocks[i + 1];
+    const nextH = nextBlock ? estimateBlockHeight(nextBlock) : 0;
+    const isHeading = isHeadingBlock(block);
+    const isListItem = isListItemBlock(block);
+
+    // Protección viuda/huérfano:
+    // - Encabezados: reservar también el siguiente bloque.
+    // - Viñetas consecutivas: reservar también el siguiente item para evitar cortes visuales feos.
+    const needsCompanionBlock = (isHeading || isListItem) && Boolean(nextBlock) &&
+      (isHeading || isListItemBlock(nextBlock));
+    const needed = h + (needsCompanionBlock ? nextH : 0);
+
     if (currentH + needed > PAGE_CONTENT_HEIGHT && pages[pages.length - 1].length > 0) {
       pages.push([]);
       currentH = 0;
@@ -715,8 +728,8 @@ export default function Home() {
     if (chatImageRef.current) chatImageRef.current.value = '';
   };
 
-  const handleChatSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleChatSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if ((!chatMessage.trim() && !chatAttachment && !chatImageAttachment) || isChatting) return;
 
     const attachment = chatAttachment;
@@ -1054,8 +1067,8 @@ ${baseMsg}` : ''}`
         );
       case 'ListItem':
         return (
-          <div key={index} style={{ ...base, display: 'flex', paddingLeft: '0.5in' }}>
-            <span style={{ marginRight: '0.3em', flexShrink: 0 }}>&bull;</span>
+          <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start', paddingLeft: '0.5in', textIndent: '-0.25in' }}>
+            <span style={{ marginRight: '0.25in', width: '0.1in', flexShrink: 0 }}>&bull;</span>
             <span>{renderInline(block.text.replace(/^[•\-]\s*/, ''))}</span>
           </div>
         );
@@ -1877,12 +1890,18 @@ ${baseMsg}` : ''}`
                     >
                       <ImagePlus className="w-4 h-4" />
                     </button>
-                    <input
-                      type="text"
+                    <textarea
                       value={chatMessage}
                       onChange={(e) => setChatMessage(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleChatSubmit();
+                        }
+                      }}
                       placeholder={result?.blocks ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
-                      className="flex-1 pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium"
+                      rows={2}
+                      className="flex-1 pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium resize-none"
                     />
                     {isChatting ? (
                       <button

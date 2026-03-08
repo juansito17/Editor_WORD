@@ -1,5 +1,25 @@
 [
     {
+        "name": "plan_long_form_writing",
+        "description": "Prepara una guía cuantificada para redactar documentos largos (N páginas) sin perder estructura APA 7. Úsala cuando el usuario pida explícitamente escribir cierta cantidad de páginas, cuartillas o pages.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pages": {
+                    "type": "number",
+                    "description": "Cantidad de páginas solicitadas por el usuario."
+                },
+                "topic": {
+                    "type": "string",
+                    "description": "Tema principal del texto para orientar la redacción extensa."
+                }
+            },
+            "required": [
+                "pages"
+            ]
+        }
+    },
+    {
         "name": "web_search",
         "description": "Busca en internet referencias bibliográficas académicas, datos actualizados, autores, publicaciones, estadísticas o cualquier información factual verificada. Úsala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites información que no tienes disponible. También úsala cuando el usuario pida agregar o incluir referencias sin especificar cuáles.",
         "parameters": {

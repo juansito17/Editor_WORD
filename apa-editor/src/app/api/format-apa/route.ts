@@ -66,11 +66,39 @@ function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: stri
     return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
 }
 
+function parsePositiveIntEnv(name: string, fallback: number): number {
+    const raw = process.env[name];
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+    return Math.floor(parsed);
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            const timeoutError = new Error(`${label} excedió el tiempo límite (${timeoutMs}ms).`);
+            (timeoutError as any).status = 408;
+            reject(timeoutError);
+        }, timeoutMs);
+
+        promise
+            .then(value => {
+                clearTimeout(timer);
+                resolve(value);
+            })
+            .catch(error => {
+                clearTimeout(timer);
+                reject(error);
+            });
+    });
+}
+
 async function invokeGeminiRest(
     systemPrompt: string,
     prompt: string,
     userApiKey?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    requestTimeoutMs = 120_000,
 ): Promise<string> {
     const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -93,7 +121,7 @@ async function invokeGeminiRest(
                     responseMimeType: 'application/json',
                 },
             }),
-            signal: AbortSignal.timeout(120_000),
+            signal: AbortSignal.timeout(requestTimeoutMs),
         });
 
         if (!response.ok) {
@@ -126,6 +154,7 @@ async function invokeModel(
     copilotModel?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     cliFallbackToApiEnabled = false,
+    timeoutMs = 120_000,
 ): Promise<string> {
     if (provider === 'github-copilot') {
         return invokeCopilotTextCompletion({
@@ -135,7 +164,7 @@ async function invokeModel(
             prompt,
             temperature: 0.2,
             maxTokens: 8192,
-            signal: AbortSignal.timeout(120_000),
+            signal: AbortSignal.timeout(timeoutMs),
         });
     }
 
@@ -148,7 +177,12 @@ async function invokeModel(
         });
 
         try {
-            const result = await client.generateContent(systemPrompt, [{ role: 'user', content: prompt }]);
+            const result = await client.generateContent(
+                systemPrompt,
+                [{ role: 'user', content: prompt }],
+                undefined,
+                AbortSignal.timeout(timeoutMs),
+            );
             return result.text;
         } catch (error) {
             if (!canFallbackFromCliToApi(error, cliFallbackToApiEnabled, apiKey)) {
@@ -156,11 +190,11 @@ async function invokeModel(
             }
 
             console.warn('Gemini CLI exhausted during format-apa. Falling back to Gemini API.');
-            return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels);
+            return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels, timeoutMs);
         }
     }
 
-    return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels);
+    return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels, timeoutMs);
 }
 
 // Pre-process text: split inline bullet lists ("• item1 • item2") into separate lines
@@ -291,6 +325,9 @@ export async function POST(req: Request) {
         cliFallbackToApiEnabled?: boolean;
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
+    const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
+    const aiReviewTimeoutMs = parsePositiveIntEnv('FORMAT_APA_AI_REVIEW_TIMEOUT_MS', 35_000);
+    const crossrefTimeoutMs = parsePositiveIntEnv('FORMAT_APA_CROSSREF_TIMEOUT_MS', 20_000);
 
     if (!text) {
         return NextResponse.json({ error: 'Text is required' }, { status: 400 });
@@ -335,6 +372,7 @@ export async function POST(req: Request) {
                         copilotModel,
                         fallbackModels,
                         cliFallbackToApiEnabled,
+                        modelTimeoutMs,
                     );
 
                     let actorBlocks = null;
@@ -364,6 +402,7 @@ export async function POST(req: Request) {
                                 copilotModel,
                                 fallbackModels,
                                 cliFallbackToApiEnabled,
+                                modelTimeoutMs,
                             );
 
                             verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
@@ -389,26 +428,34 @@ export async function POST(req: Request) {
 
                 if (referencesCount > 0) {
                     sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
-                    finalBlocks = await Promise.all(allBlocks.map(async (block) => {
-                        if (block.type === 'Reference' && block.metadata) {
-                            return { ...block, metadata: await enrichReference(block.metadata) };
-                        }
-                        return block;
-                    }));
+                    finalBlocks = await withTimeout(
+                        Promise.all(allBlocks.map(async (block) => {
+                            if (block.type === 'Reference' && block.metadata) {
+                                return { ...block, metadata: await enrichReference(block.metadata) };
+                            }
+                            return block;
+                        })),
+                        crossrefTimeoutMs,
+                        'Enriquecimiento CrossRef',
+                    );
                     finalBlocks = normalizeApaBlocks(finalBlocks);
 
                     sendEvent({ status: 'Revisando referencias con IA especializada...' });
                     try {
-                        const referenceReview = await runReferenceCorrectionWithAi({
-                            blocks: finalBlocks,
-                            provider,
-                            apiKey,
-                            githubToken,
-                            copilotModel,
-                            fallbackModels,
-                            cliFallbackToApiEnabled,
-                            userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
-                        });
+                        const referenceReview = await withTimeout(
+                            runReferenceCorrectionWithAi({
+                                blocks: finalBlocks,
+                                provider,
+                                apiKey,
+                                githubToken,
+                                copilotModel,
+                                fallbackModels,
+                                cliFallbackToApiEnabled,
+                                userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
+                            }),
+                            aiReviewTimeoutMs,
+                            'Revisión de referencias IA',
+                        );
                         const reviewedBlocks = getReviewedBlocks(referenceReview);
                         if (reviewedBlocks) {
                             finalBlocks = reviewedBlocks;
@@ -419,16 +466,20 @@ export async function POST(req: Request) {
 
                     sendEvent({ status: 'Revisando citas con IA especializada...' });
                     try {
-                        const citationReview = await runCitationCorrectionWithAi({
-                            blocks: finalBlocks,
-                            provider,
-                            apiKey,
-                            githubToken,
-                            copilotModel,
-                            fallbackModels,
-                            cliFallbackToApiEnabled,
-                            userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
-                        });
+                        const citationReview = await withTimeout(
+                            runCitationCorrectionWithAi({
+                                blocks: finalBlocks,
+                                provider,
+                                apiKey,
+                                githubToken,
+                                copilotModel,
+                                fallbackModels,
+                                cliFallbackToApiEnabled,
+                                userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
+                            }),
+                            aiReviewTimeoutMs,
+                            'Revisión de citas IA',
+                        );
                         const reviewedBlocks = getReviewedBlocks(citationReview);
                         if (reviewedBlocks) {
                             finalBlocks = reviewedBlocks;

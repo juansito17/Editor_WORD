@@ -342,6 +342,54 @@ const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [
   'gemini-2.5-flash-lite',
 ];
 
+const DEFAULT_GEMINI_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+let geminiQuotaCooldownUntil = 0;
+
+function resolveGeminiQuotaCooldownMs(): number {
+  const raw = process.env.GEMINI_QUOTA_COOLDOWN_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_GEMINI_QUOTA_COOLDOWN_MS;
+  return Math.floor(parsed);
+}
+
+function getErrorStatus(error: unknown): number | undefined {
+  const status = (error as any)?.status ?? (error as any)?.response?.status;
+  return typeof status === 'number' ? status : undefined;
+}
+
+function extractErrorMessage(error: unknown): string {
+  return String((error as any)?.message ?? '').toLowerCase();
+}
+
+export function isGeminiQuotaExceededError(error: unknown): boolean {
+  if (getErrorStatus(error) !== 429) return false;
+  const message = extractErrorMessage(error);
+  return /exceeded.*quota|check your plan and billing|quota/i.test(message);
+}
+
+export function isGeminiSearchCooldownActive(now = Date.now()): boolean {
+  return geminiQuotaCooldownUntil > now;
+}
+
+function activateGeminiQuotaCooldown(now = Date.now()): void {
+  geminiQuotaCooldownUntil = now + resolveGeminiQuotaCooldownMs();
+}
+
+export function resetGeminiSearchCooldownForTests(): void {
+  geminiQuotaCooldownUntil = 0;
+}
+
+function buildGeminiQuotaError(message?: string): Error {
+  const err = new Error(
+    message?.trim()
+      ? `Gemini Search sin cuota disponible: ${message.trim()}`
+      : 'Gemini Search sin cuota disponible.',
+  );
+  (err as any).status = 429;
+  (err as any).code = 'quota_exhausted';
+  return err;
+}
+
 function buildWebSearchModelOrder(preferredModel?: WebSearchModelId): WebSearchModelId[] {
   if (!preferredModel || !DEFAULT_WEB_SEARCH_MODELS.includes(preferredModel)) {
     return [...DEFAULT_WEB_SEARCH_MODELS];
@@ -398,6 +446,10 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
   if (!apiKey) throw new Error('GEMINI_API_KEY no configurada.');
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
 
+  if (isGeminiSearchCooldownActive()) {
+    throw buildGeminiQuotaError('cooldown activo por cuota agotada recientemente');
+  }
+
   const searchModels = buildWebSearchModelOrder(preferredModel);
 
   let lastErr: any;
@@ -421,6 +473,11 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
 
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
+      if (res.status === 429 && /exceeded.*quota|check your plan and billing|quota/i.test(detail.toLowerCase())) {
+        activateGeminiQuotaCooldown();
+        throw buildGeminiQuotaError(detail.slice(0, 200));
+      }
+
       const err = new Error(`Gemini Search devolvió ${res.status} (${model}): ${detail.slice(0, 200)}`);
       (err as any).status = res.status;
       if (res.status === 429 || res.status === 503) {

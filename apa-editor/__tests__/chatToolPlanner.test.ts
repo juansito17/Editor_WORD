@@ -402,6 +402,26 @@ describe('chat tool planner', () => {
         expect(infoSpy).toHaveBeenCalledWith('performWebSearch: mode=public queries=1');
     });
 
+    it('should fallback to public search when Gemini quota is exhausted', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        const quotaError = Object.assign(new Error('You exceeded your current quota, please check your plan and billing details'), { status: 429 });
+        vi.mocked(referenceTools.webSearch).mockRejectedValueOnce(quotaError);
+        vi.mocked(referenceTools.publicReferenceSearch).mockResolvedValue({
+            text: 'Resultados públicos por fallback.',
+            sources: [{ title: 'Crossref', uri: 'https://doi.org/10.1000/fallback' }],
+        });
+
+        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const result = await performWebSearch('consulta con cuota agotada', 'test-key');
+
+        expect(referenceTools.webSearch).toHaveBeenCalledTimes(1);
+        expect(referenceTools.publicReferenceSearch).toHaveBeenCalledTimes(1);
+        expect(result.mode).toBe('public');
+        expect(result.result.sources).toEqual([
+            { title: 'Crossref', uri: 'https://doi.org/10.1000/fallback' },
+        ]);
+    });
+
     it('should allow general web questions without a loaded document', async () => {
         const { buildDocumentPromptContext, buildTaskInstructions } = await import('../src/app/api/chat-edit/route');
 
@@ -429,5 +449,93 @@ describe('chat tool planner', () => {
         expect(instructions).toContain('B) ACCIÓN EDITORIAL');
         expect(instructions).toContain('SOLO los bloques de esa sección');
         expect(instructions).toContain('sección "references"');
+    });
+
+    it('should build quantified long-form context from requested pages', async () => {
+        const { buildLongFormToolContext } = await import('../src/app/api/chat-edit/route');
+
+        const context = buildLongFormToolContext({
+            pages: 5,
+            message: 'Escribe cinco páginas sobre transformación digital en pymes.',
+            topic: 'Transformación digital en pymes',
+        });
+
+        expect(context).toContain('MODO REDACCIÓN EXTENSA ACTIVADO: 5 página(s) solicitadas.');
+        expect(context).toContain('~2250 palabras');
+        expect(context).toContain('Transformación digital en pymes');
+    });
+
+    it('should normalize an AI-created long-form subagent plan', async () => {
+        const { normalizeLongFormSubagentPlan } = await import('../src/app/api/chat-edit/route');
+
+        const plan = normalizeLongFormSubagentPlan({
+            enabled: true,
+            pages: 5,
+            rationale: 'El usuario pidió explícitamente cinco páginas.',
+            subagents: [
+                {
+                    id: 'agent_1',
+                    agentName: 'Arquitecto de Contenido',
+                    role: 'planner',
+                    heading: 'Introducción y marco del problema',
+                    task: 'Definir el contexto y la pregunta central del documento.',
+                    targetWords: 500,
+                },
+                {
+                    id: 'agent_2',
+                    agentName: 'Redactor Analítico',
+                    role: 'writer',
+                    heading: 'Desarrollo argumental',
+                    task: 'Desarrollar argumentos y contraargumentos con cohesión.',
+                    targetWords: 900,
+                },
+            ],
+        });
+
+        expect(plan).not.toBeNull();
+        expect(plan?.pages).toBe(5);
+        expect(plan?.sections).toHaveLength(2);
+        expect(plan?.sections[0].agentName).toBe('Arquitecto de Contenido');
+        expect(plan?.sections[1].role).toBe('writer');
+        expect(plan?.totalWords).toBe(1400);
+    });
+
+    it('should reject invalid AI plans without executable subagents', async () => {
+        const { normalizeLongFormSubagentPlan } = await import('../src/app/api/chat-edit/route');
+
+        const plan = normalizeLongFormSubagentPlan({
+            enabled: true,
+            pages: 4,
+            subagents: [
+                { id: 'broken', heading: 'X', targetWords: 500 },
+            ],
+        });
+
+        expect(plan).toBeNull();
+    });
+
+    it('should rotate fallback models between retries for subagents', async () => {
+        const { rotateFallbackModels } = await import('../src/app/api/chat-edit/route');
+
+        const models = ['gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'] as const;
+        const rotated = rotateFallbackModels([...models], 1);
+
+        expect(rotated).toEqual([
+            'gemini-2.5-flash-lite',
+            'gemini-2.5-pro',
+            'gemini-3-flash-preview',
+        ]);
+    });
+
+    it('should classify timeout and overload as retryable subagent errors', async () => {
+        const { isRetryableSubagentError } = await import('../src/app/api/chat-edit/route');
+
+        const timeoutError = Object.assign(new Error('request timeout from provider'), { status: 408 });
+        const overloadError = Object.assign(new Error('resource_exhausted'), { status: 429 });
+        const authError = Object.assign(new Error('invalid api key'), { status: 401 });
+
+        expect(isRetryableSubagentError(timeoutError)).toBe(true);
+        expect(isRetryableSubagentError(overloadError)).toBe(true);
+        expect(isRetryableSubagentError(authError)).toBe(false);
     });
 });

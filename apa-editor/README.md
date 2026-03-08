@@ -24,6 +24,12 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 
 La matriz técnica de cobertura APA 7 y sus límites actuales está documentada en [docs/apa7-coverage-checklist.md](docs/apa7-coverage-checklist.md).
 
+## Search Quota Handling
+
+- `GEMINI_QUOTA_COOLDOWN_MS`: tiempo de espera (en milisegundos) para pausar nuevas búsquedas de Gemini Search después de detectar `429` por cuota agotada.
+	- Valor por defecto: `600000` (10 minutos).
+	- Durante ese cooldown, el sistema usa fallback bibliográfico público cuando aplica.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

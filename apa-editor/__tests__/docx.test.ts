@@ -248,6 +248,21 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('Ministerio de Tecnologías de la Información y las Comunicaciones [MinTIC], 2024');
     });
 
+    it('should keep consecutive list items together across page boundaries', async () => {
+        const blocks = [
+            { type: 'Heading1', text: 'Resultados' },
+            { type: 'ListItem', text: 'Primer factor de análisis con explicación extensa para simular salto de página.' },
+            { type: 'ListItem', text: 'Segundo factor de análisis con explicación extensa para simular salto de página.' },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('<w:keepLines/>');
+        expect(documentXml).toContain('<w:keepNext/>');
+    });
+
     it('should convert compound-surname narrative citations into Word citation fields', async () => {
         const blocks = [
             {

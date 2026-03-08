@@ -10,6 +10,13 @@ import { jsonrepair } from 'jsonrepair';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import {
+    createLongFormRun,
+    finalizeLongFormRun,
+    markLongFormSectionCompleted,
+    markLongFormSectionFailed,
+    markLongFormSectionStarted,
+} from '@/lib/subagentRuntime';
+import {
     createCopilotChatCompletion,
     extractCopilotToolCalls,
     streamCopilotTextCompletion,
@@ -300,6 +307,20 @@ function normalizeTextForMatching(value: string): string {
         .toLowerCase();
 }
 
+function countWords(text: string): number {
+    const trimmed = text.trim();
+    if (!trimmed) return 0;
+    return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+function countWordsInBlocks(blocks: any[] | null | undefined): number {
+    if (!Array.isArray(blocks) || blocks.length === 0) return 0;
+    return blocks.reduce((sum, block) => {
+        const text = typeof block?.text === 'string' ? block.text : '';
+        return sum + countWords(text);
+    }, 0);
+}
+
 function isLikelyFollowUpMessage(message: string): boolean {
     const trimmed = message.trim();
     if (!trimmed) return false;
@@ -408,7 +429,8 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
                 const { result, mode } = await performWebSearch(query, apiKey);
                 return buildWebSearchContext(result, mode);
             } catch (error) {
-                console.warn('reference web lookup failed:', error);
+                const message = String((error as any)?.message ?? error ?? 'error');
+                console.warn(`reference web lookup failed: ${message}`);
                 return '';
             }
         }));
@@ -434,6 +456,405 @@ function extractKeepCount(msg: string): number | null {
     if (!m) return null;
     const raw = m[1].toLowerCase();
     return wordMap[raw] ?? (parseInt(raw, 10) || null);
+}
+
+function clampPageCount(value: number): number {
+    return Math.min(50, Math.max(1, Math.round(value)));
+}
+
+export function buildLongFormToolContext(params: {
+    pages: number;
+    message: string;
+    docTitle?: string;
+    topic?: string;
+}): string {
+    const pages = clampPageCount(params.pages);
+    const wordsPerPage = 450;
+    const targetWords = pages * wordsPerPage;
+    const topic = (params.topic ?? params.docTitle ?? params.message)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 220);
+
+    return [
+        `MODO REDACCIÓN EXTENSA ACTIVADO: ${pages} página(s) solicitadas.`,
+        `Objetivo de extensión: ~${targetWords} palabras (referencia: ${wordsPerPage} palabras por página).`,
+        `Tema objetivo: ${topic || 'Tema indicado por el usuario'}.`,
+        'PLAN OBLIGATORIO DE SALIDA:',
+        '- Redacta por secciones con subtítulos APA (Heading1/Heading2) para sostener la extensión.',
+        '- Mantén continuidad argumental y evita relleno repetitivo.',
+        '- Si el usuario pidió referencias, distribuye citas intratextuales y referencias finales coherentes con APA 7.',
+        '- No recortes el contenido por brevedad: prioriza cumplir la extensión pedida.',
+        '- Si estás editando documento, devuelve bloques válidos para insertar directamente.',
+    ].join('\n');
+}
+
+type LongFormSubagentSection = {
+    id: string;
+    agentName: string;
+    role: string;
+    heading: string;
+    targetWords: number;
+    task: string;
+};
+
+type LongFormSubagentPlan = {
+    enabled: boolean;
+    pages: number;
+    totalWords: number;
+    rationale?: string;
+    sections: LongFormSubagentSection[];
+};
+
+const DEFAULT_SUBAGENT_SECTION_TIMEOUT_MS = 90_000;
+const DEFAULT_SUBAGENT_SECTION_MAX_RETRIES = 2;
+const DEFAULT_SUBAGENT_MAX_CONCURRENCY = 2;
+
+function parsePositiveIntEnv(name: string, fallback: number): number {
+    const raw = process.env[name];
+    const numeric = Number(raw);
+    if (!Number.isFinite(numeric) || numeric <= 0) return fallback;
+    return Math.floor(numeric);
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            const timeoutError = new Error(`Timeout while executing ${label} (${timeoutMs}ms).`);
+            (timeoutError as any).status = 408;
+            reject(timeoutError);
+        }, timeoutMs);
+
+        promise
+            .then(value => {
+                clearTimeout(timer);
+                resolve(value);
+            })
+            .catch(error => {
+                clearTimeout(timer);
+                reject(error);
+            });
+    });
+}
+
+export function isRetryableSubagentError(error: unknown): boolean {
+    const status = (error as any)?.status ?? (error as any)?.response?.status;
+    const message = String((error as any)?.message ?? '').toLowerCase();
+    if (status === 408 || status === 429 || status === 503) return true;
+    return /timeout|aborted|rate.?limit|resource_exhausted|temporar|unavailable|network|econnreset|etimedout/i.test(message);
+}
+
+export function rotateFallbackModels(models: GeminiRestModelId[], attemptIndex: number): GeminiRestModelId[] {
+    if (models.length <= 1 || attemptIndex <= 0) return models;
+    const offset = attemptIndex % models.length;
+    return [...models.slice(offset), ...models.slice(0, offset)];
+}
+
+function toPlainObject(value: unknown): Record<string, unknown> | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    return value as Record<string, unknown>;
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+    const trimmed = raw.trim();
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start === -1 || end === -1 || end < start) return null;
+    try {
+        const parsed = JSON.parse(jsonrepair(trimmed.slice(start, end + 1)));
+        return toPlainObject(parsed);
+    } catch {
+        return null;
+    }
+}
+
+export function normalizeLongFormSubagentPlan(raw: unknown): LongFormSubagentPlan | null {
+    const root = toPlainObject(raw);
+    if (!root) return null;
+
+    const enabled = Boolean(root.enabled);
+    if (!enabled) return null;
+
+    const pagesRaw = Number(root.pages);
+    if (!Number.isFinite(pagesRaw) || pagesRaw <= 0) return null;
+    const pages = clampPageCount(pagesRaw);
+    const totalWords = clampPageCount(pages) * 450;
+
+    const sectionsRaw = Array.isArray(root.subagents) ? root.subagents : [];
+    const sections: LongFormSubagentSection[] = sectionsRaw
+        .map((item, index) => {
+            const node = toPlainObject(item);
+            if (!node) return null;
+            const id = String(node.id ?? `subagent_${index + 1}`).trim() || `subagent_${index + 1}`;
+            const agentName = String(node.agentName ?? node.name ?? `Agente ${index + 1}`).trim() || `Agente ${index + 1}`;
+            const role = String(node.role ?? 'writer').trim() || 'writer';
+            const heading = String(node.heading ?? node.section ?? `Sección ${index + 1}`).trim() || `Sección ${index + 1}`;
+            const task = String(node.task ?? node.objective ?? '').trim();
+            const targetWordsRaw = Number(node.targetWords);
+            const targetWords = Number.isFinite(targetWordsRaw) && targetWordsRaw > 80
+                ? Math.round(targetWordsRaw)
+                : Math.round(totalWords / Math.max(1, sectionsRaw.length));
+
+            if (!task) return null;
+            return { id, agentName, role, heading, task, targetWords };
+        })
+        .filter((item): item is LongFormSubagentSection => Boolean(item));
+
+    if (sections.length === 0) return null;
+
+    // Ajustar objetivo total a la suma de subtareas generadas por la IA.
+    const normalizedTotalWords = sections.reduce((sum, section) => sum + section.targetWords, 0);
+
+    return {
+        enabled: true,
+        pages,
+        totalWords: normalizedTotalWords,
+        rationale: typeof root.rationale === 'string' ? root.rationale.trim() : undefined,
+        sections,
+    };
+}
+
+async function inferLongFormSubagentPlanWithAi(params: {
+    userMessage: string;
+    docTitle?: string;
+    provider: string | undefined;
+    apiKey?: string;
+    githubToken?: string;
+    copilotModel?: string;
+    fallbackModels: GeminiRestModelId[];
+    cliFallbackToApiEnabled: boolean;
+}): Promise<LongFormSubagentPlan | null> {
+    const prompt = [
+        'Eres un planner de subagentes para redacción académica.',
+        `Mensaje del usuario: ${params.userMessage}`,
+        `Título/contexto del documento: ${params.docTitle || 'N/A'}`,
+        'Tu tarea:',
+        '1) Detectar si el usuario pidió explícitamente escribir una cantidad de páginas/cuartillas/pages.',
+        '2) Si NO lo pidió, responde JSON con enabled=false.',
+        '3) Si SÍ lo pidió, responde JSON con enabled=true, pages (número), rationale y subagents.',
+        '4) En subagents, crea agentes con: id, agentName, role, heading, task, targetWords.',
+        'Reglas:',
+        '- No inventes fuentes ni datos verificables.',
+        '- targetWords debe sumar una extensión coherente con pages.',
+        '- Responde SOLO JSON sin markdown.',
+        'Formato JSON:',
+        '{"enabled":true|false,"pages":5,"rationale":"...","subagents":[{"id":"...","agentName":"...","role":"writer","heading":"...","task":"...","targetWords":500}]}'
+    ].join('\n');
+
+    const systemPrompt = 'Devuelve exclusivamente JSON válido para orquestación de subagentes.';
+
+    try {
+        const raw = await generateWithProvider({
+            provider: params.provider,
+            prompt,
+            systemPrompt,
+            apiKey: params.apiKey,
+            githubToken: params.githubToken,
+            copilotModel: params.copilotModel,
+            fallbackModels: params.fallbackModels,
+            cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
+        });
+
+        const parsed = parseJsonObject(raw);
+        return normalizeLongFormSubagentPlan(parsed);
+    } catch (error) {
+        console.warn('inferLongFormSubagentPlanWithAi failed:', error);
+        return null;
+    }
+}
+
+async function collectGeneratedText(stream: AsyncGenerator<string>): Promise<string> {
+    let output = '';
+    for await (const chunk of stream) {
+        output += chunk;
+    }
+    return output.trim();
+}
+
+async function generateWithProvider(params: {
+    provider: string | undefined;
+    prompt: string;
+    systemPrompt: string;
+    apiKey?: string;
+    githubToken?: string;
+    copilotModel?: string;
+    fallbackModels: GeminiRestModelId[];
+    cliFallbackToApiEnabled: boolean;
+}): Promise<string> {
+    const {
+        provider,
+        prompt,
+        systemPrompt,
+        apiKey,
+        githubToken,
+        copilotModel,
+        fallbackModels,
+        cliFallbackToApiEnabled,
+    } = params;
+
+    if (provider === 'gemini-cli') {
+        return collectGeneratedText(streamGeminiCli(prompt, systemPrompt, fallbackModels, apiKey, cliFallbackToApiEnabled));
+    }
+    if (provider === 'github-copilot') {
+        return collectGeneratedText(streamGitHubCopilot(prompt, systemPrompt, githubToken, copilotModel));
+    }
+    return collectGeneratedText(streamGemini(prompt, systemPrompt, apiKey, fallbackModels));
+}
+
+export async function runLongFormSubagents(params: {
+    plan: LongFormSubagentPlan;
+    userMessage: string;
+    docTitle?: string;
+    provider: string | undefined;
+    apiKey?: string;
+    githubToken?: string;
+    copilotModel?: string;
+    fallbackModels: GeminiRestModelId[];
+    cliFallbackToApiEnabled: boolean;
+    send: (data: object) => Promise<void>;
+}): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
+    const plan = params.plan;
+    const topic = (params.docTitle || params.userMessage).trim();
+    const systemPrompt = 'Eres un redactor académico experto en APA 7. Escribe texto formal, coherente y sin relleno.';
+    const chunks: string[] = new Array(plan.sections.length).fill('');
+    const timeoutMs = parsePositiveIntEnv('SUBAGENT_SECTION_TIMEOUT_MS', DEFAULT_SUBAGENT_SECTION_TIMEOUT_MS);
+    const maxRetries = parsePositiveIntEnv('SUBAGENT_SECTION_MAX_RETRIES', DEFAULT_SUBAGENT_SECTION_MAX_RETRIES);
+    const maxConcurrency = Math.max(
+        1,
+        Math.min(
+            plan.sections.length,
+            parsePositiveIntEnv('SUBAGENT_MAX_CONCURRENCY', DEFAULT_SUBAGENT_MAX_CONCURRENCY),
+        ),
+    );
+
+    const runtimeRecord = createLongFormRun({
+        pages: plan.pages,
+        totalWords: plan.totalWords,
+        userMessage: params.userMessage,
+        docTitle: params.docTitle,
+        sections: plan.sections.map(section => ({
+            id: section.id,
+            heading: section.heading,
+            role: section.role,
+            targetWords: section.targetWords,
+        })),
+    });
+    let failedSections = 0;
+
+    await params.send({
+        thought: `Subagente planner: plan de ${plan.pages} páginas (~${plan.totalWords} palabras) listo. RunID: ${runtimeRecord.runId}`,
+    });
+
+    let cursor = 0;
+    const runNextSection = async (): Promise<void> => {
+        const currentIndex = cursor;
+        cursor += 1;
+        if (currentIndex >= plan.sections.length) return;
+
+        const section = plan.sections[currentIndex];
+        const sectionPrompt = [
+            `TAREA DE SUBAGENTE ${section.agentName} (${section.role})`,
+            `Tema: ${topic}`,
+            `Pedido del usuario: ${params.userMessage}`,
+            `Sección: ${section.heading}`,
+            `Objetivo de la sección: ${section.task}`,
+            `Extensión objetivo: ${section.targetWords} palabras (aprox).`,
+            'Requisitos:',
+            '- Redacta en español académico.',
+            '- No inventes fuentes ni datos verificables no confirmados.',
+            '- Incluye subtítulos internos solo si aportan claridad.',
+            '- Devuelve texto plano, sin JSON ni markdown fences.',
+        ].join('\n');
+
+        let completed = false;
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            const attemptStart = Date.now();
+            const fallbackModels = rotateFallbackModels(params.fallbackModels, attempt - 1);
+            markLongFormSectionStarted({
+                runId: runtimeRecord.runId,
+                sectionId: section.id,
+                attempt,
+                modelHint: fallbackModels[0],
+            });
+
+            await params.send({
+                thought: `Subagente writer (${section.heading}): intento ${attempt}/${maxRetries}, objetivo ~${section.targetWords} palabras.`,
+            });
+
+            try {
+                const sectionText = await withTimeout(
+                    generateWithProvider({
+                        provider: params.provider,
+                        prompt: sectionPrompt,
+                        systemPrompt,
+                        apiKey: params.apiKey,
+                        githubToken: params.githubToken,
+                        copilotModel: params.copilotModel,
+                        fallbackModels,
+                        cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
+                    }),
+                    timeoutMs,
+                    `subagente ${section.agentName}`,
+                );
+
+                chunks[currentIndex] = `## ${section.heading}\n${sectionText}`;
+                markLongFormSectionCompleted({
+                    runId: runtimeRecord.runId,
+                    sectionId: section.id,
+                    attempt,
+                    durationMs: Date.now() - attemptStart,
+                });
+                completed = true;
+                break;
+            } catch (error) {
+                const message = String((error as any)?.message ?? 'Error desconocido al ejecutar subagente.');
+                const retryable = isRetryableSubagentError(error);
+                const terminal = attempt >= maxRetries || !retryable;
+
+                markLongFormSectionFailed({
+                    runId: runtimeRecord.runId,
+                    sectionId: section.id,
+                    attempt,
+                    error: message,
+                    terminal,
+                });
+
+                await params.send({
+                    thought: terminal
+                        ? `Subagente writer (${section.heading}) falló de forma definitiva: ${message}`
+                        : `Subagente writer (${section.heading}) falló (reintento automático): ${message}`,
+                });
+
+                if (terminal) {
+                    failedSections += 1;
+                    chunks[currentIndex] = [
+                        `## ${section.heading}`,
+                        '[Sección incompleta por error de generación automática. Conserva estructura y continúa el documento.]',
+                    ].join('\n');
+                }
+            }
+        }
+
+        if (!completed && !chunks[currentIndex]) {
+            failedSections += 1;
+            chunks[currentIndex] = [
+                `## ${section.heading}`,
+                '[Sección incompleta por error de generación automática. Conserva estructura y continúa el documento.]',
+            ].join('\n');
+        }
+
+        await runNextSection();
+    };
+
+    await Promise.all(Array.from({ length: maxConcurrency }, () => runNextSection()));
+    finalizeLongFormRun({ runId: runtimeRecord.runId, failed: failedSections > 0 });
+
+    return {
+        draft: chunks.filter(Boolean).join('\n\n').trim(),
+        plan,
+        runId: runtimeRecord.runId,
+        failedSections,
+    };
 }
 
 type EditScope = 'full' | 'references' | 'abstract' | 'introduction' | 'conclusion';
@@ -920,6 +1341,24 @@ async function executeTool(
         }
     }
 
+    if (call.name === 'plan_long_form_writing') {
+        const requestedPages = typeof call.args.pages === 'number'
+            ? call.args.pages
+            : parseInt(String(call.args.pages ?? ''), 10);
+        if (!Number.isFinite(requestedPages) || requestedPages <= 0) {
+            return '';
+        }
+
+        const topic = typeof call.args.topic === 'string' ? call.args.topic : '';
+        const context = buildLongFormToolContext({
+            pages: requestedPages,
+            message: topic || 'Redacción extensa solicitada por el usuario.',
+            topic,
+        });
+        await send({ thought: `Planificando redacción extensa para ${Math.round(requestedPages)} página(s).` });
+        return context;
+    }
+
     if (call.name.startsWith('skill_')) {
         const skillName = call.name.replace('skill_', '');
         const skills = loadSkills();
@@ -1036,15 +1475,28 @@ export async function POST(req: Request) {
             let verifyContext = '';
             let doiContext = '';
             let skillContext = '';
+            let longFormContext = '';
+            let longFormDraftContext = '';
             let citationCorrectionResult: Awaited<ReturnType<typeof runCitationCorrectionWithAi>> | null = null;
             let citationAuditResult: Awaited<ReturnType<typeof runCitationAuditWithAi>> | null = null;
             let referenceCorrectionResult: Awaited<ReturnType<typeof runReferenceCorrectionWithAi>> | null = null;
+            let longFormToolApplied = false;
 
             const effectiveApiKey = (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
             const docTitle =
                 blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
                 ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
                 ?? '';
+            const aiLongFormPlan = await inferLongFormSubagentPlanWithAi({
+                userMessage: effectiveMessage,
+                docTitle,
+                provider,
+                apiKey: bodyApiKey as string | undefined,
+                githubToken: githubToken as string | undefined,
+                copilotModel: copilotModel as string | undefined,
+                fallbackModels,
+                cliFallbackToApiEnabled,
+            });
 
             let toolCallsResult: ToolCall[] | null = null;
             let toolContextStr = '';
@@ -1061,19 +1513,33 @@ export async function POST(req: Request) {
                     cliFallbackToApiEnabled,
                 }, toolContextStr);
 
-                if (loopCount === 0) {
-                    toolCallsResult = currentToolCalls;
+                let callsToRun = currentToolCalls ?? [];
+                if (!longFormToolApplied && aiLongFormPlan && !callsToRun.some(call => call.name === 'plan_long_form_writing')) {
+                    callsToRun = [
+                        ...callsToRun,
+                        {
+                            name: 'plan_long_form_writing',
+                            args: {
+                                pages: aiLongFormPlan.pages,
+                                topic: docTitle || effectiveMessage,
+                            },
+                        },
+                    ];
                 }
 
-                if (!currentToolCalls || currentToolCalls.length === 0) {
+                if (loopCount === 0) {
+                    toolCallsResult = callsToRun.length > 0 ? callsToRun : null;
+                }
+
+                if (callsToRun.length === 0) {
                     await send({ thought: `Iteración ${loopCount + 1}: Ya tengo toda la información. Procediendo a redactar la respuesta...` });
                     break;
                 }
 
-                await send({ thought: `Iteración ${loopCount + 1}: Ejecutando ${currentToolCalls.length} acción(es)...` });
+                await send({ thought: `Iteración ${loopCount + 1}: Ejecutando ${callsToRun.length} acción(es)...` });
                 let executedAny = false;
 
-                for (const call of currentToolCalls) {
+                for (const call of callsToRun) {
                     if (call.name === 'correct_in_text_citations') {
                         await send({ status: 'reviewing_citations' });
                         citationCorrectionResult = await runCitationCorrectionWithAi({
@@ -1139,6 +1605,9 @@ export async function POST(req: Request) {
                     } else if (call.name === 'resolve_doi') {
                         doiContext += `\n\n${result}`;
                         await send({ thought: `Metadatos recuperados vía Crossref DOI.` });
+                    } else if (call.name === 'plan_long_form_writing') {
+                        longFormContext += `\n\n${result}`;
+                        longFormToolApplied = true;
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
                     }
@@ -1154,6 +1623,32 @@ export async function POST(req: Request) {
                 }
 
                 loopCount++;
+            }
+
+            if (aiLongFormPlan) {
+                const longFormSubagentResult = await runLongFormSubagents({
+                    plan: aiLongFormPlan,
+                    userMessage: effectiveMessage,
+                    docTitle,
+                    provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
+                    send,
+                });
+
+                longFormDraftContext = [
+                    '\n\nBORRADOR PRELIMINAR GENERADO POR SUBAGENTES (planner + writers por sección):',
+                    longFormSubagentResult.draft,
+                    `\nRunID de orquestación: ${longFormSubagentResult.runId}.`,
+                    `\nMeta de extensión: ${longFormSubagentResult.plan.totalWords} palabras para ${longFormSubagentResult.plan.pages} páginas.`,
+                    longFormSubagentResult.failedSections > 0
+                        ? `Secciones con fallback por error: ${longFormSubagentResult.failedSections}.`
+                        : 'Todas las secciones se generaron sin fallos terminales.',
+                    'INSTRUCCIÓN: convierte este borrador en bloques APA válidos y mantenlo íntegro, sin comprimirlo en un resumen.',
+                ].join('\n');
             }
 
             if (toolCallsResult !== null) {
@@ -1237,7 +1732,8 @@ export async function POST(req: Request) {
                         await send({ status: 'thinking' });
                     } catch (searchErr) {
                         // La búsqueda falló — continuar sin contexto web (no es fatal)
-                        console.warn('webSearch failed, continuing without:', searchErr);
+                        const message = String((searchErr as any)?.message ?? searchErr ?? 'error');
+                        console.warn(`webSearch failed, continuing without: ${message}`);
                     }
                 }
 
@@ -1316,7 +1812,7 @@ export async function POST(req: Request) {
             }
             await send({ thought: `Delegando la respuesta final al Agente Especialista: [${agentRole.toUpperCase()}]` });
 
-            const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}
+            const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}
 
 INSTRUCCIÓN DEL USUARIO:
 "${effectiveMessage}"
@@ -1424,6 +1920,60 @@ Reglas de bloques APA 7:
                         ...blocks.slice(sectionInfo.end + 1),
                     ];
                 }
+
+                // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.
+                if (finalBlocks && aiLongFormPlan && longFormDraftContext) {
+                    const targetWords = aiLongFormPlan.totalWords;
+                    const minAcceptedWords = Math.round(targetWords * 0.8);
+                    const currentWords = countWordsInBlocks(finalBlocks);
+
+                    if (currentWords < minAcceptedWords) {
+                        await send({
+                            thought: `La salida quedó corta (${currentWords}/${targetWords} palabras). Forzando expansión automática para cumplir extensión.`,
+                        });
+
+                        const expansionPrompt = [
+                            'Expande el documento para cumplir la extensión solicitada por el usuario.',
+                            `Meta de palabras: ${targetWords}. Mínimo aceptable: ${minAcceptedWords}.`,
+                            `Palabras actuales aproximadas: ${currentWords}.`,
+                            `Instrucción del usuario: ${effectiveMessage}`,
+                            longFormDraftContext,
+                            'BLOQUES ACTUALES (JSON):',
+                            JSON.stringify(finalBlocks),
+                            'Reglas:',
+                            '- Mantén APA 7 en tipos de bloque.',
+                            '- No resumas. No elimines contenido útil existente.',
+                            '- Amplía desarrollo argumental con coherencia y continuidad temática.',
+                            '- Devuelve SOLO JSON puro con formato: {"blocks":[...]}.',
+                        ].join('\n\n');
+
+                        try {
+                            const expandedRaw = await generateWithProvider({
+                                provider,
+                                prompt: expansionPrompt,
+                                systemPrompt: 'Eres un redactor académico APA 7. Responde únicamente JSON válido con bloques completos.',
+                                apiKey: bodyApiKey as string | undefined,
+                                githubToken: githubToken as string | undefined,
+                                copilotModel: copilotModel as string | undefined,
+                                fallbackModels,
+                                cliFallbackToApiEnabled,
+                            });
+
+                            const expandedJson = parseJsonObject(expandedRaw);
+                            const expandedBlocks = Array.isArray(expandedJson?.blocks) ? expandedJson.blocks : null;
+                            if (expandedBlocks) {
+                                const expandedWordCount = countWordsInBlocks(expandedBlocks);
+                                if (expandedWordCount > currentWords) {
+                                    finalBlocks = expandedBlocks;
+                                    await send({ thought: `Expansión aplicada: ${expandedWordCount} palabras aproximadas.` });
+                                }
+                            }
+                        } catch (expansionError) {
+                            console.warn('long-form expansion pass failed:', expansionError);
+                        }
+                    }
+                }
+
                 await send({ blocks: finalBlocks, explanation });
             }
 

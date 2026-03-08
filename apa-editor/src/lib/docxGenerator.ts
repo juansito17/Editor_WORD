@@ -817,16 +817,19 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     case 'Heading1':
                         paragraphOptions.alignment = AlignmentType.CENTER;
                         paragraphOptions.heading = HeadingLevel.HEADING_1;
+                        paragraphOptions.keepNext = true;
                         // No indent
                         break;
                     case 'Heading2':
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         paragraphOptions.heading = HeadingLevel.HEADING_2;
+                        paragraphOptions.keepNext = true;
                         // No indent
                         break;
                     case 'Heading3':
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         paragraphOptions.heading = HeadingLevel.HEADING_3;
+                        paragraphOptions.keepNext = true;
                         // No indent
                         break;
                     case 'Heading4':
@@ -877,7 +880,9 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         paragraphOptions.indent = { left: 720, hanging: 720 }; // 0.5 in hanging indent from the 1in page margin
                         break;
                     case 'ListItem':
-                        paragraphOptions.indent = { left: 720 }; // 0.5in left indent for list items
+                        paragraphOptions.indent = { left: 720, hanging: 360 }; // APA-like list hanging indent
+                        paragraphOptions.keepLines = true; // Keep each list item together
+                        paragraphOptions.keepNext = index < documentBlocks.length - 1 && documentBlocks[index + 1]?.type === 'ListItem';
                         // Prepend bullet character
                         paragraphOptions.children = [
                             new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: 24, color: '000000' }),

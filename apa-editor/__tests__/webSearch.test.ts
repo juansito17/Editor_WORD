@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { webSearch, publicReferenceSearch, searchCrossRefByBibliographicQuery } from '../src/lib/referenceTools';
+import {
+  isGeminiQuotaExceededError,
+  resetGeminiSearchCooldownForTests,
+  webSearch,
+  publicReferenceSearch,
+  searchCrossRefByBibliographicQuery,
+} from '../src/lib/referenceTools';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -21,6 +27,7 @@ function makeGeminiResponse(text: string, chunks: { title: string; uri: string }
 describe('webSearch()', () => {
   beforeEach(() => {
     vi.stubEnv('GEMINI_API_KEY', 'test-api-key');
+    resetGeminiSearchCooldownForTests();
   });
 
   afterEach(() => {
@@ -124,6 +131,29 @@ describe('webSearch()', () => {
 
     expect(result.text).toBe('Sin fuentes.');
     expect(result.sources).toHaveLength(0);
+  });
+
+  it('detecta correctamente errores de cuota agotada', () => {
+    const quotaError = Object.assign(new Error('You exceeded your current quota, please check your plan and billing details'), { status: 429 });
+    const generic429 = Object.assign(new Error('too many requests'), { status: 429 });
+
+    expect(isGeminiQuotaExceededError(quotaError)).toBe(true);
+    expect(isGeminiQuotaExceededError(generic429)).toBe(false);
+  });
+
+  it('activa cooldown configurable por env cuando la cuota está agotada', async () => {
+    vi.stubEnv('GEMINI_QUOTA_COOLDOWN_MS', '60000');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          '{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details"}}',
+          { status: 429 },
+        ),
+      );
+
+    await expect(webSearch('consulta uno')).rejects.toThrow('sin cuota disponible');
+    await expect(webSearch('consulta dos')).rejects.toThrow('cooldown activo');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
   it('busca coincidencias bibliográficas en Crossref sin requerir GEMINI_API_KEY', async () => {
