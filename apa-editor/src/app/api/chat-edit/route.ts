@@ -654,10 +654,11 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
  * son necesarias dado el mensaje del usuario y el contexto del documento.
  * Falla de forma segura devolviendo [] si la llamada no tiene éxito.
  */
-function buildPlanningPrompt(message: string, docTitle: string): string {
+function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = ''): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
+    const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS PREVIAS (Úsalos para decidir si necesitas buscar más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
     return (
-        `${context}Mensaje del usuario: "${message}"\n\n` +
+        `${context}Mensaje del usuario: "${message}"\n\n${tc}` +
         `¿Necesitas alguna herramienta para responder correctamente? ` +
         `Si el usuario solo pide editar texto o consultar el contenido del documento, no llames ninguna herramienta.`
     );
@@ -674,10 +675,11 @@ async function planToolCallsWithRest(
     apiKey: string,
     availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
     primaryModel?: string,
+    toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
-    const planningPrompt = buildPlanningPrompt(message, docTitle);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext);
 
     try {
         const res = await fetch(endpoint, {
@@ -718,6 +720,7 @@ async function planToolCallsWithCli(
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     apiKey?: string,
     cliFallbackToApiEnabled = false,
+    toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
@@ -727,7 +730,7 @@ async function planToolCallsWithCli(
         maxOutputTokens: 256,
         enableGoogleSearch: false,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -765,7 +768,7 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             console.warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0]);
+            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext);
         }
         console.warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
@@ -778,8 +781,9 @@ async function planToolCallsWithCopilot(
     githubToken: string,
     copilotModel?: string,
     availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+    toolContext: string = '',
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -824,6 +828,7 @@ export async function planToolCalls(
         fallbackModels?: GeminiRestModelId[];
         cliFallbackToApiEnabled?: boolean;
     },
+    toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNames = new Set<string>(availableTools.map(tool => tool.name));
@@ -835,6 +840,7 @@ export async function planToolCalls(
             options.githubToken,
             options.copilotModel,
             availableTools,
+            toolContext,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
     }
@@ -847,13 +853,14 @@ export async function planToolCalls(
             normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey,
             Boolean(options.cliFallbackToApiEnabled),
+            toolContext,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
     }
 
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
-        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0]);
+        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext);
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
     }
 
@@ -1044,17 +1051,33 @@ export async function POST(req: Request) {
                 blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
                 ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
                 ?? '';
-            const toolCalls = await planToolCalls(effectiveMessage, docTitle, {
-                provider,
-                apiKey: effectiveApiKey,
-                githubToken: githubToken as string | undefined,
-                copilotModel: copilotModel as string | undefined,
-                fallbackModels,
-                cliFallbackToApiEnabled,
-            });
 
-            if (toolCalls !== null) {
-                for (const call of toolCalls) {
+            let toolCallsResult: ToolCall[] | null = null;
+            let toolContextStr = '';
+            let loopCount = 0;
+            const MAX_AGENT_LOOPS = 4;
+
+            while (loopCount < MAX_AGENT_LOOPS) {
+                const currentToolCalls = await planToolCalls(effectiveMessage, docTitle, {
+                    provider,
+                    apiKey: effectiveApiKey,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
+                }, toolContextStr);
+
+                if (loopCount === 0) {
+                    toolCallsResult = currentToolCalls;
+                }
+
+                if (!currentToolCalls || currentToolCalls.length === 0) {
+                    break;
+                }
+
+                let executedAny = false;
+
+                for (const call of currentToolCalls) {
                     if (call.name === 'correct_in_text_citations') {
                         await send({ status: 'reviewing_citations' });
                         citationCorrectionResult = await runCitationCorrectionWithAi({
@@ -1067,6 +1090,7 @@ export async function POST(req: Request) {
                             cliFallbackToApiEnabled,
                             userMessage: effectiveMessage,
                         });
+                        executedAny = true;
                         continue;
                     }
                     if (call.name === 'audit_in_text_citations') {
@@ -1081,6 +1105,7 @@ export async function POST(req: Request) {
                             cliFallbackToApiEnabled,
                             userMessage: effectiveMessage,
                         });
+                        executedAny = true;
                         continue;
                     }
                     if (call.name === 'correct_references') {
@@ -1102,21 +1127,36 @@ export async function POST(req: Request) {
                             userMessage: effectiveMessage,
                             lookupContext,
                         });
+                        executedAny = true;
                         continue;
                     }
                     const result = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
                     if (!result) continue;
-                    if (call.name === 'web_search') webContext = `\n\n${result}`;
-                    else if (call.name === 'verify_links') verifyContext = `\n\n${result}`;
-                    else if (call.name === 'resolve_doi') doiContext = `\n\n${result}`;
+                    toolContextStr += `\n\n=== Resultado de la herramienta ${call.name} ===\n${result}`;
+                    if (call.name === 'web_search') webContext += `\n\n${result}`;
+                    else if (call.name === 'verify_links') verifyContext += `\n\n${result}`;
+                    else if (call.name === 'resolve_doi') doiContext += `\n\n${result}`;
+                    executedAny = true;
                 }
 
-                if (citationCorrectionResult && toolCalls.every(call => call.name === 'correct_in_text_citations')) {
+                if (citationCorrectionResult || citationAuditResult || referenceCorrectionResult) {
+                    break;
+                }
+
+                if (!executedAny) {
+                    break;
+                }
+
+                loopCount++;
+            }
+
+            if (toolCallsResult !== null) {
+                if (citationCorrectionResult) {
                     await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
                     return;
                 }
 
-                if (citationAuditResult && toolCalls.every(call => call.name === 'audit_in_text_citations')) {
+                if (citationAuditResult) {
                     await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
                     return;
                 }

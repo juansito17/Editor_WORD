@@ -25,7 +25,7 @@ export const geminiCliDefaultModelId: GeminiCliModelId = "gemini-2.5-flash"
 
 export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 	"gemini-2.5-flash-lite": {
-		maxTokens: 65536,
+		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
@@ -39,7 +39,7 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		description: "Gemini 2.5 Flash Lite",
 	},
 	"gemini-2.5-flash": {
-		maxTokens: 65536,
+		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
@@ -53,7 +53,7 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		description: "Gemini 2.5 Flash",
 	},
 	"gemini-2.5-pro": {
-		maxTokens: 65536,
+		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
@@ -67,7 +67,7 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		description: "Gemini 2.5 Pro",
 	},
 	"gemini-3-flash-preview": {
-		maxTokens: 65536,
+		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
@@ -81,7 +81,7 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		description: "Gemini 3 Flash Preview",
 	},
 	"gemini-3-pro-preview": {
-		maxTokens: 65536,
+		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
