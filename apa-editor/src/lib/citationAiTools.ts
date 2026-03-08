@@ -2,6 +2,8 @@ import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
+import { findSkill } from '@/lib/skills';
+import { correctInTextCitations } from '@/lib/citationCorrection';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -73,6 +75,13 @@ export type CitationAiAuditResult = {
     unmatchedCitations: number;
     issues: CitationAiIssue[];
 };
+
+function countNetModifiedBlocks(previousBlocks: any[], nextBlocks: any[]): number {
+    return nextBlocks.reduce((count, block, index) => {
+        const previous = previousBlocks[index];
+        return JSON.stringify(block ?? null) === JSON.stringify(previous ?? null) ? count : count + 1;
+    }, 0);
+}
 
 type InvokeCitationAiInput = {
     blocks: any[];
@@ -188,23 +197,21 @@ function buildJsonRepairPrompt(mode: CitationToolMode, rawResponse: string): str
 
 function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
     const context = buildCitationContext(blocks);
-    return [
+    const skill = findSkill('internal_citation_corrector');
+
+    const instructions = skill?.body ?? [
         'Eres un revisor experto en citación APA 7.',
         'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
         'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
-        'Regla crítica: en citas parentéticas con dos autores usa "&"; en citas narrativas en español puedes usar "y". Si el usuario menciona Word, prioriza una salida compatible con el reconocimiento de citas de Word.',
+        'Regla crítica: devuelve las citas en estilo APA en inglés. En citas parentéticas con dos autores usa "&"; en citas narrativas con dos autores usa "and". Si el usuario menciona Word, prioriza una salida compatible con el reconocimiento de citas de Word.',
         'No modifiques la bibliografía final. Solo puedes sugerir cambios en bloques de texto.',
         'Si una cita es ambigua y no puedes corregirla con suficiente confianza a partir de las referencias finales, déjala intacta y explícalo.',
         'No inventes referencias ni autores.',
+    ].join('\n');
+
+    return [
+        instructions,
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
-        'Devuelve ESTRICTAMENTE un objeto JSON con esta forma:',
-        '{',
-        '  "explanation": "resumen breve en español",',
-        '  "updates": [',
-        '    { "blockIndex": 3, "newText": "texto corregido", "reason": "qué corregiste" }',
-        '  ]',
-        '}',
-        'Incluye SOLO los bloques que realmente cambian.',
         'Contexto del documento para revisar:',
         JSON.stringify(context),
     ].filter(Boolean).join('\n\n');
@@ -212,27 +219,19 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
 
 function buildAuditPrompt(blocks: any[], userMessage?: string): string {
     const context = buildCitationContext(blocks);
-    return [
+    const skill = findSkill('internal_citation_auditor');
+
+    const instructions = skill?.body ?? [
         'Eres un auditor experto en citación APA 7.',
         'Debes inspeccionar todas las citas intratextuales del documento y compararlas contra la bibliografía final.',
         'Debes contemplar casos complejos: autores corporativos, siglas, nombres institucionales largos, autores múltiples, et al., conectores en español e inglés y pequeñas variaciones de puntuación.',
         'Marca solo los casos que no tengan respaldo claro en las referencias finales o cuya correspondencia sea demasiado ambigua.',
         'No inventes referencias.',
+    ].join('\n');
+
+    return [
+        instructions,
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
-        'Devuelve ESTRICTAMENTE un objeto JSON con esta forma:',
-        '{',
-        '  "explanation": "resumen breve en español",',
-        '  "totalCitationsReviewed": 12,',
-        '  "issues": [',
-        '    {',
-        '      "blockIndex": 3,',
-        '      "blockType": "Paragraph",',
-        '      "citationText": "(Pérez, 2024)",',
-        '      "reason": "No existe una referencia final compatible",',
-        '      "suggestedReference": "opcional"',
-        '    }',
-        '  ]',
-        '}',
         'Contexto del documento para auditar:',
         JSON.stringify(context),
     ].filter(Boolean).join('\n\n');
@@ -386,12 +385,16 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
         return { ...block, text: update.newText };
     });
 
+    const normalized = correctInTextCitations(updatedBlocks);
+
+    const netModifiedBlocks = countNetModifiedBlocks(input.blocks, normalized.blocks);
+
     return {
-        blocks: updatedBlocks,
+        blocks: normalized.blocks,
         explanation: parsed.explanation?.trim() || (modifiedBlocks > 0
             ? `La IA revisó las citas intratextuales y aplicó cambios en ${modifiedBlocks} bloque${modifiedBlocks === 1 ? '' : 's'}.`
             : 'La IA revisó las citas intratextuales y no detectó cambios seguros para aplicar.'),
-        modifiedBlocks,
+        modifiedBlocks: netModifiedBlocks,
         updates,
     };
 }

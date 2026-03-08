@@ -199,7 +199,7 @@ function formatNarrativeAuthor(ref: CitationReference, originalCue: string): str
     const base = surnames.length === 1
         ? surnames[0]
         : surnames.length === 2
-            ? `${surnames[0]} y ${surnames[1]}`
+            ? `${surnames[0]} and ${surnames[1]}`
             : `${surnames[0]} et al.`;
     return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
 }

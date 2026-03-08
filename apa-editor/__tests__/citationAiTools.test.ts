@@ -60,6 +60,32 @@ describe('citationAiTools', () => {
         expect(generateContentMock).toHaveBeenCalledTimes(1);
     });
 
+    it('should normalize narrative citations to english after AI correction', async () => {
+        generateContentMock.mockResolvedValue({
+            text: JSON.stringify({
+                explanation: 'La IA corrigió una cita narrativa.',
+                updates: [
+                    {
+                        blockIndex: 0,
+                        newText: 'Laudon y Traver (2021) sostienen que el comercio electrónico sigue creciendo.',
+                        reason: 'Corregí la cita narrativa.',
+                    },
+                ],
+            }),
+        });
+
+        const result = await runCitationCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Laudon y Traver (2021) sostienen que el comercio electrónico sigue creciendo.' },
+                { type: 'Reference', text: 'Laudon, K. C., & Traver, C. G. (2021).', metadata: { author: 'Laudon, K. C., Traver, C. G.', year: '2021' } },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige las citas del texto',
+        });
+
+        expect(result.blocks[0].text).toBe('Laudon and Traver (2021) sostienen que el comercio electrónico sigue creciendo.');
+    });
+
     it('should pass custom fallback order to Gemini CLI citation review', async () => {
         generateContentMock.mockResolvedValue({
             text: JSON.stringify({

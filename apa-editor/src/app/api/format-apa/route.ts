@@ -7,6 +7,7 @@ import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
+import { findSkill } from '@/lib/skills';
 
 type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot';
 
@@ -17,6 +18,23 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
 ];
+
+const ALLOWED_BLOCK_TYPES = new Set([
+    'TitlePage',
+    'Abstract',
+    'Title',
+    'Heading1',
+    'Heading2',
+    'Heading3',
+    'Heading4',
+    'Heading5',
+    'Paragraph',
+    'BlockQuote',
+    'Reference',
+    'ListItem',
+    'Table',
+    'Figure',
+]);
 
 function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
     if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
@@ -203,6 +221,57 @@ function parseBlocksJson(raw: string): any[] {
     return parsed.blocks;
 }
 
+function sanitizeMetadata(value: unknown): Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).filter(([, metadataValue]) => metadataValue !== undefined)
+    );
+}
+
+function normalizeBlockType(rawType: unknown, text: string): string {
+    const candidate = typeof rawType === 'string' ? rawType.trim() : '';
+    if (ALLOWED_BLOCK_TYPES.has(candidate)) return candidate;
+    return 'Paragraph';
+}
+
+function normalizeBlockText(type: string, text: string): string {
+    const normalized = text
+        .replace(/\r\n/g, '\n')
+        .replace(/<\/?(?:i|em|b|strong|u)\b[^>]*>/gi, '')
+        .replace(/[\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
+        .replace(/[ \t]+\n/g, '\n')
+        .trim();
+
+    return normalized;
+}
+
+function normalizeApaBlocks(blocks: any[]): any[] {
+    const normalizedBlocks: any[] = [];
+
+    for (const block of blocks) {
+        if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
+
+        const metadata = sanitizeMetadata(block.metadata);
+        const rawText = typeof block.text === 'string' ? block.text : '';
+        const type = normalizeBlockType(block.type, rawText);
+        const text = normalizeBlockText(type, rawText);
+
+        if (!text && !['TitlePage', 'Table', 'Figure'].includes(type)) continue;
+
+        normalizedBlocks.push({ type, text, metadata });
+    }
+
+    return normalizedBlocks;
+}
+
+function getReviewedBlocks(review: unknown): any[] | null {
+    if (!review || typeof review !== 'object' || !Array.isArray((review as { blocks?: unknown }).blocks)) {
+        return null;
+    }
+
+    return normalizeApaBlocks((review as { blocks: any[] }).blocks);
+}
+
 export async function POST(req: Request) {
     const {
         text,
@@ -248,110 +317,17 @@ export async function POST(req: Request) {
 
                     if (cachedResult) {
                         sendEvent({ status: `Caché hit en parte ${i + 1} de ${chunks.length}. Recuperando...` });
-                        allBlocks = allBlocks.concat(cachedResult);
+                        allBlocks = allBlocks.concat(normalizeApaBlocks(cachedResult));
                         continue;
                     }
 
                     sendEvent({ status: `Analizando (Actor) parte ${i + 1} de ${chunks.length}...` });
 
-                    const prompt = `Actúa como un editor experto en estilo APA 7ª Edición y como un analizador estructural de documentos.
-Tu tarea es tomar el texto proporcionado, corregir su gramática, asegurar un tono académico formal, aplicar reglas de citas APA 7 y estructurarlo lógicamente.
-
-IMPORTANTE: DEBES DEVOLVER TU RESPUESTA ESTRICTAMENTE COMO UN OBJETO JSON y NADA MÁS.
-La estructura debe definir el documento pieza por pieza (bloque a bloque) para que nuestro renderizador pueda maquetarlo con precisión matemática.
-
-Estructura requerida:
-{
-  "blocks": [
-    {
-      "type": "TitlePage" | "Abstract" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference" | "ListItem" | "Table" | "Figure",
-      "text": "El texto corregido del bloque",
-      "metadata": { // Solo para bloques tipo "Reference", "TitlePage", "Table" O "Figure"
-        // Si es Reference:
-        "type": "Book" | "ArticleInAPeriodical" | "JournalArticle" | "Report" | "WebSite",
-        "author": "Apellidos, A. B.",
-        "title": "Título de la obra",
-        "year": "2023",
-        "publisher": "Nombre de la editorial",
-                "journal": "Nombre de la revista o sitio",
-                "volume": "12",
-                "issue": "3",
-                "pages": "45-67",
-                "doi": "10.1234/abcd",
-        "city": "Ciudad",
-        "url": "https://...",
-        
-        // Si el bloque de arriba es "TitlePage" (Portada), llenar estos metadatos extraídos del texto:
-        "title": "Title of the paper",
-        "author": "Author Name",
-        "affiliation": "University / Department",
-        "course": "Course Name",
-        "instructor": "Instructor Name",
-        "date": "Due Date",
-
-        // Si es Table o Figure:
-        "title": "Título descriptivo (ej: Características de la muestra)",
-        "note": "Nota explicativa debajo (opcional)",
-        "src": "Base64 de la imagen (solo si es Figure y tienes acceso a la imagen)"
-      }
-    }
-  ]
-}
-
-Reglas APA 7 estrictas para tu análisis:
-
-PORTADA (TitlePage):
-- Si detectas información de portada (título, autor, universidad, materia, fecha) al inicio, devuelve un ÚNICO bloque "TitlePage" con TODOS esos datos en \`metadata\`.
-- El título de la portada va en negrita y centrado. El resto (autor, afiliación, curso, instructor, fecha) centrado SIN negrita.
-
-RESUMEN / ABSTRACT:
-- Si el texto contiene una sección de Resumen o Abstract, devuelve el contenido como un bloque "Abstract" (solo el texto del resumen, sin incluir la palabra "Abstract" o "Resumen" — esa la pone el código).
-- El abstract no lleva sangría de primera línea.
-
-ENCABEZADOS (APA 7 Niveles 1-5):
-- Nivel 1 ("Heading1"): Centrado, Negrita, Title Case.
-- Nivel 2 ("Heading2"): Alineado a la izquierda, Negrita, Title Case.
-- Nivel 3 ("Heading3"): Alineado a la izquierda, Negrita Cursiva, Title Case.
-- Nivel 4 ("Heading4"): Con sangría de 0.5 pulgadas, Negrita, Title Case, termina con punto (.). El texto del párrafo continúa en la MISMA línea después del punto.
-- Nivel 5 ("Heading5"): Con sangría de 0.5 pulgadas, Negrita Cursiva, Title Case, termina con punto (.). El párrafo continúa en la MISMA línea.
-- IMPORTANTE para Heading 4 y 5: si es posible, fusiona el encabezado con el párrafo que le sigue en un SOLO bloque, usando el formato: "Título del Encabezado. Texto del párrafo que continúa..."
-
-CITAS:
-- Cita intratextual narrativa: Pérez (2023) afirma que...
-- Cita intratextual parentética: ... resultado obtenido (Pérez, 2023).
-- Cita textual de menos de 40 palabras: entre comillas dobles dentro del párrafo.
-- Cita textual de 40 palabras o más: bloque "BlockQuote" con sangría izquierda de 0.5 pulgadas, SIN comillas, SIN sangría de primera línea. Debe incluir la cita parentética (Autor, año, p. X) al final.
-
-LISTAS:
-- Si detectas ítems de lista (viñetas •, guiones -, numeración) dentro de un párrafo o como líneas separadas, DEBES dividirlos en bloques "ListItem" individuales, uno por ítem. El "text" debe contener SOLO el texto del ítem, SIN el carácter de viñeta.
-
-TABLAS:
-- Si detectas datos organizados en columnas/filas o texto estructurado tabulado, devuelve un bloque "Table".
-- El "text" debe contener el código Markdown de la estructura de la tabla generada.
-- Añade "metadata" con "title" (título descriptivo) y "note" (nota al pie de la tabla, si aplica). NO incluyas "Tabla X" en el texto ni en el metadata.title.
-
-FIGURAS:
-- Si es una solicitud explícita de extraer figura a partir de una imagen o se menciona una ilustración gráfica presente, devuelve un bloque "Figure".
-- En "metadata", introduce "title" (el título descriptivo de la figura), "note" (explicación de leyenda), y "src" (cadena Base64 de la imagen original si se proporciona inlineData).
-
-REFERENCIAS:
-- Cada entrada de la lista de referencias es un bloque "Reference" con sangría francesa (hanging indent) de 0.5 pulgadas.
-- El formato depende del tipo de fuente. Ejemplos válidos:
-    Libro: Apellido, A. A. (2023). *Título del libro*. Editorial.
-    Artículo: Apellido, A. A. (2023). Título del artículo. *Revista Académica, 12*(3), 45-67. https://doi.org/...
-    Web: Autor u organización. (2023). Título de la página. Sitio web. URL
-- Rellena los metadatos del bloque Reference correctamente y usa journal, volume, issue, pages y doi cuando existan.
-
-ESPACIADO: Doble espacio en TODO el documento, sin espacio adicional entre párrafos.
-FUENTE: Times New Roman, 12 pt.
-MÁRGENES: 1 pulgada en todos los lados.
-SANGRÍA: Primera línea de cada párrafo con sangría de 0.5 pulgadas.
-
-TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):
-${currentTextChunk}`;
+                    const actorSkill = findSkill('internal_structurer_actor');
+                    const prompt = `${actorSkill?.body ?? 'Actúa como un editor experto en estilo APA 7ª Edición...'}\n\nTEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):\n${currentTextChunk}`;
 
                     const rawActorResult = await invokeModel(
-                        'Eres un editor experto en normas APA 7ª edición. Responde estrictamente y solamente con un objeto JSON.',
+                        'Eres un editor estructural experto en normas APA 7ª edición. Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura.',
                         prompt,
                         provider,
                         apiKey,
@@ -363,7 +339,7 @@ ${currentTextChunk}`;
 
                     let actorBlocks = null;
                     try {
-                        actorBlocks = parseBlocksJson(rawActorResult);
+                        actorBlocks = normalizeApaBlocks(parseBlocksJson(rawActorResult));
                     } catch (e) {
                         console.error("Failed to parse Actor JSON at chunk " + i, {
                             error: e instanceof Error ? e.message : String(e),
@@ -376,21 +352,11 @@ ${currentTextChunk}`;
                         sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
                         let verifiedBlocksForChunk = actorBlocks;
                         try {
-                            const verificationPrompt = `Eres el "Agente Verificador APA 7".
-Tu tarea es auditar el siguiente documento JSON crudo generado por otro modelo y arreglar cualquier alucinación, error de cita, o estructura inválida.
-
-JSON CRUDO A VERIFICAR:
-${JSON.stringify({ blocks: actorBlocks }, null, 2)}
-
-Reglas de Auditoría Estricta:
-1. Revisa que todas las citas intratextuales tengan el formato APA correcto (Ej: (Pérez, 2023) o Pérez (2023)). 
-2. Asegúrate de que no se hayan inventado referencias bibliográficas que no existan en el texto o viceversa.
-3. El JSON final debe tener la EXACTA misma estructura de { "blocks": [...] } sin perder ningún bloque original, solo corrigiendo el contenido "text" o "metadata" si hallas errores estilísticos APA 7.
-
-DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
+                            const evaluatorSkill = findSkill('internal_structurer_evaluator');
+                            const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
                             const verificationResult = await invokeModel(
-                                'Eres un Agente Verificador estricto. Responde solamente con el objeto JSON auditado.',
+                                'Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course.',
                                 verificationPrompt,
                                 provider,
                                 apiKey,
@@ -400,7 +366,7 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                                 cliFallbackToApiEnabled,
                             );
 
-                            verifiedBlocksForChunk = parseBlocksJson(verificationResult);
+                            verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
                         } catch (e) {
                             // Fallback to actor blocks if verification fails
                             console.warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
@@ -429,6 +395,7 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                         }
                         return block;
                     }));
+                    finalBlocks = normalizeApaBlocks(finalBlocks);
 
                     sendEvent({ status: 'Revisando referencias con IA especializada...' });
                     try {
@@ -442,7 +409,10 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                             cliFallbackToApiEnabled,
                             userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
                         });
-                        finalBlocks = referenceReview.blocks;
+                        const reviewedBlocks = getReviewedBlocks(referenceReview);
+                        if (reviewedBlocks) {
+                            finalBlocks = reviewedBlocks;
+                        }
                     } catch (referenceError) {
                         console.warn('Reference AI review failed during format-apa, keeping enriched blocks:', referenceError);
                     }
@@ -459,11 +429,16 @@ DEBES DEVOLVER ESTRICTAMENTE EL OBJETO JSON CORREGIDO Y NADA MÁS.`;
                             cliFallbackToApiEnabled,
                             userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                         });
-                        finalBlocks = citationReview.blocks;
+                        const reviewedBlocks = getReviewedBlocks(citationReview);
+                        if (reviewedBlocks) {
+                            finalBlocks = reviewedBlocks;
+                        }
                     } catch (citationError) {
                         console.warn('Citation AI review failed during format-apa, keeping enriched blocks:', citationError);
                     }
                 }
+
+                finalBlocks = normalizeApaBlocks(finalBlocks);
 
                 sendEvent({ status: 'Completado', blocks: finalBlocks });
 

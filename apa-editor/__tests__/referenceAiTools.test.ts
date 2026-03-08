@@ -64,6 +64,39 @@ describe('referenceAiTools', () => {
         expect(result.explanation).toContain('corrigió');
     });
 
+    it('should normalize visible reference text to APA english joiners for two authors', async () => {
+        generateContentMock.mockResolvedValue({
+            text: JSON.stringify({
+                explanation: 'La IA corrigió la referencia.',
+                updates: [
+                    {
+                        blockIndex: 1,
+                        newText: 'Laudon, K. C., y Traver, C. G. (2021). *E-commerce 2021: Business, technology, society*. Pearson.',
+                        metadata: {
+                            type: 'Book',
+                            author: 'Laudon, K. C., y Traver, C. G.',
+                            year: '2021',
+                            title: 'E-commerce 2021: Business, technology, society',
+                            publisher: 'Pearson',
+                        },
+                    },
+                ],
+            }),
+        });
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto del documento.' },
+                { type: 'Reference', text: 'Referencia original.', metadata: { author: 'Laudon y Traver', year: '2021' } },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige las referencias',
+        });
+
+        expect(result.blocks[1].text).toContain('Laudon, K. C., & Traver, C. G. (2021).');
+        expect(result.blocks[1].metadata.author).toBe('Laudon, K. C., Traver, C. G.');
+    });
+
     it('should repair a non-JSON Gemini CLI response with a second structured pass', async () => {
         generateContentMock
             .mockResolvedValueOnce({ text: 'He revisado la bibliografía y propongo una corrección en la segunda referencia.' })

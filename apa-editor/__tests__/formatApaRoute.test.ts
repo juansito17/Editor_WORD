@@ -420,6 +420,69 @@ describe('format-apa route', () => {
         expect(finalPayload.blocks[0].text).toBe('Texto verificado por REST.');
     });
 
+    it('should preserve complete title page metadata and normalize aliases from AI output', async () => {
+        generateContentMock
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        {
+                            type: 'TitlePage',
+                            metadata: {
+                                title: 'UrabáGo',
+                                author: ['Jean Pierre Muñoz Roldan', 'Juan Manuel Peña Úsuga'],
+                                institution: ['Politécnico Colombiano Jaime Isaza Cadavid', 'Ingeniería Informática'],
+                                course: 'Formulación y evaluación de proyectos TI',
+                                instructor: 'Nosliu Zeley Velez Llanos',
+                                date: '24 de febrero de 2026',
+                            },
+                        },
+                    ],
+                }),
+            })
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        {
+                            type: 'TitlePage',
+                            metadata: {
+                                title: 'UrabáGo',
+                                author: ['Jean Pierre Muñoz Roldan', 'Juan Manuel Peña Úsuga'],
+                                institution: ['Politécnico Colombiano Jaime Isaza Cadavid', 'Ingeniería Informática'],
+                                course: 'Formulación y evaluación de proyectos TI',
+                                instructor: 'Nosliu Zeley Velez Llanos',
+                                date: '24 de febrero de 2026',
+                            },
+                        },
+                    ],
+                }),
+            });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'Portada académica' }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+
+        expect(response.status).toBe(200);
+        expect(finalPayload.blocks).toHaveLength(1);
+        expect(finalPayload.blocks[0]).toMatchObject({
+            type: 'TitlePage',
+            metadata: {
+                title: 'UrabáGo',
+                author: ['Jean Pierre Muñoz Roldan', 'Juan Manuel Peña Úsuga'],
+                institution: ['Politécnico Colombiano Jaime Isaza Cadavid', 'Ingeniería Informática'],
+                course: 'Formulación y evaluación de proyectos TI',
+                instructor: 'Nosliu Zeley Velez Llanos',
+                date: '24 de febrero de 2026',
+            },
+        });
+    });
+
     it('should tolerate fenced JSON and extra prose from the actor and evaluator', async () => {
         generateContentMock
             .mockResolvedValueOnce({
@@ -476,5 +539,130 @@ describe('format-apa route', () => {
 
         expect(response.status).toBe(200);
         expect(finalPayload.blocks[0].text).toBe('Texto evaluado con ruido.');
+    });
+
+    it('should normalize malformed APA blocks before returning them', async () => {
+        generateContentMock
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        { type: 'UnknownType', text: 'Abstract: Este es el resumen del documento.' },
+                        { type: 'Paragraph', text: '• Primer punto • Segundo punto' },
+                        { type: 'Reference', text: '1. Pérez, P. (2024). Manual APA aplicado. Editorial Test.' },
+                        { type: 'Paragraph', text: '| Columna A | Columna B |\n|---|---|\n| Uno | Dos |' },
+                    ],
+                }),
+            })
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        { type: 'Abstract', text: 'Este es el resumen del documento.' },
+                        { type: 'ListItem', text: 'Primer punto' },
+                        { type: 'ListItem', text: 'Segundo punto' },
+                        { type: 'Reference', text: 'Pérez, P. (2024). Manual APA aplicado. Editorial Test.' },
+                        { type: 'Table', text: '| Columna A | Columna B |\n|---|---|\n| Uno | Dos |' },
+                    ],
+                }),
+            });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'Texto de entrada' }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+
+        expect(response.status).toBe(200);
+        expect(finalPayload.blocks).toEqual([
+            { type: 'Abstract', text: 'Este es el resumen del documento.', metadata: {} },
+            { type: 'ListItem', text: 'Primer punto', metadata: {} },
+            { type: 'ListItem', text: 'Segundo punto', metadata: {} },
+            { type: 'Reference', text: 'Pérez, P. (2024). Manual APA aplicado. Editorial Test.', metadata: { publisher: 'Editorial verificada' } },
+            { type: 'Table', text: '| Columna A | Columna B |\n|---|---|\n| Uno | Dos |', metadata: {} },
+        ]);
+    });
+
+    it('should preserve the evaluator-cleaned structure instead of applying structural heuristics in code', async () => {
+        generateContentMock
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        { type: 'Title', text: 'UrabáGo' },
+                        { type: 'Heading1', text: 'Tabla De Contenido' },
+                        { type: 'ListItem', text: 'Objetivos 1' },
+                        { type: 'ListItem', text: 'Justificación 2' },
+                        { type: 'Heading1', text: 'Objetivos' },
+                        { type: 'Paragraph', text: 'Texto principal.' },
+                        { type: 'Heading1', text: 'Referencias' },
+                        { type: 'Heading1', text: 'Referencias' },
+                        { type: 'Reference', text: 'Autor, A. (2024). <i>Título en cursiva.</i> Editorial.' },
+                    ],
+                }),
+            })
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        { type: 'Title', text: 'UrabáGo' },
+                        { type: 'Heading1', text: 'Tabla De Contenido' },
+                        { type: 'ListItem', text: 'Objetivos 1' },
+                        { type: 'ListItem', text: 'Justificación 2' },
+                        { type: 'Heading1', text: 'Objetivos' },
+                        { type: 'Paragraph', text: 'Texto principal.' },
+                        { type: 'Heading1', text: 'Referencias' },
+                        { type: 'Heading1', text: 'Referencias' },
+                        { type: 'Reference', text: 'Autor, A. (2024). <i>Título en cursiva.</i> Editorial.' },
+                    ],
+                }),
+            });
+
+        runReferenceCorrectionWithAiMock.mockResolvedValue({
+            blocks: [
+                { type: 'Title', text: 'UrabáGo' },
+                { type: 'Heading1', text: 'Objetivos' },
+                { type: 'Paragraph', text: 'Texto principal.' },
+                { type: 'Heading1', text: 'Referencias' },
+                { type: 'Reference', text: 'Autor, A. (2024). Título en cursiva. Editorial.' },
+            ],
+            explanation: 'Referencias ajustadas.',
+            modifiedBlocks: 1,
+            updates: [{ blockIndex: 4, newText: 'Autor, A. (2024). Título en cursiva. Editorial.' }],
+        });
+
+        runCitationCorrectionWithAiMock.mockResolvedValue({
+            blocks: [
+                { type: 'Title', text: 'UrabáGo' },
+                { type: 'Heading1', text: 'Objetivos' },
+                { type: 'Paragraph', text: 'Texto principal.' },
+                { type: 'Heading1', text: 'Referencias' },
+                { type: 'Reference', text: 'Autor, A. (2024). Título en cursiva. Editorial.' },
+            ],
+            explanation: 'Sin cambios en citas.',
+            modifiedBlocks: 0,
+            updates: [],
+        });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'Documento con tabla de contenido' }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+
+        expect(response.status).toBe(200);
+        expect(finalPayload.blocks).toEqual([
+            { type: 'Title', text: 'UrabáGo', metadata: {} },
+            { type: 'Heading1', text: 'Objetivos', metadata: {} },
+            { type: 'Paragraph', text: 'Texto principal.', metadata: {} },
+            { type: 'Heading1', text: 'Referencias', metadata: {} },
+            { type: 'Reference', text: 'Autor, A. (2024). Título en cursiva. Editorial.', metadata: {} },
+        ]);
     });
 });

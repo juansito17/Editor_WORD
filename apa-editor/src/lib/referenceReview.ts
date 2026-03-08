@@ -12,7 +12,19 @@ export type ReferenceReviewFlags = {
     missingYear: boolean;
     missingSourceContainer: boolean;
     genericFallbackType: boolean;
+    missingUrl: boolean;
 };
+
+function hasUsableReferenceUrl(url?: string): boolean {
+    if (!url) return false;
+
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    if (!/^https?:\/\//i.test(trimmed)) return false;
+    if (/\[[^\]]+\]/.test(trimmed)) return false;
+
+    return true;
+}
 
 export function getReferenceReviewFlags(reference: ReferenceReviewInput): ReferenceReviewFlags {
     return {
@@ -20,10 +32,26 @@ export function getReferenceReviewFlags(reference: ReferenceReviewInput): Refere
         missingYear: !reference.year || reference.year === 'n.d.',
         missingSourceContainer: (!reference.publisher && !reference.journal && !reference.url) || /^In\s+/i.test(reference.publisher ?? ''),
         genericFallbackType: reference.type === 'Book' && !reference.publisher && !reference.journal,
+        missingUrl: !hasUsableReferenceUrl(reference.url),
     };
 }
 
 export function requiresReferenceReview(reference: ReferenceReviewInput): boolean {
     const flags = getReferenceReviewFlags(reference);
     return Object.values(flags).some(Boolean);
+}
+
+export function getReferenceCanvasWarnings(reference: ReferenceReviewInput): string[] {
+    const flags = getReferenceReviewFlags(reference);
+    const warnings: string[] = [];
+
+    if (flags.missingUrl) {
+        warnings.push('Advertencia: esta referencia no tiene una URL verificable.');
+    }
+
+    if (flags.missingAuthor || flags.missingYear || flags.missingSourceContainer || flags.genericFallbackType) {
+        warnings.push('Revisar referencia: faltan datos o la clasificación puede ser ambigua.');
+    }
+
+    return warnings;
 }

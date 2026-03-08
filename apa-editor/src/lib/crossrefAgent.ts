@@ -16,6 +16,11 @@ type CrossRefItem = {
     published?: { 'date-parts'?: number[][] };
 };
 
+type ReferenceAuthorInput =
+    | string
+    | { given?: string; family?: string; name?: string }
+    | Array<string | { given?: string; family?: string; name?: string }>;
+
 function mapCrossRefTypeToWordSourceType(type?: string): string | undefined {
     switch (type) {
         case 'book':
@@ -52,12 +57,46 @@ function getPublishedYear(item: CrossRefItem): string | undefined {
     return published?.['date-parts']?.[0]?.[0]?.toString();
 }
 
-function getReferenceAuthorCues(author?: string): string[] {
-    if (!author?.trim()) return [];
+function formatReferenceAuthorPart(author: string | { given?: string; family?: string; name?: string }): string {
+    if (typeof author === 'string') return author.trim();
 
-    const normalizedAuthor = author.replace(/\s*&\s*/g, ', ').trim();
-    const firstSegment = normalizedAuthor.split(',')[0]?.trim() ?? '';
-    const cues = [normalizedAuthor, firstSegment].filter(Boolean);
+    const named = String(author.name ?? '').trim();
+    if (named) return named;
+
+    const family = String(author.family ?? '').trim();
+    const given = String(author.given ?? '').trim();
+    if (family && given) return `${family}, ${given}`;
+    return family || given;
+}
+
+function normalizeReferenceAuthor(author?: ReferenceAuthorInput): string | undefined {
+    if (!author) return undefined;
+    if (typeof author === 'string') return author.trim() || undefined;
+
+    if (Array.isArray(author)) {
+        const parts = author
+            .map(item => formatReferenceAuthorPart(item))
+            .filter(Boolean);
+        return parts.length > 0 ? parts.join(', ') : undefined;
+    }
+
+    const formatted = formatReferenceAuthorPart(author);
+    return formatted || undefined;
+}
+
+function getPrimaryAuthorCue(author?: ReferenceAuthorInput): string | undefined {
+    const normalized = normalizeReferenceAuthor(author);
+    if (!normalized) return undefined;
+    return normalized.split(',')[0]?.trim() || undefined;
+}
+
+function getReferenceAuthorCues(author?: ReferenceAuthorInput): string[] {
+    const normalizedAuthor = normalizeReferenceAuthor(author);
+    if (!normalizedAuthor?.trim()) return [];
+
+    const canonicalAuthor = normalizedAuthor.replace(/\s*&\s*/g, ', ').trim();
+    const firstSegment = canonicalAuthor.split(',')[0]?.trim() ?? '';
+    const cues = [canonicalAuthor, firstSegment].filter(Boolean);
 
     return [...new Set(cues.map(normalizeText).filter(Boolean))];
 }
@@ -100,7 +139,7 @@ function getTitleScore(title: string, item: CrossRefItem): number {
     return getJaccardScore(tokenize(normalizedTitle), tokenize(normalizedCandidate));
 }
 
-function getAuthorScore(author: string | undefined, item: CrossRefItem): number {
+function getAuthorScore(author: ReferenceAuthorInput | undefined, item: CrossRefItem): number {
     const referenceCues = getReferenceAuthorCues(author);
     if (referenceCues.length === 0) return 0.5;
 
@@ -204,8 +243,8 @@ export async function enrichReference(referenceData: any): Promise<any> {
         } else {
             queryUrl = `https://api.crossref.org/works?query.title=${encodeURIComponent(enriched.title)}&rows=5&mailto=openclaw.apa@example.com`;
 
-            if (enriched.author) {
-                const firstAuthor = enriched.author.split(',')[0].trim();
+            const firstAuthor = getPrimaryAuthorCue(enriched.author);
+            if (firstAuthor) {
                 queryUrl += `&query.author=${encodeURIComponent(firstAuthor)}`;
             }
         }

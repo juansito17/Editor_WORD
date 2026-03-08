@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { requiresReferenceReview } from '@/lib/referenceReview';
+import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
@@ -82,8 +82,36 @@ function estimateBlockHeight(block: any): number {
 function paginateBlocks(blocks: any[]): any[][] {
   const pages: any[][] = [[]];
   let currentH = 0;
+  let referencesSectionStarted = false;
+
+  const isReferencesHeading = (block: any): boolean => {
+    if (!block || typeof block !== 'object') return false;
+    const isHeading = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(String(block.type));
+    if (!isHeading || typeof block.text !== 'string') return false;
+
+    const headingText = block.text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\s.:;-]+$/g, '')
+      .trim();
+
+    return headingText === 'references' || headingText === 'referencias';
+  };
+
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
+
+    // APA 7: la sección de referencias debe iniciar en una hoja nueva.
+    const startsReferencesSection = !referencesSectionStarted && (isReferencesHeading(block) || block?.type === 'Reference');
+    if (startsReferencesSection) {
+      referencesSectionStarted = true;
+      if (pages[pages.length - 1].length > 0) {
+        pages.push([]);
+        currentH = 0;
+      }
+    }
+
     const h = estimateBlockHeight(block);
     const isHeading = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(block.type);
     // Protección viuda/huérfano: si es un encabezado, reservar espacio para él + 1 párrafo siguiente
@@ -106,6 +134,30 @@ function getDocTitle(blocks: any[]): string {
   const h = blocks.find(b => b.type === 'Title' || b.type === 'Heading1');
   if (h?.text?.trim()) return h.text.trim();
   return 'Documento sin título';
+}
+
+function renderTitlePageValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value
+      .map(item => renderTitlePageValue(item))
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+  }
+
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const named = [record.name, record.fullName, record.full_name, record.displayName]
+      .map(candidate => typeof candidate === 'string' ? candidate.trim() : '')
+      .find(Boolean);
+    if (named) return named;
+
+    const family = typeof record.family === 'string' ? record.family.trim() : '';
+    const given = typeof record.given === 'string' ? record.given.trim() : '';
+    return [given, family].filter(Boolean).join(' ').trim();
+  }
+
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function smartSessionTitle(thread: { role: string; content: string }[]): string {
@@ -935,13 +987,13 @@ ${baseMsg}` : ''}`
         // APA 7: título empieza ~3-4 líneas dobles desde el margen superior
         return (
           <div key={index} style={{ ...base, paddingTop: 'calc(3 * 2 * 12pt)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0 }}>
-            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{m.title || 'Sin Título'}</p>
+            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', whiteSpace: 'pre-line' }}>{renderTitlePageValue(m.title) || 'Sin Título'}</p>
             <p style={{ ...base, textAlign: 'center' }}>&nbsp;</p>
-            <p style={{ ...base, textAlign: 'center' }}>{m.author || ''}</p>
-            <p style={{ ...base, textAlign: 'center' }}>{m.affiliation || ''}</p>
-            <p style={{ ...base, textAlign: 'center' }}>{m.course || ''}</p>
-            <p style={{ ...base, textAlign: 'center' }}>{m.instructor || ''}</p>
-            <p style={{ ...base, textAlign: 'center' }}>{m.date || ''}</p>
+            <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>{renderTitlePageValue(m.author ?? m.authors) || ''}</p>
+            <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>{renderTitlePageValue(m.affiliation ?? m.institution ?? m.university ?? m.organization) || ''}</p>
+            <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>{renderTitlePageValue(m.course ?? m.subject ?? m.class) || ''}</p>
+            <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>{renderTitlePageValue(m.instructor ?? m.teacher ?? m.professor ?? m.tutor) || ''}</p>
+            <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>{renderTitlePageValue(m.date ?? m.fecha) || ''}</p>
           </div>
         );
       }
@@ -989,14 +1041,15 @@ ${baseMsg}` : ''}`
       case 'BlockQuote':
         return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{renderInline(block.text)}</p>;
       case 'Reference':
+        const referenceWarnings = block.metadata ? getReferenceCanvasWarnings(block.metadata) : [];
         return (
           <div key={index}>
             <p style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{renderInline(block.text)}</p>
-            {block.metadata && requiresReferenceReview(block.metadata) && (
-              <p style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
-                Revisar referencia: faltan datos o la clasificación puede ser ambigua.
+            {referenceWarnings.map((warning, warningIndex) => (
+              <p key={warningIndex} style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
+                {warning}
               </p>
-            )}
+            ))}
           </div>
         );
       case 'ListItem':

@@ -4,7 +4,7 @@ import { parseReferenceText } from '../src/lib/docxGenerator';
 import { generateApaDocxBuffer } from '../src/lib/docxGenerator';
 import { apaReferenceFixtures } from './fixtures/apaReferenceFixtures';
 import { apaAmbiguousReferenceFixtures } from './fixtures/apaAmbiguousReferenceFixtures';
-import { getReferenceReviewFlags } from '../src/lib/referenceReview';
+import { getReferenceCanvasWarnings, getReferenceReviewFlags } from '../src/lib/referenceReview';
 
 describe('APA regression fixtures', () => {
     it.each(apaReferenceFixtures)('should keep parsing fixture $id stable', ({ raw, expected }) => {
@@ -68,5 +68,29 @@ describe('APA regression fixtures', () => {
         expect(parsed.author).toBe('Cámara Colombiana de Comercio Electrónico.');
         expect(parsed.title).toBe('Informe de la industria de comercio electrónico en Colombia');
         expect(parsed.publisher).toBe('');
+    });
+
+    it('should warn in canvas when a reference has no usable url', () => {
+        const warnings = getReferenceCanvasWarnings({
+            author: 'Laudon, K. C., Traver, C. G.',
+            year: '2021',
+            title: 'E-commerce',
+            publisher: 'Pearson',
+            url: '',
+        });
+
+        expect(warnings).toContain('Advertencia: esta referencia no tiene una URL verificable.');
+    });
+
+    it('should treat placeholder urls as missing for canvas warnings', () => {
+        const warnings = getReferenceCanvasWarnings({
+            author: 'Cámara Colombiana de Comercio Electrónico',
+            year: '2025',
+            title: 'Informe anual',
+            publisher: 'CCCE',
+            url: 'https://www.ccce.org.co/[enlace-exacto-del-pdf]',
+        });
+
+        expect(warnings).toContain('Advertencia: esta referencia no tiene una URL verificable.');
     });
 });

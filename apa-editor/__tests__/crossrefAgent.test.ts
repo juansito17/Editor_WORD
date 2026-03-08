@@ -136,4 +136,34 @@ describe('enrichReference', () => {
 
         expect(enriched).toEqual(original);
     });
+
+    it('should build CrossRef author query when reference author metadata is an array of strings', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+            message: { items: [] }
+        }), { status: 200 }));
+
+        await enrichReference({
+            type: 'Book',
+            author: ['Cámara Colombiana de Comercio Electrónico.', 'Otro Autor, A.'],
+            title: 'Informe anual del comportamiento del eCommerce en Colombia',
+        });
+
+        expect(fetchSpy).toHaveBeenCalledOnce();
+        expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('query.author=C%C3%A1mara%20Colombiana%20de%20Comercio%20Electr%C3%B3nico.');
+    });
+
+    it('should build CrossRef author query when reference author metadata is an object', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+            message: { items: [] }
+        }), { status: 200 }));
+
+        await enrichReference({
+            type: 'Book',
+            author: { name: 'Ministerio de Tecnologías de la Información y las Comunicaciones' },
+            title: 'Boletín trimestral de las TIC',
+        });
+
+        expect(fetchSpy).toHaveBeenCalledOnce();
+        expect(String(fetchSpy.mock.calls[0]?.[0])).toContain('query.author=Ministerio%20de%20Tecnolog%C3%ADas%20de%20la%20Informaci%C3%B3n%20y%20las%20Comunicaciones');
+    });
 });

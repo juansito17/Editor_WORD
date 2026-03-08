@@ -403,4 +403,106 @@ describe('docxGenerator', () => {
         const mediaFiles = Object.keys(zip.files).filter(f => f.startsWith('word/media/'));
         expect(mediaFiles.length).toBeGreaterThan(0); // At least one image should be attached
     });
+
+    it('should render a student title page and push body content to the next page', async () => {
+        const blocks = [
+            {
+                type: 'TitlePage',
+                metadata: {
+                    title: 'Impacto del comercio electrónico en Colombia',
+                    author: 'Ana Perez',
+                    affiliation: 'Universidad Nacional',
+                    course: 'Metodología de la Investigación',
+                    instructor: 'Dra. Gomez',
+                    date: '8 de marzo de 2026',
+                },
+            },
+            { type: 'Paragraph', text: 'Este es el inicio del cuerpo del documento.' },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Impacto del comercio electrónico en Colombia');
+        expect(documentXml).toContain('Ana Perez');
+        expect(documentXml).toContain('Universidad Nacional');
+        expect(documentXml).toContain('Metodología de la Investigación');
+        expect(documentXml).toContain('Dra. Gomez');
+        expect(documentXml).toContain('8 de marzo de 2026');
+        expect(documentXml).toContain('Este es el inicio del cuerpo del documento.');
+        expect(documentXml).toContain('w:type="page"');
+    });
+
+    it('should render list items with left indent and preserve citation fields', async () => {
+        const blocks = [
+            {
+                type: 'ListItem',
+                text: 'Conclusión respaldada por evidencia reciente (Laudon y Traver, 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'Book',
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                    title: 'E-commerce: Negocios, tecnología, sociedad',
+                    publisher: 'Pearson Educación',
+                },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Conclusión respaldada por evidencia reciente');
+        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toMatch(/<w:ind[^>]*w:left="720"/);
+    });
+
+    it('should render heading5 inline content with first-line indent and continuation text', async () => {
+        const blocks = [
+            {
+                type: 'Heading5',
+                text: 'Nota interpretativa. Esta observación sintetiza el hallazgo principal.',
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Nota interpretativa.');
+        expect(documentXml).toContain('Esta observación sintetiza el hallazgo principal.');
+        expect(documentXml).toMatch(/<w:ind[^>]*w:firstLine="720"/);
+    });
+
+    it('should render abstract blocks with heading and without first-line indent', async () => {
+        const blocks = [
+            { type: 'Abstract', text: 'Este es el resumen del documento.' },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Abstract');
+        expect(documentXml).toContain('Este es el resumen del documento.');
+        expect(documentXml).not.toMatch(/Este es el resumen del documento\.[\s\S]*?<w:ind[^>]*w:firstLine="720"/);
+    });
+
+    it('should render block quotes with left indent and no first-line indent', async () => {
+        const blocks = [
+            { type: 'BlockQuote', text: 'Este es un bloque de cita de más de cuarenta palabras preparado para comprobar que el documento Word respete la sangría izquierda sin añadir sangría de primera línea.' },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('bloque de cita');
+        expect(documentXml).toMatch(/<w:ind[^>]*w:left="720"/);
+        expect(documentXml).not.toMatch(/<w:ind[^>]*w:left="720"[^>]*w:firstLine="720"/);
+    });
 });

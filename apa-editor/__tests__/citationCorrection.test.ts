@@ -44,6 +44,27 @@ describe('correctInTextCitations', () => {
         expect(result.blocks[0].text).toBe('Según la CCCE (2025), las ventas minoristas en línea siguen creciendo.');
     });
 
+    it('should normalize two-author narrative citations to english joiners', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Laudon y Traver (2021) sostienen que el sector sigue creciendo.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                }
+            }
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('Laudon and Traver (2021) sostienen que el sector sigue creciendo.');
+    });
+
     it('should normalize long institutional citations with bracketed acronyms', () => {
         const blocks = [
             {

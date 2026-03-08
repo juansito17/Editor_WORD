@@ -2,6 +2,8 @@ import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliogra
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
+import fs from 'node:fs';
+import path from 'node:path';
 import { topKByRelevance } from '@/lib/embeddingCache';
 import { buildSearchQueries, buildWebSearchContext, performWebSearch } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
@@ -12,6 +14,8 @@ import {
     extractCopilotToolCalls,
     streamCopilotTextCompletion,
 } from '@/lib/githubCopilot';
+import { loadSkills, findSkill } from '@/lib/skills';
+import type { Skill } from '@/lib/skills';
 
 export { buildSearchQueries, performWebSearch };
 
@@ -463,20 +467,37 @@ export function buildDocumentPromptContext(params: {
     return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.';
 }
 
-export type AgentRole = 'researcher' | 'writer' | 'formatter';
+// La lógica de carga de skills se ha movido a @/lib/skills.ts.
+// buildTaskInstructions ahora usa findSkill de esa librería.
 
-export function buildTaskInstructions(agentRole: AgentRole, sectionInfo: SectionInfo | null, editScope: EditScope): string {
+export type AgentRole = 'researcher' | 'writer' | 'formatter' | string | null | undefined;
+
+export function buildTaskInstructions(
+    agentRoleOrSectionInfo: AgentRole | SectionInfo | null,
+    sectionInfoOrEditScope: SectionInfo | EditScope | null,
+    maybeEditScope?: EditScope,
+): string {
+    const usesLegacySignature = typeof sectionInfoOrEditScope === 'string' && maybeEditScope === undefined;
+    const agentRole: AgentRole = usesLegacySignature ? 'general' : (agentRoleOrSectionInfo as AgentRole);
+    const sectionInfo: SectionInfo | null = usesLegacySignature
+        ? (agentRoleOrSectionInfo as SectionInfo | null)
+        : (sectionInfoOrEditScope as SectionInfo | null);
+    const editScope: EditScope = usesLegacySignature
+        ? sectionInfoOrEditScope as EditScope
+        : (maybeEditScope ?? 'full');
+
     let roleDescription = '';
+    const safeAgentRole = typeof agentRole === 'string' ? agentRole.trim() : '';
+    const normalizedAgentRole = safeAgentRole || 'general';
 
-    if (agentRole === 'researcher') {
-        roleDescription = `PERFIL DE AGENTE: INVESTIGADOR (Researcher)
-Eres un investigador analítico. Tu objetivo principal es procesar la información obtenida de las búsquedas web o de la consulta del usuario, extraer los datos fácticos, resumirlos y presentarlos de forma clara. Si estás escribiendo texto, prioriza la precisión de los datos y cita tus fuentes explícitamente. No te preocupes en exceso por adornos literarios, enfócate en la verdad y los hechos.`;
-    } else if (agentRole === 'formatter') {
-        roleDescription = `PERFIL DE AGENTE: ESPECIALISTA EN NORMAS (Formatter)
-Eres un auditor estricto de normas APA 7. Tu objetivo principal es garantizar que cada coma, cursiva y sangría cumpla milimétricamente con el manual APA 7. Revisa referencias, citaciones intratextuales y estructura de encabezados. Tu prioridad es el formato y la corrección técnica.`;
+    // Buscar skill que coincida exactamente con el nombre o con el campo 'role'
+    const skill = safeAgentRole ? findSkill(safeAgentRole) : undefined;
+
+    if (skill) {
+        roleDescription = `PERFIL DE AGENTE: ${skill.metadata.name}\n${skill.body}`;
     } else {
-        roleDescription = `PERFIL DE AGENTE: EDITOR Y REDACTOR (Writer)
-Eres un redactor académico experimentado. Tu objetivo es mejorar la prosa, fluidez, tono y coherencia del texto. Reescribes párrafos para que suenen más formales y elocuentes, manteniendo la voz del autor. Priorizas la narrativa y la calidad de la redacción.`;
+        // Fallback genérico si no se encuentra la skill
+        roleDescription = `PERFIL DE AGENTE: ${normalizedAgentRole.toUpperCase()}\nEres un asistente experto en edición académica de alta precisión.`;
     }
 
     return `${roleDescription}
@@ -497,6 +518,9 @@ TAREAS PRINCIPALES:
    C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
       Ejemplos: "busca en internet", "¿qué dice APA 7?", "dame fuentes reales".
       → Responde directamente la consulta. Devuelve "blocks": null.
+        → NO digas que falta un documento.
+        → NO digas que "no dispones de información actualizada" si tienes contexto factual o de búsqueda.
+        → Si el usuario pide fuentes o referencias, Solo incluye listas de referencias cuando aporte valor real a la respuesta.
 
    D) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
       → Pregunta qué quiere hacer. Devuelve "blocks": null.
@@ -555,16 +579,10 @@ interface ToolCall {
 
 type ToolPlannerProvider = 'gemini-api' | 'gemini-cli' | string | undefined;
 
-type ToolName =
-    | 'web_search'
-    | 'verify_links'
-    | 'resolve_doi'
-    | 'correct_in_text_citations'
-    | 'audit_in_text_citations'
-    | 'correct_references';
+type ToolName = string;
 
 type ToolDeclaration = {
-    name: ToolName;
+    name: string;
     description: string;
     parameters: {
         type: 'object';
@@ -573,92 +591,42 @@ type ToolDeclaration = {
     };
 };
 
-const TOOL_DECLARATIONS: ToolDeclaration[] = [
-    {
-        name: 'web_search',
-        description:
-            'Busca en internet referencias bibliográficas académicas, datos actualizados, autores, publicaciones, estadísticas o cualquier información factual verificada. Úsala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites información que no tienes disponible. También úsala cuando el usuario pida agregar o incluir referencias sin especificar cuáles.',
-        parameters: {
-            type: 'object',
-            properties: {
-                query: {
-                    type: 'string',
-                    description: 'Consulta de búsqueda optimizada. Incluye el tema del documento para obtener referencias relevantes.',
-                },
-            },
-            required: ['query'],
-        },
-    },
-    {
-        name: 'verify_links',
-        description:
-            'Verifica si las URLs presentes en las referencias del documento están activas (HTTP 200) o muertas (404, timeout, error). Úsala cuando el usuario pida verificar, comprobar, revisar o chequear los links, URLs o referencias del documento.',
-        parameters: {
-            type: 'object',
-            properties: {
-                urls: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: 'Lista de URLs HTTP(S) a verificar. Puede estar vacía; en ese caso se extraerán automáticamente del documento.',
-                },
-            },
-            required: ['urls'],
-        },
-    },
-    {
-        name: 'resolve_doi',
-        description:
-            'Obtiene los metadatos completos (autores, año, título, revista, volumen, páginas, DOI) de un artículo científico a partir de su DOI. Úsala cuando el usuario proporcione un DOI o cuando necesites completar o verificar datos bibliográficos de una referencia específica.',
-        parameters: {
-            type: 'object',
-            properties: {
-                doi: {
-                    type: 'string',
-                    description: 'DOI del artículo (ej: 10.1038/nature12345 o https://doi.org/10.1038/nature12345)',
-                },
-            },
-            required: ['doi'],
-        },
-    },
-    {
-        name: 'correct_in_text_citations',
-        description:
-            'Corrige todas las citas intratextuales del documento en formato APA 7 usando como fuente de verdad las referencias finales ya presentes en el documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o revisar las citas del texto.',
-        parameters: {
-            type: 'object',
-            properties: {},
-        },
-    },
-    {
-        name: 'audit_in_text_citations',
-        description:
-            'Detecta las citas intratextuales del documento que no tienen respaldo en las referencias finales. Úsala cuando el usuario pida revisar, detectar o auditar citas faltantes, huérfanas o no respaldadas.',
-        parameters: {
-            type: 'object',
-            properties: {},
-        },
-    },
-    {
-        name: 'correct_references',
-        description:
-            'Corrige o actualiza la lista final de referencias en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía, O cuando pida agregar, añadir, incluir o poner URLs, enlaces, links o DOIs a las referencias. Esta herramienta también busca y añade los enlaces cuando el usuario lo solicita.',
-        parameters: {
-            type: 'object',
-            properties: {},
-        },
-    },
-];
+/** Carga las declaraciones de herramientas base desde config/tools.json */
+function loadBaseTools(): ToolDeclaration[] {
+    const toolsPath = path.join(process.cwd(), 'src', 'config', 'tools.json');
+    if (!fs.existsSync(toolsPath)) return [];
+    try {
+        const content = fs.readFileSync(toolsPath, 'utf8');
+        return JSON.parse(content);
+    } catch (e) {
+        console.error('Error al cargar base tools:', e);
+        return [];
+    }
+}
 
 function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider; apiKey?: string }): ToolDeclaration[] {
     const hasRestApiKey = Boolean(options.apiKey?.trim());
     const canUsePublicReferenceSearch = options.provider === 'github-copilot';
 
-    return TOOL_DECLARATIONS.filter(tool => {
+    const baseTools = loadBaseTools().filter(tool => {
         if (tool.name === 'web_search' && !hasRestApiKey && !canUsePublicReferenceSearch) {
             return false;
         }
         return true;
     });
+
+    // Inyectar Skills dinámicas como herramientas virtuales (Progressive Disclosure)
+    const skills = loadSkills();
+    const skillTools: ToolDeclaration[] = skills.map(skill => ({
+        name: `skill_${skill.metadata.name}`,
+        description: skill.metadata.description,
+        parameters: {
+            type: 'object',
+            properties: {}
+        }
+    }));
+
+    return [...baseTools, ...skillTools];
 }
 
 
@@ -669,16 +637,17 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
  */
 function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = ''): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
-    const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS PREVIAS (Úsalos para decidir si necesitas buscar más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
+    const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS/SKILLS PREVIAS (Úsalos para decidir si necesitas más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
     return (
         `${context}Mensaje del usuario: "${message}"\n\n${tc}` +
-        `¿Necesitas alguna herramienta para responder correctamente? ` +
-        `Si el usuario solo pide editar texto o consultar el contenido del documento, no llames ninguna herramienta.`
+        `¿Necesitas alguna herramienta o habilidad especializada (Skill) para responder correctamente? ` +
+        `Si ves una herramienta que empieza por 'skill_', úsala si el usuario pide tareas descritas en su nombre o si crees que sus reglas especializadas ayudarán a la tarea. ` +
+        `Si el usuario solo pide editar texto genérico, no llames ninguna herramienta.`
     );
 }
 
 function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
-    if (!plannedCalls) return null;
+    if (!plannedCalls || plannedCalls.length === 0) return null;
     return plannedCalls;
 }
 
@@ -686,7 +655,7 @@ async function planToolCallsWithRest(
     message: string,
     docTitle: string,
     apiKey: string,
-    availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+    availableTools: ToolDeclaration[],
     primaryModel?: string,
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -729,7 +698,7 @@ async function planToolCallsWithRest(
 async function planToolCallsWithCli(
     message: string,
     docTitle: string,
-    availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+    availableTools: ToolDeclaration[],
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     apiKey?: string,
     cliFallbackToApiEnabled = false,
@@ -792,8 +761,8 @@ async function planToolCallsWithCopilot(
     message: string,
     docTitle: string,
     githubToken: string,
+    availableTools: ToolDeclaration[],
     copilotModel?: string,
-    availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext);
@@ -844,18 +813,18 @@ export async function planToolCalls(
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const availableTools = getAvailableToolDeclarations(options);
-    const availableToolNames = new Set<string>(availableTools.map(tool => tool.name));
+    const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
             message,
             docTitle,
             options.githubToken,
-            options.copilotModel,
             availableTools,
+            options.copilotModel,
             toolContext,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.provider === 'gemini-cli') {
@@ -868,13 +837,13 @@ export async function planToolCalls(
             Boolean(options.cliFallbackToApiEnabled),
             toolContext,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
         const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext);
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     return null;
@@ -949,6 +918,17 @@ async function executeTool(
             console.warn('resolve_doi tool failed:', e);
             return `No se pudieron obtener los metadatos del DOI ${call.args.doi}.`;
         }
+    }
+
+    if (call.name.startsWith('skill_')) {
+        const skillName = call.name.replace('skill_', '');
+        const skills = loadSkills();
+        const skill = skills.find(s => s.metadata.name === skillName);
+        if (skill) {
+            await send({ status: 'thinking', thought: `Cargando instrucciones de la habilidad: ${skillName}` });
+            return `CONOCIMIENTO/INSTRUCCIONES ADICIONALES PARA LA HABILIDAD "${skillName}":\n${skill.body}`;
+        }
+        return `Error: La habilidad "${skillName}" no está instalada.`;
     }
 
     console.warn(`executeTool: herramienta desconocida "${call.name}"`);
@@ -1055,6 +1035,7 @@ export async function POST(req: Request) {
             let webContext = '';
             let verifyContext = '';
             let doiContext = '';
+            let skillContext = '';
             let citationCorrectionResult: Awaited<ReturnType<typeof runCitationCorrectionWithAi>> | null = null;
             let citationAuditResult: Awaited<ReturnType<typeof runCitationAuditWithAi>> | null = null;
             let referenceCorrectionResult: Awaited<ReturnType<typeof runReferenceCorrectionWithAi>> | null = null;
@@ -1158,6 +1139,8 @@ export async function POST(req: Request) {
                     } else if (call.name === 'resolve_doi') {
                         doiContext += `\n\n${result}`;
                         await send({ thought: `Metadatos recuperados vía Crossref DOI.` });
+                    } else if (call.name.startsWith('skill_')) {
+                        skillContext += `\n\n${result}`;
                     }
                     executedAny = true;
                 }
@@ -1333,7 +1316,7 @@ export async function POST(req: Request) {
             }
             await send({ thought: `Delegando la respuesta final al Agente Especialista: [${agentRole.toUpperCase()}]` });
 
-            const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}
+            const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}
 
 INSTRUCCIÓN DEL USUARIO:
 "${effectiveMessage}"

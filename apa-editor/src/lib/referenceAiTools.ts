@@ -2,6 +2,7 @@ import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
+import { findSkill } from './skills';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -79,6 +80,25 @@ function normalizeReferenceAuthorMetadata(author?: string): string | undefined {
         .replace(/,\s*$/, '');
 }
 
+function normalizeReferenceTextOutput(text?: string): string | undefined {
+    if (!text) return text;
+
+    const yearMatch = text.match(/\(\s*(?:n\.d\.|\d{4}[a-z]?)\s*\)/i);
+    if (!yearMatch || yearMatch.index === undefined) {
+        return text.replace(/\s+/g, ' ').trim();
+    }
+
+    const authorSegment = text.slice(0, yearMatch.index)
+        .replace(/,\s*y\s+/gi, ', & ')
+        .replace(/,\s*and\s+/gi, ', & ')
+        .replace(/\s*&\s*/g, ' & ')
+        .replace(/\s+/g, ' ')
+        .trimEnd();
+    const remainder = text.slice(yearMatch.index).replace(/\s+/g, ' ').trimStart();
+
+    return `${authorSegment} ${remainder}`.trim();
+}
+
 function buildReferenceContext(blocks: any[]) {
     const title = blocks.find(block => ['TitlePage', 'Title', 'Heading1'].includes(block?.type));
     const introParagraphs = blocks
@@ -153,7 +173,9 @@ function buildRepairPrompt(rawResponse: string): string {
 
 function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, lookupContext?: string): string {
     const context = buildReferenceContext(blocks);
-    return [
+    const skill = findSkill('internal_reference_corrector');
+
+    const instructions = skill?.body ?? [
         'Eres un editor experto en referencias APA 7.',
         'Debes corregir la lista final de referencias del documento usando APA 7.',
         'Corrige puntuación, orden de elementos, uso de cursivas, capitalización, metadatos y consistencia entre texto y metadata.',
@@ -161,11 +183,12 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'No toques bloques que no sean Reference.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
         'Si una referencia está incompleta y no puedes completarla con confianza, mejora solo lo seguro y explícalo.',
+    ].join('\n');
+
+    return [
+        instructions,
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
         lookupContext ? `Contexto externo verificado:\n${lookupContext}` : '',
-        'Devuelve ESTRICTAMENTE un objeto JSON con esta forma:',
-        buildExpectedJsonShape(),
-        'Incluye SOLO las referencias que realmente cambian.',
         'Contexto del documento:',
         JSON.stringify(context),
     ].filter(Boolean).join('\n\n');
@@ -309,7 +332,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         if (!update) return block;
         if (block?.type !== 'Reference') return block;
 
-        const nextText = update.newText;
+        const nextText = normalizeReferenceTextOutput(update.newText) ?? update.newText;
         const nextMetadata = update.metadata && typeof update.metadata === 'object'
             ? {
                 ...(block.metadata ?? {}),

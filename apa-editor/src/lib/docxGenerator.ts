@@ -233,6 +233,57 @@ function buildReferenceRuns(ref: ReferenceMetadata): TextRun[] {
     return runs;
 }
 
+function buildCenteredTitlePageParagraphs(value: string, opts?: { bold?: boolean; pageBreakAfterLast?: boolean }): Paragraph[] {
+    const lines = value
+        .split(/\n+/)
+        .map(line => line.trim())
+        .filter(Boolean);
+
+    if (lines.length === 0) {
+        const children = [new TextRun({ text: '', font: 'Times New Roman', size: 24 })];
+        if (opts?.pageBreakAfterLast) {
+            children.push(new PageBreak());
+        }
+        return [new Paragraph({ children, spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.CENTER })];
+    }
+
+    return lines.map((line, index) => {
+        const children = [new TextRun({ text: line, font: 'Times New Roman', size: 24, bold: opts?.bold === true })];
+        if (opts?.pageBreakAfterLast && index === lines.length - 1) {
+            children.push(new PageBreak());
+        }
+        return new Paragraph({
+            children,
+            spacing: { line: 480, lineRule: 'auto' },
+            alignment: AlignmentType.CENTER,
+        });
+    });
+}
+
+function renderTitlePageValue(value: unknown): string {
+    if (Array.isArray(value)) {
+        return value
+            .map(item => renderTitlePageValue(item))
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+    }
+
+    if (value && typeof value === 'object') {
+        const record = value as Record<string, unknown>;
+        const named = [record.name, record.fullName, record.full_name, record.displayName]
+            .map(candidate => typeof candidate === 'string' ? candidate.trim() : '')
+            .find(Boolean);
+        if (named) return named;
+
+        const family = typeof record.family === 'string' ? record.family.trim() : '';
+        const given = typeof record.given === 'string' ? record.given.trim() : '';
+        return [given, family].filter(Boolean).join(' ').trim();
+    }
+
+    return typeof value === 'string' ? value.trim() : '';
+}
+
 function cleanTrailingPeriod(value: string): string {
     return value.trim().replace(/\.$/, '').trim();
 }
@@ -707,38 +758,14 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         new Paragraph({ children: [], spacing: { line: 480, lineRule: 'auto' } }),
                         new Paragraph({ children: [], spacing: { line: 480, lineRule: 'auto' } }),
 
-                        new Paragraph({
-                            children: [new TextRun({ text: m.title || "Sin Título", font: 'Times New Roman', size: 24, bold: true })],
-                            spacing: { line: 480, lineRule: 'auto' },
-                            alignment: AlignmentType.CENTER
-                        }),
+                        ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.title) || "Sin Título", { bold: true }),
                         new Paragraph({ children: [], spacing: { line: 480, lineRule: 'auto' } }), // extra blank line under title
 
-                        new Paragraph({
-                            children: [new TextRun({ text: m.author || "Autor Desconocido", font: 'Times New Roman', size: 24 })],
-                            spacing: { line: 480, lineRule: 'auto' },
-                            alignment: AlignmentType.CENTER
-                        }),
-                        new Paragraph({
-                            children: [new TextRun({ text: m.affiliation || "", font: 'Times New Roman', size: 24 })],
-                            spacing: { line: 480, lineRule: 'auto' },
-                            alignment: AlignmentType.CENTER
-                        }),
-                        new Paragraph({
-                            children: [new TextRun({ text: m.course || "", font: 'Times New Roman', size: 24 })],
-                            spacing: { line: 480, lineRule: 'auto' },
-                            alignment: AlignmentType.CENTER
-                        }),
-                        new Paragraph({
-                            children: [new TextRun({ text: m.instructor || "", font: 'Times New Roman', size: 24 })],
-                            spacing: { line: 480, lineRule: 'auto' },
-                            alignment: AlignmentType.CENTER
-                        }),
-                        new Paragraph({
-                            children: [new TextRun({ text: m.date || "", font: 'Times New Roman', size: 24 }), new PageBreak()],
-                            spacing: { line: 480, lineRule: 'auto' },
-                            alignment: AlignmentType.CENTER
-                        })
+                        ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.author ?? m.authors) || "Autor Desconocido"),
+                        ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.affiliation ?? m.institution ?? m.university ?? m.organization) || ""),
+                        ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.course ?? m.subject ?? m.class) || ""),
+                        ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.instructor ?? m.teacher ?? m.professor ?? m.tutor) || ""),
+                        ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.date ?? m.fecha) || "", { pageBreakAfterLast: true })
                     ];
                 }
 

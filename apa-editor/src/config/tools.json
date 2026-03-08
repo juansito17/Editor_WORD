@@ -1,0 +1,77 @@
+[
+    {
+        "name": "web_search",
+        "description": "Busca en internet referencias bibliográficas académicas, datos actualizados, autores, publicaciones, estadísticas o cualquier información factual verificada. Úsala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites información que no tienes disponible. También úsala cuando el usuario pida agregar o incluir referencias sin especificar cuáles.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Consulta de búsqueda optimizada. Incluye el tema del documento para obtener referencias relevantes."
+                }
+            },
+            "required": [
+                "query"
+            ]
+        }
+    },
+    {
+        "name": "verify_links",
+        "description": "Verifica si las URLs presentes en las referencias del documento están activas (HTTP 200) o muertas (404, timeout, error). Úsala cuando el usuario pida verificar, comprobar, revisar o chequear los links, URLs o referencias del documento.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "urls": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Lista de URLs HTTP(S) a verificar. Puede estar vacía; en ese caso se extraerán automáticamente del documento."
+                }
+            },
+            "required": [
+                "urls"
+            ]
+        }
+    },
+    {
+        "name": "resolve_doi",
+        "description": "Obtiene los metadatos completos (autores, año, título, revista, volumen, páginas, DOI) de un artículo científico a partir de su DOI. Úsala cuando el usuario proporcione un DOI o cuando necesites completar o verificar datos bibliográficos de una referencia específica.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "doi": {
+                    "type": "string",
+                    "description": "DOI del artículo (ej: 10.1038/nature12345 o https://doi.org/10.1038/nature12345)"
+                }
+            },
+            "required": [
+                "doi"
+            ]
+        }
+    },
+    {
+        "name": "correct_in_text_citations",
+        "description": "Corrige todas las citas intratextuales del documento en formato APA 7 usando como fuente de verdad las referencias finales ya presentes en el documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o revisar las citas del texto.",
+        "parameters": {
+            "type": "object",
+            "properties": {}
+        }
+    },
+    {
+        "name": "audit_in_text_citations",
+        "description": "Detecta las citas intratextuales del documento que no tienen respaldo en las referencias finales. Úsala cuando el usuario pida revisar, detectar o auditar citas faltantes, huérfanas o no respaldadas.",
+        "parameters": {
+            "type": "object",
+            "properties": {}
+        }
+    },
+    {
+        "name": "correct_references",
+        "description": "Corrige o actualiza la lista final de referencias en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía, O cuando pida agregar, añadir, incluir o poner URLs, enlaces, links o DOIs a las referencias. Esta herramienta también busca y añade los enlaces cuando el usuario lo solicita.",
+        "parameters": {
+            "type": "object",
+            "properties": {}
+        }
+    }
+]
