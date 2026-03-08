@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '../src/lib/citationAiTools';
 
+const { invokeCopilotTextCompletionMock } = vi.hoisted(() => ({
+    invokeCopilotTextCompletionMock: vi.fn(),
+}));
+
 const generateContentMock = vi.fn();
 const clientOptionsMock: any[] = [];
 
@@ -12,6 +16,10 @@ vi.mock('@/lib/gemini-cli', () => ({
 
         generateContent = generateContentMock;
     },
+}));
+
+vi.mock('@/lib/githubCopilot', () => ({
+    invokeCopilotTextCompletion: invokeCopilotTextCompletionMock,
 }));
 
 describe('citationAiTools', () => {

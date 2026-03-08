@@ -8,6 +8,7 @@ import { requiresReferenceReview } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-3-flash-preview',
@@ -20,6 +21,13 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
 ];
+
+const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+];
+
+const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-3-flash-preview';
 
 interface ChatSession {
   id: string;
@@ -223,6 +231,13 @@ export default function Home() {
       return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
     }
   });
+  const [webSearchPrimaryModel, setWebSearchPrimaryModel] = useState<WebSearchModelId>(() => {
+    if (typeof window === 'undefined') return DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
+    const stored = localStorage.getItem('apa-web-search-primary-model');
+    return WEB_SEARCH_MODEL_OPTIONS.includes(stored as WebSearchModelId)
+      ? stored as WebSearchModelId
+      : DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
+  });
   const [settingsSectionsOpen, setSettingsSectionsOpen] = useState<Record<string, boolean>>({
     provider: true,
     access: true,
@@ -283,6 +298,7 @@ export default function Home() {
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
     localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
+    localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
     localStorage.removeItem('apa-gemini-api-fallback-models');
     setApiKeySaved(true);
     setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
@@ -562,6 +578,7 @@ export default function Home() {
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
           fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
+          webSearchPrimaryModel,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
         }),
       });
@@ -671,6 +688,7 @@ ${baseMsg}` : ''}`
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
           fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
+          webSearchPrimaryModel,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
         }),
@@ -1200,26 +1218,47 @@ ${baseMsg}` : ''}`
                     )}
 
                     {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
-                          {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
-                        </label>
-                        <input
-                          id="api-key-input"
-                          type="password"
-                          value={apiKeyInput}
-                          onChange={e => setApiKeyInput(e.target.value)}
-                          placeholder="AIzaSy..."
-                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
-                        />
-                        <p className="text-xs text-neutral-400">
-                          {aiProvider === 'gemini-api'
-                            ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
-                            : aiProvider === 'github-copilot'
-                              ? 'Es opcional. Si existe, la app usa Google Search; si no, Copilot sigue pudiendo disparar búsqueda bibliográfica pública para referencias y enlaces.'
-                              : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
-                        </p>
-                      </div>
+                      <>
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
+                            {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
+                          </label>
+                          <input
+                            id="api-key-input"
+                            type="password"
+                            value={apiKeyInput}
+                            onChange={e => setApiKeyInput(e.target.value)}
+                            placeholder="AIzaSy..."
+                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                          />
+                          <p className="text-xs text-neutral-400">
+                            {aiProvider === 'gemini-api'
+                              ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
+                              : aiProvider === 'github-copilot'
+                                ? 'Es opcional. Si existe, la app usa Google Search; si no, Copilot sigue pudiendo disparar búsqueda bibliográfica pública para referencias y enlaces.'
+                                : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
+                            Modelo principal para búsquedas en internet
+                          </label>
+                          <select
+                            id="web-search-primary-model"
+                            value={webSearchPrimaryModel}
+                            onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
+                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                          >
+                            {WEB_SEARCH_MODEL_OPTIONS.map(model => (
+                              <option key={model} value={model}>{model}</option>
+                            ))}
+                          </select>
+                          <p className="text-xs text-neutral-400">
+                            Este modelo se intenta primero cuando la app usa Google Search para búsquedas web. Si falla por límite o indisponibilidad, se prueba automáticamente el siguiente modelo compatible.
+                          </p>
+                        </div>
+                      </>
                     )}
                   </div>
                 )}

@@ -17,6 +17,8 @@ vi.mock('@/lib/gemini-cli', () => ({
 
 vi.mock('@/lib/referenceTools', () => ({
     webSearch: vi.fn(),
+    publicReferenceSearch: vi.fn(),
+    fetchUrlText: vi.fn(),
     verifyUrls: vi.fn(),
     resolveDoi: vi.fn(),
     buildApaFromCrossRef: vi.fn(),
@@ -170,6 +172,30 @@ describe('chat tool planner', () => {
         expect(toolDefinitions.some(tool => tool.name === 'web_search')).toBe(true);
     });
 
+    it('should treat an empty planner result as no plan so heuristics can still run', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                candidates: [
+                    {
+                        content: {
+                            parts: [],
+                        },
+                    },
+                ],
+            }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls('busca en internet como van las votaciones hoy', '', {
+            provider: 'gemini-api',
+            apiKey: 'test-key',
+        });
+
+        expect(result).toBeNull();
+    });
+
     it('should plan tool calls through GitHub Copilot', async () => {
         createCopilotChatCompletionMock.mockResolvedValue({ id: 'copilot-planner-response' });
         extractCopilotToolCallsMock.mockReturnValue([
@@ -243,5 +269,165 @@ describe('chat tool planner', () => {
             },
         ]);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('should build complementary search queries from document context when adding references', async () => {
+        const { buildSearchQueries } = await import('../src/app/api/chat-edit/route');
+
+        const queries = buildSearchQueries('agrega referencias reales', [
+            { type: 'Title', text: 'Comercio electrónico en Colombia' },
+            { type: 'Paragraph', text: 'Análisis del crecimiento del comercio digital y adopción de pagos electrónicos.' },
+        ]);
+
+        expect(queries).toEqual([
+            'agrega referencias reales',
+            'referencias bibliográficas académicas Comercio electrónico en Colombia Análisis del crecimiento del comercio digital y adopción de pagos electrónicos.',
+            'fuentes académicas Comercio electrónico en Colombia',
+        ]);
+    });
+
+    it('should merge and deduplicate sources across multiple web searches', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.webSearch)
+            .mockResolvedValueOnce({
+                text: 'Resultados de la primera búsqueda.',
+                sources: [
+                    { title: 'Fuente A', uri: 'https://example.com/a' },
+                    { title: 'Fuente B', uri: 'https://example.com/b' },
+                ],
+            })
+            .mockResolvedValueOnce({
+                text: 'Resultados de la segunda búsqueda.',
+                sources: [
+                    { title: 'Fuente B repetida', uri: 'https://example.com/b' },
+                    { title: 'Fuente C', uri: 'https://example.com/c' },
+                ],
+            });
+
+        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const result = await performWebSearch([
+            'consulta uno',
+            'consulta dos',
+        ], 'test-key');
+
+        expect(referenceTools.webSearch).toHaveBeenCalledTimes(2);
+        expect(result.mode).toBe('google');
+        expect(result.result.text).toContain('CONSULTA: consulta uno');
+        expect(result.result.text).toContain('CONSULTA: consulta dos');
+        expect(result.result.sources).toEqual([
+            { title: 'Fuente A', uri: 'https://example.com/a' },
+            { title: 'Fuente B', uri: 'https://example.com/b' },
+            { title: 'Fuente C', uri: 'https://example.com/c' },
+        ]);
+    });
+
+    it('should pass the preferred web search model to the Google search provider', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.webSearch).mockResolvedValue({
+            text: 'Resultados principales.',
+            sources: [],
+        });
+
+        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        await performWebSearch('consulta puntual', 'test-key', 'gemini-2.5-flash-lite');
+
+        expect(referenceTools.webSearch).toHaveBeenCalledWith('consulta puntual', 'test-key', 'gemini-2.5-flash-lite');
+    });
+
+    it('should enrich search results with fetched source excerpts when available', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.webSearch).mockResolvedValue({
+            text: 'Resultados principales.',
+            sources: [
+                { title: 'Fuente A', uri: 'https://example.com/a' },
+                { title: 'Fuente B', uri: 'https://example.com/b' },
+            ],
+        });
+        vi.mocked(referenceTools.fetchUrlText)
+            .mockResolvedValueOnce({
+                title: 'Fuente A ampliada',
+                text: 'Contenido detallado de la fuente A con datos verificables y contexto académico.',
+            })
+            .mockRejectedValueOnce(new Error('timeout'));
+
+        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const result = await performWebSearch('consulta enriquecida', 'test-key');
+
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(2);
+        expect(result.result.sourceExcerpts).toEqual([
+            {
+                title: 'Fuente A ampliada',
+                uri: 'https://example.com/a',
+                excerpt: 'Contenido detallado de la fuente A con datos verificables y contexto académico.',
+            },
+        ]);
+    });
+
+    it('should reuse cached source excerpts for repeated searches', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.webSearch).mockResolvedValue({
+            text: 'Resultados principales.',
+            sources: [
+                { title: 'Fuente A', uri: 'https://example.com/a' },
+            ],
+        });
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente A ampliada',
+            text: 'Contenido estable de la fuente A para cache local.',
+        });
+
+        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const first = await performWebSearch('consulta 1', 'test-key');
+        const second = await performWebSearch('consulta 2', 'test-key');
+
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(1);
+        expect(first.result.sourceExcerpts).toEqual(second.result.sourceExcerpts);
+    });
+
+    it('should log the selected search mode', async () => {
+        const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.publicReferenceSearch).mockResolvedValue({
+            text: 'Resultados públicos.',
+            sources: [{ title: 'Fuente pública', uri: 'https://example.com/public' }],
+        });
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente pública',
+            text: 'Contenido de la fuente pública.',
+        });
+
+        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        await performWebSearch('consulta pública');
+
+        expect(infoSpy).toHaveBeenCalledWith('performWebSearch: mode=public queries=1');
+    });
+
+    it('should allow general web questions without a loaded document', async () => {
+        const { buildDocumentPromptContext, buildTaskInstructions } = await import('../src/app/api/chat-edit/route');
+
+        const context = buildDocumentPromptContext({
+            hasDocument: false,
+            sectionInfo: null,
+            editScope: 'full',
+            blocksJson: null,
+        });
+        const instructions = buildTaskInstructions(null, 'full');
+
+        expect(context).toContain('consulta general, factual, de actualidad o pide una búsqueda en internet');
+        expect(context).toContain('respóndela normalmente con blocks=null');
+        expect(instructions).toContain('C) CONSULTA GENERAL O BÚSQUEDA WEB');
+        expect(instructions).toContain('NO digas que falta un documento');
+        expect(instructions).toContain('NO digas que "no dispones de información actualizada"');
+        expect(instructions).toContain('Solo incluye listas de referencias');
+    });
+
+    it('should keep editorial guidance for document edits', async () => {
+        const { buildTaskInstructions } = await import('../src/app/api/chat-edit/route');
+
+        const instructions = buildTaskInstructions({ section: [], start: 0, end: 0 }, 'references');
+
+        expect(instructions).toContain('B) ACCIÓN EDITORIAL');
+        expect(instructions).toContain('SOLO los bloques de esa sección');
+        expect(instructions).toContain('sección "references"');
     });
 });

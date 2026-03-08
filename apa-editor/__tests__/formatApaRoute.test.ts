@@ -7,6 +7,7 @@ const getFromCacheMock = vi.fn();
 const setToCacheMock = vi.fn();
 const runReferenceCorrectionWithAiMock = vi.fn();
 const runCitationCorrectionWithAiMock = vi.fn();
+const invokeCopilotTextCompletionMock = vi.fn();
 
 vi.mock('@/lib/gemini-cli', () => ({
     GeminiCliClient: class {
@@ -34,6 +35,10 @@ vi.mock('@/lib/citationAiTools', () => ({
 
 vi.mock('@/lib/referenceAiTools', () => ({
     runReferenceCorrectionWithAi: runReferenceCorrectionWithAiMock,
+}));
+
+vi.mock('@/lib/githubCopilot', () => ({
+    invokeCopilotTextCompletion: invokeCopilotTextCompletionMock,
 }));
 
 function extractSsePayloads(raw: string): any[] {

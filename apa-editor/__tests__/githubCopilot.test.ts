@@ -71,6 +71,10 @@ describe('githubCopilot utils', () => {
         expect(normalizeGitHubCopilotModel('modelo-inexistente')).toBe(DEFAULT_GITHUB_COPILOT_MODEL);
     });
 
+    it('accepts gpt-5-mini as a valid copilot model', () => {
+        expect(normalizeGitHubCopilotModel('gpt-5-mini')).toBe('gpt-5-mini');
+    });
+
     it('uses an environment token when no explicit GitHub token is provided', () => {
         expect(resolveGitHubTokenFromSources({ env: { GH_TOKEN: 'gh-env-token' } as unknown as NodeJS.ProcessEnv })).toEqual({
             token: 'gh-env-token',

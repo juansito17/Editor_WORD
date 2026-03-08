@@ -28,6 +28,29 @@ describe('webSearch()', () => {
     vi.restoreAllMocks();
   });
 
+  it('registra en logs el modelo usado cuando la búsqueda tiene éxito', async () => {
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(makeGeminiResponse('Resultado de prueba')), { status: 200 })
+    );
+
+    await webSearch('normas APA 7 citas');
+
+    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('webSearch: trying model gemini-3-flash-preview'));
+    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('webSearch: using model gemini-3-flash-preview'));
+  });
+
+  it('usa el modelo preferido como primer intento en búsquedas web', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(makeGeminiResponse('Resultado con modelo preferido')), { status: 200 })
+    );
+
+    await webSearch('resultados electorales hoy', 'test-api-key', 'gemini-2.5-flash-lite');
+
+    const [url] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('models/gemini-2.5-flash-lite:generateContent');
+  });
+
   it('llama al endpoint correcto con googleSearch en tools', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(JSON.stringify(makeGeminiResponse('Resultado de prueba')), { status: 200 })
@@ -175,4 +198,19 @@ describe('webSearch()', () => {
       },
     ]);
   });
+
+    it('buildWebSearchContext should force using real search findings directly', async () => {
+      vi.resetModules();
+      vi.doMock('@/lib/referenceTools', async () => await import('../src/lib/referenceTools'));
+
+      const { buildWebSearchContext } = await import('../src/lib/searchService');
+      const context = buildWebSearchContext({
+        text: 'Resultado encontrado: la registraduría publicará boletines preliminares desde las 4:00 p. m.',
+        sources: [{ title: 'Registraduría', uri: 'https://example.com/registraduria' }],
+      }, 'google');
+
+      expect(context).toContain('INSTRUCCIONES DE USO DE ESTE CONTEXTO');
+      expect(context).toContain('NO digas que no tienes información actualizada');
+      expect(context).toContain('No incluyas una lista de referencias o URLs salvo que el usuario la pida explícitamente');
+    });
 });

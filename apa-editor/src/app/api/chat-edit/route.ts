@@ -1,7 +1,9 @@
-import { webSearch, publicReferenceSearch, verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
+import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
+import type { WebSearchModelId } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { topKByRelevance } from '@/lib/embeddingCache';
+import { buildSearchQueries, buildWebSearchContext, performWebSearch } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
@@ -10,6 +12,8 @@ import {
     extractCopilotToolCalls,
     streamCopilotTextCompletion,
 } from '@/lib/githubCopilot';
+
+export { buildSearchQueries, performWebSearch };
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -209,20 +213,6 @@ const ADD_REFS_RE = /\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|po
 
 function isAddingReferences(message: string): boolean {
     return ADD_REFS_RE.test(message);
-}
-
-/** Construye un query de búsqueda inteligente a partir del contexto del documento */
-function buildSearchQuery(message: string, blocks: any[]): string {
-    if (isAddingReferences(message) && Array.isArray(blocks) && blocks.length > 0) {
-        const titleBlock = blocks.find((b: any) => ['Heading1', 'Title'].includes(b.type));
-        const title = titleBlock?.text?.trim() ?? '';
-        const firstParagraph = blocks.find((b: any) => b.type === 'Paragraph')?.text?.trim() ?? '';
-        const docContext = `${title} ${firstParagraph}`.slice(0, 200).trim();
-        if (docContext) {
-            return `referencias bibliográficas académicas ${docContext}`;
-        }
-    }
-    return message.slice(0, 300);
 }
 
 // ── Detección de verificación de links ─────────────────────────────────────────
@@ -435,6 +425,52 @@ function classifyEditScope(message: string): EditScope {
 
 interface SectionInfo { section: any[]; start: number; end: number; }
 
+export function buildDocumentPromptContext(params: {
+    hasDocument: boolean;
+    sectionInfo: SectionInfo | null;
+    editScope: EditScope;
+    blocksJson: string | null;
+}): string {
+    const { hasDocument, sectionInfo, editScope, blocksJson } = params;
+    if (hasDocument) {
+        return sectionInfo
+            ? `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`
+            : `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
+    }
+
+    return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.';
+}
+
+export function buildTaskInstructions(sectionInfo: SectionInfo | null, editScope: EditScope): string {
+    return `TAREAS:
+1. Clasifica el mensaje en uno de cuatro tipos:
+
+   A) CONSULTA SOBRE EL DOCUMENTO: el usuario quiere información, análisis o un resumen del contenido actual, pero NO pide modificarlo.
+      Ejemplos: "resumen del documento", "¿de qué trata?", "¿cuántas secciones tiene?", "explícame el abstract", "¿está bien redactado?".
+      → Responde en el chat con la respuesta. Devuelve "blocks": null (no toques el documento).
+
+   B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
+      Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "elimina la conclusión", "mejora el tono", "reescribe el párrafo 2", "más formal".
+      ${sectionInfo
+        ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones. El servidor reconstruirá el documento completo automáticamente.`
+        : '→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque que no hayas modificado.'}
+
+   C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad, una explicación general o una búsqueda en internet, aunque no haya documento cargado.
+      Ejemplos: "busca en internet cómo van las votaciones hoy", "¿qué dice APA 7 sobre las referencias?", "dame fuentes reales sobre comercio electrónico", "explícame qué es una referencia APA".
+      → Responde directamente la consulta en el chat usando la información disponible. Devuelve "blocks": null. Si no hay documento, NO digas que falta un documento salvo que el usuario pida editar o crear uno.
+
+   D) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas, mensajes sin relación.
+      Ejemplos: "hola", "ok", "sí", "¿?".
+      → Pregunta qué quiere hacer. Devuelve "blocks": null.
+
+2. Si NO hay documento y el mensaje es tipo B: genera los bloques desde cero.
+3. Mantén estrictamente las normas APA 7.
+4. NUNCA menciones herramientas, búsquedas, sistemas internos ni capacidades técnicas. No digas frases como "voy a buscar", "el sistema me pide", "mi herramienta de búsqueda", "no pude completar la búsqueda".
+5. Si el contexto incluye resultados de búsqueda o fuentes reales, trátalos como información vigente y utilízalos de forma prioritaria. En ese caso, NO digas que "no dispones de información actualizada" ni respondas con recomendaciones genéricas de consultar otros sitios, salvo que el contexto recuperado esté realmente vacío o no aporte datos sobre la pregunta.
+6. Solo incluye listas de referencias, URLs o apartados tipo "Referencias reales en formato APA 7" si el usuario los pidió explícitamente. Si el usuario solo pidió una respuesta factual o de actualidad, responde primero con los hallazgos y menciona fuentes solo de forma breve dentro de la explicación si aportan valor.
+7. NUNCA inventes URLs. Esto es crítico y se aplica SIEMPRE, con o sin búsqueda web. Si el usuario pide "fuentes reales" o "referencias reales", las URLs que incluyas deben provenir EXCLUSIVAMENTE de la sección "FUENTES REALES" del contexto de búsqueda adjunto. Si no hay ninguna URL verificada disponible, incluye la referencia completa SIN URL (autor, año, título, editorial) — una referencia sin URL es correcta en APA 7 y es infinitamente preferible a una URL inventada o genérica. Bajo NINGUNA circunstancia generes URLs como "https://www.ministerio.gov.co", "https://www.entidad.org" u otras que no provengan de la búsqueda real.`;
+}
+
 /**
  * Extrae el rango de bloques de la sección detectada.
  * Returns null si la sección no existe en el documento (fallback a full).
@@ -590,43 +626,6 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
     });
 }
 
-async function performWebSearch(query: string, apiKey?: string): Promise<{ result: Awaited<ReturnType<typeof webSearch>>; mode: 'google' | 'public' }> {
-    if (apiKey?.trim()) {
-        return {
-            result: await webSearch(query, apiKey),
-            mode: 'google',
-        };
-    }
-
-    return {
-        result: await publicReferenceSearch(query),
-        mode: 'public',
-    };
-}
-
-function buildWebSearchContext(result: { text: string; sources: { title: string; uri: string }[] }, mode: 'google' | 'public'): string {
-    const sourcesList = result.sources
-        .slice(0, 8)
-        .map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`)
-        .join('\n');
-
-    const heading = mode === 'google'
-        ? 'RESULTADOS DE BÚSQUEDA WEB (información real verificada por Google Search):'
-        : 'RESULTADOS DE BÚSQUEDA BIBLIOGRÁFICA PÚBLICA (información real verificada en Crossref):';
-    const sourcesHeading = mode === 'google'
-        ? 'FUENTES REALES (URLs exactas obtenidas de la búsqueda — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):'
-        : 'FUENTES REALES (DOI o URLs públicas obtenidas de la búsqueda bibliográfica — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):';
-
-    return [
-        heading,
-        result.text.slice(0, 6000),
-        '',
-        sourcesHeading,
-        sourcesList || 'Sin URLs públicas verificadas para esta consulta.',
-        '',
-        'REGLA CRÍTICA: Si el usuario pide referencias o fuentes, SOLO usa las URLs que aparecen en la lista de FUENTES REALES de arriba. NUNCA generes URLs que no estén en esa lista. Si una fuente no tiene URL verificada en la lista, omite la URL en la referencia.',
-    ].join('\n');
-}
 
 /**
  * Llama a Gemini (planificación, sin streaming) para decidir qué herramientas
@@ -640,6 +639,11 @@ function buildPlanningPrompt(message: string, docTitle: string): string {
         `¿Necesitas alguna herramienta para responder correctamente? ` +
         `Si el usuario solo pide editar texto o consultar el contenido del documento, no llames ninguna herramienta.`
     );
+}
+
+function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
+    if (!plannedCalls || plannedCalls.length === 0) return null;
+    return plannedCalls;
 }
 
 async function planToolCallsWithRest(
@@ -808,7 +812,7 @@ export async function planToolCalls(
             options.copilotModel,
             availableTools,
         );
-        return plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls;
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
     }
 
     if (options.provider === 'gemini-cli') {
@@ -820,12 +824,12 @@ export async function planToolCalls(
             options.apiKey,
             Boolean(options.cliFallbackToApiEnabled),
         );
-        return plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls;
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
     }
 
     if (options.apiKey) {
         const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools);
-        return plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls;
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
     }
 
     return null;
@@ -836,13 +840,14 @@ async function executeTool(
     call: ToolCall,
     blocks: any[],
     apiKey: string | undefined,
+    webSearchPrimaryModel: WebSearchModelId | undefined,
     send: (data: object) => Promise<void>,
 ): Promise<string> {
     if (call.name === 'web_search') {
         await send({ status: 'searching' });
         try {
             const query = String(call.args.query ?? '');
-            const { result, mode } = await performWebSearch(query, apiKey);
+            const { result, mode } = await performWebSearch(buildSearchQueries(query, blocks), apiKey, webSearchPrimaryModel);
             await send({ status: 'thinking' });
             return buildWebSearchContext(result, mode);
         } catch (e) {
@@ -917,6 +922,7 @@ export async function POST(req: Request) {
         githubToken,
         copilotModel,
         fallbackModels: rawFallbackModels,
+        webSearchPrimaryModel,
         cliFallbackToApiEnabled = false,
         streaming = true,
     } = await req.json();
@@ -1072,7 +1078,7 @@ export async function POST(req: Request) {
                         });
                         continue;
                     }
-                    const result = await executeTool(call, blocks ?? [], effectiveApiKey, send);
+                    const result = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
                     if (!result) continue;
                     if (call.name === 'web_search') webContext = `\n\n${result}`;
                     else if (call.name === 'verify_links') verifyContext = `\n\n${result}`;
@@ -1151,8 +1157,8 @@ export async function POST(req: Request) {
             if (needsWebSearch(effectiveMessage)) {
                 try {
                     await send({ status: 'searching' });
-                    const searchQuery = buildSearchQuery(effectiveMessage, blocks ?? []);
-                    const { result: searchResult, mode } = await performWebSearch(searchQuery, effectiveApiKey);
+                    const searchQueries = buildSearchQueries(effectiveMessage, blocks ?? []);
+                    const { result: searchResult, mode } = await performWebSearch(searchQueries, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined);
                     if (searchResult.text) {
                         webContext = `\n\n${buildWebSearchContext(searchResult, mode)}`;
                     }
@@ -1235,33 +1241,14 @@ export async function POST(req: Request) {
 INSTRUCCIÓN DEL USUARIO:
 "${effectiveMessage}"
 
-${hasDocument
-    ? sectionInfo
-        ? `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`
-        : `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`
-    : `No hay documento cargado aún. Si el usuario pide crear uno, genera los bloques desde cero.`}
+${buildDocumentPromptContext({
+    hasDocument,
+    sectionInfo,
+    editScope,
+    blocksJson,
+})}
 
-TAREAS:
-1. Clasifica el mensaje en uno de tres tipos:
-
-   A) CONSULTA SOBRE EL DOCUMENTO: el usuario quiere información, análisis o un resumen del contenido actual, pero NO pide modificarlo.
-      Ejemplos: "resumen del documento", "¿de qué trata?", "¿cuántas secciones tiene?", "explícame el abstract", "¿está bien redactado?".
-      → Responde en el chat con la respuesta. Devuelve "blocks": null (no toques el documento).
-
-   B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
-      Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "elimina la conclusión", "mejora el tono", "reescribe el párrafo 2", "más formal".
-      ${sectionInfo
-        ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones. El servidor reconstruirá el documento completo automáticamente.`
-        : `→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque que no hayas modificado.`}
-
-   C) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas, mensajes sin relación.
-      Ejemplos: "hola", "ok", "sí", "¿?".
-      → Pregunta qué quiere hacer. Devuelve "blocks": null.
-
-2. Si NO hay documento y el mensaje es tipo B: genera los bloques desde cero.
-3. Mantén estrictamente las normas APA 7.
-4. NUNCA menciones herramientas, búsquedas, sistemas internos ni capacidades técnicas. No digas frases como "voy a buscar", "el sistema me pide", "mi herramienta de búsqueda", "no pude completar la búsqueda". Si tienes información (incluso del contexto de búsqueda inyectado), úsala directamente. Si no tienes información suficiente, responde con lo que sabes y di que no tienes datos actualizados.
-5. NUNCA inventes URLs. Esto es crítico y se aplica SIEMPRE, con o sin búsqueda web. Si el usuario pide "fuentes reales" o "referencias reales", las URLs que incluyas deben provenir EXCLUSIVAMENTE de la sección "FUENTES REALES" del contexto de búsqueda adjunto. Si no hay ninguna URL verificada disponible, incluye la referencia completa SIN URL (autor, año, título, editorial) — una referencia sin URL es correcta en APA 7 y es infinitamente preferible a una URL inventada o genérica. Bajo NINGUNA circunstancia generes URLs como "https://www.ministerio.gov.co", "https://www.entidad.org" u otras que no provengan de la búsqueda real.
+${buildTaskInstructions(sectionInfo, editScope)}
 
 RESPONDE EN DOS PARTES:
 1. Primero escribe tu respuesta en español de forma natural y conversacional.

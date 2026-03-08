@@ -335,8 +335,25 @@ export interface WebSearchResult {
   sources: { title: string; uri: string }[];
 }
 
+export type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite';
+
+const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+];
+
+function buildWebSearchModelOrder(preferredModel?: WebSearchModelId): WebSearchModelId[] {
+  if (!preferredModel || !DEFAULT_WEB_SEARCH_MODELS.includes(preferredModel)) {
+    return [...DEFAULT_WEB_SEARCH_MODELS];
+  }
+
+  return [preferredModel, ...DEFAULT_WEB_SEARCH_MODELS.filter(model => model !== preferredModel)];
+}
+
 export async function publicReferenceSearch(query: string): Promise<WebSearchResult> {
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
+
+  console.info(`publicReferenceSearch: Crossref query="${query.trim().slice(0, 120)}"`);
 
   const matches = await fetchCrossRefBibliographicMatches(query, { rows: 8 });
   if (matches.length === 0) {
@@ -376,17 +393,17 @@ export async function publicReferenceSearch(query: string): Promise<WebSearchRes
  * Realiza una búsqueda web usando Google Search grounding de la Gemini API.
  * No requiere SDK — solo fetch + GEMINI_API_KEY.
  */
-export async function webSearch(query: string, userApiKey?: string): Promise<WebSearchResult> {
+export async function webSearch(query: string, userApiKey?: string, preferredModel?: WebSearchModelId): Promise<WebSearchResult> {
   const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY no configurada.');
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
 
-  // gemini-2.5-flash-lite soporta grounding y tiene menos rate-limit que los preview
-  const SEARCH_MODELS = ['gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+  const searchModels = buildWebSearchModelOrder(preferredModel);
 
   let lastErr: any;
 
-  for (const model of SEARCH_MODELS) {
+  for (const model of searchModels) {
+    console.info(`webSearch: trying model ${model} for query="${query.trim().slice(0, 120)}"`);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
     const res = await fetch(endpoint, {
@@ -442,6 +459,8 @@ export async function webSearch(query: string, userApiKey?: string): Promise<Web
       .filter(s => !s.uri.includes('vertexaisearch.cloud.google.com'))
       .filter(s => isDomainRelevant(s.uri))
       .slice(0, 8);
+
+    console.info(`webSearch: using model ${model} (${sources.length} sources)`);
 
     return { text, sources };
   }

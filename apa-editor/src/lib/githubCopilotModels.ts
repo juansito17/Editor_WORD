@@ -1,4 +1,5 @@
 export const GITHUB_COPILOT_MODEL_OPTIONS = [
+    'gpt-5-mini',
     'claude-sonnet-4.6',
     'claude-sonnet-4.5',
     'gpt-4o',
