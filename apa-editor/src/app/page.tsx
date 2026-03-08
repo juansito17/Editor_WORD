@@ -2,7 +2,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2 } from 'lucide-react';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { requiresReferenceReview } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
@@ -85,7 +85,7 @@ function paginateBlocks(blocks: any[]): any[][] {
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const h = estimateBlockHeight(block);
-    const isHeading = ['Title','Heading1','Heading2','Heading3','Heading4','Heading5'].includes(block.type);
+    const isHeading = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(block.type);
     // Protección viuda/huérfano: si es un encabezado, reservar espacio para él + 1 párrafo siguiente
     const nextH = isHeading && blocks[i + 1] ? estimateBlockHeight(blocks[i + 1]) : 0;
     const needed = h + nextH;
@@ -169,8 +169,10 @@ export default function Home() {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatPdfRef = useRef<HTMLInputElement>(null);
+  const chatImageRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [chatAttachment, setChatAttachment] = useState<{ name: string; text: string } | null>(null);
+  const [chatImageAttachment, setChatImageAttachment] = useState<{ name: string; data: string; mimeType: string } | null>(null);
   const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
 
   // ── Settings ────────────────────────────────────────────────
@@ -644,9 +646,26 @@ export default function Home() {
     }
   };
 
+  const handleChatImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const result = event.target?.result as string;
+      if (result) {
+        const [meta, data] = result.split(',');
+        const mimeType = meta.split(':')[1].split(';')[0];
+        setChatImageAttachment({ name: file.name, data, mimeType });
+      }
+    };
+    reader.readAsDataURL(file);
+    if (chatImageRef.current) chatImageRef.current.value = '';
+  };
+
   const handleChatSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if ((!chatMessage.trim() && !chatAttachment) || isChatting) return;
+    if ((!chatMessage.trim() && !chatAttachment && !chatImageAttachment) || isChatting) return;
 
     const attachment = chatAttachment;
     const baseMsg = chatMessage.trim();
@@ -664,7 +683,12 @@ ${baseMsg}` : ''}`
 
     setChatThread(prev => [...prev, { role: 'user', content: displayMsg }]);
     setChatMessage('');
+
+    // Captured reference to pass onto fetch before setting to null
+    const imageToUpload = chatImageAttachment ? { data: chatImageAttachment.data, mimeType: chatImageAttachment.mimeType } : undefined;
+
     setChatAttachment(null);
+    setChatImageAttachment(null);
     setIsChatting(true);
 
     // Crear AbortController para poder cancelar el fetch
@@ -691,6 +715,7 @@ ${baseMsg}` : ''}`
           webSearchPrimaryModel,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
+          chatImage: imageToUpload,
         }),
       });
 
@@ -914,40 +939,40 @@ ${baseMsg}` : ''}`
         return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>{renderInline(block.text)}</p>;
       case 'Heading3':
         return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}>{renderInline(block.text)}</p>;
-    case 'Heading4': {
-      // APA 7: inline con el párrafo — "Nombre del Título. Texto continúa..."
-      const dot4 = block.text?.indexOf('. ');
-      if (dot4 > -1) {
-        return (
-          <p key={index} style={{ ...base, textIndent: '0.5in' }}>
-            <span style={{ fontWeight: 'bold' }}>{renderInline(block.text.slice(0, dot4 + 1))}</span>
-            {renderInline(block.text.slice(dot4 + 1))}
-          </p>
-        );
+      case 'Heading4': {
+        // APA 7: inline con el párrafo — "Nombre del Título. Texto continúa..."
+        const dot4 = block.text?.indexOf('. ');
+        if (dot4 > -1) {
+          return (
+            <p key={index} style={{ ...base, textIndent: '0.5in' }}>
+              <span style={{ fontWeight: 'bold' }}>{renderInline(block.text.slice(0, dot4 + 1))}</span>
+              {renderInline(block.text.slice(dot4 + 1))}
+            </p>
+          );
+        }
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
       }
-      return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
-    }
-    case 'Heading5': {
-      // APA 7: inline, bold+italic, con sangría
-      const dot5 = block.text?.indexOf('. ');
-      if (dot5 > -1) {
-        return (
-          <p key={index} style={{ ...base, textIndent: '0.5in' }}>
-            <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>{renderInline(block.text.slice(0, dot5 + 1))}</span>
-            {renderInline(block.text.slice(dot5 + 1))}
-          </p>
-        );
+      case 'Heading5': {
+        // APA 7: inline, bold+italic, con sangría
+        const dot5 = block.text?.indexOf('. ');
+        if (dot5 > -1) {
+          return (
+            <p key={index} style={{ ...base, textIndent: '0.5in' }}>
+              <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>{renderInline(block.text.slice(0, dot5 + 1))}</span>
+              {renderInline(block.text.slice(dot5 + 1))}
+            </p>
+          );
+        }
+        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
       }
-      return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
-    }
-    case 'Abstract':
-      // APA 7: título "Abstract" centrado+negrita, párrafo SIN sangría de primera línea
-      return (
-        <div key={index}>
-          <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>Abstract</p>
-          <p style={{ ...base }}>{renderInline(block.text)}</p>
-        </div>
-      );
+      case 'Abstract':
+        // APA 7: título "Abstract" centrado+negrita, párrafo SIN sangría de primera línea
+        return (
+          <div key={index}>
+            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>Abstract</p>
+            <p style={{ ...base }}>{renderInline(block.text)}</p>
+          </div>
+        );
       case 'BlockQuote':
         return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{renderInline(block.text)}</p>;
       case 'Reference':
@@ -1018,366 +1043,366 @@ ${baseMsg}` : ''}`
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-[2px] px-4 py-6">
           <div className="min-h-full flex items-start justify-center py-2 sm:items-center">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md h-[calc(100dvh-5rem)] max-h-[calc(100dvh-5rem)] p-6 flex min-h-0 flex-col gap-5 overflow-hidden">
-            {/* Header */}
-            <div className="shrink-0 flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Configuración de IA</h2>
-              <button onClick={() => setIsSettingsOpen(false)} className="p-1 rounded-lg text-neutral-500 hover:text-neutral-700 hover:bg-neutral-100 transition-all">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 space-y-3">
-              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
-                <button
-                  onClick={() => toggleSettingsSection('provider')}
-                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
-                >
-                  <div>
-                    <p className="text-sm font-medium">Proveedor</p>
-                    <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : aiProvider === 'gemini-cli' ? 'Gemini CLI (OAuth)' : 'GitHub Copilot (VS Code / OpenAI-compatible)'}</p>
-                  </div>
-                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.provider ? 'rotate-180' : ''}`} />
+              {/* Header */}
+              <div className="shrink-0 flex items-center justify-between">
+                <h2 className="text-lg font-semibold">Configuración de IA</h2>
+                <button onClick={() => setIsSettingsOpen(false)} className="p-1 rounded-lg text-neutral-500 hover:text-neutral-700 hover:bg-neutral-100 transition-all">
+                  <X className="w-5 h-5" />
                 </button>
-                {settingsSectionsOpen.provider && (
-                  <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
-                    <label className="flex items-start gap-3 p-3 mt-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
-                      <input
-                        type="radio"
-                        name="provider"
-                        value="gemini-api"
-                        checked={aiProvider === 'gemini-api'}
-                        onChange={() => setAiProvider('gemini-api')}
-                        className="mt-0.5 accent-blue-600"
-                      />
-                      <div>
-                        <p className="text-sm font-medium">Gemini API oficial</p>
-                        <p className="text-xs text-neutral-500">Usa tu propia API key de Google AI Studio, sin límites de OAuth.</p>
-                      </div>
-                    </label>
-                    <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
-                      <input
-                        type="radio"
-                        name="provider"
-                        value="gemini-cli"
-                        checked={aiProvider === 'gemini-cli'}
-                        onChange={() => setAiProvider('gemini-cli')}
-                        className="mt-0.5 accent-blue-600"
-                      />
-                      <div>
-                        <p className="text-sm font-medium">Gemini CLI (OAuth)</p>
-                        <p className="text-xs text-neutral-500">Usa la sesión iniciada en Gemini CLI. Requiere <span className="bg-neutral-100 px-1 rounded font-mono">gemini auth login</span>.</p>
-                      </div>
-                    </label>
-                    <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
-                      <input
-                        type="radio"
-                        name="provider"
-                        value="github-copilot"
-                        checked={aiProvider === 'github-copilot'}
-                        onChange={() => setAiProvider('github-copilot')}
-                        className="mt-0.5 accent-blue-600"
-                      />
-                      <div>
-                        <p className="text-sm font-medium">GitHub Copilot</p>
-                        <p className="text-xs text-neutral-500">Usa el endpoint OpenAI-compatible de Copilot. Puede tomar el token desde el campo, desde GITHUB_TOKEN o GH_TOKEN, o desde un token interno válido en cache.</p>
-                      </div>
-                    </label>
-                  </div>
-                )}
               </div>
 
-              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
-                <button
-                  onClick={() => toggleSettingsSection('access')}
-                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
-                >
-                  <div>
-                    <p className="text-sm font-medium">Acceso y claves</p>
-                    <p className="text-xs text-neutral-500">API key principal o auxiliar según el proveedor.</p>
-                  </div>
-                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.access ? 'rotate-180' : ''}`} />
-                </button>
-                {settingsSectionsOpen.access && (
-                  <div className="px-4 pb-4 flex flex-col gap-3 border-t border-neutral-100">
-                    {aiProvider === 'github-copilot' && (
-                      <>
-                        <div className="flex flex-col gap-1.5 mt-3">
-                          <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-token-input">
-                            Token GitHub para Copilot
-                          </label>
-                          <input
-                            id="github-copilot-token-input"
-                            type="password"
-                            value={githubCopilotTokenInput}
-                            onChange={e => setGithubCopilotTokenInput(e.target.value)}
-                            placeholder="Opcional: ghu_..., github_pat_..., o déjalo vacío si usas GITHUB_TOKEN / GH_TOKEN"
-                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
-                          />
-                          <p className="text-xs text-neutral-400">La sesión autenticada de la extensión de VS Code no es reutilizable directamente desde esta app. Si el campo está vacío, la app intentará usar GITHUB_TOKEN, GH_TOKEN o un token interno de Copilot todavía válido en cache.</p>
-                        </div>
-
-                        <div className={`flex flex-col gap-2 rounded-xl border p-3 transition-colors ${githubCopilotSessionTone}`}>
-                          <div className="flex items-center justify-between gap-3">
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <p className="text-sm font-medium text-neutral-700">Login GitHub para Copilot</p>
-                                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${hasGitHubCopilotSession ? 'bg-emerald-100 text-emerald-700' : githubCopilotAuthState?.status === 'authorizing' ? 'bg-blue-100 text-blue-700' : 'bg-neutral-100 text-neutral-600'}`}>
-                                  {githubCopilotSessionLabel}
-                                </span>
-                              </div>
-                              <p className="text-xs text-neutral-500">{githubCopilotSessionMessage}</p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={handleStartGitHubCopilotLogin}
-                              className={`rounded-lg px-3 py-2 text-sm font-medium text-white transition-colors ${hasGitHubCopilotSession ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'}`}
-                            >
-                              {hasGitHubCopilotSession ? 'Volver a iniciar' : 'Iniciar login'}
-                            </button>
-                          </div>
-
-                          {hasGitHubCopilotSession && (
-                            <div className="rounded-lg border border-emerald-200 bg-white/80 px-3 py-2 text-sm text-emerald-800">
-                              <div className="flex items-center gap-2 font-medium">
-                                <CheckCircle className="h-4 w-4" />
-                                Sesion lista para usar GitHub Copilot
-                              </div>
-                              <p className="mt-1 text-xs text-emerald-700">
-                                La app ya detecta un token guardado. Solo reinicia el login si quieres reemplazar la sesion actual.
-                              </p>
-                            </div>
-                          )}
-
-                          {githubCopilotAuthState?.userCode && githubCopilotAuthState?.verificationUri && (
-                            <div className="rounded-lg bg-blue-50 border border-blue-100 p-3 text-sm text-neutral-700">
-                              <p className="font-medium text-neutral-800">1. Abre este enlace</p>
-                              <a
-                                href={githubCopilotAuthState.verificationUri}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-blue-700 underline break-all"
-                              >
-                                {githubCopilotAuthState.verificationUri}
-                              </a>
-                              <p className="mt-2 font-medium text-neutral-800">2. Ingresa este código</p>
-                              <p className="mt-1 inline-flex rounded-md bg-white border border-blue-200 px-3 py-2 font-mono text-base tracking-widest">
-                                {githubCopilotAuthState.userCode}
-                              </p>
-                              <p className="mt-2 text-xs text-neutral-500">{githubCopilotAuthState.message}</p>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-model-input">
-                            Modelo de Copilot
-                          </label>
-                          <select
-                            id="github-copilot-model-input"
-                            value={githubCopilotModel}
-                            onChange={e => setGithubCopilotModel(e.target.value as GitHubCopilotModelId)}
-                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
-                          >
-                            {GITHUB_COPILOT_MODEL_OPTIONS.map(model => (
-                              <option key={model} value={model}>{model}</option>
-                            ))}
-                          </select>
-                          <p className="text-xs text-neutral-400">La disponibilidad real depende de tu plan de Copilot. Si uno falla, cambia a otro del listado.</p>
-                        </div>
-                      </>
-                    )}
-
-                    {aiProvider === 'gemini-cli' && (
-                      <>
-                        <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
-                          <div>
-                            <p className="text-sm font-medium">Usar API auxiliar para herramientas web</p>
-                            <p className="text-xs text-neutral-500">Permite que Gemini CLI use tu API key solo para búsqueda en internet y herramientas REST que la requieran.</p>
-                          </div>
-                          <button
-                            onClick={() => setCliUseApiForWebTools(v => !v)}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliUseApiForWebTools ? 'bg-blue-600' : 'bg-neutral-300'}`}
-                          >
-                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliUseApiForWebTools ? 'translate-x-5' : 'translate-x-0'}`} />
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
-                          <div>
-                            <p className="text-sm font-medium">Usar Gemini API si Gemini CLI falla</p>
-                            <p className="text-xs text-neutral-500">Si todos los modelos OAuth fallan con límite o indisponibilidad, hace un último intento por Gemini API. Requiere API key auxiliar o GEMINI_API_KEY en el servidor.</p>
-                          </div>
-                          <button
-                            onClick={() => setCliFallbackToApiEnabled(v => !v)}
-                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliFallbackToApiEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
-                          >
-                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliFallbackToApiEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
-                          </button>
-                        </div>
-                      </>
-                    )}
-
-                    {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
-                      <>
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
-                            {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
-                          </label>
-                          <input
-                            id="api-key-input"
-                            type="password"
-                            value={apiKeyInput}
-                            onChange={e => setApiKeyInput(e.target.value)}
-                            placeholder="AIzaSy..."
-                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
-                          />
-                          <p className="text-xs text-neutral-400">
-                            {aiProvider === 'gemini-api'
-                              ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
-                              : aiProvider === 'github-copilot'
-                                ? 'Es opcional. Si existe, la app usa Google Search; si no, Copilot sigue pudiendo disparar búsqueda bibliográfica pública para referencias y enlaces.'
-                                : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
-                          </p>
-                        </div>
-
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
-                            Modelo principal para búsquedas en internet
-                          </label>
-                          <select
-                            id="web-search-primary-model"
-                            value={webSearchPrimaryModel}
-                            onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
-                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                          >
-                            {WEB_SEARCH_MODEL_OPTIONS.map(model => (
-                              <option key={model} value={model}>{model}</option>
-                            ))}
-                          </select>
-                          <p className="text-xs text-neutral-400">
-                            Este modelo se intenta primero cuando la app usa Google Search para búsquedas web. Si falla por límite o indisponibilidad, se prueba automáticamente el siguiente modelo compatible.
-                          </p>
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {aiProvider === 'gemini-cli' && (
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 space-y-3">
                 <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
                   <button
-                    onClick={() => toggleSettingsSection('fallback')}
+                    onClick={() => toggleSettingsSection('provider')}
                     className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
                   >
                     <div>
-                      <p className="text-sm font-medium">Fallback de Gemini CLI</p>
-                      <p className="text-xs text-neutral-500">{geminiCliFallbackModels.length} modelo(s) activo(s).</p>
+                      <p className="text-sm font-medium">Proveedor</p>
+                      <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : aiProvider === 'gemini-cli' ? 'Gemini CLI (OAuth)' : 'GitHub Copilot (VS Code / OpenAI-compatible)'}</p>
                     </div>
-                    <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.fallback ? 'rotate-180' : ''}`} />
+                    <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.provider ? 'rotate-180' : ''}`} />
                   </button>
-                  {settingsSectionsOpen.fallback && (
+                  {settingsSectionsOpen.provider && (
                     <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
-                      <p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad. El primero queda como prioridad principal.</p>
-                      {GEMINI_REST_MODEL_OPTIONS.map(model => (
-                        <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
-                          <input
-                            type="checkbox"
-                            checked={geminiCliFallbackModels.includes(model)}
-                            onChange={() => toggleGeminiCliFallbackModel(model)}
-                            className="mt-0.5 accent-blue-600"
-                          />
-                          <div>
-                            <p className="text-sm font-medium">{model}</p>
-                            <p className="text-xs text-neutral-500">{geminiCliFallbackModels[0] === model ? 'Activo · prioridad alta' : geminiCliFallbackModels.includes(model) ? 'Activo' : 'Desactivado'}</p>
-                          </div>
-                        </label>
-                      ))}
+                      <label className="flex items-start gap-3 p-3 mt-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                        <input
+                          type="radio"
+                          name="provider"
+                          value="gemini-api"
+                          checked={aiProvider === 'gemini-api'}
+                          onChange={() => setAiProvider('gemini-api')}
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <div>
+                          <p className="text-sm font-medium">Gemini API oficial</p>
+                          <p className="text-xs text-neutral-500">Usa tu propia API key de Google AI Studio, sin límites de OAuth.</p>
+                        </div>
+                      </label>
+                      <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                        <input
+                          type="radio"
+                          name="provider"
+                          value="gemini-cli"
+                          checked={aiProvider === 'gemini-cli'}
+                          onChange={() => setAiProvider('gemini-cli')}
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <div>
+                          <p className="text-sm font-medium">Gemini CLI (OAuth)</p>
+                          <p className="text-xs text-neutral-500">Usa la sesión iniciada en Gemini CLI. Requiere <span className="bg-neutral-100 px-1 rounded font-mono">gemini auth login</span>.</p>
+                        </div>
+                      </label>
+                      <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                        <input
+                          type="radio"
+                          name="provider"
+                          value="github-copilot"
+                          checked={aiProvider === 'github-copilot'}
+                          onChange={() => setAiProvider('github-copilot')}
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <div>
+                          <p className="text-sm font-medium">GitHub Copilot</p>
+                          <p className="text-xs text-neutral-500">Usa el endpoint OpenAI-compatible de Copilot. Puede tomar el token desde el campo, desde GITHUB_TOKEN o GH_TOKEN, o desde un token interno válido en cache.</p>
+                        </div>
+                      </label>
                     </div>
                   )}
                 </div>
-              )}
 
-              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
-                <button
-                  onClick={() => toggleSettingsSection('behavior')}
-                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
-                >
-                  <div>
-                    <p className="text-sm font-medium">Comportamiento</p>
-                    <p className="text-xs text-neutral-500">Streaming y forma de respuesta.</p>
-                  </div>
-                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.behavior ? 'rotate-180' : ''}`} />
-                </button>
-                {settingsSectionsOpen.behavior && (
-                  <div className="px-4 pb-4 border-t border-neutral-100">
-                    <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
-                      <div>
-                        <p className="text-sm font-medium">Respuesta en tiempo real</p>
-                        <p className="text-xs text-neutral-500">Muestra el texto mientras se genera. Desactiva si hay errores de JSON.</p>
-                      </div>
-                      <button
-                        onClick={() => setStreamingEnabled(v => !v)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${streamingEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
-                      >
-                        <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${streamingEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
-                      </button>
+                <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+                  <button
+                    onClick={() => toggleSettingsSection('access')}
+                    className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+                  >
+                    <div>
+                      <p className="text-sm font-medium">Acceso y claves</p>
+                      <p className="text-xs text-neutral-500">API key principal o auxiliar según el proveedor.</p>
                     </div>
+                    <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.access ? 'rotate-180' : ''}`} />
+                  </button>
+                  {settingsSectionsOpen.access && (
+                    <div className="px-4 pb-4 flex flex-col gap-3 border-t border-neutral-100">
+                      {aiProvider === 'github-copilot' && (
+                        <>
+                          <div className="flex flex-col gap-1.5 mt-3">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-token-input">
+                              Token GitHub para Copilot
+                            </label>
+                            <input
+                              id="github-copilot-token-input"
+                              type="password"
+                              value={githubCopilotTokenInput}
+                              onChange={e => setGithubCopilotTokenInput(e.target.value)}
+                              placeholder="Opcional: ghu_..., github_pat_..., o déjalo vacío si usas GITHUB_TOKEN / GH_TOKEN"
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            />
+                            <p className="text-xs text-neutral-400">La sesión autenticada de la extensión de VS Code no es reutilizable directamente desde esta app. Si el campo está vacío, la app intentará usar GITHUB_TOKEN, GH_TOKEN o un token interno de Copilot todavía válido en cache.</p>
+                          </div>
+
+                          <div className={`flex flex-col gap-2 rounded-xl border p-3 transition-colors ${githubCopilotSessionTone}`}>
+                            <div className="flex items-center justify-between gap-3">
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <p className="text-sm font-medium text-neutral-700">Login GitHub para Copilot</p>
+                                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${hasGitHubCopilotSession ? 'bg-emerald-100 text-emerald-700' : githubCopilotAuthState?.status === 'authorizing' ? 'bg-blue-100 text-blue-700' : 'bg-neutral-100 text-neutral-600'}`}>
+                                    {githubCopilotSessionLabel}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-neutral-500">{githubCopilotSessionMessage}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleStartGitHubCopilotLogin}
+                                className={`rounded-lg px-3 py-2 text-sm font-medium text-white transition-colors ${hasGitHubCopilotSession ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-blue-600 hover:bg-blue-700'}`}
+                              >
+                                {hasGitHubCopilotSession ? 'Volver a iniciar' : 'Iniciar login'}
+                              </button>
+                            </div>
+
+                            {hasGitHubCopilotSession && (
+                              <div className="rounded-lg border border-emerald-200 bg-white/80 px-3 py-2 text-sm text-emerald-800">
+                                <div className="flex items-center gap-2 font-medium">
+                                  <CheckCircle className="h-4 w-4" />
+                                  Sesion lista para usar GitHub Copilot
+                                </div>
+                                <p className="mt-1 text-xs text-emerald-700">
+                                  La app ya detecta un token guardado. Solo reinicia el login si quieres reemplazar la sesion actual.
+                                </p>
+                              </div>
+                            )}
+
+                            {githubCopilotAuthState?.userCode && githubCopilotAuthState?.verificationUri && (
+                              <div className="rounded-lg bg-blue-50 border border-blue-100 p-3 text-sm text-neutral-700">
+                                <p className="font-medium text-neutral-800">1. Abre este enlace</p>
+                                <a
+                                  href={githubCopilotAuthState.verificationUri}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-blue-700 underline break-all"
+                                >
+                                  {githubCopilotAuthState.verificationUri}
+                                </a>
+                                <p className="mt-2 font-medium text-neutral-800">2. Ingresa este código</p>
+                                <p className="mt-1 inline-flex rounded-md bg-white border border-blue-200 px-3 py-2 font-mono text-base tracking-widest">
+                                  {githubCopilotAuthState.userCode}
+                                </p>
+                                <p className="mt-2 text-xs text-neutral-500">{githubCopilotAuthState.message}</p>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-model-input">
+                              Modelo de Copilot
+                            </label>
+                            <select
+                              id="github-copilot-model-input"
+                              value={githubCopilotModel}
+                              onChange={e => setGithubCopilotModel(e.target.value as GitHubCopilotModelId)}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                            >
+                              {GITHUB_COPILOT_MODEL_OPTIONS.map(model => (
+                                <option key={model} value={model}>{model}</option>
+                              ))}
+                            </select>
+                            <p className="text-xs text-neutral-400">La disponibilidad real depende de tu plan de Copilot. Si uno falla, cambia a otro del listado.</p>
+                          </div>
+                        </>
+                      )}
+
+                      {aiProvider === 'gemini-cli' && (
+                        <>
+                          <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                            <div>
+                              <p className="text-sm font-medium">Usar API auxiliar para herramientas web</p>
+                              <p className="text-xs text-neutral-500">Permite que Gemini CLI use tu API key solo para búsqueda en internet y herramientas REST que la requieran.</p>
+                            </div>
+                            <button
+                              onClick={() => setCliUseApiForWebTools(v => !v)}
+                              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliUseApiForWebTools ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                            >
+                              <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliUseApiForWebTools ? 'translate-x-5' : 'translate-x-0'}`} />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
+                            <div>
+                              <p className="text-sm font-medium">Usar Gemini API si Gemini CLI falla</p>
+                              <p className="text-xs text-neutral-500">Si todos los modelos OAuth fallan con límite o indisponibilidad, hace un último intento por Gemini API. Requiere API key auxiliar o GEMINI_API_KEY en el servidor.</p>
+                            </div>
+                            <button
+                              onClick={() => setCliFallbackToApiEnabled(v => !v)}
+                              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${cliFallbackToApiEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                            >
+                              <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${cliFallbackToApiEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                      {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                        <>
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
+                              {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
+                            </label>
+                            <input
+                              id="api-key-input"
+                              type="password"
+                              value={apiKeyInput}
+                              onChange={e => setApiKeyInput(e.target.value)}
+                              placeholder="AIzaSy..."
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            />
+                            <p className="text-xs text-neutral-400">
+                              {aiProvider === 'gemini-api'
+                                ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
+                                : aiProvider === 'github-copilot'
+                                  ? 'Es opcional. Si existe, la app usa Google Search; si no, Copilot sigue pudiendo disparar búsqueda bibliográfica pública para referencias y enlaces.'
+                                  : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
+                              Modelo principal para búsquedas en internet
+                            </label>
+                            <select
+                              id="web-search-primary-model"
+                              value={webSearchPrimaryModel}
+                              onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            >
+                              {WEB_SEARCH_MODEL_OPTIONS.map(model => (
+                                <option key={model} value={model}>{model}</option>
+                              ))}
+                            </select>
+                            <p className="text-xs text-neutral-400">
+                              Este modelo se intenta primero cuando la app usa Google Search para búsquedas web. Si falla por límite o indisponibilidad, se prueba automáticamente el siguiente modelo compatible.
+                            </p>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {aiProvider === 'gemini-cli' && (
+                  <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+                    <button
+                      onClick={() => toggleSettingsSection('fallback')}
+                      className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+                    >
+                      <div>
+                        <p className="text-sm font-medium">Fallback de Gemini CLI</p>
+                        <p className="text-xs text-neutral-500">{geminiCliFallbackModels.length} modelo(s) activo(s).</p>
+                      </div>
+                      <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.fallback ? 'rotate-180' : ''}`} />
+                    </button>
+                    {settingsSectionsOpen.fallback && (
+                      <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
+                        <p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad. El primero queda como prioridad principal.</p>
+                        {GEMINI_REST_MODEL_OPTIONS.map(model => (
+                          <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                            <input
+                              type="checkbox"
+                              checked={geminiCliFallbackModels.includes(model)}
+                              onChange={() => toggleGeminiCliFallbackModel(model)}
+                              className="mt-0.5 accent-blue-600"
+                            />
+                            <div>
+                              <p className="text-sm font-medium">{model}</p>
+                              <p className="text-xs text-neutral-500">{geminiCliFallbackModels[0] === model ? 'Activo · prioridad alta' : geminiCliFallbackModels.includes(model) ? 'Activo' : 'Desactivado'}</p>
+                            </div>
+                          </label>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
 
-              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
-                <button
-                  onClick={() => toggleSettingsSection('cache')}
-                  className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
-                >
-                  <div>
-                    <p className="text-sm font-medium">Cache del servidor</p>
-                    <p className="text-xs text-neutral-500">Limpieza manual de resultados guardados.</p>
-                  </div>
-                  <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.cache ? 'rotate-180' : ''}`} />
-                </button>
-                {settingsSectionsOpen.cache && (
-                  <div className="px-4 pb-4 border-t border-neutral-100">
-                    <div className="flex flex-col gap-2 p-3 mt-3 rounded-xl border border-neutral-200">
-                      <div>
-                        <p className="text-sm font-medium">Cache del servidor</p>
-                        <p className="text-xs text-neutral-500">Borra los resultados guardados de Auto-Estructurar y revisiones para forzar un reprocesado completo.</p>
-                      </div>
-                      <div className="flex items-center justify-between gap-3">
+                <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+                  <button
+                    onClick={() => toggleSettingsSection('behavior')}
+                    className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+                  >
+                    <div>
+                      <p className="text-sm font-medium">Comportamiento</p>
+                      <p className="text-xs text-neutral-500">Streaming y forma de respuesta.</p>
+                    </div>
+                    <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.behavior ? 'rotate-180' : ''}`} />
+                  </button>
+                  {settingsSectionsOpen.behavior && (
+                    <div className="px-4 pb-4 border-t border-neutral-100">
+                      <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                        <div>
+                          <p className="text-sm font-medium">Respuesta en tiempo real</p>
+                          <p className="text-xs text-neutral-500">Muestra el texto mientras se genera. Desactiva si hay errores de JSON.</p>
+                        </div>
                         <button
-                          onClick={handleClearCache}
-                          disabled={isClearingCache}
-                          className="px-3 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                          onClick={() => setStreamingEnabled(v => !v)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${streamingEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
                         >
-                          {isClearingCache ? <><Loader2 className="w-4 h-4 animate-spin" /> Limpiando...</> : 'Limpiar cache'}
+                          <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${streamingEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
                         </button>
-                        {cacheActionMessage && (
-                          <p className="text-xs text-neutral-500 text-right">{cacheActionMessage}</p>
-                        )}
                       </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            </div>
+                  )}
+                </div>
 
-            {/* Footer buttons */}
-            <div className="shrink-0 flex justify-end gap-2 pt-1">
-              <button
-                onClick={() => setIsSettingsOpen(false)}
-                className="px-4 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={saveSettings}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-all flex items-center gap-2"
-              >
-                {apiKeySaved ? <><CheckCircle className="w-4 h-4" /> Guardado</> : 'Guardar'}
-              </button>
-            </div>
+                <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+                  <button
+                    onClick={() => toggleSettingsSection('cache')}
+                    className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+                  >
+                    <div>
+                      <p className="text-sm font-medium">Cache del servidor</p>
+                      <p className="text-xs text-neutral-500">Limpieza manual de resultados guardados.</p>
+                    </div>
+                    <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.cache ? 'rotate-180' : ''}`} />
+                  </button>
+                  {settingsSectionsOpen.cache && (
+                    <div className="px-4 pb-4 border-t border-neutral-100">
+                      <div className="flex flex-col gap-2 p-3 mt-3 rounded-xl border border-neutral-200">
+                        <div>
+                          <p className="text-sm font-medium">Cache del servidor</p>
+                          <p className="text-xs text-neutral-500">Borra los resultados guardados de Auto-Estructurar y revisiones para forzar un reprocesado completo.</p>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <button
+                            onClick={handleClearCache}
+                            disabled={isClearingCache}
+                            className="px-3 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                          >
+                            {isClearingCache ? <><Loader2 className="w-4 h-4 animate-spin" /> Limpiando...</> : 'Limpiar cache'}
+                          </button>
+                          {cacheActionMessage && (
+                            <p className="text-xs text-neutral-500 text-right">{cacheActionMessage}</p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Footer buttons */}
+              <div className="shrink-0 flex justify-end gap-2 pt-1">
+                <button
+                  onClick={() => setIsSettingsOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={saveSettings}
+                  className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 transition-all flex items-center gap-2"
+                >
+                  {apiKeySaved ? <><CheckCircle className="w-4 h-4" /> Guardado</> : 'Guardar'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1586,22 +1611,20 @@ ${baseMsg}` : ''}`
                 <div className="flex gap-1">
                   <button
                     onClick={() => setChatView('chat')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all ${
-                      chatView === 'chat'
-                        ? 'border-blue-500 text-blue-600 bg-white'
-                        : 'border-transparent text-neutral-400 hover:text-neutral-600'
-                    }`}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all ${chatView === 'chat'
+                      ? 'border-blue-500 text-blue-600 bg-white'
+                      : 'border-transparent text-neutral-400 hover:text-neutral-600'
+                      }`}
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
                     Chat
                   </button>
                   <button
                     onClick={() => setChatView('history')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all ${
-                      chatView === 'history'
-                        ? 'border-amber-400 text-amber-600 bg-white'
-                        : 'border-transparent text-neutral-400 hover:text-neutral-600'
-                    }`}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all ${chatView === 'history'
+                      ? 'border-amber-400 text-amber-600 bg-white'
+                      : 'border-transparent text-neutral-400 hover:text-neutral-600'
+                      }`}
                   >
                     <History className="w-3.5 h-3.5" />
                     Historial
@@ -1725,7 +1748,7 @@ ${baseMsg}` : ''}`
                 </div>
 
                 <form onSubmit={handleChatSubmit} className="p-4 pt-2 border-t-0 bg-white">
-                  {/* Chip de adjunto */}
+                  {/* Chip de adjunto PDF */}
                   {chatAttachment && (
                     <div className="flex items-center gap-2 mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700 font-medium">
                       <Paperclip className="w-3.5 h-3.5 shrink-0" />
@@ -1735,8 +1758,17 @@ ${baseMsg}` : ''}`
                       </button>
                     </div>
                   )}
+                  {/* Chip de adjunto Imagen */}
+                  {chatImageAttachment && (
+                    <div className="flex items-center gap-2 mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700 font-medium">
+                      <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate flex-1">{chatImageAttachment.name}</span>
+                      <button type="button" onClick={() => setChatImageAttachment(null)} className="shrink-0 hover:text-blue-900">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                   <div className="relative flex items-center gap-1">
-                    {/* Input oculto para PDF */}
                     <input
                       ref={chatPdfRef}
                       type="file"
@@ -1752,6 +1784,22 @@ ${baseMsg}` : ''}`
                       className="p-2 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30 shrink-0"
                     >
                       {isLoadingAttachment ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
+                    </button>
+                    <input
+                      ref={chatImageRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handleChatImageChange}
+                    />
+                    <button
+                      type="button"
+                      title="Adjuntar Imagen para extraer Tablas o Figuras"
+                      disabled={isChatting || Boolean(chatImageAttachment)}
+                      onClick={() => chatImageRef.current?.click()}
+                      className="p-2 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30 shrink-0"
+                    >
+                      <ImagePlus className="w-4 h-4" />
                     </button>
                     <input
                       type="text"
@@ -1772,7 +1820,7 @@ ${baseMsg}` : ''}`
                     ) : (
                       <button
                         type="submit"
-                        disabled={!chatMessage.trim() && !chatAttachment}
+                        disabled={(!chatMessage.trim() && !chatAttachment && !chatImageAttachment) || isChatting}
                         className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
                       >
                         <Send className="w-4 h-4" />
@@ -1817,9 +1865,8 @@ ${baseMsg}` : ''}`
                               if (next.has(docTitle)) next.delete(docTitle); else next.add(docTitle);
                               return next;
                             })}
-                            className={`w-full flex items-center gap-2 px-3 py-2 text-left border-b border-neutral-100 bg-neutral-50 hover:bg-neutral-100 transition-all ${
-                              hasActive ? 'text-amber-600' : 'text-neutral-500'
-                            }`}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-left border-b border-neutral-100 bg-neutral-50 hover:bg-neutral-100 transition-all ${hasActive ? 'text-amber-600' : 'text-neutral-500'
+                              }`}
                           >
                             <ChevronDown className={`w-3 h-3 shrink-0 transition-transform duration-200 ${isExpanded ? '' : '-rotate-90'}`} />
                             <FileText className="w-3.5 h-3.5 shrink-0" />
@@ -1834,9 +1881,8 @@ ${baseMsg}` : ''}`
                               role="button"
                               tabIndex={0}
                               onKeyDown={(e) => e.key === 'Enter' && restoreSession(session)}
-                              className={`w-full text-left pl-8 pr-3 py-2.5 border-b border-neutral-100 hover:bg-amber-50 transition-all group flex items-start justify-between cursor-pointer ${
-                                session.id === currentSessionId ? 'bg-amber-50 border-l-[3px] border-l-amber-400' : ''
-                              }`}
+                              className={`w-full text-left pl-8 pr-3 py-2.5 border-b border-neutral-100 hover:bg-amber-50 transition-all group flex items-start justify-between cursor-pointer ${session.id === currentSessionId ? 'bg-amber-50 border-l-[3px] border-l-amber-400' : ''
+                                }`}
                             >
                               <div className="flex-1 min-w-0 pr-1">
                                 <p className="text-xs font-medium text-neutral-800 truncate">{session.title}</p>

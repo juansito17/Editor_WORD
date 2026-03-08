@@ -105,6 +105,7 @@ async function* streamGemini(
     systemPrompt: string,
     userApiKey?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    chatImage?: { data: string, mimeType: string }
 ): AsyncGenerator<string> {
     const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
@@ -114,12 +115,22 @@ async function* streamGemini(
     for (const model of fallbackModels) {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${apiKey}&alt=sse`;
 
+        const parts: any[] = [{ text: prompt }];
+        if (chatImage) {
+            parts.push({
+                inlineData: {
+                    data: chatImage.data,
+                    mimeType: chatImage.mimeType
+                }
+            });
+        }
+
         const res = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                contents: [{ role: 'user', parts }],
                 generationConfig: { temperature: 0.3, maxOutputTokens: 8192 },
             }),
             signal: AbortSignal.timeout(120_000),
@@ -199,11 +210,19 @@ async function* streamGitHubCopilot(
 // Usa jsonrepair para manejar todos los casos: control chars, comas finales,
 // comillas no escapadas, JSON truncado, texto extra después del JSON, etc.
 
+// ── Detección de intención "eliminar referencias" ──────────────────────────────
+const DELETE_REFS_RE = /\b(borra(r)?|elimina(r)?|quita(r)?|saca(r)?|suprime|suprimir|remueve|remover)\b.{0,60}\b(referencias?|bibliograf[íi]a|fuentes?|citas?|citaciones?)\b|\b(referencias?|bibliograf[íi]a|fuentes?|citas?|citaciones?)\b.{0,40}\b(que no (uso|uso|se usan|se utilicen)|innecesarias|sobrantes|no citadas)\b/i;
+
+function isDeletingReferences(message: string): boolean {
+    return DELETE_REFS_RE.test(message);
+}
+
 // ── Detección de búsqueda web ────────────────────────────────────────────────
 
 const WEB_SEARCH_RE = /\b(busca|buscar|encuentra|encontrar|localiza|localizar|googlea|investiga|investigar|consulta en internet|referencia de|autor de|artículo de|paper de|doi de|libro de|publicación de|fuente sobre|información sobre|qué dice|quién escribió|año de publicación|cuándo se publicó|datos (de|del|sobre|actualizados)|cifras (de|del|sobre)|estadísticas|estadística|fuente(s)? primaria|dato(s)? actualizado|reciente(s)?|último(s)? informe|último(s)? reporte|noticias (de|sobre)|según (el|la|los|las)|informe (de|del|sobre)|reporte (de|del|sobre)|índice (de|del)|porcentaje (de|del)|tasa (de|del)|crecimiento (de|del)|mercado (de|del)|sector (de|del)|fuente(s)? real(es)?|referencia(s)? real(es)?|fuente(s)? de verdad|referencia(s)? de verdad|fuente(s)? verdadera(s)?|fuente(s)? válida(s)?|fuente(s)? verificada(s)?|fuente(s)? existente(s)?|fuente(s)? bibliográfica(s)?|referencia(s)? bibliográfica(s)?)\b|\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|añade|suma)\b.{0,60}\b(fuentes?|referencias?)\b/i;
 
 function needsWebSearch(message: string): boolean {
+    if (isDeletingReferences(message)) return false;
     return WEB_SEARCH_RE.test(message);
 }
 
@@ -212,6 +231,7 @@ function needsWebSearch(message: string): boolean {
 const ADD_REFS_RE = /\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|suma|dame|sugiere|genera|crea|necesito)\b.{0,60}\b(fuentes?|referencias?)\b|\b(fuentes?|referencias?)\b.{0,40}\b(real(es)?|de verdad|verdadera(s)?|válida(s)?|verificada(s)?|existente(s)?|bibliográfica(s)?|académica(s)?)\b/i;
 
 function isAddingReferences(message: string): boolean {
+    if (isDeletingReferences(message)) return false;
     return ADD_REFS_RE.test(message);
 }
 
@@ -237,12 +257,14 @@ function needsCitationAudit(message: string): boolean {
 }
 
 function needsReferenceCorrection(message: string): boolean {
+    if (isDeletingReferences(message)) return false;
     return CORRECT_REFERENCES_RE.test(message);
 }
 
 const ADD_LINKS_TO_REFS_RE = /\b(agrega(r)?|a[ñn]ade|a[ñn]adir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?)\b.{0,80}\b(enlaces?|links?|url[s]?|doi[s]?|hipervínculo[s]?|vínculo[s]?)\b.{0,80}\b(referencias?|bibliograf[íi]a|fuentes?)\b|\b(referencias?|bibliograf[íi]a|fuentes?)\b.{0,80}\b(con\s+)?(sus\s+)?(enlaces?|links?|url[s]?|doi[s]?)\b/i;
 
 function needsReferenceUrlUpdate(message: string): boolean {
+    if (isDeletingReferences(message)) return false;
     return ADD_LINKS_TO_REFS_RE.test(message);
 }
 
@@ -452,8 +474,8 @@ export function buildTaskInstructions(sectionInfo: SectionInfo | null, editScope
    B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
       Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "elimina la conclusión", "mejora el tono", "reescribe el párrafo 2", "más formal".
       ${sectionInfo
-        ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones. El servidor reconstruirá el documento completo automáticamente.`
-        : '→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque que no hayas modificado.'}
+            ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones. El servidor reconstruirá el documento completo automáticamente.`
+            : '→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque que no hayas modificado.'}
 
    C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad, una explicación general o una búsqueda en internet, aunque no haya documento cargado.
       Ejemplos: "busca en internet cómo van las votaciones hoy", "¿qué dice APA 7 sobre las referencias?", "dame fuentes reales sobre comercio electrónico", "explícame qué es una referencia APA".
@@ -642,7 +664,7 @@ function buildPlanningPrompt(message: string, docTitle: string): string {
 }
 
 function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
-    if (!plannedCalls || plannedCalls.length === 0) return null;
+    if (!plannedCalls) return null;
     return plannedCalls;
 }
 
@@ -651,8 +673,10 @@ async function planToolCallsWithRest(
     docTitle: string,
     apiKey: string,
     availableTools: ToolDeclaration[] = TOOL_DECLARATIONS,
+    primaryModel?: string,
 ): Promise<ToolCall[] | null> {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`;
+    const modelId = primaryModel || 'gemini-2.5-flash-lite';
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
     const planningPrompt = buildPlanningPrompt(message, docTitle);
 
     try {
@@ -741,7 +765,7 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             console.warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, docTitle, apiKey, availableTools);
+            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0]);
         }
         console.warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
@@ -828,7 +852,8 @@ export async function planToolCalls(
     }
 
     if (options.apiKey) {
-        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools);
+        const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
+        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0]);
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNames.has(call.name)) ?? plannedCalls);
     }
 
@@ -925,6 +950,7 @@ export async function POST(req: Request) {
         webSearchPrimaryModel,
         cliFallbackToApiEnabled = false,
         streaming = true,
+        chatImage,
     } = await req.json();
 
     if (!message) {
@@ -1100,106 +1126,106 @@ export async function POST(req: Request) {
                     return;
                 }
             } else {
-            if (needsCitationCorrection(effectiveMessage) && hasDocument) {
-                await send({ status: 'reviewing_citations' });
-                citationCorrectionResult = await runCitationCorrectionWithAi({
-                    blocks: blocks ?? [],
-                    provider,
-                    apiKey: bodyApiKey as string | undefined,
-                    githubToken: githubToken as string | undefined,
-                    copilotModel: copilotModel as string | undefined,
-                    fallbackModels,
-                    cliFallbackToApiEnabled,
-                    userMessage: effectiveMessage,
-                });
-                await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
-                return;
-            }
-
-            if (needsCitationAudit(effectiveMessage) && hasDocument) {
-                await send({ status: 'auditing_citations' });
-                citationAuditResult = await runCitationAuditWithAi({
-                    blocks: blocks ?? [],
-                    provider,
-                    apiKey: bodyApiKey as string | undefined,
-                    githubToken: githubToken as string | undefined,
-                    copilotModel: copilotModel as string | undefined,
-                    fallbackModels,
-                    cliFallbackToApiEnabled,
-                    userMessage: effectiveMessage,
-                });
-                await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
-                return;
-            }
-
-            if ((needsReferenceCorrection(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) && hasDocument) {
-                let lookupContext = '';
-                if (needsWebSearch(effectiveMessage) || isReferenceLookupRequest(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) {
-                    await send({ status: 'searching' });
-                    lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
+                if (needsCitationCorrection(effectiveMessage) && hasDocument) {
+                    await send({ status: 'reviewing_citations' });
+                    citationCorrectionResult = await runCitationCorrectionWithAi({
+                        blocks: blocks ?? [],
+                        provider,
+                        apiKey: bodyApiKey as string | undefined,
+                        githubToken: githubToken as string | undefined,
+                        copilotModel: copilotModel as string | undefined,
+                        fallbackModels,
+                        cliFallbackToApiEnabled,
+                        userMessage: effectiveMessage,
+                    });
+                    await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
+                    return;
                 }
-                await send({ status: 'reviewing_references' });
-                referenceCorrectionResult = await runReferenceCorrectionWithAi({
-                    blocks: blocks ?? [],
-                    provider,
-                    apiKey: bodyApiKey as string | undefined,
-                    githubToken: githubToken as string | undefined,
-                    copilotModel: copilotModel as string | undefined,
-                    fallbackModels,
-                    cliFallbackToApiEnabled,
-                    userMessage: effectiveMessage,
-                    lookupContext,
-                });
-                await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
-                return;
-            }
 
-            if (needsWebSearch(effectiveMessage)) {
-                try {
-                    await send({ status: 'searching' });
-                    const searchQueries = buildSearchQueries(effectiveMessage, blocks ?? []);
-                    const { result: searchResult, mode } = await performWebSearch(searchQueries, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined);
-                    if (searchResult.text) {
-                        webContext = `\n\n${buildWebSearchContext(searchResult, mode)}`;
+                if (needsCitationAudit(effectiveMessage) && hasDocument) {
+                    await send({ status: 'auditing_citations' });
+                    citationAuditResult = await runCitationAuditWithAi({
+                        blocks: blocks ?? [],
+                        provider,
+                        apiKey: bodyApiKey as string | undefined,
+                        githubToken: githubToken as string | undefined,
+                        copilotModel: copilotModel as string | undefined,
+                        fallbackModels,
+                        cliFallbackToApiEnabled,
+                        userMessage: effectiveMessage,
+                    });
+                    await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
+                    return;
+                }
+
+                if ((needsReferenceCorrection(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) && hasDocument) {
+                    let lookupContext = '';
+                    if (needsWebSearch(effectiveMessage) || isReferenceLookupRequest(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) {
+                        await send({ status: 'searching' });
+                        lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
                     }
-                    await send({ status: 'thinking' });
-                } catch (searchErr) {
-                    // La búsqueda falló — continuar sin contexto web (no es fatal)
-                    console.warn('webSearch failed, continuing without:', searchErr);
+                    await send({ status: 'reviewing_references' });
+                    referenceCorrectionResult = await runReferenceCorrectionWithAi({
+                        blocks: blocks ?? [],
+                        provider,
+                        apiKey: bodyApiKey as string | undefined,
+                        githubToken: githubToken as string | undefined,
+                        copilotModel: copilotModel as string | undefined,
+                        fallbackModels,
+                        cliFallbackToApiEnabled,
+                        userMessage: effectiveMessage,
+                        lookupContext,
+                    });
+                    await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
+                    return;
                 }
-            }
 
-            if (!webContext && hasDocument && isReferenceLookupRequest(effectiveMessage)) {
-                try {
-                    const publicLookupContext = await buildPublicReferenceLookupContext(effectiveMessage, blocks ?? []);
-                    if (publicLookupContext) {
-                        webContext = publicLookupContext;
+                if (needsWebSearch(effectiveMessage)) {
+                    try {
+                        await send({ status: 'searching' });
+                        const searchQueries = buildSearchQueries(effectiveMessage, blocks ?? []);
+                        const { result: searchResult, mode } = await performWebSearch(searchQueries, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined);
+                        if (searchResult.text) {
+                            webContext = `\n\n${buildWebSearchContext(searchResult, mode)}`;
+                        }
+                        await send({ status: 'thinking' });
+                    } catch (searchErr) {
+                        // La búsqueda falló — continuar sin contexto web (no es fatal)
+                        console.warn('webSearch failed, continuing without:', searchErr);
                     }
-                } catch (publicLookupErr) {
-                    console.warn('public reference lookup failed, continuing without:', publicLookupErr);
                 }
-            }
 
-            if (needsLinkVerification(effectiveMessage) && hasDocument) {
-                try {
-                    await send({ status: 'verifying' });
-                    const urlsToCheck = extractRefUrls(blocks);
-                    if (urlsToCheck.length > 0) {
-                        const results = await verifyUrls(urlsToCheck);
-                        const lines = results.map(r =>
-                            r.alive
-                                ? `✅ ${r.url} → HTTP ${r.status} (existe)`
-                                : `❌ ${r.url} → ${r.error ?? `HTTP ${r.status}`} (no existe o inaccesible)`
-                        );
-                        verifyContext = `\n\nVERIFICACIÓN REAL DE URLs (comprobadas mediante HTTP — resultados 100% reales, no inferidos):\n${lines.join('\n')}\n\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina del documento todas las referencias cuya URL esté marcada con ❌. Si la referencia tiene URL con ❌ pero el resto de los datos (autor, año, título) son válidos y conocidos, puedes mantenerla SIN URL. Si tanto la URL como la fuente son inválidas/inventadas, elimina toda la referencia.`;
-                    } else {
-                        verifyContext = '\n\nNo se encontraron URLs en los bloques de Referencia del documento actual.';
+                if (!webContext && hasDocument && isReferenceLookupRequest(effectiveMessage)) {
+                    try {
+                        const publicLookupContext = await buildPublicReferenceLookupContext(effectiveMessage, blocks ?? []);
+                        if (publicLookupContext) {
+                            webContext = publicLookupContext;
+                        }
+                    } catch (publicLookupErr) {
+                        console.warn('public reference lookup failed, continuing without:', publicLookupErr);
                     }
-                    await send({ status: 'thinking' });
-                } catch (verifyErr) {
-                    console.warn('verifyUrls failed, continuing without:', verifyErr);
                 }
-            }
+
+                if (needsLinkVerification(effectiveMessage) && hasDocument) {
+                    try {
+                        await send({ status: 'verifying' });
+                        const urlsToCheck = extractRefUrls(blocks);
+                        if (urlsToCheck.length > 0) {
+                            const results = await verifyUrls(urlsToCheck);
+                            const lines = results.map(r =>
+                                r.alive
+                                    ? `✅ ${r.url} → HTTP ${r.status} (existe)`
+                                    : `❌ ${r.url} → ${r.error ?? `HTTP ${r.status}`} (no existe o inaccesible)`
+                            );
+                            verifyContext = `\n\nVERIFICACIÓN REAL DE URLs (comprobadas mediante HTTP — resultados 100% reales, no inferidos):\n${lines.join('\n')}\n\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina del documento todas las referencias cuya URL esté marcada con ❌. Si la referencia tiene URL con ❌ pero el resto de los datos (autor, año, título) son válidos y conocidos, puedes mantenerla SIN URL. Si tanto la URL como la fuente son inválidas/inventadas, elimina toda la referencia.`;
+                        } else {
+                            verifyContext = '\n\nNo se encontraron URLs en los bloques de Referencia del documento actual.';
+                        }
+                        await send({ status: 'thinking' });
+                    } catch (verifyErr) {
+                        console.warn('verifyUrls failed, continuing without:', verifyErr);
+                    }
+                }
 
             }
 
@@ -1242,11 +1268,11 @@ INSTRUCCIÓN DEL USUARIO:
 "${effectiveMessage}"
 
 ${buildDocumentPromptContext({
-    hasDocument,
-    sectionInfo,
-    editScope,
-    blocksJson,
-})}
+                hasDocument,
+                sectionInfo,
+                editScope,
+                blocksJson,
+            })}
 
 ${buildTaskInstructions(sectionInfo, editScope)}
 
@@ -1266,6 +1292,8 @@ Reglas de bloques APA 7:
 - Heading4/5: inline con el párrafo, empieza con "Nombre del Título. Texto continúa..."
 - Paragraph: sangría primera línea 0.5in.
 - BlockQuote: citas ≥40 palabras, sangría izquierda 0.5in, sin comillas.
+- Table: datos tabulares en Markdown puro bajo 'text', metadatos en 'metadata.title' y opcionalmente 'metadata.note'. NUNCA incluyas "Tabla 1" en el título.
+- Figure: figuras, diagramas o imágenes extraídas. Título descriptivo en 'metadata.title', notas en 'metadata.note', y base64 en 'metadata.src' si hubiese.
 - Reference: sangría francesa 0.5in. El formato cambia según la fuente.
     Libro: Apellido, A. (Año). *Título*. Editorial.
     Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45-67. https://doi.org/...
@@ -1279,7 +1307,7 @@ Reglas de bloques APA 7:
                 ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
                 : provider === 'github-copilot'
                     ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
-                    : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels);
+                    : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImage);
 
             // Regex flexible: detecta ---JSON--- con cualquier whitespace alrededor
             const SEP_RE = /\r?\n?---JSON---\r?\n?/;

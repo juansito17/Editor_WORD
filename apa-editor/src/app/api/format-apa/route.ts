@@ -264,9 +264,9 @@ Estructura requerida:
 {
   "blocks": [
     {
-      "type": "TitlePage" | "Abstract" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference" | "ListItem",
+      "type": "TitlePage" | "Abstract" | "Title" | "Heading1" | "Heading2" | "Heading3" | "Heading4" | "Heading5" | "Paragraph" | "BlockQuote" | "Reference" | "ListItem" | "Table" | "Figure",
       "text": "El texto corregido del bloque",
-      "metadata": { // Solo para bloques tipo "Reference" O "TitlePage"
+      "metadata": { // Solo para bloques tipo "Reference", "TitlePage", "Table" O "Figure"
         // Si es Reference:
         "type": "Book" | "ArticleInAPeriodical" | "JournalArticle" | "Report" | "WebSite",
         "author": "Apellidos, A. B.",
@@ -287,7 +287,12 @@ Estructura requerida:
         "affiliation": "University / Department",
         "course": "Course Name",
         "instructor": "Instructor Name",
-        "date": "Due Date"
+        "date": "Due Date",
+
+        // Si es Table o Figure:
+        "title": "Título descriptivo (ej: Características de la muestra)",
+        "note": "Nota explicativa debajo (opcional)",
+        "src": "Base64 de la imagen (solo si es Figure y tienes acceso a la imagen)"
       }
     }
   ]
@@ -319,6 +324,15 @@ CITAS:
 
 LISTAS:
 - Si detectas ítems de lista (viñetas •, guiones -, numeración) dentro de un párrafo o como líneas separadas, DEBES dividirlos en bloques "ListItem" individuales, uno por ítem. El "text" debe contener SOLO el texto del ítem, SIN el carácter de viñeta.
+
+TABLAS:
+- Si detectas datos organizados en columnas/filas o texto estructurado tabulado, devuelve un bloque "Table".
+- El "text" debe contener el código Markdown de la estructura de la tabla generada.
+- Añade "metadata" con "title" (título descriptivo) y "note" (nota al pie de la tabla, si aplica). NO incluyas "Tabla X" en el texto ni en el metadata.title.
+
+FIGURAS:
+- Si es una solicitud explícita de extraer figura a partir de una imagen o se menciona una ilustración gráfica presente, devuelve un bloque "Figure".
+- En "metadata", introduce "title" (el título descriptivo de la figura), "note" (explicación de leyenda), y "src" (cadena Base64 de la imagen original si se proporciona inlineData).
 
 REFERENCIAS:
 - Cada entrada de la lista de referencias es un bloque "Reference" con sangría francesa (hanging indent) de 0.5 pulgadas.

@@ -352,4 +352,55 @@ describe('docxGenerator', () => {
         expect(bibliographyXml).not.toContain('Informe anual del comportamiento del eCommerce en Colombia');
         expect(documentXml).toContain('Informe de la industria de comercio electr');
     });
+
+    it('should translate a Table block into a Word Table element', async () => {
+        const blocks = [
+            {
+                type: 'Table',
+                text: '| Header 1 | Header 2 |\n|---|---|\n| Value 1 | Value 2 |',
+                metadata: {
+                    title: 'Tabla 1. Datos de prueba',
+                    note: 'Esta es una nota adjunta a la tabla.'
+                }
+            }
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('<w:tbl>'); // Table start
+        expect(documentXml).toContain('Header 1');
+        expect(documentXml).toContain('Value 2');
+        expect(documentXml).toContain('Tabla 1');
+        expect(documentXml).toContain('Datos de prueba');
+        expect(documentXml).toContain('Esta es una nota adjunta a la tabla.');
+    });
+
+    it('should parse a Figure block into ImageRun via base64 data', async () => {
+        // Red dot 1x1 png base64
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const blocks = [
+            {
+                type: 'Figure',
+                metadata: {
+                    title: 'Figura 1. Punto rojo',
+                    note: 'Ejemplo de punto',
+                    src: sampleBase64
+                }
+            }
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        // It should contain the title and note
+        expect(documentXml).toContain('Figura 1');
+        expect(documentXml).toContain('Punto rojo');
+        expect(documentXml).toContain('Ejemplo de punto');
+        // Word stores images in /word/media/ directory inside the ZIP
+        const mediaFiles = Object.keys(zip.files).filter(f => f.startsWith('word/media/'));
+        expect(mediaFiles.length).toBeGreaterThan(0); // At least one image should be attached
+    });
 });

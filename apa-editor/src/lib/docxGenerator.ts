@@ -1,4 +1,4 @@
-import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField } from 'docx';
+import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel } from 'docx';
 import JSZip from 'jszip';
 import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
@@ -405,7 +405,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
 function parseCitationRuns(
     text: string,
     tagMap: Map<string, string>,  // "García_2023" → "Ref1"
-    runProps: { font: string; size: number; bold?: boolean; italics?: boolean }
+    runProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string }
 ): (TextRun | SimpleField)[] {
     interface CiteMatch { start: number; end: number; fullText: string; instr: string; }
 
@@ -493,9 +493,105 @@ function parseCitationRuns(
     return runs.length > 0 ? runs : [new TextRun({ text, ...runProps })];
 }
 
+function buildTableBlock(block: any, tableIndex: number): any[] {
+    const text = block.text || '';
+    const m = block.metadata || {};
+
+    // Parse Markdown table:
+    const lines = text.split('\n').map((l: string) => l.trim()).filter((l: string) => l && !l.startsWith('|-'));
+    const rows = lines.map((line: string) => line.split('|').filter((_, i, arr) => i > 0 && i < arr.length - 1).map((c: string) => c.trim()));
+
+    if (rows.length === 0) return [new Paragraph({ children: [new TextRun({ text: "Error: Tabla vacía", font: "Times New Roman" })] })];
+
+    const elementRows = rows.map((rowCells: string[], rowIndex: number) => {
+        const isHeader = rowIndex === 0;
+        return new TableRow({
+            children: rowCells.map((cell: string) => new TableCell({
+                children: [
+                    new Paragraph({
+                        children: [new TextRun({ text: cell, font: 'Times New Roman', size: 24, bold: isHeader })],
+                        alignment: isHeader ? AlignmentType.CENTER : AlignmentType.LEFT,
+                        spacing: { line: 480, lineRule: 'auto' }, // Double-spaced for APA
+                    })
+                ],
+                borders: isHeader
+                    ? { top: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
+                    : rowIndex === rows.length - 1
+                        ? { bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, top: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
+                        : { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } },
+            }))
+        });
+    });
+
+    const docxTable = new Table({
+        rows: elementRows,
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: { insideVertical: { style: BorderStyle.NONE }, insideHorizontal: { style: BorderStyle.NONE } },
+    });
+
+    const docxContent = [];
+    if (m.title) {
+        // Table Number (Bold)
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Tabla ${tableIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
+        // Table Title (Italicized) below the number
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: m.title.replace(/^Tabla\s+\d+[\.:]?\s*/i, ''), font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
+    }
+    docxContent.push(docxTable);
+    if (m.note) {
+        // Note below table
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }), new TextRun({ text: m.note, font: 'Times New Roman', size: 24 })], spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
+    }
+
+    return docxContent;
+}
+
+function buildFigureBlock(block: any, figureIndex: number): any[] {
+    const m = block.metadata || {};
+    const docxContent = [];
+
+    if (m.title) {
+        // Figure Number (Bold)
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Figura ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
+        // Figure Title (Italicized) below the number
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: m.title.replace(/^Figura\s+\d+[\.:]?\s*/i, ''), font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
+    }
+
+    if (m.src) {
+        const base64Data = m.src.split(',').pop() || m.src;
+        try {
+            const buffer = Buffer.from(base64Data, 'base64');
+            docxContent.push(new Paragraph({
+                children: [
+                    new ImageRun({
+                        data: buffer,
+                        transformation: { width: 500, height: 300 }, // Scaled down to fit Word doc safely
+                        type: 'png',
+                    })
+                ],
+                alignment: AlignmentType.CENTER,
+            }));
+        } catch (e) {
+            console.error('Failed to parse base64 for Figure:', e);
+        }
+    } else {
+        docxContent.push(new Paragraph({
+            children: [new TextRun({ text: "[Imagen no extraída]", font: "Times New Roman", size: 24, color: "FF0000" })],
+            alignment: AlignmentType.CENTER
+        }));
+    }
+
+    if (m.note) {
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }), new TextRun({ text: m.note, font: 'Times New Roman', size: 24 })], spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
+    }
+
+    return docxContent;
+}
+
 export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     const firstReferenceIndex = blocks.findIndex((b: any) => b.type === 'Reference');
     let referenceSectionStartIndex = -1;
+    let tableCount = 0;
+    let figureCount = 0;
 
     if (firstReferenceIndex > 0) {
         for (let index = firstReferenceIndex - 1; index >= 0; index--) {
@@ -646,6 +742,16 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     ];
                 }
 
+                if (block.type === 'Table') {
+                    tableCount++;
+                    return buildTableBlock(block, tableCount);
+                }
+
+                if (block.type === 'Figure') {
+                    figureCount++;
+                    return buildFigureBlock(block, figureCount);
+                }
+
                 const referenceMeta: ReferenceMetadata | null = block.type === 'Reference'
                     ? resolveReferenceMetadata(block)
                     : null;
@@ -657,13 +763,13 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 // Word pueda hacer line-break y no se salgan del margen de la página.
                 const text = block.type === 'Reference'
                     ? rawText.replace(/(https?:\/\/[^\s]+)/g, (url: string) =>
-                          url.replace(/([/\-_?&=#.])/g, '\u200B$1'))
+                        url.replace(/([/\-_?&=#.])/g, '\u200B$1'))
                     : rawText;
 
                 // Base text format
                 const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(block.type);
                 const isItalic = ['Heading3', 'Heading5'].includes(block.type);
-                const baseRunProps = { font: 'Times New Roman' as const, size: 24, bold: isBold, italics: isItalic };
+                const baseRunProps = { font: 'Times New Roman' as const, size: 24, bold: isBold, italics: isItalic, color: '000000' };
 
                 // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año)
                 const hasCitations = ['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5'].includes(block.type);
@@ -673,8 +779,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     children: block.type === 'Reference' && referenceMeta
                         ? buildReferenceRuns(referenceMeta)
                         : hasCitations
-                        ? parseCitationRuns(text, tagMap, baseRunProps)
-                        : [textRun],
+                            ? parseCitationRuns(text, tagMap, baseRunProps)
+                            : [textRun],
                     spacing: { line: 480, lineRule: 'auto' }, // APA double spacing everywhere
                 };
 
@@ -683,15 +789,22 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     case 'Title':
                     case 'Heading1':
                         paragraphOptions.alignment = AlignmentType.CENTER;
+                        paragraphOptions.heading = HeadingLevel.HEADING_1;
                         // No indent
                         break;
                     case 'Heading2':
+                        paragraphOptions.alignment = AlignmentType.LEFT;
+                        paragraphOptions.heading = HeadingLevel.HEADING_2;
+                        // No indent
+                        break;
                     case 'Heading3':
                         paragraphOptions.alignment = AlignmentType.LEFT;
+                        paragraphOptions.heading = HeadingLevel.HEADING_3;
                         // No indent
                         break;
                     case 'Heading4':
                     case 'Heading5': {
+                        paragraphOptions.heading = block.type === 'Heading4' ? HeadingLevel.HEADING_4 : HeadingLevel.HEADING_5;
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         paragraphOptions.indent = { firstLine: 720 };
                         // APA 7: inline — la parte del título va bold (+ italic en H5), el resto normal
@@ -705,13 +818,15 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                                     size: 24,
                                     bold: true,
                                     italics: block.type === 'Heading5',
+                                    color: '000000'
                                 }),
                                 new TextRun({
                                     text: ' ',
                                     font: 'Times New Roman',
                                     size: 24,
+                                    color: '000000'
                                 }),
-                                ...parseCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: 24 }),
+                                ...parseCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: 24, color: '000000' }),
                             ];
                         }
                         break;
@@ -724,7 +839,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         paragraphOptions.indent = {}; // sin sangría primera línea
                         return [
                             new Paragraph({
-                                children: [new TextRun({ text: 'Abstract', font: 'Times New Roman', size: 24, bold: true })],
+                                children: [new TextRun({ text: 'Abstract', font: 'Times New Roman', size: 24, bold: true, color: '000000' })],
                                 alignment: AlignmentType.CENTER,
                                 spacing: { line: 480, lineRule: 'auto' },
                             }),
@@ -738,7 +853,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         paragraphOptions.indent = { left: 720 }; // 0.5in left indent for list items
                         // Prepend bullet character
                         paragraphOptions.children = [
-                            new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: 24 }),
+                            new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: 24, color: '000000' }),
                             ...parseCitationRuns(text, tagMap, baseRunProps)
                         ];
                         break;
