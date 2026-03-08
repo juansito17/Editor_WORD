@@ -463,34 +463,47 @@ export function buildDocumentPromptContext(params: {
     return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.';
 }
 
-export function buildTaskInstructions(sectionInfo: SectionInfo | null, editScope: EditScope): string {
-    return `TAREAS:
+export type AgentRole = 'researcher' | 'writer' | 'formatter';
+
+export function buildTaskInstructions(agentRole: AgentRole, sectionInfo: SectionInfo | null, editScope: EditScope): string {
+    let roleDescription = '';
+
+    if (agentRole === 'researcher') {
+        roleDescription = `PERFIL DE AGENTE: INVESTIGADOR (Researcher)
+Eres un investigador analítico. Tu objetivo principal es procesar la información obtenida de las búsquedas web o de la consulta del usuario, extraer los datos fácticos, resumirlos y presentarlos de forma clara. Si estás escribiendo texto, prioriza la precisión de los datos y cita tus fuentes explícitamente. No te preocupes en exceso por adornos literarios, enfócate en la verdad y los hechos.`;
+    } else if (agentRole === 'formatter') {
+        roleDescription = `PERFIL DE AGENTE: ESPECIALISTA EN NORMAS (Formatter)
+Eres un auditor estricto de normas APA 7. Tu objetivo principal es garantizar que cada coma, cursiva y sangría cumpla milimétricamente con el manual APA 7. Revisa referencias, citaciones intratextuales y estructura de encabezados. Tu prioridad es el formato y la corrección técnica.`;
+    } else {
+        roleDescription = `PERFIL DE AGENTE: EDITOR Y REDACTOR (Writer)
+Eres un redactor académico experimentado. Tu objetivo es mejorar la prosa, fluidez, tono y coherencia del texto. Reescribes párrafos para que suenen más formales y elocuentes, manteniendo la voz del autor. Priorizas la narrativa y la calidad de la redacción.`;
+    }
+
+    return `${roleDescription}
+
+TAREAS PRINCIPALES:
 1. Clasifica el mensaje en uno de cuatro tipos:
 
    A) CONSULTA SOBRE EL DOCUMENTO: el usuario quiere información, análisis o un resumen del contenido actual, pero NO pide modificarlo.
-      Ejemplos: "resumen del documento", "¿de qué trata?", "¿cuántas secciones tiene?", "explícame el abstract", "¿está bien redactado?".
+      Ejemplos: "resumen del documento", "¿de qué trata?", "¿cuántas secciones tiene?".
       → Responde en el chat con la respuesta. Devuelve "blocks": null (no toques el documento).
 
    B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
-      Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "elimina la conclusión", "mejora el tono", "reescribe el párrafo 2", "más formal".
+      Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "mejora el tono", "corrige la norma APA".
       ${sectionInfo
-            ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones. El servidor reconstruirá el documento completo automáticamente.`
-            : '→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque que no hayas modificado.'}
+            ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones.`
+            : '→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque.'}
 
-   C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad, una explicación general o una búsqueda en internet, aunque no haya documento cargado.
-      Ejemplos: "busca en internet cómo van las votaciones hoy", "¿qué dice APA 7 sobre las referencias?", "dame fuentes reales sobre comercio electrónico", "explícame qué es una referencia APA".
-      → Responde directamente la consulta en el chat usando la información disponible. Devuelve "blocks": null. Si no hay documento, NO digas que falta un documento salvo que el usuario pida editar o crear uno.
+   C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
+      Ejemplos: "busca en internet", "¿qué dice APA 7?", "dame fuentes reales".
+      → Responde directamente la consulta. Devuelve "blocks": null.
 
-   D) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas, mensajes sin relación.
-      Ejemplos: "hola", "ok", "sí", "¿?".
+   D) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
       → Pregunta qué quiere hacer. Devuelve "blocks": null.
 
-2. Si NO hay documento y el mensaje es tipo B: genera los bloques desde cero.
-3. Mantén estrictamente las normas APA 7.
-4. NUNCA menciones herramientas, búsquedas, sistemas internos ni capacidades técnicas. No digas frases como "voy a buscar", "el sistema me pide", "mi herramienta de búsqueda", "no pude completar la búsqueda".
-5. Si el contexto incluye resultados de búsqueda o fuentes reales, trátalos como información vigente y utilízalos de forma prioritaria. En ese caso, NO digas que "no dispones de información actualizada" ni respondas con recomendaciones genéricas de consultar otros sitios, salvo que el contexto recuperado esté realmente vacío o no aporte datos sobre la pregunta.
-6. Solo incluye listas de referencias, URLs o apartados tipo "Referencias reales en formato APA 7" si el usuario los pidió explícitamente. Si el usuario solo pidió una respuesta factual o de actualidad, responde primero con los hallazgos y menciona fuentes solo de forma breve dentro de la explicación si aportan valor.
-7. NUNCA inventes URLs. Esto es crítico y se aplica SIEMPRE, con o sin búsqueda web. Si el usuario pide "fuentes reales" o "referencias reales", las URLs que incluyas deben provenir EXCLUSIVAMENTE de la sección "FUENTES REALES" del contexto de búsqueda adjunto. Si no hay ninguna URL verificada disponible, incluye la referencia completa SIN URL (autor, año, título, editorial) — una referencia sin URL es correcta en APA 7 y es infinitamente preferible a una URL inventada o genérica. Bajo NINGUNA circunstancia generes URLs como "https://www.ministerio.gov.co", "https://www.entidad.org" u otras que no provengan de la búsqueda real.`;
+2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference).
+3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
+4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
 }
 
 /**
@@ -1072,9 +1085,11 @@ export async function POST(req: Request) {
                 }
 
                 if (!currentToolCalls || currentToolCalls.length === 0) {
+                    await send({ thought: `Iteración ${loopCount + 1}: Ya tengo toda la información. Procediendo a redactar la respuesta...` });
                     break;
                 }
 
+                await send({ thought: `Iteración ${loopCount + 1}: Ejecutando ${currentToolCalls.length} acción(es)...` });
                 let executedAny = false;
 
                 for (const call of currentToolCalls) {
@@ -1111,11 +1126,12 @@ export async function POST(req: Request) {
                     if (call.name === 'correct_references') {
                         let lookupContext = '';
                         if (needsWebSearch(effectiveMessage) || isReferenceLookupRequest(effectiveMessage)) {
+                            await send({ thought: 'Iniciando búsqueda de contexto para referenciación...' });
                             await send({ status: 'searching' });
                             lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
                             await send({ status: 'reviewing_references' });
                         }
-                        await send({ status: 'reviewing_references' });
+                        await send({ thought: 'Evaluando y corrigiendo lista de referencias...', status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
                             blocks: blocks ?? [],
                             provider,
@@ -1133,9 +1149,16 @@ export async function POST(req: Request) {
                     const result = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
                     if (!result) continue;
                     toolContextStr += `\n\n=== Resultado de la herramienta ${call.name} ===\n${result}`;
-                    if (call.name === 'web_search') webContext += `\n\n${result}`;
-                    else if (call.name === 'verify_links') verifyContext += `\n\n${result}`;
-                    else if (call.name === 'resolve_doi') doiContext += `\n\n${result}`;
+                    if (call.name === 'web_search') {
+                        webContext += `\n\n${result}`;
+                        await send({ thought: `Búsqueda en internet finalizada con éxito.` });
+                    } else if (call.name === 'verify_links') {
+                        verifyContext += `\n\n${result}`;
+                        await send({ thought: `Procesamiento de estado HTTP de los links completado.` });
+                    } else if (call.name === 'resolve_doi') {
+                        doiContext += `\n\n${result}`;
+                        await send({ thought: `Metadatos recuperados vía Crossref DOI.` });
+                    }
                     executedAny = true;
                 }
 
@@ -1302,6 +1325,14 @@ export async function POST(req: Request) {
             }
             const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
 
+            let agentRole: AgentRole = 'writer';
+            if (webContext || verifyContext || doiContext || needsWebSearch(effectiveMessage)) {
+                agentRole = 'researcher';
+            } else if (effectiveMessage.toLowerCase().match(/apa|sangría|formato|cita|referencia|norma/)) {
+                agentRole = 'formatter';
+            }
+            await send({ thought: `Delegando la respuesta final al Agente Especialista: [${agentRole.toUpperCase()}]` });
+
             const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}
 
 INSTRUCCIÓN DEL USUARIO:
@@ -1314,7 +1345,7 @@ ${buildDocumentPromptContext({
                 blocksJson,
             })}
 
-${buildTaskInstructions(sectionInfo, editScope)}
+${buildTaskInstructions(agentRole, sectionInfo, editScope)}
 
 RESPONDE EN DOS PARTES:
 1. Primero escribe tu respuesta en español de forma natural y conversacional.

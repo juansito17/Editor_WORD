@@ -35,7 +35,7 @@ interface ChatSession {
   docTitle: string;
   createdAt: number;
   blocks: any[];
-  chatThread: { role: 'user' | 'assistant'; content: string }[];
+  chatThread: { role: 'user' | 'assistant'; content: string; thoughts?: string[] }[];
   canvasHistory?: CanvasRevision[];
   canvasHistoryIndex?: number;
 }
@@ -156,7 +156,7 @@ export default function Home() {
   const [isEditorOpen, setIsEditorOpen] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatMessage, setChatMessage] = useState('');
-  const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string }[]>([]);
+  const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string, thoughts?: string[] }[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const [canvasHistory, setCanvasHistory] = useState<CanvasRevision[]>([]);
@@ -762,6 +762,19 @@ ${baseMsg}` : ''}`
 
             if (payload.explanation && typeof payload.explanation === 'string') {
               finalExplanation = payload.explanation;
+            }
+
+            // Pensamientos del agente (Agentic Loop)
+            if (payload.thought && typeof payload.thought === 'string') {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last && last.role === 'assistant') {
+                  next[next.length - 1] = { ...last, thoughts: [...(last.thoughts || []), payload.thought] };
+                }
+                return next;
+              });
+              scrollToBottom();
             }
 
             // Delta: texto en tiempo real desde el modelo
@@ -1685,6 +1698,16 @@ ${baseMsg}` : ''}`
                             {msg.role === 'user' ? 'Tú' : 'IA'}
                           </span>
                         </div>
+                        {msg.thoughts && msg.thoughts.length > 0 && (
+                          <div className="mb-2 bg-neutral-100/50 rounded-lg p-2 text-xs text-neutral-500 border border-neutral-100">
+                            {msg.thoughts.map((t, idx) => (
+                              <p key={idx} className="flex items-start gap-1.5 leading-relaxed mb-1 last:mb-0">
+                                <span className="animate-pulse inline-block w-1.5 h-1.5 bg-blue-400 rounded-full mt-1 shrink-0" />
+                                <span>{t}</span>
+                              </p>
+                            ))}
+                          </div>
+                        )}
                         {msg.content === '__thinking__' ? (
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">
                             <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
