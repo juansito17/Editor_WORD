@@ -1,4 +1,4 @@
-import { webSearch, verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
+import { webSearch, publicReferenceSearch, verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { topKByRelevance } from '@/lib/embeddingCache';
@@ -250,6 +250,12 @@ function needsReferenceCorrection(message: string): boolean {
     return CORRECT_REFERENCES_RE.test(message);
 }
 
+const ADD_LINKS_TO_REFS_RE = /\b(agrega(r)?|a[ñn]ade|a[ñn]adir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?)\b.{0,80}\b(enlaces?|links?|url[s]?|doi[s]?|hipervínculo[s]?|vínculo[s]?)\b.{0,80}\b(referencias?|bibliograf[íi]a|fuentes?)\b|\b(referencias?|bibliograf[íi]a|fuentes?)\b.{0,80}\b(con\s+)?(sus\s+)?(enlaces?|links?|url[s]?|doi[s]?)\b/i;
+
+function needsReferenceUrlUpdate(message: string): boolean {
+    return ADD_LINKS_TO_REFS_RE.test(message);
+}
+
 function needsWordCitationCompatibilityFix(message: string): boolean {
     return WORD_CITATION_ISSUE_RE.test(message);
 }
@@ -311,9 +317,14 @@ function isReferenceLookupRequest(message: string): boolean {
         && /\b(busca|buscar|encuentra|encontrar|localiza|localizar|consulta|investiga|revisa|verifica|comprueba)\b/i.test(message);
 }
 
+function shouldLookupAllReferences(message: string): boolean {
+    return /\b(todas?|cada una|cada referencia|toda la bibliograf[íi]a|todas las referencias)\b/i.test(message);
+}
+
 function selectRelevantReferenceBlocks(message: string, blocks: any[]): any[] {
     const referenceBlocks = Array.isArray(blocks) ? blocks.filter(block => block?.type === 'Reference') : [];
     if (referenceBlocks.length <= 1) return referenceBlocks;
+    if (shouldLookupAllReferences(message)) return referenceBlocks;
 
     const needle = normalizeTextForMatching(message);
     const scored = referenceBlocks
@@ -362,6 +373,35 @@ async function buildPublicReferenceLookupContext(message: string, blocks: any[])
     if (entries.length === 0) return '';
 
     return `\n\nRESULTADOS DE VERIFICACIÓN BIBLIOGRÁFICA PÚBLICA (Crossref):\n${entries.join('\n\n')}\n\nREGLA CRÍTICA: Usa estos DOI o URLs solo si aparecen explícitamente arriba. Si no hay DOI o URL verificada, no la inventes.`;
+}
+
+async function buildReferenceLookupContext(message: string, blocks: any[], apiKey?: string): Promise<string> {
+    if (!Array.isArray(blocks) || blocks.length === 0) return '';
+
+    const references = selectRelevantReferenceBlocks(message, blocks);
+    if (references.length === 0) return '';
+
+    if (apiKey?.trim()) {
+        const referenceQueries = references
+            .map(referenceBlock => String(referenceBlock.text ?? '').trim())
+            .filter(Boolean)
+            .slice(0, shouldLookupAllReferences(message) ? 8 : 3);
+
+        const contexts = await Promise.all(referenceQueries.map(async query => {
+            try {
+                const { result, mode } = await performWebSearch(query, apiKey);
+                return buildWebSearchContext(result, mode);
+            } catch (error) {
+                console.warn('reference web lookup failed:', error);
+                return '';
+            }
+        }));
+
+        const joined = contexts.filter(Boolean).join('\n\n');
+        if (joined) return joined;
+    }
+
+    return buildPublicReferenceLookupContext(message, blocks);
 }
 
 // ── Edit scope: sección específica vs documento completo ──────────────────────
@@ -530,7 +570,7 @@ const TOOL_DECLARATIONS: ToolDeclaration[] = [
     {
         name: 'correct_references',
         description:
-            'Corrige la lista final de referencias en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía.',
+            'Corrige o actualiza la lista final de referencias en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía, O cuando pida agregar, añadir, incluir o poner URLs, enlaces, links o DOIs a las referencias. Esta herramienta también busca y añade los enlaces cuando el usuario lo solicita.',
         parameters: {
             type: 'object',
             properties: {},
@@ -540,13 +580,52 @@ const TOOL_DECLARATIONS: ToolDeclaration[] = [
 
 function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider; apiKey?: string }): ToolDeclaration[] {
     const hasRestApiKey = Boolean(options.apiKey?.trim());
+    const canUsePublicReferenceSearch = options.provider === 'github-copilot';
 
     return TOOL_DECLARATIONS.filter(tool => {
-        if (tool.name === 'web_search' && !hasRestApiKey) {
+        if (tool.name === 'web_search' && !hasRestApiKey && !canUsePublicReferenceSearch) {
             return false;
         }
         return true;
     });
+}
+
+async function performWebSearch(query: string, apiKey?: string): Promise<{ result: Awaited<ReturnType<typeof webSearch>>; mode: 'google' | 'public' }> {
+    if (apiKey?.trim()) {
+        return {
+            result: await webSearch(query, apiKey),
+            mode: 'google',
+        };
+    }
+
+    return {
+        result: await publicReferenceSearch(query),
+        mode: 'public',
+    };
+}
+
+function buildWebSearchContext(result: { text: string; sources: { title: string; uri: string }[] }, mode: 'google' | 'public'): string {
+    const sourcesList = result.sources
+        .slice(0, 8)
+        .map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`)
+        .join('\n');
+
+    const heading = mode === 'google'
+        ? 'RESULTADOS DE BÚSQUEDA WEB (información real verificada por Google Search):'
+        : 'RESULTADOS DE BÚSQUEDA BIBLIOGRÁFICA PÚBLICA (información real verificada en Crossref):';
+    const sourcesHeading = mode === 'google'
+        ? 'FUENTES REALES (URLs exactas obtenidas de la búsqueda — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):'
+        : 'FUENTES REALES (DOI o URLs públicas obtenidas de la búsqueda bibliográfica — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):';
+
+    return [
+        heading,
+        result.text.slice(0, 6000),
+        '',
+        sourcesHeading,
+        sourcesList || 'Sin URLs públicas verificadas para esta consulta.',
+        '',
+        'REGLA CRÍTICA: Si el usuario pide referencias o fuentes, SOLO usa las URLs que aparecen en la lista de FUENTES REALES de arriba. NUNCA generes URLs que no estén en esa lista. Si una fuente no tiene URL verificada en la lista, omite la URL en la referencia.',
+    ].join('\n');
 }
 
 /**
@@ -760,25 +839,12 @@ async function executeTool(
     send: (data: object) => Promise<void>,
 ): Promise<string> {
     if (call.name === 'web_search') {
-        if (!apiKey) {
-            return '';
-        }
         await send({ status: 'searching' });
         try {
             const query = String(call.args.query ?? '');
-            const result = await webSearch(query, apiKey);
-            const sourcesList = result.sources
-                .slice(0, 8)
-                .map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`)
-                .join('\n');
+            const { result, mode } = await performWebSearch(query, apiKey);
             await send({ status: 'thinking' });
-            return [
-                'RESULTADOS DE BÚSQUEDA WEB (información real verificada por Google Search):',
-                result.text.slice(0, 6000),
-                '\nFUENTES REALES (URLs exactas obtenidas de la búsqueda — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):',
-                sourcesList,
-                '\nREGLA CRÍTICA: Si el usuario pide referencias o fuentes, SOLO usa las URLs que aparecen en la lista de FUENTES REALES de arriba. NUNCA generes URLs que no estén en esa lista.',
-            ].join('\n');
+            return buildWebSearchContext(result, mode);
         } catch (e) {
             await send({ status: 'thinking' });
             console.warn('web_search tool failed:', e);
@@ -986,6 +1052,12 @@ export async function POST(req: Request) {
                         continue;
                     }
                     if (call.name === 'correct_references') {
+                        let lookupContext = '';
+                        if (needsWebSearch(effectiveMessage) || isReferenceLookupRequest(effectiveMessage)) {
+                            await send({ status: 'searching' });
+                            lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
+                            await send({ status: 'reviewing_references' });
+                        }
                         await send({ status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
                             blocks: blocks ?? [],
@@ -996,6 +1068,7 @@ export async function POST(req: Request) {
                             fallbackModels,
                             cliFallbackToApiEnabled,
                             userMessage: effectiveMessage,
+                            lookupContext,
                         });
                         continue;
                     }
@@ -1016,7 +1089,7 @@ export async function POST(req: Request) {
                     return;
                 }
 
-                if (referenceCorrectionResult && toolCalls.every(call => call.name === 'correct_references')) {
+                if (referenceCorrectionResult) {
                     await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
                     return;
                 }
@@ -1053,7 +1126,12 @@ export async function POST(req: Request) {
                 return;
             }
 
-            if (needsReferenceCorrection(effectiveMessage) && hasDocument) {
+            if ((needsReferenceCorrection(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) && hasDocument) {
+                let lookupContext = '';
+                if (needsWebSearch(effectiveMessage) || isReferenceLookupRequest(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) {
+                    await send({ status: 'searching' });
+                    lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
+                }
                 await send({ status: 'reviewing_references' });
                 referenceCorrectionResult = await runReferenceCorrectionWithAi({
                     blocks: blocks ?? [],
@@ -1064,22 +1142,19 @@ export async function POST(req: Request) {
                     fallbackModels,
                     cliFallbackToApiEnabled,
                     userMessage: effectiveMessage,
+                    lookupContext,
                 });
                 await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
                 return;
             }
 
-            if (needsWebSearch(effectiveMessage) && effectiveApiKey) {
+            if (needsWebSearch(effectiveMessage)) {
                 try {
                     await send({ status: 'searching' });
                     const searchQuery = buildSearchQuery(effectiveMessage, blocks ?? []);
-                    const searchResult = await webSearch(searchQuery, effectiveApiKey);
+                    const { result: searchResult, mode } = await performWebSearch(searchQuery, effectiveApiKey);
                     if (searchResult.text) {
-                        const sourcesList = searchResult.sources
-                            .slice(0, 8)
-                            .map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`)
-                            .join('\n');
-                        webContext = `\n\nRESULTADOS DE BÚSQUEDA WEB (información real verificada por Google Search):\n${searchResult.text.slice(0, 6000)}\n\nFUENTES REALES (URLs exactas obtenidas de la búsqueda — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):\n${sourcesList}\n\nREGLA CRÍTICA: Si el usuario pide referencias o fuentes, SOLO usa las URLs que aparecen en la lista de FUENTES REALES de arriba. NUNCA generes URLs que no estén en esa lista. Si una fuente no tiene URL verificada en la lista, omite la URL en la referencia.`;
+                        webContext = `\n\n${buildWebSearchContext(searchResult, mode)}`;
                     }
                     await send({ status: 'thinking' });
                 } catch (searchErr) {

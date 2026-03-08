@@ -198,6 +198,8 @@ describe('chat tool planner', () => {
             model: 'gpt-4o',
             toolChoice: 'auto',
         }));
+        const toolDefinitions = createCopilotChatCompletionMock.mock.calls[0][0].tools as Array<{ function: { name: string } }>;
+        expect(toolDefinitions.some(tool => tool.function.name === 'web_search')).toBe(true);
     });
 
     it('should fall back to Gemini API planner when Gemini CLI planner is exhausted and fallback is enabled', async () => {

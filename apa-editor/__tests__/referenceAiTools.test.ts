@@ -14,6 +14,10 @@ vi.mock('@/lib/gemini-cli', () => ({
     },
 }));
 
+vi.mock('@/lib/githubCopilot', () => ({
+    invokeCopilotTextCompletion: vi.fn(),
+}));
+
 describe('referenceAiTools', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
@@ -120,6 +124,29 @@ describe('referenceAiTools', () => {
             apiModelId: 'gemini-2.5-flash-lite',
             fallbackModelIds: ['gemini-2.5-pro'],
         }));
+    });
+
+    it('should include external lookup context in the reference review prompt', async () => {
+        generateContentMock.mockResolvedValue({
+            text: JSON.stringify({
+                explanation: 'Sin cambios.',
+                updates: [],
+            }),
+        });
+
+        await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto.' },
+                { type: 'Reference', text: 'Referencia.' },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'busca en internet y agrega enlaces a las referencias',
+            lookupContext: 'RESULTADOS DE VERIFICACIÓN BIBLIOGRÁFICA PÚBLICA (Crossref):\nURL verificada: https://doi.org/10.9999/example-doi',
+        });
+
+        expect(generateContentMock).toHaveBeenCalledTimes(1);
+        expect(String(generateContentMock.mock.calls[0][1]?.[0]?.content ?? '')).toContain('Contexto externo verificado');
+        expect(String(generateContentMock.mock.calls[0][1]?.[0]?.content ?? '')).toContain('https://doi.org/10.9999/example-doi');
     });
 
     it('should fall back from Gemini CLI to Gemini API for reference review when enabled', async () => {

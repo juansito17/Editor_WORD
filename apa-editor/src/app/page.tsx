@@ -2,7 +2,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square } from 'lucide-react';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { requiresReferenceReview } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
@@ -28,6 +28,15 @@ interface ChatSession {
   createdAt: number;
   blocks: any[];
   chatThread: { role: 'user' | 'assistant'; content: string }[];
+  canvasHistory?: CanvasRevision[];
+  canvasHistoryIndex?: number;
+}
+
+interface CanvasRevision {
+  blocks: any[];
+  source: 'import' | 'auto-structure' | 'chat';
+  summary: string;
+  createdAt: number;
 }
 
 // ── Paginación estilo Word ────────────────────────────────────────────────────
@@ -105,6 +114,30 @@ function smartSessionTitle(thread: { role: string; content: string }[]): string 
   }
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+function cloneBlocks<T>(blocks: T): T {
+  if (typeof structuredClone === 'function') return structuredClone(blocks);
+  return JSON.parse(JSON.stringify(blocks)) as T;
+}
+
+function areBlocksEqual(left: any[] | null | undefined, right: any[] | null | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return !left && !right;
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
+
+function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], summary: string): CanvasRevision {
+  return {
+    blocks: cloneBlocks(blocks),
+    source,
+    summary,
+    createdAt: Date.now(),
+  };
+}
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function Home() {
@@ -118,7 +151,10 @@ export default function Home() {
   const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string }[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const [prevBlocks, setPrevBlocks] = useState<any[] | null>(null); // para deshacer
+  const [canvasHistory, setCanvasHistory] = useState<CanvasRevision[]>([]);
+  const [canvasHistoryIndex, setCanvasHistoryIndex] = useState(-1);
+  const canvasHistoryRef = useRef<CanvasRevision[]>([]);
+  const canvasHistoryIndexRef = useRef(-1);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => crypto.randomUUID());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
@@ -196,6 +232,47 @@ export default function Home() {
   });
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [cacheActionMessage, setCacheActionMessage] = useState<string | null>(null);
+  const canUndoCanvas = canvasHistoryIndex > 0;
+  const canRedoCanvas = canvasHistoryIndex >= 0 && canvasHistoryIndex < canvasHistory.length - 1;
+
+  const syncCanvasHistoryState = (revisions: CanvasRevision[], index: number) => {
+    canvasHistoryRef.current = revisions;
+    canvasHistoryIndexRef.current = index;
+    setCanvasHistory(revisions);
+    setCanvasHistoryIndex(index);
+    const activeRevision = index >= 0 ? revisions[index] : null;
+    setResult(activeRevision ? { blocks: cloneBlocks(activeRevision.blocks) } : null);
+  };
+
+  const resetCanvasHistory = (blocks: any[] | null | undefined, source: CanvasRevision['source'], summary: string) => {
+    if (!blocks || blocks.length === 0) {
+      syncCanvasHistoryState([], -1);
+      return;
+    }
+    syncCanvasHistoryState([createCanvasRevision(blocks, source, summary)], 0);
+  };
+
+  const pushCanvasRevision = (blocks: any[], summary: string) => {
+    const currentRevisions = canvasHistoryRef.current;
+    const currentIndex = canvasHistoryIndexRef.current;
+    const truncated = currentIndex >= 0 ? currentRevisions.slice(0, currentIndex + 1) : [];
+    const currentRevision = truncated[truncated.length - 1];
+
+    if (currentRevision && areBlocksEqual(currentRevision.blocks, blocks)) {
+      syncCanvasHistoryState(truncated, truncated.length - 1);
+      return;
+    }
+
+    const nextRevisions = [...truncated, createCanvasRevision(blocks, 'chat', summary)];
+    syncCanvasHistoryState(nextRevisions, nextRevisions.length - 1);
+  };
+
+  const moveCanvasHistory = (direction: 'undo' | 'redo') => {
+    const delta = direction === 'undo' ? -1 : 1;
+    const nextIndex = canvasHistoryIndexRef.current + delta;
+    if (nextIndex < 0 || nextIndex >= canvasHistoryRef.current.length) return;
+    syncCanvasHistoryState(canvasHistoryRef.current, nextIndex);
+  };
 
   const saveSettings = () => {
     localStorage.setItem('apa-ai-provider', aiProvider);
@@ -354,6 +431,14 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => {
+    canvasHistoryRef.current = canvasHistory;
+  }, [canvasHistory]);
+
+  useEffect(() => {
+    canvasHistoryIndexRef.current = canvasHistoryIndex;
+  }, [canvasHistoryIndex]);
+
   // Cargar sesiones guardadas al iniciar
   useEffect(() => {
     const stored = localStorage.getItem('apa-sessions');
@@ -372,6 +457,8 @@ export default function Home() {
       createdAt: Date.now(),
       blocks: result?.blocks ?? [],
       chatThread,
+      canvasHistory,
+      canvasHistoryIndex,
     };
     setSessions(prev => {
       const idx = prev.findIndex(s => s.id === currentSessionId);
@@ -381,25 +468,32 @@ export default function Home() {
       localStorage.setItem('apa-sessions', JSON.stringify(updated));
       return updated;
     });
-  }, [chatThread, result, currentSessionId]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex]);
 
   const createNewSession = (keepBlocks: boolean) => {
     setCurrentSessionId(crypto.randomUUID());
     setChatThread([]);
-    setPrevBlocks(null);
     setChatMessage('');
     if (!keepBlocks) {
-      setResult(null);
+      syncCanvasHistoryState([], -1);
       setContent('');
+    } else {
+      resetCanvasHistory(result?.blocks ?? [], 'import', 'Documento base de la nueva sesión');
     }
     setChatView('chat');
   };
 
   const restoreSession = (session: ChatSession) => {
+    const restoredHistory = session.canvasHistory && session.canvasHistory.length > 0
+      ? session.canvasHistory
+      : (session.blocks.length > 0 ? [createCanvasRevision(session.blocks, 'chat', 'Documento restaurado')] : []);
+    const restoredIndex = restoredHistory.length === 0
+      ? -1
+      : Math.min(Math.max(session.canvasHistoryIndex ?? restoredHistory.length - 1, 0), restoredHistory.length - 1);
+
     setCurrentSessionId(session.id);
     setChatThread(session.chatThread);
-    setResult(session.blocks.length > 0 ? { blocks: session.blocks } : null);
-    setPrevBlocks(null);
+    syncCanvasHistoryState(restoredHistory, restoredIndex);
     setChatMessage('');
     setChatView('chat');
     setIsChatOpen(true);
@@ -441,7 +535,7 @@ export default function Home() {
 
       const data = await response.json();
       setContent(data.text);
-      setResult(null); // Clear previous results
+      syncCanvasHistoryState([], -1);
     } catch (error) {
       console.error(error);
       alert('Error al leer el archivo Word.');
@@ -496,7 +590,7 @@ export default function Home() {
               setProgressStatus(payload.status);
             }
             if (payload.blocks) {
-              setResult({ blocks: payload.blocks });
+              resetCanvasHistory(payload.blocks, 'auto-structure', 'Documento autoestructurado');
               setIsEditorOpen(false); // Auto-close editor on first result to show canvas
             }
           } catch (e) {
@@ -658,8 +752,7 @@ ${baseMsg}` : ''}`
 
             // Bloques finales → actualizar el documento (solo si blocks no es null)
             if (payload.blocks && Array.isArray(payload.blocks)) {
-              setPrevBlocks(result?.blocks ?? null);
-              setResult({ blocks: payload.blocks });
+              pushCanvasRevision(payload.blocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
               // Si no llegó ningún delta, mostrar explanation directamente
               if (!streamedText && payload.explanation) {
@@ -1123,7 +1216,7 @@ ${baseMsg}` : ''}`
                           {aiProvider === 'gemini-api'
                             ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
                             : aiProvider === 'github-copilot'
-                              ? 'Se usa solo para búsqueda web y herramientas auxiliares que todavía dependen de Google AI Studio.'
+                              ? 'Es opcional. Si existe, la app usa Google Search; si no, Copilot sigue pudiendo disparar búsqueda bibliográfica pública para referencias y enlaces.'
                               : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
                         </p>
                       </div>
@@ -1346,15 +1439,35 @@ ${baseMsg}` : ''}`
           {/* Barra superior con título y botón de exportar */}
           <div className="w-full max-w-204 flex items-center justify-between mb-6">
             <h2 className="text-xs font-semibold text-neutral-300 uppercase tracking-widest">Vista Estructural APA 7</h2>
-            {result && (
+            <div className="flex items-center gap-2">
               <button
-                onClick={handleDownloadDocx}
-                className="text-sm flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-full hover:bg-blue-700 font-semibold transition-all shadow-sm"
+                onClick={() => moveCanvasHistory('undo')}
+                disabled={!canUndoCanvas}
+                className="text-sm flex items-center gap-2 bg-white/90 text-neutral-700 px-3 py-2 rounded-full border border-neutral-300 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-sm"
+                title="Deshacer cambio aplicado por el chat"
               >
-                <Download className="w-4 h-4" />
-                <span>Exportar a Word</span>
+                <Undo2 className="w-4 h-4" />
+                <span>Retroceder</span>
               </button>
-            )}
+              <button
+                onClick={() => moveCanvasHistory('redo')}
+                disabled={!canRedoCanvas}
+                className="text-sm flex items-center gap-2 bg-white/90 text-neutral-700 px-3 py-2 rounded-full border border-neutral-300 hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-sm"
+                title="Rehacer cambio aplicado por el chat"
+              >
+                <Redo2 className="w-4 h-4" />
+                <span>Adelantar</span>
+              </button>
+              {result && (
+                <button
+                  onClick={handleDownloadDocx}
+                  className="text-sm flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-full hover:bg-blue-700 font-semibold transition-all shadow-sm"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Exportar a Word</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Overlay de carga flotante */}
@@ -1459,15 +1572,6 @@ ${baseMsg}` : ''}`
                   </button>
                 </div>
                 <div className="flex items-center gap-1 pb-1">
-                  {chatView === 'chat' && prevBlocks && (
-                    <button
-                      onClick={() => { setResult({ blocks: prevBlocks }); setPrevBlocks(null); }}
-                      className="text-xs text-neutral-400 hover:text-neutral-700 p-1 rounded transition-all"
-                      title="Deshacer último cambio"
-                    >
-                      ↩
-                    </button>
-                  )}
                   <button onClick={() => setIsChatOpen(false)} className="text-neutral-400 hover:text-neutral-600 p-1">
                     <X className="w-4 h-4" />
                   </button>

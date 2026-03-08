@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { webSearch, searchCrossRefByBibliographicQuery } from '../src/lib/referenceTools';
+import { webSearch, publicReferenceSearch, searchCrossRefByBibliographicQuery } from '../src/lib/referenceTools';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -137,5 +137,42 @@ describe('webSearch()', () => {
       doi: '10.9999/example-doi',
       url: 'https://doi.org/10.9999/example-doi',
     }));
+  });
+
+  it('usa búsqueda bibliográfica pública para obtener fuentes verificadas sin Gemini', async () => {
+    vi.unstubAllEnvs();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          message: {
+            items: [
+              {
+                title: ['E-commerce 2021: business, technology, society'],
+                author: [
+                  { family: 'Laudon', given: 'Kenneth C.' },
+                  { family: 'Traver', given: 'Carol G.' },
+                ],
+                issued: { 'date-parts': [[2021]] },
+                publisher: 'Pearson',
+                DOI: '10.9999/example-doi',
+                URL: 'https://doi.org/10.9999/example-doi',
+                type: 'book',
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await publicReferenceSearch('referencias reales sobre ecommerce');
+
+    expect(result.text).toContain('E-commerce 2021: business, technology, society');
+    expect(result.sources).toEqual([
+      {
+        title: 'E-commerce 2021: business, technology, society',
+        uri: 'https://doi.org/10.9999/example-doi',
+      },
+    ]);
   });
 });

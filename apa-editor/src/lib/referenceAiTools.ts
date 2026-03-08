@@ -50,6 +50,7 @@ type InvokeReferenceAiInput = {
     fallbackModels?: GeminiRestModelId[];
     cliFallbackToApiEnabled?: boolean;
     userMessage?: string;
+    lookupContext?: string;
 };
 
 type ReferenceAiUpdate = {
@@ -150,7 +151,7 @@ function buildRepairPrompt(rawResponse: string): string {
     ].join('\n\n');
 }
 
-function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string): string {
+function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, lookupContext?: string): string {
     const context = buildReferenceContext(blocks);
     return [
         'Eres un editor experto en referencias APA 7.',
@@ -161,6 +162,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string): st
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
         'Si una referencia está incompleta y no puedes completarla con confianza, mejora solo lo seguro y explícalo.',
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
+        lookupContext ? `Contexto externo verificado:\n${lookupContext}` : '',
         'Devuelve ESTRICTAMENTE un objeto JSON con esta forma:',
         buildExpectedJsonShape(),
         'Incluye SOLO las referencias que realmente cambian.',
@@ -240,7 +242,7 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
 }
 
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
-    const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage);
+    const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext);
     if (input.provider === 'github-copilot') {
         return invokeGitHubCopilot(prompt, input.githubToken, input.copilotModel);
     }

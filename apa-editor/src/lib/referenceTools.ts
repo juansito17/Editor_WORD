@@ -62,6 +62,10 @@ export interface CrossRefSearchHit {
   raw: CrossRefWork;
 }
 
+type CrossRefSearchOptions = {
+  rows?: number;
+};
+
 function formatAuthorList(authors: { given?: string; family?: string }[] = []): string {
   const formatted = authors
     .map(formatAuthor)
@@ -203,11 +207,15 @@ function scoreCrossRefWork(work: CrossRefWork, query: string): number {
   return score;
 }
 
-export async function searchCrossRefByBibliographicQuery(query: string): Promise<CrossRefSearchHit | null> {
+async function fetchCrossRefBibliographicMatches(
+  query: string,
+  options: CrossRefSearchOptions = {},
+): Promise<CrossRefSearchHit[]> {
   const trimmedQuery = query.trim();
-  if (!trimmedQuery) return null;
+  if (!trimmedQuery) return [];
 
-  const url = `https://api.crossref.org/works?rows=5&query.bibliographic=${encodeURIComponent(trimmedQuery)}`;
+  const rows = Math.min(Math.max(options.rows ?? 8, 1), 20);
+  const url = `https://api.crossref.org/works?rows=${rows}&query.bibliographic=${encodeURIComponent(trimmedQuery)}`;
   if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
 
   const res = await fetch(url, {
@@ -219,24 +227,25 @@ export async function searchCrossRefByBibliographicQuery(query: string): Promise
 
   const json: { message?: { items?: CrossRefWork[] } } = await res.json();
   const items = json.message?.items ?? [];
-  if (items.length === 0) return null;
 
-  const ranked = [...items]
+  return [...items]
     .map(item => ({ item, score: scoreCrossRefWork(item, trimmedQuery) }))
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score)
+    .filter(({ score, item }) => score > 0 || Boolean(item.DOI || item.URL))
+    .map(({ item }) => ({
+      title: item.title?.[0] ?? 'Sin título',
+      authors: formatAuthorList(item.author ?? []),
+      year: item.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
+      source: item['container-title']?.[0] ?? item.publisher ?? '',
+      doi: item.DOI,
+      url: getAccessUrl(item),
+      raw: item,
+    }));
+}
 
-  const best = ranked[0]?.item;
-  if (!best) return null;
-
-  return {
-    title: best.title?.[0] ?? 'Sin título',
-    authors: formatAuthorList(best.author ?? []),
-    year: best.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
-    source: best['container-title']?.[0] ?? best.publisher ?? '',
-    doi: best.DOI,
-    url: getAccessUrl(best),
-    raw: best,
-  };
+export async function searchCrossRefByBibliographicQuery(query: string): Promise<CrossRefSearchHit | null> {
+  const matches = await fetchCrossRefBibliographicMatches(query, { rows: 5 });
+  return matches[0] ?? null;
 }
 
 /** Fetch de URL y extracción de texto legible (sin dependencia de readability) */
@@ -324,6 +333,43 @@ async function resolveRedirectUrl(uri: string): Promise<string> {
 export interface WebSearchResult {
   text: string;
   sources: { title: string; uri: string }[];
+}
+
+export async function publicReferenceSearch(query: string): Promise<WebSearchResult> {
+  if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
+
+  const matches = await fetchCrossRefBibliographicMatches(query, { rows: 8 });
+  if (matches.length === 0) {
+    return {
+      text: 'No se encontraron coincidencias bibliográficas públicas confiables para la consulta.',
+      sources: [],
+    };
+  }
+
+  const topMatches = matches.slice(0, 5);
+  const text = topMatches
+    .map((match, index) => {
+      const apa = buildApaFromCrossRef(match.raw);
+      return [
+        `${index + 1}. ${match.title}`,
+        `Autores: ${match.authors}`,
+        `Año: ${match.year}`,
+        `Fuente: ${match.source || 'N/A'}`,
+        `DOI: ${match.doi ?? 'N/A'}`,
+        `URL: ${match.url ?? 'N/A'}`,
+        `APA sugerida: ${apa}`,
+      ].join('\n');
+    })
+    .join('\n\n');
+
+  const sources = topMatches
+    .map(match => ({
+      title: match.title,
+      uri: match.url ?? (match.doi ? `https://doi.org/${match.doi}` : ''),
+    }))
+    .filter(source => Boolean(source.uri));
+
+  return { text, sources };
 }
 
 /**
