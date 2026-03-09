@@ -3,6 +3,7 @@ import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { findSkill } from './skills';
+import { auditInTextCitations } from './citationCorrection';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
 
@@ -181,6 +182,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'Corrige puntuación, orden de elementos, uso de cursivas, capitalización, metadatos y consistencia entre texto y metadata.',
         'Regla crítica: si metadata.author contiene varios autores personales, devuélvelo en forma canónica para procesamiento interno, por ejemplo "Laudon, K. C., Traver, C. G."; no uses "y" ni "&" dentro de metadata.author.',
         'No toques bloques que no sean Reference.',
+        'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
         'Si una referencia está incompleta y no puedes completarla con confianza, mejora solo lo seguro y explícalo.',
     ].join('\n');
@@ -347,6 +349,25 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         modifiedBlocks += 1;
         return { ...block, text: nextText, metadata: nextMetadata };
     });
+
+    if (modifiedBlocks > 0) {
+        const beforeAudit = auditInTextCitations(input.blocks);
+        const afterAudit = auditInTextCitations(updatedBlocks);
+
+        const orphanedCitationsIncreased = afterAudit.unmatchedCitations > beforeAudit.unmatchedCitations;
+        if (orphanedCitationsIncreased) {
+            return {
+                blocks: input.blocks,
+                explanation: [
+                    'Se detectó riesgo de eliminar o alterar referencias que aún respaldan citas del texto.',
+                    `Citas huérfanas antes: ${beforeAudit.unmatchedCitations}. Después: ${afterAudit.unmatchedCitations}.`,
+                    'Apliqué un rollback conservador para evitar pérdida de respaldo bibliográfico.',
+                ].join(' '),
+                modifiedBlocks: 0,
+                updates: [],
+            };
+        }
+    }
 
     return {
         blocks: updatedBlocks,

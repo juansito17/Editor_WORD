@@ -182,6 +182,50 @@ describe('referenceAiTools', () => {
         expect(String(generateContentMock.mock.calls[0][1]?.[0]?.content ?? '')).toContain('https://doi.org/10.9999/example-doi');
     });
 
+    it('should rollback when an AI update would orphan in-text citations', async () => {
+        generateContentMock.mockResolvedValue({
+            text: JSON.stringify({
+                explanation: 'Quité una referencia no usada.',
+                updates: [
+                    {
+                        blockIndex: 1,
+                        newText: '',
+                        metadata: {
+                            author: '',
+                            year: '',
+                        },
+                    },
+                ],
+            }),
+        });
+
+        const originalBlocks = [
+            {
+                type: 'Paragraph',
+                text: 'La adopción digital aceleró el consumo en línea (Laudon & Traver, 2021).',
+            },
+            {
+                type: 'Reference',
+                text: 'Laudon, K. C., & Traver, C. G. (2021). *E-commerce 2021: Business, technology, society*. Pearson.',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: originalBlocks,
+            provider: 'gemini-cli',
+            userMessage: 'quita referencias no usadas',
+        });
+
+        expect(result.modifiedBlocks).toBe(0);
+        expect(result.blocks).toEqual(originalBlocks);
+        expect(result.updates).toEqual([]);
+        expect(result.explanation).toContain('rollback conservador');
+    });
+
     it('should fall back from Gemini CLI to Gemini API for reference review when enabled', async () => {
         const cliError = Object.assign(new Error('Rate Limit Exceeded'), { status: 429 });
         generateContentMock.mockRejectedValue(cliError);

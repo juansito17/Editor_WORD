@@ -31,7 +31,7 @@ export type CitationAuditResult = {
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5']);
 const PARENTHETICAL_CITATION_RE = /\(([^()]*?(?:n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
-const NARRATIVE_CITATION_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.\-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.|\[[^\]]+\]|según|segun)+(?:\s+(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.\-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.|\[[^\]]+\]|según|segun))*)\s+\((n\.d\.|\d{4}[a-z]?)([^)]*)\)/gi;
+const NARRATIVE_CITATION_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.\-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.|\[[^\]]+\]|según|segun|-)+(?:\s+(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.\-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.|\[[^\]]+\]|según|segun|-))*)\s+\((n\.d\.|\d{4}[a-z]?)([^)]*)\)/gi;
 
 function cloneRegex(regex: RegExp): RegExp {
     return new RegExp(regex.source, regex.flags);

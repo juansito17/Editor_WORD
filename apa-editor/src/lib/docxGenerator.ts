@@ -77,7 +77,10 @@ function getReferenceSortKey(ref: ReferenceMetadata): string {
 }
 
 function isReferenceHeadingBlock(block: any): boolean {
-    return ['Heading1', 'Heading2'].includes(block?.type) && /^(referencias|references)$/i.test((block?.text ?? '').trim());
+    // Deteccion estructural: tratamos como heading de referencias cualquier Heading1/Heading2.
+    // La validacion contextual se hace al ubicarlo inmediatamente antes del primer bloque Reference
+    // (ignorando parrafos vacios).
+    return ['Heading1', 'Heading2'].includes(block?.type);
 }
 
 function isEmptyParagraphBlock(block: any): boolean {

@@ -86,3 +86,10 @@ Este documento mapea la cobertura real del editor frente a normas APA 7 relevant
 2. Extender ReferenceMetadata y el parser para tesis, conferencias, datasets y software.
 3. Añadir fixtures reales de documentos completos con portada, abstract, headings, tablas y referencias mixtas.
 4. Mantener esta matriz actualizada cada vez que se añada una regla o un tipo de referencia nuevo.
+
+## Skills de Endurecimiento Incorporadas
+
+- `Validador_de_Intencion_Actual`: reduce desvíos por follow-ups ambiguos (ej. "quita eso") y prioriza la intención del mensaje actual.
+- `FactChecker_de_Afirmaciones`: audita afirmaciones factuales y clasifica evidencia/riesgo.
+- `Gestor_de_Referencias_Especializadas`: normaliza referencias APA 7 para tesis, conferencia, dataset, software, audiovisual y legislación.
+- `Consistency_Fact_Crosscheck`: detecta contradicciones entre narrativa, tablas, figuras, conclusiones y citas.

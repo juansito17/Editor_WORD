@@ -4,6 +4,10 @@ vi.mock('@/lib/docxGenerator', () => ({
     generateApaDocxBuffer: vi.fn(),
 }));
 
+vi.mock('@/lib/citationCorrection', () => ({
+    correctInTextCitations: vi.fn(),
+}));
+
 describe('generate-docx route', () => {
     beforeEach(() => {
         vi.resetModules();
@@ -30,7 +34,13 @@ describe('generate-docx route', () => {
 
     it('should return a docx response when buffer generation succeeds', async () => {
         const docxGenerator = await import('@/lib/docxGenerator');
+        const citationCorrection = await import('@/lib/citationCorrection');
         vi.mocked(docxGenerator.generateApaDocxBuffer).mockResolvedValue(Buffer.from('PK\x03\x04'));
+        vi.mocked(citationCorrection.correctInTextCitations).mockReturnValue({
+            blocks: [{ type: 'Paragraph', text: 'Hello corrected' }],
+            modifiedBlocks: 1,
+            modifiedCitations: 1,
+        });
 
         const { POST } = await import('../src/app/api/generate-docx/route');
         const req = new Request('http://localhost/api/generate-docx', {
@@ -46,6 +56,8 @@ describe('generate-docx route', () => {
         expect(response.headers.get('Content-Type')).toContain('wordprocessingml.document');
         expect(response.headers.get('Content-Disposition')).toContain('Documento_APA7.docx');
         expect(body.equals(Buffer.from('PK\x03\x04'))).toBe(true);
+        expect(citationCorrection.correctInTextCitations).toHaveBeenCalledWith([{ type: 'Paragraph', text: 'Hello' }]);
+        expect(docxGenerator.generateApaDocxBuffer).toHaveBeenCalledWith([{ type: 'Paragraph', text: 'Hello corrected' }]);
     });
 
     it('should return 500 when docx generation fails', async () => {

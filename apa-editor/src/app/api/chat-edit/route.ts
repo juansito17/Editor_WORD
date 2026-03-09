@@ -60,8 +60,9 @@ function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: stri
     if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
 
     const status = (error as any)?.status ?? (error as any)?.response?.status;
-    const message = String((error as any)?.message ?? '');
-    return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
+    const message = String((error as any)?.message ?? '').toLowerCase();
+    const keywords = ['rate limit', 'resource_exhausted', 'unavailable', 'cooling down', 'enfriamiento'];
+    return status === 429 || status === 503 || keywords.some(keyword => message.includes(keyword));
 }
 
 // ── Utilidades ────────────────────────────────────────────────────────────────
@@ -71,11 +72,11 @@ function sse(data: object): string {
 }
 
 function classifyError(err: any): 'rate_limit' | 'auth' | 'timeout' | 'unknown' {
-    const msg = String(err?.message ?? '');
+    const msg = String(err?.message ?? '').toLowerCase();
     const status = err?.status ?? 0;
-    if (status === 429 || msg.includes('429') || /quota|rate.?limit|resource_exhausted/i.test(msg)) return 'rate_limit';
-    if (status === 401 || status === 403 || /invalid.?api.?key|permission/i.test(msg)) return 'auth';
-    if (status === 408 || /timeout|aborted/i.test(msg)) return 'timeout';
+    if (status === 429 || msg.includes('429') || ['quota', 'rate limit', 'resource_exhausted'].some(k => msg.includes(k))) return 'rate_limit';
+    if (status === 401 || status === 403 || ['invalid api key', 'permission'].some(k => msg.includes(k))) return 'auth';
+    if (status === 408 || ['timeout', 'aborted'].some(k => msg.includes(k))) return 'timeout';
     return 'unknown';
 }
 
@@ -221,96 +222,89 @@ async function* streamGitHubCopilot(
 // Usa jsonrepair para manejar todos los casos: control chars, comas finales,
 // comillas no escapadas, JSON truncado, texto extra después del JSON, etc.
 
-// ── Detección de intención "eliminar referencias" ──────────────────────────────
-const DELETE_REFS_RE = /\b(borra(r)?|elimina(r)?|quita(r)?|saca(r)?|suprime|suprimir|remueve|remover)\b.{0,60}\b(referencias?|bibliograf[íi]a|fuentes?|citas?|citaciones?)\b|\b(referencias?|bibliograf[íi]a|fuentes?|citas?|citaciones?)\b.{0,40}\b(que no (uso|uso|se usan|se utilicen)|innecesarias|sobrantes|no citadas)\b/i;
-
-function isDeletingReferences(message: string): boolean {
-    return DELETE_REFS_RE.test(message);
-}
-
-// ── Detección de búsqueda web ────────────────────────────────────────────────
-
-const WEB_SEARCH_RE = /\b(busca|buscar|encuentra|encontrar|localiza|localizar|googlea|investiga|investigar|consulta en internet|referencia de|autor de|artículo de|paper de|doi de|libro de|publicación de|fuente sobre|información sobre|qué dice|quién escribió|año de publicación|cuándo se publicó|datos (de|del|sobre|actualizados)|cifras (de|del|sobre)|estadísticas|estadística|fuente(s)? primaria|dato(s)? actualizado|reciente(s)?|último(s)? informe|último(s)? reporte|noticias (de|sobre)|según (el|la|los|las)|informe (de|del|sobre)|reporte (de|del|sobre)|índice (de|del)|porcentaje (de|del)|tasa (de|del)|crecimiento (de|del)|mercado (de|del)|sector (de|del)|fuente(s)? real(es)?|referencia(s)? real(es)?|fuente(s)? de verdad|referencia(s)? de verdad|fuente(s)? verdadera(s)?|fuente(s)? válida(s)?|fuente(s)? verificada(s)?|fuente(s)? existente(s)?|fuente(s)? bibliográfica(s)?|referencia(s)? bibliográfica(s)?)\b|\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|añade|suma)\b.{0,60}\b(fuentes?|referencias?)\b/i;
-
-function needsWebSearch(message: string): boolean {
-    if (isDeletingReferences(message)) return false;
-    return WEB_SEARCH_RE.test(message);
-}
-
-// ── Detección de intención "añadir referencias" ────────────────────────────────
-
-const ADD_REFS_RE = /\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|suma|dame|sugiere|genera|crea|necesito)\b.{0,60}\b(fuentes?|referencias?)\b|\b(fuentes?|referencias?)\b.{0,40}\b(real(es)?|de verdad|verdadera(s)?|válida(s)?|verificada(s)?|existente(s)?|bibliográfica(s)?|académica(s)?)\b/i;
-
-function isAddingReferences(message: string): boolean {
-    if (isDeletingReferences(message)) return false;
-    return ADD_REFS_RE.test(message);
-}
-
-// ── Detección de verificación de links ─────────────────────────────────────────
-
-const VERIFY_LINKS_RE = /\b(verifica|verificar|comprueba|comprobar|entra a|visita|checa|revisa|comprueba|confirma|valida|existen|funcionan|están?(\s+activ|\s+viv|\s+roto|\s+muerto|\s+disponible)|links? (rotos?|muertos?|inválidos?|que no existen?|que fallen?)|urls? (rotas?|muertas?|inválidas?)|404|dead links?)\b/i;
-
-const CORRECT_CITATIONS_RE = /\b(corrige|corregir|ajusta|ajustar|normaliza|normalizar|revisa|revisar|arregla|arreglar|pon|poner)\b.{0,50}\b(citas?|citaciones?|citas intratextuales|citas en el texto|in-text citations?)\b|\b(citas?|citaciones?)\b.{0,50}\b(apa\s*7|apa7|seg[uú]n las referencias|teniendo en cuenta las referencias)\b/i;
-const AUDIT_CITATIONS_RE = /\b(verifica|verificar|revisa|revisar|detecta|detectar|identifica|identificar|encuentra|encontrar|audita|auditar|busca|buscar|comprueba|comprobar)\b.{0,70}\b(citas?|citaciones?|citas intratextuales|citas en el texto)\b.{0,70}\b(sin referencia|sin referencias|no respaldadas|no respaldados|faltantes|faltan|inconsistentes|huérfanas|huerfanas|que no estén en las referencias|que no aparezcan en las referencias)\b|\b(citas?|citaciones?)\b.{0,70}\b(sin referencia|sin referencias|no respaldadas|no respaldados|faltantes|huérfanas|huerfanas)\b/i;
-const CORRECT_REFERENCES_RE = /\b(corrige|corregir|ajusta|ajustar|normaliza|normalizar|revisa|revisar|arregla|arreglar|formatea|formatear|depura|depurar)\b.{0,60}\b(referencias|bibliograf[íi]a|fuentes bibliogr[aá]ficas|lista de referencias)\b|\b(referencias|bibliograf[íi]a)\b.{0,60}\b(apa\s*7|apa7|formato|formatear|corregir|normalizar)\b/i;
-const WORD_CITATION_ISSUE_RE = /\b(word)\b.{0,80}\b(no\s+me\s+la\s+detecta|no\s+detecta|no\s+reconoce|no\s+la\s+reconoce|no\s+me\s+la\s+reconoce|detectar|reconocer)\b|\b(cita|citaci[oó]n|laudon|traver)\b.{0,80}\b(word)\b.{0,80}\b(no\s+detecta|no\s+reconoce)\b/i;
-
-function needsLinkVerification(message: string): boolean {
-    return VERIFY_LINKS_RE.test(message);
-}
-
-function needsCitationCorrection(message: string): boolean {
-    return CORRECT_CITATIONS_RE.test(message);
-}
-
-function needsCitationAudit(message: string): boolean {
-    return AUDIT_CITATIONS_RE.test(message);
-}
-
-function needsReferenceCorrection(message: string): boolean {
-    if (isDeletingReferences(message)) return false;
-    return CORRECT_REFERENCES_RE.test(message);
-}
-
-const ADD_LINKS_TO_REFS_RE = /\b(agrega(r)?|a[ñn]ade|a[ñn]adir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?)\b.{0,80}\b(enlaces?|links?|url[s]?|doi[s]?|hipervínculo[s]?|vínculo[s]?)\b.{0,80}\b(referencias?|bibliograf[íi]a|fuentes?)\b|\b(referencias?|bibliograf[íi]a|fuentes?)\b.{0,80}\b(con\s+)?(sus\s+)?(enlaces?|links?|url[s]?|doi[s]?)\b/i;
-
-function needsReferenceUrlUpdate(message: string): boolean {
-    if (isDeletingReferences(message)) return false;
-    return ADD_LINKS_TO_REFS_RE.test(message);
-}
-
-function needsWordCitationCompatibilityFix(message: string): boolean {
-    return WORD_CITATION_ISSUE_RE.test(message);
-}
 
 /** Extrae todas las URLs http(s) de un array de bloques Reference */
 function extractRefUrls(blocks: any[]): string[] {
     if (!Array.isArray(blocks)) return [];
-    const urlRe = /https?:\/\/[^\s,;)\]]+/g;
     const urls = new Set<string>();
+
+    const trimTrailingPunctuation = (value: string): string => {
+        const trailingChars = new Set(['.', ',', ';', ')', ']']);
+        let end = value.length;
+        while (end > 0 && trailingChars.has(value[end - 1])) end--;
+        return value.slice(0, end);
+    };
+
+    const extractUrlsFromText = (text: string): string[] => {
+        const found: string[] = [];
+        const stops = new Set([' ', '\n', '\t', '\r', ',', ';', ')', ']']);
+        let cursor = 0;
+
+        while (cursor < text.length) {
+            const httpIdx = text.indexOf('http://', cursor);
+            const httpsIdx = text.indexOf('https://', cursor);
+
+            let start = -1;
+            if (httpIdx === -1) start = httpsIdx;
+            else if (httpsIdx === -1) start = httpIdx;
+            else start = Math.min(httpIdx, httpsIdx);
+            if (start === -1) break;
+
+            let end = start;
+            while (end < text.length && !stops.has(text[end])) end++;
+            const candidate = trimTrailingPunctuation(text.slice(start, end));
+            if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
+                found.push(candidate);
+            }
+
+            cursor = Math.max(end, start + 1);
+        }
+
+        return found;
+    };
+
     for (const b of blocks) {
         if (b.type === 'Reference' && b.text) {
-            const matches = String(b.text).matchAll(urlRe);
-            for (const m of matches) urls.add(m[0].replace(/[.,;)\]]+$/, ''));
+            for (const url of extractUrlsFromText(String(b.text))) {
+                urls.add(url);
+            }
         }
     }
     return [...urls];
 }
 
 function normalizeTextForMatching(value: string): string {
-    return value
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-zA-Z0-9\s]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
+    const normalized = value.normalize('NFD').toLowerCase();
+    let interim = '';
+
+    for (const char of normalized) {
+        const code = char.charCodeAt(0);
+        if (code >= 0x0300 && code <= 0x036f) continue;
+
+        const isAlphaNum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+        const isWhitespace = char === ' ' || char === '\n' || char === '\t' || char === '\r';
+        interim += isAlphaNum || isWhitespace ? char : ' ';
+    }
+
+    const compact: string[] = [];
+    let previousWasSpace = true;
+    for (const char of interim) {
+        if (char === ' ') {
+            if (!previousWasSpace) compact.push(' ');
+            previousWasSpace = true;
+        } else {
+            compact.push(char);
+            previousWasSpace = false;
+        }
+    }
+
+    return compact.join('').trim();
 }
 
 function countWords(text: string): number {
-    const trimmed = text.trim();
+    const trimmed = normalizeTextForMatching(text);
     if (!trimmed) return 0;
-    return trimmed.split(/\s+/).filter(Boolean).length;
+    return trimmed.split(' ').filter(Boolean).length;
 }
 
 function countWordsInBlocks(blocks: any[] | null | undefined): number {
@@ -325,7 +319,15 @@ function isLikelyFollowUpMessage(message: string): boolean {
     const trimmed = message.trim();
     if (!trimmed) return false;
     if (trimmed.length <= 40) return true;
-    return /\b(eso|esa|ese|esto|lo|la|le|ahi|all[ií]|aqu[ií]|quedo|qued[oó]|repetid[oa]|corrige|arregla|ajusta|ese nombre|la profe|portada)\b/i.test(trimmed);
+
+    const normalized = normalizeTextForMatching(trimmed);
+    const hints = [
+        'eso', 'esa', 'ese', 'esto', 'lo', 'la', 'le',
+        'ahi', 'alli', 'aqui', 'quedo', 'repetida', 'repetido',
+        'corrige', 'arregla', 'ajusta', 'ese nombre', 'la profe', 'portada',
+    ];
+
+    return hints.some(hint => normalized.includes(hint));
 }
 
 function buildEffectiveMessage(message: string, history: { role: string; content: string }[]): string {
@@ -349,13 +351,16 @@ function buildEffectiveMessage(message: string, history: { role: string; content
     return contextParts.join('\n');
 }
 
-function isReferenceLookupRequest(message: string): boolean {
-    return /\b(doi|url|link|enlace|internet|web|fuente|referencia)\b/i.test(message)
-        && /\b(busca|buscar|encuentra|encontrar|localiza|localizar|consulta|investiga|revisa|verifica|comprueba)\b/i.test(message);
-}
-
 function shouldLookupAllReferences(message: string): boolean {
-    return /\b(todas?|cada una|cada referencia|toda la bibliograf[íi]a|todas las referencias)\b/i.test(message);
+    const normalized = normalizeTextForMatching(message);
+    const lookupAllHints = [
+        'todas',
+        'cada una',
+        'cada referencia',
+        'toda la bibliografia',
+        'todas las referencias',
+    ];
+    return lookupAllHints.some(hint => normalized.includes(hint));
 }
 
 function selectRelevantReferenceBlocks(message: string, blocks: any[]): any[] {
@@ -450,12 +455,25 @@ function extractKeepCount(msg: string): number | null {
         'una': 1, 'uno': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
         'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9, 'diez': 10,
     };
-    const m = msg.match(
-        /\b(?:solo?|únicamente|conserva[r]?|deja[r]?|mantén|manten|keep|dejar)\s+(?:solo?\s+)?(\d+|una?|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\b/i,
-    );
-    if (!m) return null;
-    const raw = m[1].toLowerCase();
-    return wordMap[raw] ?? (parseInt(raw, 10) || null);
+
+    const normalized = normalizeTextForMatching(msg);
+    const tokens = normalized.split(' ').filter(Boolean);
+    const verbs = new Set(['solo', 'unicamente', 'conserva', 'conservar', 'deja', 'dejar', 'manten', 'keep']);
+
+    for (let i = 0; i < tokens.length; i++) {
+        if (!verbs.has(tokens[i])) continue;
+
+        let j = i + 1;
+        while (j < tokens.length && (tokens[j] === 'solo' || tokens[j] === 'un')) j++;
+        if (j >= tokens.length) continue;
+
+        const raw = tokens[j];
+        const numeric = Number(raw);
+        if (Number.isFinite(numeric) && numeric > 0) return Math.floor(numeric);
+        if (wordMap[raw]) return wordMap[raw];
+    }
+
+    return null;
 }
 
 function clampPageCount(value: number): number {
@@ -471,8 +489,11 @@ export function buildLongFormToolContext(params: {
     const pages = clampPageCount(params.pages);
     const wordsPerPage = 450;
     const targetWords = pages * wordsPerPage;
-    const topic = (params.topic ?? params.docTitle ?? params.message)
-        .replace(/\s+/g, ' ')
+    const rawTopic = String(params.topic ?? params.docTitle ?? params.message ?? '');
+    const topic = rawTopic
+        .split(' ')
+        .filter(Boolean)
+        .join(' ')
         .trim()
         .slice(0, 220);
 
@@ -480,11 +501,11 @@ export function buildLongFormToolContext(params: {
         `MODO REDACCIÓN EXTENSA ACTIVADO: ${pages} página(s) solicitadas.`,
         `Objetivo de extensión: ~${targetWords} palabras (referencia: ${wordsPerPage} palabras por página).`,
         `Tema objetivo: ${topic || 'Tema indicado por el usuario'}.`,
-        'PLAN OBLIGATORIO DE SALIDA:',
-        '- Redacta por secciones con subtítulos APA (Heading1/Heading2) para sostener la extensión.',
-        '- Mantén continuidad argumental y evita relleno repetitivo.',
-        '- Si el usuario pidió referencias, distribuye citas intratextuales y referencias finales coherentes con APA 7.',
-        '- No recortes el contenido por brevedad: prioriza cumplir la extensión pedida.',
+        'GUÍA ADAPTATIVA:',
+        '- Diseña la estructura y profundidad de forma autónoma según el tema y la instrucción actual.',
+        '- Usa subtítulos APA cuando mejoren claridad y cobertura; evita relleno repetitivo.',
+        '- Si el usuario pide referencias, integra citas y referencias finales coherentes con APA 7.',
+        '- Prioriza cumplir la extensión pedida sin sacrificar coherencia.',
         '- Si estás editando documento, devuelve bloques válidos para insertar directamente.',
     ].join('\n');
 }
@@ -541,7 +562,11 @@ export function isRetryableSubagentError(error: unknown): boolean {
     const status = (error as any)?.status ?? (error as any)?.response?.status;
     const message = String((error as any)?.message ?? '').toLowerCase();
     if (status === 408 || status === 429 || status === 503) return true;
-    return /timeout|aborted|rate.?limit|resource_exhausted|temporar|unavailable|network|econnreset|etimedout/i.test(message);
+    const retryableKeywords = [
+        'timeout', 'aborted', 'rate limit', 'resource_exhausted', 'temporar',
+        'unavailable', 'network', 'econnreset', 'etimedout',
+    ];
+    return retryableKeywords.some(keyword => message.includes(keyword));
 }
 
 export function rotateFallbackModels(models: GeminiRestModelId[], attemptIndex: number): GeminiRestModelId[] {
@@ -629,12 +654,13 @@ async function inferLongFormSubagentPlanWithAi(params: {
         `Mensaje del usuario: ${params.userMessage}`,
         `Título/contexto del documento: ${params.docTitle || 'N/A'}`,
         'Tu tarea:',
-        '1) Detectar si el usuario pidió explícitamente escribir una cantidad de páginas/cuartillas/pages.',
+        '1) Detectar si el usuario pidió explícitamente escribir una cantidad de páginas/cuartillas/pages en el mensaje actual.',
         '2) Si NO lo pidió, responde JSON con enabled=false.',
         '3) Si SÍ lo pidió, responde JSON con enabled=true, pages (número), rationale y subagents.',
         '4) En subagents, crea agentes con: id, agentName, role, heading, task, targetWords.',
         'Reglas:',
         '- No inventes fuentes ni datos verificables.',
+        '- No asumas tareas de referencias/citas salvo que el mensaje actual lo pida explícitamente.',
         '- targetWords debe sumar una extensión coherente con pages.',
         '- Responde SOLO JSON sin markdown.',
         'Formato JSON:',
@@ -861,12 +887,19 @@ type EditScope = 'full' | 'references' | 'abstract' | 'introduction' | 'conclusi
 
 /** Detecta si el mensaje apunta a una sección específica del documento (sin llamada extra al LLM). */
 function classifyEditScope(message: string): EditScope {
-    const m = message.toLowerCase();
-    if (/\b(referencia[s]?|bibliograf[íi]a|bibliograph[yi]|fuentes?\s+bibliográficas?|reference[s]?)\b/.test(m)) return 'references';
-    // "abstract" como sección — excluye "un abstract" o "crea abstract" (serían sección nueva = full scope)
-    if (/\b(abstract)\b/.test(m) && !/\b(crea(r)?|agrega(r)?|añade|añadir|genera(r)?|incluye|incluir)\s+(un\s+)?abstract\b/.test(m)) return 'abstract';
-    if (/\bintroducci[oó]n\b/.test(m)) return 'introduction';
-    if (/\bconclusio?n(es)?\b/.test(m)) return 'conclusion';
+    const m = normalizeTextForMatching(message);
+    const hasAny = (terms: string[]) => terms.some(term => m.includes(term));
+
+    if (hasAny(['referencia', 'referencias', 'bibliografia', 'bibliography', 'reference', 'references', 'fuentes bibliograficas'])) {
+        return 'references';
+    }
+
+    const asksCreateAbstract = ['crea abstract', 'agrega abstract', 'anade abstract', 'genera abstract', 'incluye abstract', 'crear abstract']
+        .some(term => m.includes(term) || m.includes(`${term} un`));
+
+    if ((m.includes('abstract') || m.includes('resumen')) && !asksCreateAbstract) return 'abstract';
+    if (m.includes('introduccion')) return 'introduction';
+    if (m.includes('conclusion') || m.includes('conclusiones')) return 'conclusion';
     return 'full';
 }
 
@@ -947,6 +980,7 @@ TAREAS PRINCIPALES:
       → Pregunta qué quiere hacer. Devuelve "blocks": null.
 
 2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference).
+2.1 Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
 }
@@ -959,34 +993,49 @@ function extractSection(scope: EditScope, blocks: any[]): SectionInfo | null {
     if (scope === 'full' || !blocks.length) return null;
 
     if (scope === 'references') {
-        // Empieza en el primer bloque Reference o en el heading "Referencias / References"
-        const start = blocks.findIndex(b =>
-            b.type === 'Reference' ||
-            (['Heading1', 'Heading2'].includes(b.type) && /referencias|references/i.test(b.text ?? ''))
-        );
+        // Empieza en el primer bloque Reference o en el heading inmediatamente anterior a referencias.
+        const start = blocks.findIndex((b, index) => {
+            if (b.type === 'Reference') return true;
+            if (!['Heading1', 'Heading2'].includes(b.type)) return false;
+
+            for (let j = index + 1; j < blocks.length; j++) {
+                const next = blocks[j];
+                const emptyParagraph = next?.type === 'Paragraph' && String(next?.text ?? '').trim().length === 0;
+                if (emptyParagraph) continue;
+                return next?.type === 'Reference';
+            }
+            return false;
+        });
         if (start === -1) return null;
         return { section: blocks.slice(start), start, end: blocks.length - 1 };
     }
 
-    const headingRe: Record<string, RegExp> = {
-        abstract: /\b(abstract|resumen)\b/i,
-        introduction: /\bintroducci[oó]n\b/i,
-        conclusion: /\bconclusio?n(es)?\b/i,
-    };
-    const re = headingRe[scope];
-    if (!re) return null;
-
     const headingIdx = blocks.findIndex(b =>
-        ['Heading1', 'Heading2', 'Heading3'].includes(b.type) && re.test(b.text ?? '')
+        ['Heading1', 'Heading2', 'Heading3'].includes(b.type)
+        && (() => {
+            const text = normalizeTextForMatching(String(b.text ?? ''));
+            if (scope === 'abstract') return text.includes('abstract') || text.includes('resumen');
+            if (scope === 'introduction') return text.includes('introduccion');
+            if (scope === 'conclusion') return text.includes('conclusion') || text.includes('conclusiones');
+            return false;
+        })()
     );
     if (headingIdx === -1) return null;
 
     // El siguiente heading del mismo nivel o superior marca el fin de la sección
-    const headingLevel = parseInt((blocks[headingIdx].type as string).replace('Heading', ''), 10);
+    const headingType = String(blocks[headingIdx].type ?? '');
+    const headingLevel = headingType.startsWith('Heading')
+        ? Number(headingType.slice('Heading'.length))
+        : NaN;
     let end = blocks.length - 1;
     for (let i = headingIdx + 1; i < blocks.length; i++) {
-        const hMatch = (blocks[i].type as string).match(/^Heading(\d)$/);
-        if (hMatch && parseInt(hMatch[1], 10) <= headingLevel) { end = i - 1; break; }
+        const currentType = String(blocks[i].type ?? '');
+        if (!currentType.startsWith('Heading')) continue;
+        const currentLevel = Number(currentType.slice('Heading'.length));
+        if (Number.isFinite(currentLevel) && Number.isFinite(headingLevel) && currentLevel <= headingLevel) {
+            end = i - 1;
+            break;
+        }
     }
     return { section: blocks.slice(headingIdx, end + 1), start: headingIdx, end };
 }
@@ -1061,9 +1110,11 @@ function buildPlanningPrompt(message: string, docTitle: string, toolContext: str
     const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS/SKILLS PREVIAS (Úsalos para decidir si necesitas más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
     return (
         `${context}Mensaje del usuario: "${message}"\n\n${tc}` +
+        `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. ` +
         `¿Necesitas alguna herramienta o habilidad especializada (Skill) para responder correctamente? ` +
         `Si ves una herramienta que empieza por 'skill_', úsala si el usuario pide tareas descritas en su nombre o si crees que sus reglas especializadas ayudarán a la tarea. ` +
-        `Si el usuario solo pide editar texto genérico, no llames ninguna herramienta.`
+        `Si el usuario solo pide editar texto genérico, no llames ninguna herramienta. ` +
+        `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.`
     );
 }
 
@@ -1411,7 +1462,9 @@ export async function POST(req: Request) {
     (async () => {
         try {
             const recentHistory: { role: string; content: string }[] = Array.isArray(history) ? history.slice(-4) : [];
-            const effectiveMessage = buildEffectiveMessage(String(message), recentHistory);
+            const userMessage = String(message);
+            const intentMessage = userMessage.trim();
+            const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory);
             const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
             const historyText = recentHistory.length > 0
                 ? '\n\nCONVERSACIÓN RECIENTE:\n' + recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content.slice(0, 300)}`).join('\n')
@@ -1424,51 +1477,12 @@ export async function POST(req: Request) {
             }
 
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
-            const editScope = hasDocument ? classifyEditScope(effectiveMessage) : 'full';
+            const editScope = hasDocument ? classifyEditScope(intentMessage || effectiveMessage) : 'full';
             const sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
 
             // Emitir estado inicial para mantener la conexión viva
             await send({ status: 'thinking' });
-
-            if (needsWordCitationCompatibilityFix(effectiveMessage) && hasDocument) {
-                await send({ status: 'reviewing_references' });
-                const referenceFix = await runReferenceCorrectionWithAi({
-                    blocks: blocks ?? [],
-                    provider,
-                    apiKey: bodyApiKey as string | undefined,
-                    githubToken: githubToken as string | undefined,
-                    copilotModel: copilotModel as string | undefined,
-                    fallbackModels,
-                    cliFallbackToApiEnabled,
-                    userMessage: `${effectiveMessage}. Corrige la sección final de referencias para que los metadatos queden compatibles con Word y APA 7.`,
-                });
-
-                await send({ status: 'reviewing_citations' });
-                const citationFix = await runCitationCorrectionWithAi({
-                    blocks: referenceFix.blocks,
-                    provider,
-                    apiKey: bodyApiKey as string | undefined,
-                    githubToken: githubToken as string | undefined,
-                    copilotModel: copilotModel as string | undefined,
-                    fallbackModels,
-                    cliFallbackToApiEnabled,
-                    userMessage: `${effectiveMessage}. Corrige la citación intratextual para que quede en APA 7 y sea compatible con el reconocimiento de citas de Word.`,
-                });
-
-                const explanation = [referenceFix.explanation, citationFix.explanation]
-                    .filter(Boolean)
-                    .join(' ')
-                    .trim();
-
-                await send({
-                    blocks: citationFix.blocks,
-                    explanation: explanation || 'Revisé referencias y citas para mejorar la compatibilidad con Word.',
-                    referenceReview: referenceFix,
-                    citationReview: citationFix,
-                });
-                return;
-            }
 
             // ── Herramientas AI: agentic tool loop ──────────────────────────────────────────────────────────────
             let webContext = '';
@@ -1488,7 +1502,7 @@ export async function POST(req: Request) {
                 ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
                 ?? '';
             const aiLongFormPlan = await inferLongFormSubagentPlanWithAi({
-                userMessage: effectiveMessage,
+                userMessage: intentMessage || effectiveMessage,
                 docTitle,
                 provider,
                 apiKey: bodyApiKey as string | undefined,
@@ -1498,13 +1512,12 @@ export async function POST(req: Request) {
                 cliFallbackToApiEnabled,
             });
 
-            let toolCallsResult: ToolCall[] | null = null;
             let toolContextStr = '';
             let loopCount = 0;
             const MAX_AGENT_LOOPS = 4;
 
             while (loopCount < MAX_AGENT_LOOPS) {
-                const currentToolCalls = await planToolCalls(effectiveMessage, docTitle, {
+                const currentToolCalls = await planToolCalls(intentMessage || effectiveMessage, docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
                     githubToken: githubToken as string | undefined,
@@ -1521,14 +1534,10 @@ export async function POST(req: Request) {
                             name: 'plan_long_form_writing',
                             args: {
                                 pages: aiLongFormPlan.pages,
-                                topic: docTitle || effectiveMessage,
+                                topic: docTitle || intentMessage || effectiveMessage,
                             },
                         },
                     ];
-                }
-
-                if (loopCount === 0) {
-                    toolCallsResult = callsToRun.length > 0 ? callsToRun : null;
                 }
 
                 if (callsToRun.length === 0) {
@@ -1550,7 +1559,7 @@ export async function POST(req: Request) {
                             copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
-                            userMessage: effectiveMessage,
+                            userMessage: intentMessage || effectiveMessage,
                         });
                         executedAny = true;
                         continue;
@@ -1565,19 +1574,16 @@ export async function POST(req: Request) {
                             copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
-                            userMessage: effectiveMessage,
+                            userMessage: intentMessage || effectiveMessage,
                         });
                         executedAny = true;
                         continue;
                     }
                     if (call.name === 'correct_references') {
-                        let lookupContext = '';
-                        if (needsWebSearch(effectiveMessage) || isReferenceLookupRequest(effectiveMessage)) {
-                            await send({ thought: 'Iniciando búsqueda de contexto para referenciación...' });
-                            await send({ status: 'searching' });
-                            lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
-                            await send({ status: 'reviewing_references' });
-                        }
+                        await send({ thought: 'Iniciando búsqueda de contexto para referenciación...' });
+                        await send({ status: 'searching' });
+                        const lookupContext = await buildReferenceLookupContext(intentMessage || effectiveMessage, blocks ?? [], effectiveApiKey);
+                        await send({ status: 'reviewing_references' });
                         await send({ thought: 'Evaluando y corrigiendo lista de referencias...', status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
                             blocks: blocks ?? [],
@@ -1587,7 +1593,7 @@ export async function POST(req: Request) {
                             copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
-                            userMessage: effectiveMessage,
+                            userMessage: intentMessage || effectiveMessage,
                             lookupContext,
                         });
                         executedAny = true;
@@ -1625,10 +1631,21 @@ export async function POST(req: Request) {
                 loopCount++;
             }
 
+            if (!webContext && hasDocument && toolContextStr.includes('correct_references')) {
+                try {
+                    const publicLookupContext = await buildPublicReferenceLookupContext(intentMessage || effectiveMessage, blocks ?? []);
+                    if (publicLookupContext) {
+                        webContext = publicLookupContext;
+                    }
+                } catch (publicLookupErr) {
+                    console.warn('public reference lookup failed, continuing without:', publicLookupErr);
+                }
+            }
+
             if (aiLongFormPlan) {
                 const longFormSubagentResult = await runLongFormSubagents({
                     plan: aiLongFormPlan,
-                    userMessage: effectiveMessage,
+                    userMessage: intentMessage || effectiveMessage,
                     docTitle,
                     provider,
                     apiKey: bodyApiKey as string | undefined,
@@ -1651,124 +1668,19 @@ export async function POST(req: Request) {
                 ].join('\n');
             }
 
-            if (toolCallsResult !== null) {
-                if (citationCorrectionResult) {
-                    await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
-                    return;
-                }
+            if (citationCorrectionResult) {
+                await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
+                return;
+            }
 
-                if (citationAuditResult) {
-                    await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
-                    return;
-                }
+            if (citationAuditResult) {
+                await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
+                return;
+            }
 
-                if (referenceCorrectionResult) {
-                    await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
-                    return;
-                }
-            } else {
-                if (needsCitationCorrection(effectiveMessage) && hasDocument) {
-                    await send({ status: 'reviewing_citations' });
-                    citationCorrectionResult = await runCitationCorrectionWithAi({
-                        blocks: blocks ?? [],
-                        provider,
-                        apiKey: bodyApiKey as string | undefined,
-                        githubToken: githubToken as string | undefined,
-                        copilotModel: copilotModel as string | undefined,
-                        fallbackModels,
-                        cliFallbackToApiEnabled,
-                        userMessage: effectiveMessage,
-                    });
-                    await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
-                    return;
-                }
-
-                if (needsCitationAudit(effectiveMessage) && hasDocument) {
-                    await send({ status: 'auditing_citations' });
-                    citationAuditResult = await runCitationAuditWithAi({
-                        blocks: blocks ?? [],
-                        provider,
-                        apiKey: bodyApiKey as string | undefined,
-                        githubToken: githubToken as string | undefined,
-                        copilotModel: copilotModel as string | undefined,
-                        fallbackModels,
-                        cliFallbackToApiEnabled,
-                        userMessage: effectiveMessage,
-                    });
-                    await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
-                    return;
-                }
-
-                if ((needsReferenceCorrection(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) && hasDocument) {
-                    let lookupContext = '';
-                    if (needsWebSearch(effectiveMessage) || isReferenceLookupRequest(effectiveMessage) || needsReferenceUrlUpdate(effectiveMessage)) {
-                        await send({ status: 'searching' });
-                        lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
-                    }
-                    await send({ status: 'reviewing_references' });
-                    referenceCorrectionResult = await runReferenceCorrectionWithAi({
-                        blocks: blocks ?? [],
-                        provider,
-                        apiKey: bodyApiKey as string | undefined,
-                        githubToken: githubToken as string | undefined,
-                        copilotModel: copilotModel as string | undefined,
-                        fallbackModels,
-                        cliFallbackToApiEnabled,
-                        userMessage: effectiveMessage,
-                        lookupContext,
-                    });
-                    await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
-                    return;
-                }
-
-                if (needsWebSearch(effectiveMessage)) {
-                    try {
-                        await send({ status: 'searching' });
-                        const searchQueries = buildSearchQueries(effectiveMessage, blocks ?? []);
-                        const { result: searchResult, mode } = await performWebSearch(searchQueries, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined);
-                        if (searchResult.text) {
-                            webContext = `\n\n${buildWebSearchContext(searchResult, mode)}`;
-                        }
-                        await send({ status: 'thinking' });
-                    } catch (searchErr) {
-                        // La búsqueda falló — continuar sin contexto web (no es fatal)
-                        const message = String((searchErr as any)?.message ?? searchErr ?? 'error');
-                        console.warn(`webSearch failed, continuing without: ${message}`);
-                    }
-                }
-
-                if (!webContext && hasDocument && isReferenceLookupRequest(effectiveMessage)) {
-                    try {
-                        const publicLookupContext = await buildPublicReferenceLookupContext(effectiveMessage, blocks ?? []);
-                        if (publicLookupContext) {
-                            webContext = publicLookupContext;
-                        }
-                    } catch (publicLookupErr) {
-                        console.warn('public reference lookup failed, continuing without:', publicLookupErr);
-                    }
-                }
-
-                if (needsLinkVerification(effectiveMessage) && hasDocument) {
-                    try {
-                        await send({ status: 'verifying' });
-                        const urlsToCheck = extractRefUrls(blocks);
-                        if (urlsToCheck.length > 0) {
-                            const results = await verifyUrls(urlsToCheck);
-                            const lines = results.map(r =>
-                                r.alive
-                                    ? `✅ ${r.url} → HTTP ${r.status} (existe)`
-                                    : `❌ ${r.url} → ${r.error ?? `HTTP ${r.status}`} (no existe o inaccesible)`
-                            );
-                            verifyContext = `\n\nVERIFICACIÓN REAL DE URLs (comprobadas mediante HTTP — resultados 100% reales, no inferidos):\n${lines.join('\n')}\n\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina del documento todas las referencias cuya URL esté marcada con ❌. Si la referencia tiene URL con ❌ pero el resto de los datos (autor, año, título) son válidos y conocidos, puedes mantenerla SIN URL. Si tanto la URL como la fuente son inválidas/inventadas, elimina toda la referencia.`;
-                        } else {
-                            verifyContext = '\n\nNo se encontraron URLs en los bloques de Referencia del documento actual.';
-                        }
-                        await send({ status: 'thinking' });
-                    } catch (verifyErr) {
-                        console.warn('verifyUrls failed, continuing without:', verifyErr);
-                    }
-                }
-
+            if (referenceCorrectionResult) {
+                await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
+                return;
             }
 
             // ── Pre-filtrado semántico de referencias ─────────────────────────────────────────
@@ -1790,7 +1702,7 @@ export async function POST(req: Request) {
                             .trim();
                         try {
                             const selectedIdx = await topKByRelevance({
-                                query: docContext || effectiveMessage,
+                                query: docContext || intentMessage || effectiveMessage,
                                 candidates: refBlocks.map((b: any) => b.text ?? ''),
                                 topK: keepN,
                                 apiKey: effectiveApiKey,
@@ -1805,17 +1717,19 @@ export async function POST(req: Request) {
             const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
 
             let agentRole: AgentRole = 'writer';
-            if (webContext || verifyContext || doiContext || needsWebSearch(effectiveMessage)) {
+            if (webContext || verifyContext || doiContext) {
                 agentRole = 'researcher';
-            } else if (effectiveMessage.toLowerCase().match(/apa|sangría|formato|cita|referencia|norma/)) {
-                agentRole = 'formatter';
             }
             await send({ thought: `Delegando la respuesta final al Agente Especialista: [${agentRole.toUpperCase()}]` });
 
             const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}
 
 INSTRUCCIÓN DEL USUARIO:
-"${effectiveMessage}"
+"${intentMessage || effectiveMessage}"
+
+PRIORIDAD OPERATIVA:
+- Obedece primero la intención literal del mensaje actual del usuario.
+- No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
 
 ${buildDocumentPromptContext({
                 hasDocument,
@@ -1859,9 +1773,8 @@ Reglas de bloques APA 7:
                     ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
                     : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImage);
 
-            // Regex flexible: detecta ---JSON--- con cualquier whitespace alrededor
-            const SEP_RE = /\r?\n?---JSON---\r?\n?/;
-            const SEP = '---JSON---'; // texto fijo para búsqueda en buffer
+            // Separador fijo para dividir explicación y JSON.
+            const SEP = '---JSON---';
             let buffer = '';
             let expStreamed = 0;   // chars ya enviados como delta
             let expDone = false;   // se encontró el separador
@@ -1872,10 +1785,10 @@ Reglas de bloques APA 7:
                 buffer += text;
 
                 if (!expDone) {
-                    const match = SEP_RE.exec(buffer);
-                    if (match) {
-                        sepMatchIdx = match.index;
-                        sepEndIdx = match.index + match[0].length;
+                    const index = buffer.indexOf(SEP);
+                    if (index !== -1) {
+                        sepMatchIdx = index;
+                        sepEndIdx = index + SEP.length;
                         // Enviar el resto de la explicación hasta el separador
                         if (streaming) {
                             const tail = buffer.slice(expStreamed, sepMatchIdx);
@@ -1895,7 +1808,15 @@ Reglas de bloques APA 7:
 
             // Parsear JSON después del separador
             let jsonRaw = (sepEndIdx !== -1 ? buffer.slice(sepEndIdx) : '').trim();
-            jsonRaw = jsonRaw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+            const lowerJsonRaw = jsonRaw.toLowerCase();
+            if (lowerJsonRaw.startsWith('```json')) {
+                jsonRaw = jsonRaw.slice('```json'.length).trim();
+            } else if (jsonRaw.startsWith('```')) {
+                jsonRaw = jsonRaw.slice(3).trim();
+            }
+            if (jsonRaw.endsWith('```')) {
+                jsonRaw = jsonRaw.slice(0, -3).trim();
+            }
             const jStart = jsonRaw.indexOf('{');
             const jEnd = jsonRaw.lastIndexOf('}');
 
@@ -1981,8 +1902,18 @@ Reglas de bloques APA 7:
             console.error('Error in chat-edit:', err);
             const kind = classifyError(err);
             if (kind === 'rate_limit') {
-                const waitMatch = err.message?.match(/(\d+)s/);
-                const waitSec = waitMatch ? parseInt(waitMatch[1]) + 2 : 15;
+                const errorMessage = String(err?.message ?? '');
+                let waitSec = 15;
+                for (let i = 0; i < errorMessage.length; i++) {
+                    if (errorMessage[i] < '0' || errorMessage[i] > '9') continue;
+                    let j = i;
+                    while (j < errorMessage.length && errorMessage[j] >= '0' && errorMessage[j] <= '9') j++;
+                    if (j < errorMessage.length && (errorMessage[j] === 's' || errorMessage[j] === 'S')) {
+                        waitSec = Number(errorMessage.slice(i, j)) + 2;
+                        break;
+                    }
+                    i = j;
+                }
                 await send({ error: 'rate_limit', waitSeconds: waitSec });
             } else {
                 await send({ error: err.message ?? 'Error interno del servidor.' });

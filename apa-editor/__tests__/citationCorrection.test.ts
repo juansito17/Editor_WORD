@@ -105,6 +105,27 @@ describe('correctInTextCitations', () => {
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[0].text).toBe('Hallazgo clave. El sector se define mediante plataformas digitales (Laudon & Traver, 2021).');
     });
+
+    it('should preserve narrative corporate citations with hyphenated institutional names', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'El Observatorio de eCommerce - MinTIC (2024) reporta crecimiento acelerado del sector.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Observatorio de eCommerce - MinTIC',
+                    year: '2024',
+                }
+            }
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('Observatorio de eCommerce - MinTIC (2024) reporta crecimiento acelerado del sector.');
+    });
 });
 
 describe('auditInTextCitations', () => {
@@ -148,6 +169,29 @@ describe('auditInTextCitations', () => {
                 metadata: {
                     author: 'Cámara Colombiana de Comercio Electrónico',
                     year: '2025',
+                }
+            }
+        ];
+
+        const result = auditInTextCitations(blocks);
+
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+        expect(result.issues).toHaveLength(0);
+    });
+
+    it('should match narrative corporate citations that include a hyphen separator', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'El Observatorio de eCommerce - MinTIC (2024) evidencia una expansión del canal digital.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Observatorio de eCommerce - MinTIC',
+                    year: '2024',
                 }
             }
         ];

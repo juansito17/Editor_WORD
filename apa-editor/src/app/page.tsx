@@ -72,6 +72,11 @@ function estimateBlockHeight(block: any): number {
       const lines = Math.max(1, Math.ceil((block.text?.length || 0) / (cpl - 4)));
       return lines * lineH;
     }
+    case 'Reference': {
+      // References tend to be short paragraphs; cap estimation to avoid heading orphaning.
+      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
+      return Math.min(lines, 6) * lineH;
+    }
     default: {
       const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
       return lines * lineH;
@@ -89,26 +94,31 @@ function paginateBlocks(blocks: any[]): any[][] {
 
   const isListItemBlock = (block: any): boolean => block?.type === 'ListItem';
 
-  const isReferencesHeading = (block: any): boolean => {
+  const findNextNonEmptyBlock = (fromIndex: number): any | null => {
+    for (let j = fromIndex + 1; j < blocks.length; j++) {
+      const candidate = blocks[j];
+      const isEmptyParagraph = candidate?.type === 'Paragraph' && String(candidate?.text ?? '').trim().length === 0;
+      if (isEmptyParagraph) continue;
+      return candidate;
+    }
+    return null;
+  };
+
+  const isReferencesHeading = (block: any, index: number): boolean => {
     if (!block || typeof block !== 'object') return false;
-    const isHeading = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(String(block.type));
-    if (!isHeading || typeof block.text !== 'string') return false;
+    if (!isHeadingBlock(block)) return false;
 
-    const headingText = block.text
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[\s.:;-]+$/g, '')
-      .trim();
-
-    return headingText === 'references' || headingText === 'referencias';
+    // Deteccion estructural sin regex: si el siguiente bloque no vacio es Reference,
+    // tratamos este heading como inicio de la seccion de referencias.
+    const nextNonEmpty = findNextNonEmptyBlock(index);
+    return nextNonEmpty?.type === 'Reference';
   };
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
 
     // APA 7: la sección de referencias debe iniciar en una hoja nueva.
-    const startsReferencesSection = !referencesSectionStarted && (isReferencesHeading(block) || block?.type === 'Reference');
+    const startsReferencesSection = !referencesSectionStarted && (isReferencesHeading(block, i) || block?.type === 'Reference');
     if (startsReferencesSection) {
       referencesSectionStarted = true;
       if (pages[pages.length - 1].length > 0) {
@@ -810,7 +820,8 @@ ${baseMsg}` : ''}`
               const msg = `⏳ Límite de velocidad alcanzado. Por favor espera unos ${wait} segundos e intenta de nuevo.`;
               setChatThread(prev => {
                 const next = [...prev];
-                next[next.length - 1] = { role: 'assistant', content: msg };
+                const last = next[next.length - 1];
+                next[next.length - 1] = { role: 'assistant', content: msg, thoughts: last?.thoughts };
                 return next;
               });
               break;
@@ -819,7 +830,8 @@ ${baseMsg}` : ''}`
             if (payload.error) {
               setChatThread(prev => {
                 const next = [...prev];
-                next[next.length - 1] = { role: 'assistant', content: `❌ ${payload.error}` };
+                const last = next[next.length - 1];
+                next[next.length - 1] = { role: 'assistant', content: `❌ ${payload.error}`, thoughts: last?.thoughts };
                 return next;
               });
               break;
@@ -847,7 +859,8 @@ ${baseMsg}` : ''}`
               streamedText += payload.delta;
               setChatThread(prev => {
                 const next = [...prev];
-                next[next.length - 1] = { role: 'assistant', content: streamedText };
+                const last = next[next.length - 1];
+                next[next.length - 1] = { role: 'assistant', content: streamedText, thoughts: last?.thoughts };
                 return next;
               });
               scrollToBottom();
@@ -857,7 +870,8 @@ ${baseMsg}` : ''}`
             if (payload.status === 'searching') {
               setChatThread(prev => {
                 const next = [...prev];
-                next[next.length - 1] = { role: 'assistant', content: '__searching__' };
+                const last = next[next.length - 1];
+                next[next.length - 1] = { role: 'assistant', content: '__searching__', thoughts: last?.thoughts };
                 return next;
               });
             }
@@ -866,7 +880,8 @@ ${baseMsg}` : ''}`
             if (payload.status === 'verifying') {
               setChatThread(prev => {
                 const next = [...prev];
-                next[next.length - 1] = { role: 'assistant', content: '__verifying__' };
+                const last = next[next.length - 1];
+                next[next.length - 1] = { role: 'assistant', content: '__verifying__', thoughts: last?.thoughts };
                 return next;
               });
             }
@@ -879,7 +894,8 @@ ${baseMsg}` : ''}`
               if (!streamedText && payload.explanation) {
                 setChatThread(prev => {
                   const next = [...prev];
-                  next[next.length - 1] = { role: 'assistant', content: payload.explanation };
+                  const last = next[next.length - 1];
+                  next[next.length - 1] = { role: 'assistant', content: payload.explanation, thoughts: last?.thoughts };
                   return next;
                 });
                 streamedText = payload.explanation;
@@ -889,7 +905,8 @@ ${baseMsg}` : ''}`
             if (!payload.blocks && !streamedText && payload.explanation) {
               setChatThread(prev => {
                 const next = [...prev];
-                next[next.length - 1] = { role: 'assistant', content: payload.explanation };
+                const last = next[next.length - 1];
+                next[next.length - 1] = { role: 'assistant', content: payload.explanation, thoughts: last?.thoughts };
                 return next;
               });
               streamedText = payload.explanation;
@@ -903,7 +920,7 @@ ${baseMsg}` : ''}`
         const last = prev[prev.length - 1];
         if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
           const next = [...prev];
-          next[next.length - 1] = { role: 'assistant', content: finalExplanation || 'No se aplicaron cambios visibles.' };
+          next[next.length - 1] = { role: 'assistant', content: finalExplanation || 'No se aplicaron cambios visibles.', thoughts: last.thoughts };
           return next;
         }
         return prev;
@@ -916,7 +933,7 @@ ${baseMsg}` : ''}`
           const last = prev[prev.length - 1];
           if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
             const next = [...prev];
-            next[next.length - 1] = { role: 'assistant', content: '⏹ Generación cancelada.' };
+            next[next.length - 1] = { role: 'assistant', content: '⏹ Generación cancelada.', thoughts: last.thoughts };
             return next;
           }
           return prev;
@@ -925,7 +942,8 @@ ${baseMsg}` : ''}`
         console.error(error);
         setChatThread(prev => {
           const next = [...prev];
-          next[next.length - 1] = { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.' };
+          const last = next[next.length - 1];
+          next[next.length - 1] = { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.', thoughts: last?.thoughts };
           return next;
         });
       }
@@ -1765,14 +1783,19 @@ ${baseMsg}` : ''}`
                           </span>
                         </div>
                         {msg.thoughts && msg.thoughts.length > 0 && (
-                          <div className="mb-2 bg-neutral-100/50 rounded-lg p-2 text-xs text-neutral-500 border border-neutral-100">
-                            {msg.thoughts.map((t, idx) => (
-                              <p key={idx} className="flex items-start gap-1.5 leading-relaxed mb-1 last:mb-0">
-                                <span className="animate-pulse inline-block w-1.5 h-1.5 bg-blue-400 rounded-full mt-1 shrink-0" />
-                                <span>{t}</span>
-                              </p>
-                            ))}
-                          </div>
+                          <details className="mb-2 rounded-lg border border-neutral-200 bg-neutral-50/70 text-xs text-neutral-600 open:bg-white">
+                            <summary className="cursor-pointer select-none px-2.5 py-2 font-medium text-neutral-700">
+                              Pensamiento del agente ({msg.thoughts.length})
+                            </summary>
+                            <div className="px-2.5 pb-2.5 pt-0.5 border-t border-neutral-200">
+                              {msg.thoughts.map((t, idx) => (
+                                <p key={idx} className="flex items-start gap-1.5 leading-relaxed mb-1.5 last:mb-0">
+                                  <span className="inline-block w-1.5 h-1.5 bg-blue-400 rounded-full mt-1 shrink-0" />
+                                  <span>{t}</span>
+                                </p>
+                              ))}
+                            </div>
+                          </details>
                         )}
                         {msg.content === '__thinking__' ? (
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">

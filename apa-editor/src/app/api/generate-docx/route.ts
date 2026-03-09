@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { generateApaDocxBuffer } from '@/lib/docxGenerator';
+import { correctInTextCitations } from '@/lib/citationCorrection';
 
 export async function POST(req: Request) {
     try {
@@ -9,7 +10,10 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: 'Blocks array is required' }, { status: 400 });
         }
 
-        const buffer = await generateApaDocxBuffer(blocks);
+        // Normalize in-text citations right before export so Word receives
+        // the most compatible APA narrative/parenthetical forms.
+        const citationCorrection = correctInTextCitations(blocks);
+        const buffer = await generateApaDocxBuffer(citationCorrection.blocks);
 
         return new Response(buffer as any, {
             headers: {
