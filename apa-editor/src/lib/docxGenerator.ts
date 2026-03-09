@@ -1,4 +1,4 @@
-import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel } from 'docx';
+import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign } from 'docx';
 import JSZip from 'jszip';
 import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
@@ -551,36 +551,104 @@ function buildTableBlock(block: any, tableIndex: number): any[] {
     const text = block.text || '';
     const m = block.metadata || {};
 
-    // Parse Markdown table:
-    const lines = text.split('\n').map((l: string) => l.trim()).filter((l: string) => l && !l.startsWith('|-'));
-    const rows = lines.map((line: string) => line.split('|').filter((_, i, arr) => i > 0 && i < arr.length - 1).map((c: string) => c.trim()));
+    const splitPipeCells = (line: string): string[] => {
+        const trimmed = line.trim();
+        if (!trimmed.includes('|')) return [];
+        const normalized = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+        return normalized.split('|').map(cell => cell.trim()).filter(Boolean);
+    };
+
+    const isSeparatorCell = (cell: string): boolean => {
+        const trimmed = cell.trim();
+        if (!trimmed) return false;
+        const withoutColons = trimmed.replace(/:/g, '');
+        return withoutColons.length >= 3 && [...withoutColons].every(ch => ch === '-');
+    };
+
+    const parsePipeTableRows = (input: string): string[][] | null => {
+        const lines = input
+            .split('\n')
+            .map(line => line.trim())
+            .filter(line => line.length > 0 && line.includes('|'));
+
+        if (lines.length >= 2) {
+            const header = splitPipeCells(lines[0]);
+            const separatorIndex = lines.findIndex((line, index) => {
+                if (index === 0) return false;
+                const cells = splitPipeCells(line);
+                if (cells.length === 0) return false;
+                return cells.every(isSeparatorCell);
+            });
+
+            if (header.length >= 2 && separatorIndex > 0) {
+                const parsedRows = lines
+                    .slice(separatorIndex + 1)
+                    .map(splitPipeCells)
+                    .filter(row => row.length >= header.length)
+                    .map(row => row.slice(0, header.length));
+
+                if (parsedRows.length > 0) {
+                    return [header, ...parsedRows];
+                }
+            }
+        }
+
+        const compactTokens = input.split('|').map(token => token.trim()).filter(Boolean);
+        const firstSeparatorIndex = compactTokens.findIndex(isSeparatorCell);
+        if (firstSeparatorIndex <= 1) return null;
+
+        const header = compactTokens.slice(0, firstSeparatorIndex);
+        let cursor = firstSeparatorIndex;
+        while (cursor < compactTokens.length && isSeparatorCell(compactTokens[cursor])) cursor++;
+
+        const dataTokens = compactTokens.slice(cursor);
+        if (header.length < 2 || dataTokens.length < header.length) return null;
+
+        const parsedRows: string[][] = [header];
+        for (let i = 0; i + header.length <= dataTokens.length; i += header.length) {
+            parsedRows.push(dataTokens.slice(i, i + header.length));
+        }
+
+        return parsedRows.length > 1 ? parsedRows : null;
+    };
+
+    const rows = parsePipeTableRows(text) ?? [];
 
     if (rows.length === 0) return [new Paragraph({ children: [new TextRun({ text: "Error: Tabla vacía", font: "Times New Roman" })] })];
 
     const elementRows = rows.map((rowCells: string[], rowIndex: number) => {
         const isHeader = rowIndex === 0;
         return new TableRow({
-            children: rowCells.map((cell: string) => new TableCell({
-                children: [
-                    new Paragraph({
-                        children: [new TextRun({ text: cell, font: 'Times New Roman', size: 24, bold: isHeader })],
-                        alignment: isHeader ? AlignmentType.CENTER : AlignmentType.LEFT,
-                        spacing: { line: 480, lineRule: 'auto' }, // Double-spaced for APA
-                    })
-                ],
-                borders: isHeader
-                    ? { top: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
-                    : rowIndex === rows.length - 1
-                        ? { bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, top: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
-                        : { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } },
-            }))
-        });
+                children: rowCells.map((cell: string) => new TableCell({
+                    children: [
+                        new Paragraph({
+                            children: [new TextRun({ text: cell, font: 'Times New Roman', size: 24, bold: isHeader })],
+                            alignment: AlignmentType.LEFT,
+                            spacing: { line: 480, lineRule: 'auto' }, // Double-spaced for APA
+                        })
+                    ],
+                    margins: { top: 60, bottom: 60, left: 90, right: 90 },
+                    verticalAlign: VerticalAlign.TOP,
+                    borders: isHeader
+                        ? { top: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
+                        : rowIndex === rows.length - 1
+                            ? { bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, top: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
+                            : { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } },
+                }))
+            });
     });
 
     const docxTable = new Table({
         rows: elementRows,
         width: { size: 100, type: WidthType.PERCENTAGE },
-        borders: { insideVertical: { style: BorderStyle.NONE }, insideHorizontal: { style: BorderStyle.NONE } },
+        borders: {
+            top: { style: BorderStyle.NONE },
+            bottom: { style: BorderStyle.NONE },
+            left: { style: BorderStyle.NONE },
+            right: { style: BorderStyle.NONE },
+            insideVertical: { style: BorderStyle.NONE },
+            insideHorizontal: { style: BorderStyle.NONE },
+        },
     });
 
     const docxContent = [];
@@ -751,9 +819,18 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 },
             },
             children: documentBlocks.flatMap((block: any, index: number) => {
+                const isPipeTableParagraph = block.type === 'Paragraph'
+                    && typeof block.text === 'string'
+                    && block.text.includes('|')
+                    && block.text.includes('---');
+
+                const effectiveBlock = isPipeTableParagraph
+                    ? { ...block, type: 'Table' }
+                    : block;
+
                 // --- Special Handling for Title Page ---
-                if (block.type === 'TitlePage') {
-                    const m = block.metadata || {};
+                if (effectiveBlock.type === 'TitlePage') {
+                    const m = effectiveBlock.metadata || {};
                     return [
                         // APA 7 says Title should be 3-4 lines down from the top.
                         // Each empty paragraph is 1 line.
@@ -772,41 +849,41 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     ];
                 }
 
-                if (block.type === 'Table') {
+                if (effectiveBlock.type === 'Table') {
                     tableCount++;
-                    return buildTableBlock(block, tableCount);
+                    return buildTableBlock(effectiveBlock, tableCount);
                 }
 
-                if (block.type === 'Figure') {
+                if (effectiveBlock.type === 'Figure') {
                     figureCount++;
-                    return buildFigureBlock(block, figureCount);
+                    return buildFigureBlock(effectiveBlock, figureCount);
                 }
 
-                const referenceMeta: ReferenceMetadata | null = block.type === 'Reference'
-                    ? resolveReferenceMetadata(block)
+                const referenceMeta: ReferenceMetadata | null = effectiveBlock.type === 'Reference'
+                    ? resolveReferenceMetadata(effectiveBlock)
                     : null;
-                const rawText = block.type === 'Reference' && referenceMeta
+                const rawText = effectiveBlock.type === 'Reference' && referenceMeta
                     ? buildReferencePlainText(referenceMeta)
-                    : block.text || '';
+                    : effectiveBlock.text || '';
 
                 // Para referencias: insertar zero-width spaces en URLs largas para que
                 // Word pueda hacer line-break y no se salgan del margen de la página.
-                const text = block.type === 'Reference'
+                const text = effectiveBlock.type === 'Reference'
                     ? rawText.replace(/(https?:\/\/[^\s]+)/g, (url: string) =>
                         url.replace(/([/\-_?&=#.])/g, '\u200B$1'))
                     : rawText;
 
                 // Base text format
-                const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(block.type);
-                const isItalic = ['Heading3', 'Heading5'].includes(block.type);
+                const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(effectiveBlock.type);
+                const isItalic = ['Heading3', 'Heading5'].includes(effectiveBlock.type);
                 const baseRunProps = { font: 'Times New Roman' as const, size: 24, bold: isBold, italics: isItalic, color: '000000' };
 
                 // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año)
-                const hasCitations = ['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5'].includes(block.type);
+                const hasCitations = ['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5'].includes(effectiveBlock.type);
                 const textRun = new TextRun({ text, ...baseRunProps });
 
                 const paragraphOptions: any = {
-                    children: block.type === 'Reference' && referenceMeta
+                    children: effectiveBlock.type === 'Reference' && referenceMeta
                         ? buildReferenceRuns(referenceMeta)
                         : hasCitations
                             ? parseCitationRuns(text, tagMap, baseRunProps)
@@ -815,7 +892,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 };
 
                 // Alignment and Indent properties based on block type
-                switch (block.type) {
+                switch (effectiveBlock.type) {
                     case 'Title':
                     case 'Heading1':
                         paragraphOptions.alignment = AlignmentType.CENTER;

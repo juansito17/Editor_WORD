@@ -272,6 +272,35 @@ function correctBlockText(text: string, index: Map<string, CitationReference>): 
     return { text: normalizedText, changes: parenthetical.changes + narrative.changes + (normalizedText !== narrative.text ? 1 : 0) };
 }
 
+function normalizeCitationWhitespace(text: string): string {
+    return text
+        .replace(/,\s*(n\.d\.|\d{4}[a-z]?)/gi, ', $1')
+        .replace(/;\s+/g, '; ')
+        .replace(/\(\s+/g, '(')
+        .replace(/\s+\)/g, ')')
+        .replace(/\s+,/g, ',');
+}
+
+function enforceParentheticalCitations(text: string, index: Map<string, CitationReference>): { text: string; changes: number } {
+    let changes = 0;
+    const converted = text.replace(NARRATIVE_CITATION_RE, (fullMatch, authorCue, year, locator) => {
+        const ref = resolveReference(index, String(authorCue), String(year));
+        if (!ref) return fullMatch;
+
+        const convertedMatch = `(${formatParentheticalAuthor(ref, String(authorCue))}, ${year}${formatLocator(locator)})`;
+        if (convertedMatch !== fullMatch) {
+            changes += 1;
+        }
+        return convertedMatch;
+    });
+
+    const normalized = normalizeCitationWhitespace(converted);
+    return {
+        text: normalized,
+        changes: changes + (normalized !== converted ? 1 : 0),
+    };
+}
+
 function getNarrativeCitationRanges(text: string): Array<{ start: number; end: number }> {
     const ranges: Array<{ start: number; end: number }> = [];
     const regex = cloneRegex(NARRATIVE_CITATION_RE);
@@ -423,4 +452,34 @@ export function auditInTextCitations(blocks: any[]): CitationAuditResult {
         matchedCitations,
         unmatchedCitations: issues.length,
     };
+}
+
+export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorrectionResult {
+    const index = buildReferenceIndex(blocks);
+    if (index.size === 0) {
+        return { blocks, modifiedBlocks: 0, modifiedCitations: 0 };
+    }
+
+    let modifiedBlocks = 0;
+    let modifiedCitations = 0;
+
+    const updatedBlocks = blocks.map(block => {
+        if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') {
+            return block;
+        }
+
+        // First normalize existing parenthetical forms, then force narrative -> parenthetical.
+        const correctedParenthetical = correctParentheticalCitations(block.text, index);
+        const enforced = enforceParentheticalCitations(correctedParenthetical.text, index);
+
+        if (enforced.text === block.text) {
+            return block;
+        }
+
+        modifiedBlocks += 1;
+        modifiedCitations += correctedParenthetical.changes + enforced.changes;
+        return { ...block, text: enforced.text };
+    });
+
+    return { blocks: updatedBlocks, modifiedBlocks, modifiedCitations };
 }

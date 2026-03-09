@@ -39,8 +39,9 @@ Debes usar los siguientes tipos: "TitlePage", "Abstract", "Title", "Heading1", "
    - *Nota:* Para nivel 4 y 5, intenta fusionar el encabezado y el párrafo en un solo bloque si es posible.
 
 4. **CITAS:**
-   - Narrativas: Autor (Año) afirma...
-   - Parentéticas: ... (Autor, Año).
+   - Formato por defecto: parentéticas `... (Autor, Año)`.
+   - Usa narrativa `Autor (Año)` solo si el usuario lo pide de forma explícita.
+   - Para tres o más autores usa `et al.` desde la primera cita.
    - Largas (40+ palabras): Usa bloque "BlockQuote".
 
 5. **LISTAS:**

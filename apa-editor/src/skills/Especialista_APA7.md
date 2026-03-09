@@ -18,7 +18,7 @@ Garantizar que cada detalle del documento cumpla con la normativa APA 7 de forma
    - Nivel 3: Alineado a la izquierda, Negrita Cursiva.
    - Nivel 4: Sangría, negrita, termina con punto y continúa en la misma línea.
    - Nivel 5: Sangría, negrita cursiva, termina con punto y continúa en la misma línea.
-2. **Citas Intratextuales:** Asegura el formato (Autor, Año) o Autor (Año) según corresponda. Maneja correctamente "et al." para tres o más autores.
+2. **Citas Intratextuales:** Usa por defecto el formato parentético `(Autor, Año)`. Usa cita narrativa `Autor (Año)` solo cuando el usuario lo solicite explícitamente. Maneja correctamente `et al.` para tres o más autores desde la primera cita.
 3. **Referencias Finales:** Verifica sangría francesa, orden alfabético y cursivas en títulos de libros o revistas.
 4. **Tablas y Figuras:** Verifica que tengan el número, título y notas en el formato correcto.
 

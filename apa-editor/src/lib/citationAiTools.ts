@@ -203,7 +203,7 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
         'Eres un revisor experto en citación APA 7.',
         'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
         'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
-        'Regla crítica: devuelve las citas en estilo APA en inglés. En citas parentéticas con dos autores usa "&"; en citas narrativas con dos autores usa "and". Si el usuario menciona Word, prioriza una salida compatible con el reconocimiento de citas de Word.',
+        'Regla crítica: devuelve por defecto TODAS las citas intratextuales en formato parentético APA 7: (Autor, Año). Evita citas narrativas salvo instrucción explícita del usuario. Usa "&" para dos autores y usa "et al." desde la primera cita cuando haya tres o más autores.',
         'No modifiques la bibliografía final. Solo puedes sugerir cambios en bloques de texto.',
         'Si una cita es ambigua y no puedes corregirla con suficiente confianza a partir de las referencias finales, déjala intacta y explícalo.',
         'No inventes referencias ni autores.',

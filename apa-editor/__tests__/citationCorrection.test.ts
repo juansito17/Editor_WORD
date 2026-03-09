@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { auditInTextCitations, correctInTextCitations } from '../src/lib/citationCorrection';
+import { auditInTextCitations, correctInTextCitations, enforceParentheticalInTextCitations } from '../src/lib/citationCorrection';
 
 describe('correctInTextCitations', () => {
     it('should normalize two-author parenthetical citations using final references', () => {
@@ -202,5 +202,49 @@ describe('auditInTextCitations', () => {
         expect(result.matchedCitations).toBe(1);
         expect(result.unmatchedCitations).toBe(0);
         expect(result.issues).toHaveLength(0);
+    });
+});
+
+describe('enforceParentheticalInTextCitations', () => {
+    it('should convert narrative citations to parenthetical format', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Laudon y Traver (2021) sostienen que el sector sigue creciendo.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = enforceParentheticalInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('(Laudon & Traver, 2021) sostienen que el sector sigue creciendo.');
+    });
+
+    it('should convert corporate narrative citations with hyphen into parenthetical format', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Según el Observatorio de eCommerce - MinTIC (2024), el canal digital crece.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Observatorio de eCommerce - MinTIC',
+                    year: '2024',
+                },
+            },
+        ];
+
+        const result = enforceParentheticalInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('(Observatorio de eCommerce - MinTIC, 2024), el canal digital crece.');
     });
 });

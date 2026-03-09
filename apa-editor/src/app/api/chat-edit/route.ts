@@ -9,6 +9,7 @@ import { buildSearchQueries, buildWebSearchContext, performWebSearch } from '../
 import { jsonrepair } from 'jsonrepair';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+import { enforceParentheticalInTextCitations } from '@/lib/citationCorrection';
 import {
     createLongFormRun,
     finalizeLongFormRun,
@@ -981,6 +982,7 @@ TAREAS PRINCIPALES:
 
 2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference).
 2.1 Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
+2.2 Formato de citas intratextuales por defecto: usa estilo parentético (Autor, Año). Evita formato narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
 }
@@ -1494,6 +1496,7 @@ export async function POST(req: Request) {
             let citationCorrectionResult: Awaited<ReturnType<typeof runCitationCorrectionWithAi>> | null = null;
             let citationAuditResult: Awaited<ReturnType<typeof runCitationAuditWithAi>> | null = null;
             let referenceCorrectionResult: Awaited<ReturnType<typeof runReferenceCorrectionWithAi>> | null = null;
+            let parentheticalCitationResult: ReturnType<typeof enforceParentheticalInTextCitations> | null = null;
             let longFormToolApplied = false;
 
             const effectiveApiKey = (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
@@ -1564,6 +1567,12 @@ export async function POST(req: Request) {
                         executedAny = true;
                         continue;
                     }
+                    if (call.name === 'enforce_parenthetical_citations') {
+                        await send({ status: 'reviewing_citations', thought: 'Convirtiendo citas intratextuales al formato parentético (Autor, Año)...' });
+                        parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
+                        executedAny = true;
+                        continue;
+                    }
                     if (call.name === 'audit_in_text_citations') {
                         await send({ status: 'auditing_citations' });
                         citationAuditResult = await runCitationAuditWithAi({
@@ -1620,7 +1629,7 @@ export async function POST(req: Request) {
                     executedAny = true;
                 }
 
-                if (citationCorrectionResult || citationAuditResult || referenceCorrectionResult) {
+                if (citationCorrectionResult || citationAuditResult || referenceCorrectionResult || parentheticalCitationResult) {
                     break;
                 }
 
@@ -1666,6 +1675,14 @@ export async function POST(req: Request) {
                         : 'Todas las secciones se generaron sin fallos terminales.',
                     'INSTRUCCIÓN: convierte este borrador en bloques APA válidos y mantenlo íntegro, sin comprimirlo en un resumen.',
                 ].join('\n');
+            }
+
+            if (parentheticalCitationResult) {
+                const explanation = parentheticalCitationResult.modifiedBlocks > 0
+                    ? `Convertí las citas intratextuales al formato parentético APA 7 (Autor, Año). Bloques modificados: ${parentheticalCitationResult.modifiedBlocks}.`
+                    : 'Revisé las citas intratextuales y ya estaban en formato parentético APA 7.';
+                await send({ blocks: parentheticalCitationResult.blocks, explanation, citationReview: parentheticalCitationResult });
+                return;
             }
 
             if (citationCorrectionResult) {
@@ -1730,6 +1747,7 @@ INSTRUCCIÓN DEL USUARIO:
 PRIORIDAD OPERATIVA:
 - Obedece primero la intención literal del mensaje actual del usuario.
 - No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
+- Redacta las citas intratextuales en formato parentético APA 7: (Autor, Año).
 
 ${buildDocumentPromptContext({
                 hasDocument,
@@ -1766,7 +1784,7 @@ Reglas de bloques APA 7:
 - ListItem: solo el texto del ítem, sin viñeta.`;
 
             // Streaming real: los tokens llegan conforme el modelo los genera
-            const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible.";
+            const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra.";
             const messageStream = provider === 'gemini-cli'
                 ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
                 : provider === 'github-copilot'
@@ -1840,6 +1858,11 @@ Reglas de bloques APA 7:
                         ...finalBlocks,
                         ...blocks.slice(sectionInfo.end + 1),
                     ];
+                }
+
+                if (finalBlocks) {
+                    const enforcedParenthetical = enforceParentheticalInTextCitations(finalBlocks);
+                    finalBlocks = enforcedParenthetical.blocks;
                 }
 
                 // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.

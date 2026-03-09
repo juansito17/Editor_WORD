@@ -29,6 +29,72 @@ const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
 
 const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-3-flash-preview';
 
+function splitPipeCells(line: string): string[] {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|')) return [];
+  const normalized = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+  return normalized.split('|').map(cell => cell.trim()).filter(Boolean);
+}
+
+function isMarkdownSeparatorCell(cell: string): boolean {
+  const trimmed = cell.trim();
+  if (!trimmed) return false;
+  const withoutColons = trimmed.replace(/:/g, '');
+  return withoutColons.length >= 3 && [...withoutColons].every(ch => ch === '-');
+}
+
+function parsePipeTableRows(text: string): string[][] | null {
+  const lines = text
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && line.includes('|'));
+
+  if (lines.length >= 2) {
+    const header = splitPipeCells(lines[0]);
+    const separatorIndex = lines.findIndex((line, index) => {
+      if (index === 0) return false;
+      const cells = splitPipeCells(line);
+      if (cells.length === 0) return false;
+      return cells.every(isMarkdownSeparatorCell);
+    });
+
+    if (header.length >= 2 && separatorIndex > 0) {
+      const rows = lines
+        .slice(separatorIndex + 1)
+        .map(splitPipeCells)
+        .filter(row => row.length >= header.length)
+        .map(row => row.slice(0, header.length));
+
+      if (rows.length > 0) {
+        return [header, ...rows];
+      }
+    }
+  }
+
+  // Fallback for compact one-line tables where separator and rows were collapsed.
+  const compactTokens = text.split('|').map(token => token.trim()).filter(Boolean);
+  const firstSeparatorIndex = compactTokens.findIndex(isMarkdownSeparatorCell);
+  if (firstSeparatorIndex <= 1) return null;
+
+  const header = compactTokens.slice(0, firstSeparatorIndex);
+  let cursor = firstSeparatorIndex;
+  while (cursor < compactTokens.length && isMarkdownSeparatorCell(compactTokens[cursor])) cursor++;
+
+  const dataTokens = compactTokens.slice(cursor);
+  if (header.length < 2 || dataTokens.length < header.length) return null;
+
+  const rows: string[][] = [header];
+  for (let i = 0; i + header.length <= dataTokens.length; i += header.length) {
+    rows.push(dataTokens.slice(i, i + header.length));
+  }
+
+  return rows.length > 1 ? rows : null;
+}
+
+function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
+  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite';
+}
+
 interface ChatSession {
   id: string;
   title: string;
@@ -308,6 +374,19 @@ export default function Home() {
       return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
     }
   });
+  const [geminiApiFallbackModels, setGeminiApiFallbackModels] = useState<GeminiRestModelId[]>(() => {
+    if (typeof window === 'undefined') return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    try {
+      const stored = localStorage.getItem('apa-gemini-api-fallback-models');
+      if (!stored) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      const parsed = JSON.parse(stored);
+      if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_REST_MODEL_OPTIONS.includes(value));
+      return filtered.length > 0 ? Array.from(new Set(filtered)) : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    } catch {
+      return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    }
+  });
   const [webSearchPrimaryModel, setWebSearchPrimaryModel] = useState<WebSearchModelId>(() => {
     if (typeof window === 'undefined') return DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
     const stored = localStorage.getItem('apa-web-search-primary-model');
@@ -375,8 +454,8 @@ export default function Home() {
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
     localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
+    localStorage.setItem('apa-gemini-api-fallback-models', JSON.stringify(geminiApiFallbackModels));
     localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
-    localStorage.removeItem('apa-gemini-api-fallback-models');
     setApiKeySaved(true);
     setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
   };
@@ -390,6 +469,41 @@ export default function Home() {
       }
       return [...prev, model];
     });
+  };
+
+  const setGeminiCliPrimaryModel = (model: GeminiRestModelId) => {
+    setGeminiCliFallbackModels(prev => {
+      const remaining = prev.filter(item => item !== model);
+      return [model, ...remaining];
+    });
+  };
+
+  const getGeminiCliPrimaryModel = (): GeminiRestModelId => {
+    return geminiCliFallbackModels[0] ?? DEFAULT_GEMINI_REST_FALLBACK_MODELS[0];
+  };
+
+  const getGeminiCliPreferredWebSearchModel = (): WebSearchModelId => {
+    const ordered = [getGeminiCliPrimaryModel(), ...geminiCliFallbackModels.filter(model => model !== getGeminiCliPrimaryModel())];
+    const compatible = ordered.find(isWebSearchCompatibleModel);
+    return compatible ?? DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
+  };
+
+  const setGeminiApiPrimaryModel = (model: GeminiRestModelId) => {
+    setGeminiApiFallbackModels(prev => {
+      const remaining = prev.filter(item => item !== model);
+      return [model, ...remaining];
+    });
+  };
+
+  const getGeminiApiPrimaryModel = (): GeminiRestModelId => {
+    return geminiApiFallbackModels[0] ?? DEFAULT_GEMINI_REST_FALLBACK_MODELS[0];
+  };
+
+  const getGeminiApiPreferredWebSearchModel = (): WebSearchModelId => {
+    const primary = getGeminiApiPrimaryModel();
+    const ordered = [primary, ...geminiApiFallbackModels.filter(model => model !== primary)];
+    const compatible = ordered.find(isWebSearchCompatibleModel);
+    return compatible ?? DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
   };
 
   const toggleSettingsSection = (section: string) => {
@@ -654,8 +768,16 @@ export default function Home() {
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
-          fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
-          webSearchPrimaryModel,
+          fallbackModels: aiProvider === 'gemini-cli'
+            ? geminiCliFallbackModels
+            : aiProvider === 'gemini-api'
+              ? geminiApiFallbackModels
+              : undefined,
+          webSearchPrimaryModel: aiProvider === 'gemini-cli'
+            ? getGeminiCliPreferredWebSearchModel()
+            : aiProvider === 'gemini-api'
+              ? getGeminiApiPreferredWebSearchModel()
+              : webSearchPrimaryModel,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
         }),
       });
@@ -786,8 +908,16 @@ ${baseMsg}` : ''}`
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
-          fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : undefined,
-          webSearchPrimaryModel,
+          fallbackModels: aiProvider === 'gemini-cli'
+            ? geminiCliFallbackModels
+            : aiProvider === 'gemini-api'
+              ? geminiApiFallbackModels
+              : undefined,
+          webSearchPrimaryModel: aiProvider === 'gemini-cli'
+            ? getGeminiCliPreferredWebSearchModel()
+            : aiProvider === 'gemini-api'
+              ? getGeminiApiPreferredWebSearchModel()
+              : webSearchPrimaryModel,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload,
@@ -1090,8 +1220,48 @@ ${baseMsg}` : ''}`
             <span>{renderInline(block.text.replace(/^[•\-]\s*/, ''))}</span>
           </div>
         );
+      case 'Table': {
+        const rows = parsePipeTableRows(String(block.text ?? ''));
+        if (!rows || rows.length === 0) {
+          return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
+        }
+
+        return (
+          <div key={index} style={{ ...base, textIndent: 0, marginTop: '6pt', marginBottom: '6pt' }}>
+            {block?.metadata?.title && <p style={{ ...base, fontWeight: 'bold' }}>{String(block.metadata.title)}</p>}
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  {rows[0].map((cell, cellIndex) => (
+                    <th key={cellIndex} style={{ borderTop: '1px solid #000', borderBottom: '1px solid #000', textAlign: 'left', padding: '4px 6px', fontWeight: 'bold' }}>
+                      {renderInline(cell)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.slice(1).map((row, rowIndex) => (
+                  <tr key={rowIndex}>
+                    {row.map((cell, cellIndex) => (
+                      <td key={cellIndex} style={{ borderBottom: rowIndex === rows.length - 2 ? '1px solid #000' : 'none', padding: '4px 6px', verticalAlign: 'top' }}>
+                        {renderInline(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {block?.metadata?.note && <p style={{ ...base }}><em>Nota.</em> {String(block.metadata.note)}</p>}
+          </div>
+        );
+      }
       case 'Paragraph':
       default: {
+        const parsedTable = parsePipeTableRows(String(block.text ?? ''));
+        if (parsedTable) {
+          return renderBlock({ ...block, type: 'Table', text: String(block.text ?? '') }, index);
+        }
+
         // Fallback: bullets inline (• A • B • C)
         const inlineBullets = block.text?.split(/\s*•\s*/).filter((s: string) => s.trim());
         if (inlineBullets && inlineBullets.length > 1) {
@@ -1362,24 +1532,68 @@ ${baseMsg}` : ''}`
                             </p>
                           </div>
 
-                          <div className="flex flex-col gap-1.5">
-                            <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
-                              Modelo principal para búsquedas en internet
-                            </label>
-                            <select
-                              id="web-search-primary-model"
-                              value={webSearchPrimaryModel}
-                              onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
-                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                            >
-                              {WEB_SEARCH_MODEL_OPTIONS.map(model => (
-                                <option key={model} value={model}>{model}</option>
-                              ))}
-                            </select>
-                            <p className="text-xs text-neutral-400">
-                              Este modelo se intenta primero cuando la app usa Google Search para búsquedas web. Si falla por límite o indisponibilidad, se prueba automáticamente el siguiente modelo compatible.
-                            </p>
-                          </div>
+                          {aiProvider === 'github-copilot' && (
+                            <div className="flex flex-col gap-1.5">
+                              <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
+                                Modelo auxiliar para búsquedas web (Google)
+                              </label>
+                              <select
+                                id="web-search-primary-model"
+                                value={webSearchPrimaryModel}
+                                onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
+                                className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                              >
+                                {WEB_SEARCH_MODEL_OPTIONS.map(model => (
+                                  <option key={model} value={model}>{model}</option>
+                                ))}
+                              </select>
+                              <p className="text-xs text-neutral-400">
+                                Este selector aplica solo a la búsqueda web auxiliar con tu API key de Google. El modelo de respuesta principal de Copilot se elige arriba en "Modelo de Copilot".
+                              </p>
+                            </div>
+                          )}
+
+                          {aiProvider === 'gemini-api' && (
+                            <div className="flex flex-col gap-1.5">
+                              <label className="text-sm font-medium text-neutral-700" htmlFor="gemini-api-primary-model">
+                                Modelo principal de Gemini API (global)
+                              </label>
+                              <select
+                                id="gemini-api-primary-model"
+                                value={getGeminiApiPrimaryModel()}
+                                onChange={e => setGeminiApiPrimaryModel(e.target.value as GeminiRestModelId)}
+                                className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                              >
+                                {GEMINI_REST_MODEL_OPTIONS.map(model => (
+                                  <option key={model} value={model}>{model}</option>
+                                ))}
+                              </select>
+                              <p className="text-xs text-neutral-400">
+                                Este modelo se usa como prioridad principal para todo el flujo de Gemini API (chat, planificación y redacción). Para búsqueda web se usa automáticamente el primer modelo compatible según este orden.
+                              </p>
+                            </div>
+                          )}
+
+                          {aiProvider === 'gemini-cli' && (
+                            <div className="flex flex-col gap-1.5">
+                              <label className="text-sm font-medium text-neutral-700" htmlFor="gemini-cli-primary-model">
+                                Modelo principal de Gemini CLI (global)
+                              </label>
+                              <select
+                                id="gemini-cli-primary-model"
+                                value={getGeminiCliPrimaryModel()}
+                                onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)}
+                                className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                              >
+                                {GEMINI_REST_MODEL_OPTIONS.map(model => (
+                                  <option key={model} value={model}>{model}</option>
+                                ))}
+                              </select>
+                              <p className="text-xs text-neutral-400">
+                                Este modelo se usa como prioridad principal para redacción, planificación y herramientas en Gemini CLI. Para búsqueda web se usa automáticamente el primer modelo compatible según este orden.
+                              </p>
+                            </div>
+                          )}
                         </>
                       )}
                     </div>

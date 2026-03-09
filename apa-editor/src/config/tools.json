@@ -79,6 +79,14 @@
         }
     },
     {
+        "name": "enforce_parenthetical_citations",
+        "description": "Convierte todas las citas intratextuales al formato parentético APA 7 (Autor, Año). Úsala cuando el usuario pida explícitamente que todas las citas queden parentéticas y no narrativas.",
+        "parameters": {
+            "type": "object",
+            "properties": {}
+        }
+    },
+    {
         "name": "audit_in_text_citations",
         "description": "Detecta las citas intratextuales del documento que no tienen respaldo en las referencias finales. Úsala cuando el usuario pida revisar, detectar o auditar citas faltantes, huérfanas o no respaldadas.",
         "parameters": {
