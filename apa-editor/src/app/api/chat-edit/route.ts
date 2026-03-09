@@ -1948,8 +1948,10 @@ Reglas de bloques APA 7:
                 }
 
                 if (finalBlocks) {
-                    const enforcedParenthetical = enforceParentheticalInTextCitations(finalBlocks);
-                    finalBlocks = enforcedParenthetical.blocks;
+                    // SE ELIMINA LA ENFORZAMIENTO GLOBAL: Esto prevenía citas narrativas solicitadas por el usuario.
+                    // Ahora solo se aplicará si el usuario usa la herramienta explícita.
+                    // const enforcedParenthetical = enforceParentheticalInTextCitations(finalBlocks);
+                    // finalBlocks = enforcedParenthetical.blocks;
                 }
 
                 // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.

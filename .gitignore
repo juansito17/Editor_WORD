@@ -9,3 +9,4 @@ build/
 dist/
 apa-editor/node_modules/
 apa-editor/.next/
+.claude/settings.local.json
