@@ -29,6 +29,7 @@ Debes actuar como un auditor estricto de estructura académica. Si el Actor dej�
 - Si una línea parece navegación interna y no contenido real del documento, elimínala.
 - Si una corrección exige inventar contenido, NO la hagas.
 - Si el Actor detectó una portada, exige que conserve todos los datos visibles de portada en `metadata` y no aceptes una `TitlePage` parcial si faltan autores, afiliación, curso, instructor o fecha que sí estaban en la entrada.
+- Si `metadata.title` del bloque `TitlePage` está vacío o ausente, identifica el título de la portada original: busca la línea que exprese el tema del trabajo (puede ser una palabra inventada, nombre de proyecto, frase descriptiva), descartando nombres de personas, instituciones, programas académicos, asignaturas y fechas. Nunca dejes `metadata.title` vacío si había una portada en la entrada.
 - Si el Actor colocó al docente dentro de `author`, muévelo a `instructor` si la portada evidencia ese rol.
 - Si el Actor puso programa, carrera o facultad en `course` pero también existe una asignatura explícita, conserva la información institucional en `affiliation` y usa la asignatura en `course`.
 - No reescribas el cuerpo del documento salvo para corregir estructura, citas o referencias.

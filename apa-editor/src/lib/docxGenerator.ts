@@ -171,7 +171,7 @@ function buildReferencePlainText(ref: ReferenceMetadata): string {
     const author = ref.author?.trim() || 'Autor desconocido';
     const year = normalizeYear(ref.year);
     const title = ref.title?.trim() || 'Sin título';
-    const url = ref.url?.trim() || (ref.doi ? `https://doi.org/${ref.doi}` : '');
+    const url = ref.doi ? `https://doi.org/${ref.doi}` : (ref.url?.trim() || '');
     const type = normalizeSourceType(ref.type);
 
     if (type === 'JournalArticle' || type === 'ArticleInAPeriodical') {
@@ -200,7 +200,7 @@ function buildReferenceRuns(ref: ReferenceMetadata): TextRun[] {
     const author = ref.author?.trim() || 'Autor desconocido';
     const year = normalizeYear(ref.year);
     const title = ref.title?.trim() || 'Sin título';
-    const url = ref.url?.trim() || (ref.doi ? `https://doi.org/${ref.doi}` : '');
+    const url = ref.doi ? `https://doi.org/${ref.doi}` : (ref.url?.trim() || '');
     const base = { font: 'Times New Roman' as const, size: 24 };
     const runs: TextRun[] = [new TextRun({ text: `${author} (${year}). `, ...base })];
     const type = normalizeSourceType(ref.type);
@@ -521,7 +521,8 @@ function parseCitationRuns(
     // Patrón 2 — Cita narrativa: García (2023) / García et al. (2023) / García & López (2023)
     // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
     const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
-    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:\s+(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:n\.d\.|\d{4}[a-z]?)(?:,\s*p{1,2}\.\s*\d[\d\u2013-]*)?\))/g;
+    // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words
+    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ‘’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ‘’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:n\.d\.|\d{4}[a-z]?)(?:,\s*p{1,2}\.\s*\d[\d\u2013-]*)?\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
         if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
@@ -547,7 +548,7 @@ function parseCitationRuns(
     return runs.length > 0 ? runs : [new TextRun({ text, ...runProps })];
 }
 
-function buildTableBlock(block: any, tableIndex: number): any[] {
+function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, string>): any[] {
     const text = block.text || '';
     const m = block.metadata || {};
 
@@ -660,8 +661,12 @@ function buildTableBlock(block: any, tableIndex: number): any[] {
     }
     docxContent.push(docxTable);
     if (m.note) {
-        // Note below table
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }), new TextRun({ text: m.note, font: 'Times New Roman', size: 24 })], spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
+        // Note below table — use parseCitationRuns so (Author, Year) citations are recognized by Word
+        const noteRuns = [
+            new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }),
+            ...parseCitationRuns(m.note, tagMap, { font: 'Times New Roman', size: 24 }),
+        ];
+        docxContent.push(new Paragraph({ children: noteRuns, spacing: { line: 480, lineRule: 'auto' }, alignment: AlignmentType.LEFT }));
     }
 
     return docxContent;
@@ -851,7 +856,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
 
                 if (effectiveBlock.type === 'Table') {
                     tableCount++;
-                    return buildTableBlock(effectiveBlock, tableCount);
+                    return buildTableBlock(effectiveBlock, tableCount, tagMap);
                 }
 
                 if (effectiveBlock.type === 'Figure') {
@@ -916,7 +921,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     case 'Heading5': {
                         paragraphOptions.heading = block.type === 'Heading4' ? HeadingLevel.HEADING_4 : HeadingLevel.HEADING_5;
                         paragraphOptions.alignment = AlignmentType.LEFT;
-                        paragraphOptions.indent = { firstLine: 720 };
+                        paragraphOptions.indent = { left: 720 };
                         // APA 7: inline — la parte del título va bold (+ italic en H5), el resto normal
                         const dotIdx = text.indexOf('. ');
                         if (dotIdx > -1) {

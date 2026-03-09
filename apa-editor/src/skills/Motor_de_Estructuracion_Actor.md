@@ -19,6 +19,13 @@ Debes usar los siguientes tipos: "TitlePage", "Abstract", "Title", "Heading1", "
 
 1. **PORTADA (TitlePage):**
    - Si detectas información de portada al inicio, devuelve un ÚNICO bloque "TitlePage" con TODOS los datos visibles de portada en `metadata`.
+   - **Detección inteligente del título (`metadata.title`):** El título es la línea que identifica el trabajo académico en sí, NO a las personas ni a la institución. Para identificarlo:
+     - **NO es el título** una línea que sea un nombre de persona (patrón: nombre(s) + apellido(s) compuestos, sin verbos ni preposiciones que indiquen tema).
+     - **NO es el título** el nombre de una institución, universidad, politécnico o facultad.
+     - **NO es el título** el nombre de un programa académico (Ingeniería, Licenciatura, Tecnología…).
+     - **NO es el título** una fecha ni un término que indique rol (Docente, Profesor, Presentado por…).
+     - **SÍ es el título** cualquier línea que exprese el tema, nombre de proyecto, producto, propuesta o trabajo: puede ser una palabra inventada, un nombre propio no humano, una frase descriptiva o una pregunta.
+     - Si hay ambigüedad entre dos líneas candidatas, elige la que semánticamente describa el tema del trabajo, no la que describa a una persona o institución.
    - Conserva autores múltiples en `author` separados por salto de línea si así aparecen en la portada.
    - Conserva la afiliación completa en `affiliation`, incluso si ocupa más de una línea.
    - Usa `course` para la asignatura o materia, `instructor` para docente y `date` para la fecha.
