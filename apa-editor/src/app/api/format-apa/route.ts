@@ -6,10 +6,11 @@ import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
 import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
+import { invokeClaudeCode } from '@/lib/claude-code';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { findSkill } from '@/lib/skills';
 
-type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot';
+type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
 
@@ -164,7 +165,13 @@ async function invokeModel(
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     cliFallbackToApiEnabled = false,
     timeoutMs = 120_000,
+    claudeCodePath?: string,
+    claudeCodeModel?: string,
 ): Promise<string> {
+    if (provider === 'claude-code') {
+        return invokeClaudeCode({ systemPrompt, prompt, claudeCodePath, modelId: claudeCodeModel });
+    }
+
     if (provider === 'github-copilot') {
         return invokeCopilotTextCompletion({
             githubToken: githubToken ?? '',
@@ -324,6 +331,8 @@ export async function POST(req: Request) {
         copilotModel,
         fallbackModels: rawFallbackModels,
         cliFallbackToApiEnabled = false,
+        claudeCodePath,
+        claudeCodeModel,
     } = await req.json() as {
         text?: string;
         provider?: AiProvider;
@@ -332,6 +341,8 @@ export async function POST(req: Request) {
         copilotModel?: string;
         fallbackModels?: GeminiRestModelId[];
         cliFallbackToApiEnabled?: boolean;
+        claudeCodePath?: string;
+        claudeCodeModel?: string;
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -382,6 +393,8 @@ export async function POST(req: Request) {
                         fallbackModels,
                         cliFallbackToApiEnabled,
                         modelTimeoutMs,
+                        claudeCodePath,
+                        claudeCodeModel,
                     );
 
                     let actorBlocks = null;
@@ -412,6 +425,8 @@ export async function POST(req: Request) {
                                 fallbackModels,
                                 cliFallbackToApiEnabled,
                                 modelTimeoutMs,
+                                claudeCodePath,
+                                claudeCodeModel,
                             );
 
                             verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
@@ -460,6 +475,8 @@ export async function POST(req: Request) {
                                 copilotModel,
                                 fallbackModels,
                                 cliFallbackToApiEnabled,
+                                claudeCodePath,
+                                claudeCodeModel,
                                 userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
                             }),
                             aiReviewTimeoutMs,
@@ -484,6 +501,8 @@ export async function POST(req: Request) {
                                 copilotModel,
                                 fallbackModels,
                                 cliFallbackToApiEnabled,
+                                claudeCodePath,
+                                claudeCodeModel,
                                 userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                             }),
                             aiReviewTimeoutMs,

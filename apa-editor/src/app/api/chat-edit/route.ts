@@ -22,6 +22,7 @@ import {
     extractCopilotToolCalls,
     streamCopilotTextCompletion,
 } from '@/lib/githubCopilot';
+import { streamClaudeCode } from '@/lib/claude-code';
 import { loadSkills, findSkill } from '@/lib/skills';
 import type { Skill } from '@/lib/skills';
 
@@ -245,6 +246,15 @@ async function* streamGitHubCopilot(
         maxTokens: 8192,
         signal: AbortSignal.timeout(120_000),
     });
+}
+
+async function* streamClaudeCodeChat(
+    prompt: string,
+    systemPrompt: string,
+    claudeCodePath?: string,
+    claudeCodeModel?: string,
+): AsyncGenerator<string> {
+    yield* streamClaudeCode({ systemPrompt, prompt, claudeCodePath, modelId: claudeCodeModel });
 }
 
 // ── Reparador de JSON malformado ──────────────────────────────────────────────
@@ -677,6 +687,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
     copilotModel?: string;
     fallbackModels: GeminiRestModelId[];
     cliFallbackToApiEnabled: boolean;
+    claudeCodePath?: string;
+    claudeCodeModel?: string;
 }): Promise<LongFormSubagentPlan | null> {
     const prompt = [
         'Eres un planner de subagentes para redacción académica.',
@@ -708,6 +720,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
             copilotModel: params.copilotModel,
             fallbackModels: params.fallbackModels,
             cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
+            claudeCodePath: params.claudeCodePath,
+            claudeCodeModel: params.claudeCodeModel,
         });
 
         const parsed = parseJsonObject(raw);
@@ -735,6 +749,8 @@ async function generateWithProvider(params: {
     copilotModel?: string;
     fallbackModels: GeminiRestModelId[];
     cliFallbackToApiEnabled: boolean;
+    claudeCodePath?: string;
+    claudeCodeModel?: string;
 }): Promise<string> {
     const {
         provider,
@@ -745,8 +761,13 @@ async function generateWithProvider(params: {
         copilotModel,
         fallbackModels,
         cliFallbackToApiEnabled,
+        claudeCodePath,
+        claudeCodeModel,
     } = params;
 
+    if (provider === 'claude-code') {
+        return collectGeneratedText(streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath, claudeCodeModel));
+    }
     if (provider === 'gemini-cli') {
         return collectGeneratedText(streamGeminiCli(prompt, systemPrompt, fallbackModels, apiKey, cliFallbackToApiEnabled));
     }
@@ -767,6 +788,8 @@ export async function runLongFormSubagents(params: {
     fallbackModels: GeminiRestModelId[];
     cliFallbackToApiEnabled: boolean;
     send: (data: object) => Promise<void>;
+    claudeCodePath?: string;
+    claudeCodeModel?: string;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -847,6 +870,8 @@ export async function runLongFormSubagents(params: {
                         copilotModel: params.copilotModel,
                         fallbackModels,
                         cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
+                        claudeCodePath: params.claudeCodePath,
+                        claudeCodeModel: params.claudeCodeModel,
                     }),
                     timeoutMs,
                     `subagente ${section.agentName}`,
@@ -1472,6 +1497,8 @@ export async function POST(req: Request) {
         cliFallbackToApiEnabled = false,
         streaming = true,
         chatImage,
+        claudeCodePath,
+        claudeCodeModel,
     } = await req.json();
 
     if (!message) {
@@ -1542,6 +1569,8 @@ export async function POST(req: Request) {
                 copilotModel: copilotModel as string | undefined,
                 fallbackModels,
                 cliFallbackToApiEnabled,
+                claudeCodePath: claudeCodePath as string | undefined,
+                claudeCodeModel: claudeCodeModel as string | undefined,
             });
 
             let toolContextStr = '';
@@ -1591,6 +1620,8 @@ export async function POST(req: Request) {
                             copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
+                            claudeCodePath: claudeCodePath as string | undefined,
+                            claudeCodeModel: claudeCodeModel as string | undefined,
                             userMessage: intentMessage || effectiveMessage,
                         });
                         executedAny = true;
@@ -1612,6 +1643,8 @@ export async function POST(req: Request) {
                             copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
+                            claudeCodePath: claudeCodePath as string | undefined,
+                            claudeCodeModel: claudeCodeModel as string | undefined,
                             userMessage: intentMessage || effectiveMessage,
                         });
                         executedAny = true;
@@ -1631,6 +1664,8 @@ export async function POST(req: Request) {
                             copilotModel: copilotModel as string | undefined,
                             fallbackModels,
                             cliFallbackToApiEnabled,
+                            claudeCodePath: claudeCodePath as string | undefined,
+                            claudeCodeModel: claudeCodeModel as string | undefined,
                             userMessage: intentMessage || effectiveMessage,
                             lookupContext,
                         });
@@ -1691,6 +1726,8 @@ export async function POST(req: Request) {
                     copilotModel: copilotModel as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
+                    claudeCodePath: claudeCodePath as string | undefined,
+                    claudeCodeModel: claudeCodeModel as string | undefined,
                     send,
                 });
 
@@ -1815,11 +1852,13 @@ Reglas de bloques APA 7:
 
             // Streaming real: los tokens llegan conforme el modelo los genera
             const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
-            const messageStream = provider === 'gemini-cli'
-                ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
-                : provider === 'github-copilot'
-                    ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
-                    : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImage);
+            const messageStream = provider === 'claude-code'
+                ? streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath as string | undefined, claudeCodeModel as string | undefined)
+                : provider === 'gemini-cli'
+                    ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
+                    : provider === 'github-copilot'
+                        ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
+                        : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImage);
 
             // Separador fijo para dividir explicación y JSON.
             const SEP = '---JSON---';
@@ -1949,6 +1988,8 @@ Reglas de bloques APA 7:
                                 copilotModel: copilotModel as string | undefined,
                                 fallbackModels,
                                 cliFallbackToApiEnabled,
+                                claudeCodePath: claudeCodePath as string | undefined,
+                                claudeCodeModel: claudeCodeModel as string | undefined,
                             });
 
                             const expandedJson = parseJsonObject(expandedRaw);

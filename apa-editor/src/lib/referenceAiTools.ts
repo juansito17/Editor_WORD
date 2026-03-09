@@ -2,6 +2,7 @@ import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
+import { invokeClaudeCode } from '@/lib/claude-code';
 import { findSkill } from './skills';
 import { auditInTextCitations } from './citationCorrection';
 
@@ -61,6 +62,8 @@ type InvokeReferenceAiInput = {
     cliFallbackToApiEnabled?: boolean;
     userMessage?: string;
     lookupContext?: string;
+    claudeCodePath?: string;
+    claudeCodeModel?: string;
 };
 
 type ReferenceAiUpdate = {
@@ -274,8 +277,20 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
     });
 }
 
+async function invokeClaudeCodeForReference(prompt: string, claudeCodePath?: string, claudeCodeModel?: string): Promise<string> {
+    return invokeClaudeCode({
+        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
+        prompt,
+        claudeCodePath,
+        modelId: claudeCodeModel,
+    });
+}
+
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
     const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext);
+    if (input.provider === 'claude-code') {
+        return invokeClaudeCodeForReference(prompt, input.claudeCodePath, input.claudeCodeModel);
+    }
     if (input.provider === 'github-copilot') {
         return invokeGitHubCopilot(prompt, input.githubToken, input.copilotModel);
     }
@@ -305,7 +320,9 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
         const repairPrompt = buildRepairPrompt(raw);
         try {
             let repairedRaw: string;
-            if (input.provider === 'github-copilot') {
+            if (input.provider === 'claude-code') {
+                repairedRaw = await invokeClaudeCodeForReference(repairPrompt, input.claudeCodePath, input.claudeCodeModel);
+            } else if (input.provider === 'github-copilot') {
                 repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel);
             } else if (input.provider === 'gemini-cli') {
                 try {

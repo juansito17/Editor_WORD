@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(wait b9nc2xn8l)",
+      "Bash(xargs grep -l \"claude\")",
+      "Read(//c/Users/juanu/Downloads/Editor_WORD/apa-editor/**)"
+    ]
+  }
+}

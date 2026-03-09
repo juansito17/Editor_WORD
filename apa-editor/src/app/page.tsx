@@ -6,6 +6,7 @@ import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, 
 import { motion } from 'framer-motion';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
+import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
 type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview';
@@ -323,7 +324,7 @@ export default function Home() {
 
   // ── Settings ────────────────────────────────────────────────
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot';
+  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code';
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
     if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
     return 'gemini-api';
@@ -353,6 +354,15 @@ export default function Home() {
     return GITHUB_COPILOT_MODEL_OPTIONS.includes(stored as GitHubCopilotModelId)
       ? stored as GitHubCopilotModelId
       : DEFAULT_GITHUB_COPILOT_MODEL;
+  });
+  const [claudeCodePath, setClaudeCodePath] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-claude-code-path') ?? '';
+    return '';
+  });
+  const [claudeCodeModel, setClaudeCodeModel] = useState<ClaudeCodeModelId>(() => {
+    if (typeof window === 'undefined') return DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
+    const stored = localStorage.getItem('apa-claude-code-model');
+    return (CLAUDE_CODE_MODEL_OPTIONS as readonly string[]).includes(stored ?? '') ? stored as ClaudeCodeModelId : DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
   });
   const [cliUseApiForWebTools, setCliUseApiForWebTools] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-use-api-tools') === 'true';
@@ -455,6 +465,8 @@ export default function Home() {
     localStorage.setItem('apa-gemini-api-key', apiKeyInput.trim());
     localStorage.setItem('apa-github-copilot-token', githubCopilotTokenInput.trim());
     localStorage.setItem('apa-github-copilot-model', githubCopilotModel);
+    localStorage.setItem('apa-claude-code-path', claudeCodePath.trim());
+    localStorage.setItem('apa-claude-code-model', claudeCodeModel);
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
@@ -784,6 +796,8 @@ export default function Home() {
               ? getGeminiApiPreferredWebSearchModel()
               : webSearchPrimaryModel,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
+          claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
+          claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
         }),
       });
 
@@ -924,6 +938,8 @@ ${baseMsg}` : ''}`
               ? getGeminiApiPreferredWebSearchModel()
               : webSearchPrimaryModel,
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
+          claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
+          claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload,
         }),
@@ -1130,7 +1146,7 @@ ${baseMsg}` : ''}`
     });
   };
 
-  const renderBlock = (block: any, index: number) => {
+  const renderBlock = (block: any, index: number, tableNum?: number) => {
     // APA 7: Times New Roman 12pt, doble espacio, sin espacio extra entre párrafos
     const base: React.CSSProperties = {
       fontFamily: "'Times New Roman', 'Times', serif",
@@ -1233,7 +1249,8 @@ ${baseMsg}` : ''}`
 
         return (
           <div key={index} style={{ ...base, textIndent: 0, marginTop: '6pt', marginBottom: '6pt' }}>
-            {block?.metadata?.title && <p style={{ ...base, fontWeight: 'bold' }}>{String(block.metadata.title)}</p>}
+            {tableNum != null && <p style={{ ...base, fontWeight: 'bold' }}>Tabla {tableNum}</p>}
+            {block?.metadata?.title && <p style={{ ...base, fontStyle: 'italic' }}>{String(block.metadata.title).replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '')}</p>}
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
@@ -1264,7 +1281,7 @@ ${baseMsg}` : ''}`
       default: {
         const parsedTable = parsePipeTableRows(String(block.text ?? ''));
         if (parsedTable) {
-          return renderBlock({ ...block, type: 'Table', text: String(block.text ?? '') }, index);
+          return renderBlock({ ...block, type: 'Table', text: String(block.text ?? '') }, index, tableNum);
         }
 
         // Fallback: bullets inline (• A • B • C)
@@ -1331,7 +1348,7 @@ ${baseMsg}` : ''}`
                   >
                     <div>
                       <p className="text-sm font-medium">Proveedor</p>
-                      <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : aiProvider === 'gemini-cli' ? 'Gemini CLI (OAuth)' : 'GitHub Copilot (VS Code / OpenAI-compatible)'}</p>
+                      <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : aiProvider === 'gemini-cli' ? 'Gemini CLI (OAuth)' : aiProvider === 'claude-code' ? 'Claude Code (CLI local)' : 'GitHub Copilot (VS Code / OpenAI-compatible)'}</p>
                     </div>
                     <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.provider ? 'rotate-180' : ''}`} />
                   </button>
@@ -1377,6 +1394,20 @@ ${baseMsg}` : ''}`
                         <div>
                           <p className="text-sm font-medium">GitHub Copilot</p>
                           <p className="text-xs text-neutral-500">Usa el endpoint OpenAI-compatible de Copilot. Puede tomar el token desde el campo, desde GITHUB_TOKEN o GH_TOKEN, o desde un token interno válido en cache.</p>
+                        </div>
+                      </label>
+                      <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                        <input
+                          type="radio"
+                          name="provider"
+                          value="claude-code"
+                          checked={aiProvider === 'claude-code'}
+                          onChange={() => setAiProvider('claude-code')}
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <div>
+                          <p className="text-sm font-medium">Claude Code (CLI local)</p>
+                          <p className="text-xs text-neutral-500">Usa la instalación local de Claude Code. Requiere <span className="bg-neutral-100 px-1 rounded font-mono">claude</span> instalado y autenticado con <span className="bg-neutral-100 px-1 rounded font-mono">claude login</span>.</p>
                         </div>
                       </label>
                     </div>
@@ -1480,6 +1511,41 @@ ${baseMsg}` : ''}`
                               ))}
                             </select>
                             <p className="text-xs text-neutral-400">La disponibilidad real depende de tu plan de Copilot. Si uno falla, cambia a otro del listado.</p>
+                          </div>
+                        </>
+                      )}
+
+                      {aiProvider === 'claude-code' && (
+                        <>
+                          <div className="flex flex-col gap-1.5 mt-3">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-path-input">
+                              Ruta al ejecutable <span className="font-mono bg-neutral-100 px-1 rounded">claude</span>
+                            </label>
+                            <input
+                              id="claude-code-path-input"
+                              type="text"
+                              value={claudeCodePath}
+                              onChange={e => setClaudeCodePath(e.target.value)}
+                              placeholder="Dejar vacío para usar 'claude' del PATH"
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            />
+                            <p className="text-xs text-neutral-400">Si <span className="font-mono">claude</span> está en el PATH puedes dejar este campo vacío. De lo contrario indica la ruta absoluta, ej.: <span className="font-mono">C:\Users\tu\AppData\Roaming\npm\claude.cmd</span></p>
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-model-input">
+                              Modelo Claude Code
+                            </label>
+                            <select
+                              id="claude-code-model-input"
+                              value={claudeCodeModel}
+                              onChange={e => setClaudeCodeModel(e.target.value as ClaudeCodeModelId)}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                            >
+                              {CLAUDE_CODE_MODEL_OPTIONS.map(model => (
+                                <option key={model} value={model}>{model}</option>
+                              ))}
+                            </select>
+                            <p className="text-xs text-neutral-400">Requiere tener ese modelo disponible en tu suscripción de Claude.</p>
                           </div>
                         </>
                       )}
@@ -1903,7 +1969,17 @@ ${baseMsg}` : ''}`
 
                 <div className="w-full text-neutral-800">
                   <div className="space-y-0">
-                    {pageBlocks.map((block, i) => renderBlock(block, i))}
+                    {(() => {
+                      const tableNumMap = new Map<any, number>();
+                      let tCount = 0;
+                      for (const b of result.blocks) {
+                        if (b.type === 'Table' || (b.type === 'Paragraph' && parsePipeTableRows(String(b.text ?? '')))) {
+                          tCount++;
+                          tableNumMap.set(b, tCount);
+                        }
+                      }
+                      return pageBlocks.map((block, i) => renderBlock(block, i, tableNumMap.get(block)));
+                    })()}
                   </div>
                 </div>
               </div>

@@ -2,6 +2,7 @@ import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
+import { invokeClaudeCode } from '@/lib/claude-code';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
 
@@ -102,6 +103,8 @@ type InvokeCitationAiInput = {
     fallbackModels?: GeminiRestModelId[];
     cliFallbackToApiEnabled?: boolean;
     userMessage?: string;
+    claudeCodePath?: string;
+    claudeCodeModel?: string;
 };
 
 type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
@@ -321,10 +324,23 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
     });
 }
 
-async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeClaudeCodeForCitation(prompt: string, claudeCodePath?: string, claudeCodeModel?: string): Promise<string> {
+    return invokeClaudeCode({
+        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
+        prompt,
+        claudeCodePath,
+        modelId: claudeCodeModel,
+    });
+}
+
+async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel }: InternalInvokeCitationAiInput): Promise<string> {
     const prompt = mode === 'correct'
         ? buildCorrectionPrompt(blocks, userMessage)
         : buildAuditPrompt(blocks, userMessage);
+
+    if (provider === 'claude-code') {
+        return invokeClaudeCodeForCitation(prompt, claudeCodePath, claudeCodeModel);
+    }
 
     if (provider === 'github-copilot') {
         return invokeGitHubCopilot(prompt, githubToken, copilotModel);
@@ -357,7 +373,9 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
         const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
         try {
             let repairedRaw: string;
-            if (input.provider === 'github-copilot') {
+            if (input.provider === 'claude-code') {
+                repairedRaw = await invokeClaudeCodeForCitation(repairPrompt, input.claudeCodePath, input.claudeCodeModel);
+            } else if (input.provider === 'github-copilot') {
                 repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel);
             } else if (input.provider === 'gemini-cli') {
                 try {
