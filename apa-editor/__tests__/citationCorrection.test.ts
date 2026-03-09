@@ -106,6 +106,27 @@ describe('correctInTextCitations', () => {
         expect(result.blocks[0].text).toBe('Hallazgo clave. El sector se define mediante plataformas digitales (Laudon & Traver, 2021).');
     });
 
+    it('should normalize 3+ author parenthetical citations to et al. form', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La evidencia empírica respalda este patrón (Laudon, Traver y Smith, 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G., Smith, J. A.',
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('La evidencia empírica respalda este patrón (Laudon et al., 2021).');
+    });
+
     it('should preserve narrative corporate citations with hyphenated institutional names', () => {
         const blocks = [
             {
@@ -246,5 +267,26 @@ describe('enforceParentheticalInTextCitations', () => {
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[0].text).toBe('(Observatorio de eCommerce - MinTIC, 2024), el canal digital crece.');
+    });
+
+    it('should convert 3+ author narrative citations to parenthetical et al. format', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Laudon, Traver y Smith (2021) sostienen que el sector sigue creciendo.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G., Smith, J. A.',
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = enforceParentheticalInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('(Laudon et al., 2021) sostienen que el sector sigue creciendo.');
     });
 });

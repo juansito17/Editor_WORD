@@ -11,12 +11,14 @@ import { findSkill } from '@/lib/skills';
 
 type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite-preview',
 ];
 
 const ALLOWED_BLOCK_TYPES = new Set([
@@ -50,7 +52,14 @@ function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
     apiModelId: GeminiCliModelId;
     fallbackModelIds: GeminiCliModelId[];
 } {
-    const normalized = fallbackModels.length > 0 ? fallbackModels : DEFAULT_GEMINI_REST_FALLBACK_MODELS;
+    // Filter only models that are supported by the CLI library
+    const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter((m): m is GeminiCliModelId =>
+        m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview'
+    );
+
+    // If no models remain after filtering, use the first two from the default CLI list as a safe fallback
+    const normalized: GeminiCliModelId[] = cliSupported.length > 0 ? cliSupported : ['gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+
     return {
         apiModelId: normalized[0],
         fallbackModelIds: normalized.slice(1),

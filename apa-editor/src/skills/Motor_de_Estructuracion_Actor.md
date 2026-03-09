@@ -41,7 +41,9 @@ Debes usar los siguientes tipos: "TitlePage", "Abstract", "Title", "Heading1", "
 4. **CITAS:**
    - Formato por defecto: parentéticas `... (Autor, Año)`.
    - Usa narrativa `Autor (Año)` solo si el usuario lo pide de forma explícita.
+   - En citas parentéticas de dos autores usa `&`.
    - Para tres o más autores usa `et al.` desde la primera cita.
+   - Si la referencia de una cita no puede validarse con confianza, no la reescribas agresivamente.
    - Largas (40+ palabras): Usa bloque "BlockQuote".
 
 5. **LISTAS:**

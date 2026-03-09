@@ -75,6 +75,16 @@ describe('githubCopilot utils', () => {
         expect(normalizeGitHubCopilotModel('gpt-5-mini')).toBe('gpt-5-mini');
     });
 
+    it('accepts Gemini 3 preview model ids as valid copilot models', () => {
+        expect(normalizeGitHubCopilotModel('gemini-3-flash-preview')).toBe('gemini-3-flash-preview');
+        expect(normalizeGitHubCopilotModel('gemini-3-pro-preview')).toBe('gemini-3-pro-preview');
+    });
+
+    it('normalizes friendly Gemini model names from the UI to supported ids', () => {
+        expect(normalizeGitHubCopilotModel('Gemini 3 Flash (Preview)')).toBe('gemini-3-flash-preview');
+        expect(normalizeGitHubCopilotModel('Gemini 3 Pro (Preview)')).toBe('gemini-3-pro-preview');
+    });
+
     it('uses an environment token when no explicit GitHub token is provided', () => {
         expect(resolveGitHubTokenFromSources({ env: { GH_TOKEN: 'gh-env-token' } as unknown as NodeJS.ProcessEnv })).toEqual({
             token: 'gh-env-token',

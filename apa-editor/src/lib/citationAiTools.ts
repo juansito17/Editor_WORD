@@ -5,12 +5,22 @@ import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
+
+export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-pro',
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite-preview',
+];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite-preview',
 ];
 
 function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
@@ -204,6 +214,8 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
         'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
         'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
         'Regla crítica: devuelve por defecto TODAS las citas intratextuales en formato parentético APA 7: (Autor, Año). Evita citas narrativas salvo instrucción explícita del usuario. Usa "&" para dos autores y usa "et al." desde la primera cita cuando haya tres o más autores.',
+        'No cambies significado semántico del párrafo; solo corrige forma de citación y puntuación asociada.',
+        'Si existe ambigüedad entre varias referencias posibles, conserva la cita original y reporta la ambigüedad en la explicación.',
         'No modifiques la bibliografía final. Solo puedes sugerir cambios en bloques de texto.',
         'Si una cita es ambigua y no puedes corregirla con suficiente confianza a partir de las referencias finales, déjala intacta y explícalo.',
         'No inventes referencias ni autores.',
@@ -225,6 +237,8 @@ function buildAuditPrompt(blocks: any[], userMessage?: string): string {
         'Eres un auditor experto en citación APA 7.',
         'Debes inspeccionar todas las citas intratextuales del documento y compararlas contra la bibliografía final.',
         'Debes contemplar casos complejos: autores corporativos, siglas, nombres institucionales largos, autores múltiples, et al., conectores en español e inglés y pequeñas variaciones de puntuación.',
+        'Verifica además cumplimiento de política de estilo: por defecto las citas deben quedar en formato parentético (Autor, Año), salvo instrucción explícita del usuario para narrativa.',
+        'Verifica que para tres o más autores se use "et al." desde la primera cita.',
         'Marca solo los casos que no tengan respaldo claro en las referencias finales o cuya correspondencia sea demasiado ambigua.',
         'No inventes referencias.',
     ].join('\n');
@@ -286,7 +300,7 @@ async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelI
         maxOutputTokens: 8192,
     });
     const result = await client.generateContent(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
+        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
         [{ role: 'user', content: prompt }],
     );
     if (!result.text.trim()) {
@@ -299,7 +313,7 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
     return invokeCopilotTextCompletion({
         githubToken: githubToken ?? '',
         model,
-        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
+        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
         prompt,
         temperature: 0.1,
         maxTokens: 8192,

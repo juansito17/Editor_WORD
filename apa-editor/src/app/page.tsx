@@ -7,24 +7,29 @@ import { motion } from 'framer-motion';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
-type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite';
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
+type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
+  'gemini-3.1-pro-preview',
+  'gemini-3.1-flash-lite-preview',
 ];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
   'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
+  'gemini-3.1-pro-preview',
+  'gemini-3.1-flash-lite-preview',
 ];
 
 const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
   'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
 ];
 
 const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-3-flash-preview';
@@ -92,7 +97,7 @@ function parsePipeTableRows(text: string): string[][] | null {
 }
 
 function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
-  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite';
+  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite' || model === 'gemini-3.1-flash-lite-preview';
 }
 
 interface ChatSession {
@@ -1585,9 +1590,11 @@ ${baseMsg}` : ''}`
                                 onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)}
                                 className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
                               >
-                                {GEMINI_REST_MODEL_OPTIONS.map(model => (
-                                  <option key={model} value={model}>{model}</option>
-                                ))}
+                                {GEMINI_REST_MODEL_OPTIONS
+                                  .filter(m => m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview')
+                                  .map(model => (
+                                    <option key={model} value={model}>{model}</option>
+                                  ))}
                               </select>
                               <p className="text-xs text-neutral-400">
                                 Este modelo se usa como prioridad principal para redacción, planificación y herramientas en Gemini CLI. Para búsqueda web se usa automáticamente el primer modelo compatible según este orden.
@@ -1615,20 +1622,22 @@ ${baseMsg}` : ''}`
                     {settingsSectionsOpen.fallback && (
                       <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
                         <p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad. El primero queda como prioridad principal.</p>
-                        {GEMINI_REST_MODEL_OPTIONS.map(model => (
-                          <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
-                            <input
-                              type="checkbox"
-                              checked={geminiCliFallbackModels.includes(model)}
-                              onChange={() => toggleGeminiCliFallbackModel(model)}
-                              className="mt-0.5 accent-blue-600"
-                            />
-                            <div>
-                              <p className="text-sm font-medium">{model}</p>
-                              <p className="text-xs text-neutral-500">{geminiCliFallbackModels[0] === model ? 'Activo · prioridad alta' : geminiCliFallbackModels.includes(model) ? 'Activo' : 'Desactivado'}</p>
-                            </div>
-                          </label>
-                        ))}
+                        {GEMINI_REST_MODEL_OPTIONS
+                          .filter(m => m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview')
+                          .map(model => (
+                            <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                              <input
+                                type="checkbox"
+                                checked={geminiCliFallbackModels.includes(model)}
+                                onChange={() => toggleGeminiCliFallbackModel(model)}
+                                className="mt-0.5 accent-blue-600"
+                              />
+                              <div>
+                                <p className="text-sm font-medium">{model}</p>
+                                <p className="text-xs text-neutral-500">{geminiCliFallbackModels[0] === model ? 'Activo · prioridad alta' : geminiCliFallbackModels.includes(model) ? 'Activo' : 'Desactivado'}</p>
+                              </div>
+                            </label>
+                          ))}
                       </div>
                     )}
                   </div>

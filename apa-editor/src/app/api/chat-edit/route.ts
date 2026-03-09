@@ -27,12 +27,14 @@ import type { Skill } from '@/lib/skills';
 
 export { buildSearchQueries, performWebSearch };
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro';
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite-preview',
 ];
 
 function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
@@ -49,7 +51,14 @@ function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
     apiModelId: GeminiCliModelId;
     fallbackModelIds: GeminiCliModelId[];
 } {
-    const normalized = fallbackModels.length > 0 ? fallbackModels : DEFAULT_GEMINI_REST_FALLBACK_MODELS;
+    // Filter only models that are supported by the CLI library
+    const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter((m): m is GeminiCliModelId =>
+        m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview'
+    );
+
+    // If no models remain after filtering, use the first two from the default CLI list as a safe fallback
+    const normalized: GeminiCliModelId[] = cliSupported.length > 0 ? cliSupported : ['gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+
     return {
         apiModelId: normalized[0],
         fallbackModelIds: normalized.slice(1),
@@ -67,6 +76,25 @@ function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: stri
 }
 
 // ── Utilidades ────────────────────────────────────────────────────────────────
+
+function stripCodeFences(value: string): string {
+    return value
+        .trim()
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+}
+
+function extractJsonObject(raw: string): string {
+    const cleaned = stripCodeFences(raw);
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start === -1 || end === -1 || end < start) {
+        throw new Error('La respuesta del modelo no contiene un objeto JSON completo.');
+    }
+    return cleaned.slice(start, end + 1);
+}
 
 function sse(data: object): string {
     return `data: ${JSON.stringify(data)}\n\n`;
@@ -742,7 +770,7 @@ export async function runLongFormSubagents(params: {
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
-    const systemPrompt = 'Eres un redactor académico experto en APA 7. Escribe texto formal, coherente y sin relleno.';
+    const systemPrompt = 'Eres un redactor académico experto en APA 7. Escribe texto formal, coherente y sin relleno. Por defecto usa citas parentéticas (Autor, Año); usa narrativa solo si el usuario lo exige. Para tres o más autores usa et al. desde la primera cita.';
     const chunks: string[] = new Array(plan.sections.length).fill('');
     const timeoutMs = parsePositiveIntEnv('SUBAGENT_SECTION_TIMEOUT_MS', DEFAULT_SUBAGENT_SECTION_TIMEOUT_MS);
     const maxRetries = parsePositiveIntEnv('SUBAGENT_SECTION_MAX_RETRIES', DEFAULT_SUBAGENT_SECTION_MAX_RETRIES);
@@ -983,6 +1011,7 @@ TAREAS PRINCIPALES:
 2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference).
 2.1 Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
 2.2 Formato de citas intratextuales por defecto: usa estilo parentético (Autor, Año). Evita formato narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
+2.3 Para tres o más autores intratextuales usa "et al." desde la primera cita.
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
 }
@@ -1748,6 +1777,7 @@ PRIORIDAD OPERATIVA:
 - Obedece primero la intención literal del mensaje actual del usuario.
 - No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
 - Redacta las citas intratextuales en formato parentético APA 7: (Autor, Año).
+- Usa "et al." desde la primera cita cuando haya tres o más autores.
 
 ${buildDocumentPromptContext({
                 hasDocument,
@@ -1784,7 +1814,7 @@ Reglas de bloques APA 7:
 - ListItem: solo el texto del ítem, sin viñeta.`;
 
             // Streaming real: los tokens llegan conforme el modelo los genera
-            const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra.";
+            const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
             const messageStream = provider === 'gemini-cli'
                 ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
                 : provider === 'github-copilot'
@@ -1848,7 +1878,25 @@ Reglas de bloques APA 7:
                 const fullText = buffer.trim();
                 await send({ blocks: null, explanation: fullText });
             } else {
-                const parsed = JSON.parse(jsonrepair(jsonRaw.slice(jStart, jEnd + 1)));
+                let parsed: any;
+                try {
+                    const jsonToParse = extractJsonObject(jsonRaw);
+                    parsed = JSON.parse(jsonrepair(jsonToParse));
+                } catch (parseError: any) {
+                    console.error('Failed to parse AI JSON response:', {
+                        error: parseError.message,
+                        position: parseError.position,
+                        jsonRawPreview: jsonRaw.slice(0, 500) + '...',
+                        bufferLength: buffer.length,
+                        sepEndIdx
+                    });
+                    // Fallback: tratar como Tipo A si el JSON es insalvable
+                    const unsent = buffer.slice(expStreamed);
+                    if (unsent && streaming) await send({ delta: unsent });
+                    await send({ blocks: null, explanation: buffer.trim() });
+                    return;
+                }
+
                 const explanation = (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : parsed.explanation ?? 'Hecho.').trim();
                 // Si fue un edit de sección, parcha los bloques devueltos en el documento completo
                 let finalBlocks: any[] | null = parsed.blocks ?? null;

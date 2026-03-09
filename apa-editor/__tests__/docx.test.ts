@@ -341,6 +341,23 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('De la Cruz (2022)');
     });
 
+        it('should convert compact pipe-table paragraph into a DOCX table', async () => {
+            const blocks = [
+                {
+                    type: 'Paragraph',
+                    text: '| Aspecto | Comercio Tradicional en Urabá | Comercio Digital con UrabáGo | :--- | :--- | :--- | Productos | Limitados al espacio físico y stock local visible. | Catálogo extendido y búsqueda centralizada. | Servicios | Atención presencial en horarios restringidos. | Disponibilidad 24/7 y soporte multicanal. |',
+                },
+            ];
+
+            const buffer = await generateApaDocxBuffer(blocks);
+            const zip = await JSZip.loadAsync(buffer);
+            const documentXml = await zip.file('word/document.xml')!.async('string');
+
+            expect(documentXml).toContain('<w:tbl>');
+            expect(documentXml).toContain('Aspecto');
+            expect(documentXml).toContain('Productos');
+            expect(documentXml).toContain('Servicios');
+        });
     it('should prefer parsed reference text over conflicting metadata during export', async () => {
         const blocks = [
             {

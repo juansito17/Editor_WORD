@@ -335,11 +335,12 @@ export interface WebSearchResult {
   sources: { title: string; uri: string }[];
 }
 
-export type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite';
+export type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview';
 
 const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [
   'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
 ];
 
 const DEFAULT_GEMINI_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;

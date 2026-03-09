@@ -31,10 +31,87 @@ export type CitationAuditResult = {
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5']);
 const PARENTHETICAL_CITATION_RE = /\(([^()]*?(?:n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
-const NARRATIVE_CITATION_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.\-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.|\[[^\]]+\]|según|segun|-)+(?:\s+(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ'’.\-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.|\[[^\]]+\]|según|segun|-))*)\s+\((n\.d\.|\d{4}[a-z]?)([^)]*)\)/gi;
+const CITATION_YEAR_RE = /^(n\.d\.|\d{4}[a-z]?)(.*)$/i;
 
 function cloneRegex(regex: RegExp): RegExp {
     return new RegExp(regex.source, regex.flags);
+}
+
+type NarrativeCitationCandidate = {
+    start: number;
+    end: number;
+    authorCue: string;
+    year: string;
+    locator: string;
+};
+
+function isNarrativeBoundaryChar(char: string): boolean {
+    return char === '\n' || char === '.' || char === '!' || char === '?' || char === ';' || char === ':' || char === '(' || char === ')';
+}
+
+function findNarrativeAuthorCueStart(text: string, parenStart: number): number {
+    let cursor = parenStart - 1;
+    while (cursor >= 0 && /\s/.test(text[cursor])) cursor--;
+    if (cursor < 0) return parenStart;
+
+    while (cursor >= 0 && !isNarrativeBoundaryChar(text[cursor])) cursor--;
+    return cursor + 1;
+}
+
+function parseNarrativeCandidateInner(inner: string): { year: string; locator: string } | null {
+    const trimmed = inner.trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(CITATION_YEAR_RE);
+    if (!match) return null;
+    return {
+        year: match[1],
+        locator: match[2] ?? '',
+    };
+}
+
+function findNarrativeCitationCandidates(text: string): NarrativeCitationCandidate[] {
+    const candidates: NarrativeCitationCandidate[] = [];
+    let cursor = 0;
+
+    while (cursor < text.length) {
+        const parenStart = text.indexOf('(', cursor);
+        if (parenStart === -1) break;
+
+        const parenEnd = text.indexOf(')', parenStart + 1);
+        if (parenEnd === -1) break;
+
+        const parsedInner = parseNarrativeCandidateInner(text.slice(parenStart + 1, parenEnd));
+        if (!parsedInner) {
+            cursor = parenStart + 1;
+            continue;
+        }
+
+        const cueStart = findNarrativeAuthorCueStart(text, parenStart);
+        const rawCue = text.slice(cueStart, parenStart).trim();
+        const cueWords = rawCue.split(/\s+/).filter(Boolean);
+        if (!rawCue || cueWords.length > 10) {
+            cursor = parenEnd + 1;
+            continue;
+        }
+
+        const hasUppercaseToken = cueWords.some(word => /[A-ZÁÉÍÓÚÜÑ]/.test(word));
+        if (!hasUppercaseToken) {
+            cursor = parenEnd + 1;
+            continue;
+        }
+
+        candidates.push({
+            start: cueStart,
+            end: parenEnd + 1,
+            authorCue: rawCue,
+            year: parsedInner.year,
+            locator: parsedInner.locator,
+        });
+
+        cursor = parenEnd + 1;
+    }
+
+    return candidates;
 }
 
 function normalizeCitationKey(value: string): string {
@@ -143,6 +220,11 @@ function getAuthorCueCandidates(authorCue: string): string[] {
         .replace(/^(la|el|los|las)\s+/i, '');
     if (trimmedLeadIn) candidates.add(trimmedLeadIn);
 
+    if (words.length > 0) {
+        candidates.add(words[0]);
+        candidates.add(`${words[0]} et al`);
+    }
+
     return [...candidates].filter(Boolean);
 }
 
@@ -243,20 +325,25 @@ function correctParentheticalCitations(text: string, index: Map<string, Citation
 
 function correctNarrativeCitations(text: string, index: Map<string, CitationReference>): { text: string; changes: number } {
     let changes = 0;
-    const corrected = text.replace(NARRATIVE_CITATION_RE, (fullMatch, authorCue, year, locator) => {
-        const ref = resolveReference(index, String(authorCue), String(year));
-        if (!ref) return fullMatch;
+    let corrected = text;
+    const candidates = findNarrativeCitationCandidates(text);
 
-        const correctedMatch = `${formatNarrativeAuthor(ref, String(authorCue))} (${year}${(locator ?? '').trim()})`
+    for (let i = candidates.length - 1; i >= 0; i--) {
+        const candidate = candidates[i];
+        const ref = resolveReference(index, candidate.authorCue, candidate.year);
+        if (!ref) continue;
+
+        const correctedMatch = `${formatNarrativeAuthor(ref, candidate.authorCue)} (${candidate.year}${candidate.locator.trim()})`
             .replace(/\(\s+/g, '(')
             .replace(/\s+\)/g, ')');
 
-        if (correctedMatch !== fullMatch) {
+        const original = text.slice(candidate.start, candidate.end);
+        if (correctedMatch !== original) {
             changes += 1;
         }
 
-        return correctedMatch;
-    });
+        corrected = `${corrected.slice(0, candidate.start)}${correctedMatch}${corrected.slice(candidate.end)}`;
+    }
 
     return { text: corrected, changes };
 }
@@ -283,16 +370,22 @@ function normalizeCitationWhitespace(text: string): string {
 
 function enforceParentheticalCitations(text: string, index: Map<string, CitationReference>): { text: string; changes: number } {
     let changes = 0;
-    const converted = text.replace(NARRATIVE_CITATION_RE, (fullMatch, authorCue, year, locator) => {
-        const ref = resolveReference(index, String(authorCue), String(year));
-        if (!ref) return fullMatch;
+    let converted = text;
+    const candidates = findNarrativeCitationCandidates(text);
 
-        const convertedMatch = `(${formatParentheticalAuthor(ref, String(authorCue))}, ${year}${formatLocator(locator)})`;
-        if (convertedMatch !== fullMatch) {
+    for (let i = candidates.length - 1; i >= 0; i--) {
+        const candidate = candidates[i];
+        const ref = resolveReference(index, candidate.authorCue, candidate.year);
+        if (!ref) continue;
+
+        const convertedMatch = `(${formatParentheticalAuthor(ref, candidate.authorCue)}, ${candidate.year}${formatLocator(candidate.locator)})`;
+        const original = text.slice(candidate.start, candidate.end);
+        if (convertedMatch !== original) {
             changes += 1;
         }
-        return convertedMatch;
-    });
+
+        converted = `${converted.slice(0, candidate.start)}${convertedMatch}${converted.slice(candidate.end)}`;
+    }
 
     const normalized = normalizeCitationWhitespace(converted);
     return {
@@ -302,15 +395,7 @@ function enforceParentheticalCitations(text: string, index: Map<string, Citation
 }
 
 function getNarrativeCitationRanges(text: string): Array<{ start: number; end: number }> {
-    const ranges: Array<{ start: number; end: number }> = [];
-    const regex = cloneRegex(NARRATIVE_CITATION_RE);
-    let match: RegExpExecArray | null;
-
-    while ((match = regex.exec(text)) !== null) {
-        ranges.push({ start: match.index, end: match.index + match[0].length });
-    }
-
-    return ranges;
+    return findNarrativeCitationCandidates(text).map(candidate => ({ start: candidate.start, end: candidate.end }));
 }
 
 function auditParentheticalCitations(
@@ -376,25 +461,24 @@ function auditNarrativeCitations(
     let total = 0;
     let matched = 0;
 
-    text.replace(NARRATIVE_CITATION_RE, (fullMatch, authorCue, year) => {
+    const candidates = findNarrativeCitationCandidates(text);
+    for (const candidate of candidates) {
         total += 1;
 
-        const ref = resolveReference(index, String(authorCue), String(year));
+        const ref = resolveReference(index, candidate.authorCue, candidate.year);
         if (ref) {
             matched += 1;
-            return fullMatch;
+            continue;
         }
 
         issues.push({
-            citationText: fullMatch,
-            authorCue: String(authorCue).trim(),
-            year: String(year).trim(),
+            citationText: text.slice(candidate.start, candidate.end),
+            authorCue: candidate.authorCue.trim(),
+            year: candidate.year.trim(),
             blockIndex,
             blockType,
         });
-
-        return fullMatch;
-    });
+    }
 
     return { issues, total, matched };
 }

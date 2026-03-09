@@ -19,6 +19,7 @@ Garantizar que cada detalle del documento cumpla con la normativa APA 7 de forma
    - Nivel 4: Sangría, negrita, termina con punto y continúa en la misma línea.
    - Nivel 5: Sangría, negrita cursiva, termina con punto y continúa en la misma línea.
 2. **Citas Intratextuales:** Usa por defecto el formato parentético `(Autor, Año)`. Usa cita narrativa `Autor (Año)` solo cuando el usuario lo solicite explícitamente. Maneja correctamente `et al.` para tres o más autores desde la primera cita.
+   - Política técnica obligatoria: para dos autores parentéticos usa `&`; para tres o más usa `et al.` desde la primera mención.
 3. **Referencias Finales:** Verifica sangría francesa, orden alfabético y cursivas en títulos de libros o revistas.
 4. **Tablas y Figuras:** Verifica que tengan el número, título y notas en el formato correcto.
 

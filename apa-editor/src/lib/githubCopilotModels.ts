@@ -1,7 +1,6 @@
 export const GITHUB_COPILOT_MODEL_OPTIONS = [
     'gemini-3-flash-preview',
     'gemini-3-pro-preview',
-    'gemini-3.1-pro-preview',
     'gpt-5-mini',
     'claude-sonnet-4.6',
     'claude-sonnet-4.5',
@@ -21,7 +20,6 @@ export const DEFAULT_GITHUB_COPILOT_MODEL: GitHubCopilotModelId = 'gpt-4o';
 const GITHUB_COPILOT_MODEL_ALIASES: Record<string, GitHubCopilotModelId> = {
     'gemini 3 flash (preview)': 'gemini-3-flash-preview',
     'gemini 3 pro (preview)': 'gemini-3-pro-preview',
-    'gemini 3.1 pro (preview)': 'gemini-3.1-pro-preview',
 };
 
 export function normalizeGitHubCopilotModel(input?: unknown): GitHubCopilotModelId {
