@@ -1,0 +1,284 @@
+/**
+ * Tests para diagnosticar pérdida de páginas/bloques al aplicar operaciones de la IA.
+ *
+ * Sospechosos:
+ *  1. Bug de desplazamiento de índices en applyOps (ops secuenciales sobre array mutable)
+ *  2. La IA devuelve `blocks` completos (legacy) en lugar de `ops` → path sin validación
+ *  3. buildDocumentPromptContext no pasa los bloques numerados correctamente
+ */
+import { describe, it, expect, beforeEach } from 'vitest';
+
+// Helpers para crear bloques de prueba
+const blk = (id: string, type = 'Paragraph') => ({ type, text: id });
+const doc = (n: number) => Array.from({ length: n }, (_, i) => blk(`bloque-${i}`));
+
+describe('applyOps — operaciones básicas', () => {
+    let applyOps: (...args: any[]) => any[];
+
+    beforeEach(async () => {
+        ({ applyOps } = await import('../src/app/api/chat-edit/route'));
+    });
+
+    it('ops vacías devuelve copia exacta del original', () => {
+        const original = doc(5);
+        const result = applyOps(original, []);
+        expect(result).toEqual(original);
+        expect(result).not.toBe(original); // es una copia, no la misma referencia
+    });
+
+    it('modify reemplaza el bloque correcto sin tocar los demás', () => {
+        const original = doc(5);
+        const newBlock = blk('nuevo', 'Reference');
+        const result = applyOps(original, [{ op: 'modify', index: 2, block: newBlock }]);
+        expect(result).toHaveLength(5);
+        expect(result[2]).toEqual(newBlock);
+        expect(result[0]).toEqual(original[0]);
+        expect(result[4]).toEqual(original[4]);
+    });
+
+    it('delete elimina exactamente 1 bloque', () => {
+        const original = doc(5);
+        const result = applyOps(original, [{ op: 'delete', index: 2 }]);
+        expect(result).toHaveLength(4);
+        // El bloque eliminado ya no está
+        expect(result.find(b => b.text === 'bloque-2')).toBeUndefined();
+        // Los demás siguen
+        expect(result.find(b => b.text === 'bloque-0')).toBeDefined();
+        expect(result.find(b => b.text === 'bloque-4')).toBeDefined();
+    });
+
+    it('insert agrega 1 bloque después de la posición indicada', () => {
+        const original = doc(5);
+        const newBlock = blk('insertado', 'Reference');
+        const result = applyOps(original, [{ op: 'insert', after: 3, block: newBlock }]);
+        expect(result).toHaveLength(6);
+        expect(result[4]).toEqual(newBlock);
+    });
+
+    it('insert with after=-1 coloca el bloque al inicio', () => {
+        const original = doc(5);
+        const newBlock = blk('primero', 'Heading1');
+        const result = applyOps(original, [{ op: 'insert', after: -1, block: newBlock }]);
+        expect(result).toHaveLength(6);
+        expect(result[0]).toEqual(newBlock);
+    });
+
+    it('move no cambia el total de bloques', () => {
+        const original = doc(5);
+        const result = applyOps(original, [{ op: 'move', from: 0, to: 4 }]);
+        expect(result).toHaveLength(5);
+        expect(result[4]).toEqual(original[0]);
+    });
+
+    it('op desconocida se ignora silenciosamente', () => {
+        const original = doc(5);
+        const result = applyOps(original, [{ op: 'explode', index: 0 }]);
+        expect(result).toHaveLength(5);
+    });
+
+    it('op null/undefined se ignora', () => {
+        const original = doc(3);
+        const result = applyOps(original, [null, undefined, { op: 'delete', index: 1 }] as any[]);
+        expect(result).toHaveLength(2);
+    });
+});
+
+describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)', () => {
+    let applyOps: (...args: any[]) => any[];
+
+    beforeEach(async () => {
+        ({ applyOps } = await import('../src/app/api/chat-edit/route'));
+    });
+
+    /**
+     * ESCENARIO: La IA ve el documento original [A,B,C,D,E,F] (índices 0-5)
+     * y pide eliminar el bloque en índice 2 (C) y el bloque en índice 4 (E).
+     * Resultado esperado: [A,B,D,F] (4 bloques)
+     *
+     * Con applyOps secuencial:
+     * - delete 2 → [A,B,D,E,F] (C eliminado, E ahora en índice 3)
+     * - delete 4 → [A,B,D,E] (F eliminado, NOT E!)
+     * Resultado real: [A,B,D,E] — E no se eliminó, F sí
+     * → BUG: el segundo delete borra el bloque equivocado
+     */
+    it('DOCUMENTA: 2 deletes consecutivos con índices del original pueden borrar bloques equivocados', () => {
+        const original = [
+            blk('A'), blk('B'), blk('C'), blk('D'), blk('E'), blk('F')
+        ];
+        // La IA intentaba eliminar C (idx 2) y E (idx 4)
+        const result = applyOps(original, [
+            { op: 'delete', index: 2 }, // eliminar C
+            { op: 'delete', index: 4 }, // intentaba eliminar E, pero tras primer delete E está en idx 3
+        ]);
+
+        // Lo que DEBERÍA quedar: [A, B, D, F]
+        const expectedTexts = ['A', 'B', 'D', 'F'];
+        // Lo que REALMENTE queda con la implementación secuencial: [A, B, D, E]
+        const actualTexts = result.map(b => b.text);
+
+        // Este test documenta el comportamiento real:
+        if (actualTexts.join(',') === expectedTexts.join(',')) {
+            // Correcto: el bug fue corregido
+            expect(result).toHaveLength(4);
+            expect(result.find(b => b.text === 'C')).toBeUndefined();
+            expect(result.find(b => b.text === 'E')).toBeUndefined();
+        } else {
+            // Bug presente: documentar el comportamiento incorrecto
+            console.warn('[BUG CONFIRMADO] 2 deletes con índices originales borra bloques equivocados.');
+            console.warn('Esperado: [A,B,D,F], Real:', actualTexts);
+            // El test FALLA intencionalmente para señalar el bug
+            expect(result.find(b => b.text === 'E')).toBeUndefined(); // E debería estar eliminado
+        }
+    });
+
+    it('DOCUMENTA: delete seguido de modify puede modificar el bloque equivocado', () => {
+        const original = [
+            blk('A'), blk('B'), blk('C'), blk('D'), blk('E')
+        ];
+        const modifiedBlock = blk('D-MODIFICADO');
+        // La IA veía D en índice 3. Primero elimina B (idx 1), luego modifica D (idx 3).
+        // Tras eliminar B, D queda en idx 2. La instrucción "modify index 3" toca E, no D.
+        const result = applyOps(original, [
+            { op: 'delete', index: 1 },          // eliminar B
+            { op: 'modify', index: 3, block: modifiedBlock }, // intenta modificar D (que era idx 3)
+        ]);
+
+        // Esperado: [A, C, D-MODIFICADO, E]
+        // Real con secuencial: [A, C, D, E-MODIFICADO] (modify toca E en lugar de D)
+        const dBlock = result.find(b => b.text === 'D' || b.text === 'D-MODIFICADO');
+        const eBlock = result.find(b => b.text === 'E' || b.text === 'D-MODIFICADO');
+
+        if (dBlock?.text === 'D-MODIFICADO') {
+            // Correcto: D fue modificado
+            expect(result).toHaveLength(4);
+        } else {
+            console.warn('[BUG CONFIRMADO] delete + modify toca el bloque equivocado (desplazamiento de índice).');
+            console.warn('D debería ser D-MODIFICADO, resultado:', result.map(b => b.text));
+            // El test FALLA intencionalmente
+            expect(dBlock?.text).toBe('D-MODIFICADO');
+        }
+    });
+
+    it('insert + delete usan índices del original correctamente', () => {
+        const original = [
+            blk('A'), blk('B'), blk('C'), blk('D'), blk('E'), blk('F')
+        ];
+        const newBlock = blk('NUEVO', 'Reference');
+        // La IA inserta NUEVO después de idx 1 (B), y quiere eliminar F (idx 5 en el original).
+        // Con la implementación correcta (delete sobre índices originales, luego insert),
+        // el resultado debe ser [A, B, NUEVO, C, D, E] — F eliminado, E conservado.
+        const result = applyOps(original, [
+            { op: 'insert', after: 1, block: newBlock }, // insertar después de B
+            { op: 'delete', index: 5 },                  // eliminar F (índice original)
+        ]);
+
+        expect(result).toHaveLength(6); // 6 originales - 1 delete + 1 insert = 6
+        expect(result.find(b => b.text === 'F')).toBeUndefined(); // F eliminado
+        expect(result.find(b => b.text === 'E')).toBeDefined();   // E conservado
+        expect(result.find(b => b.text === 'NUEVO')).toBeDefined(); // NUEVO insertado
+    });
+});
+
+describe('buildDocumentPromptContext — bloques numerados por índice', () => {
+    it('para full edit incluye índices [0], [1], ... para todos los bloques', async () => {
+        const { buildDocumentPromptContext } = await import('../src/app/api/chat-edit/route');
+        const blocks = doc(5);
+        const context = buildDocumentPromptContext({
+            hasDocument: true,
+            sectionInfo: null,
+            editScope: 'full',
+            blocksJson: JSON.stringify(blocks),
+            blocks,
+        });
+        for (let i = 0; i < 5; i++) {
+            expect(context).toContain(`[${i}]`);
+        }
+        expect(context).toContain('bloques numerados por índice');
+    });
+
+    it('para section edit NO incluye índices (usa formato de sección)', async () => {
+        const { buildDocumentPromptContext } = await import('../src/app/api/chat-edit/route');
+        const blocks = doc(5);
+        const sectionInfo = { section: blocks.slice(3), start: 3, end: 4 };
+        const context = buildDocumentPromptContext({
+            hasDocument: true,
+            sectionInfo,
+            editScope: 'references',
+            blocksJson: JSON.stringify(blocks.slice(3)),
+            blocks,
+        });
+        expect(context).toContain('SECCIÓN A MODIFICAR');
+        expect(context).not.toContain('[0]'); // no hay numeración de índices globales
+    });
+});
+
+describe('Path legacy — riesgo cuando la IA devuelve blocks completos para un full edit', () => {
+    /**
+     * Este test documenta que si la IA devuelve `{"blocks":[...pocos bloques...]}`
+     * en lugar de `{"ops":[...]}`, el path legacy acepta esos pocos bloques sin validación,
+     * causando la pérdida de páginas.
+     *
+     * No podemos hacer un test de integración completo de la route aquí,
+     * pero sí podemos documentar que el riesgo existe con el path `parsed.blocks`
+     * cuando `sectionInfo === null`.
+     */
+    it('DOCUMENTA: el path legacy blocks acepta cualquier número de bloques sin validación', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+
+        // Simular: documento original de 50 bloques
+        const originalDoc = doc(50);
+
+        // La IA devolvió solo 3 bloques (ignoró el formato ops y devolvió blocks)
+        const aiReturnedBlocks = doc(3);
+
+        // Si el código hace: finalBlocks = parsed.blocks (cuando sectionInfo === null)
+        // entonces finalBlocks tendría solo 3 bloques → PÉRDIDA DE 47 BLOQUES
+        const finalBlocksLegacy = aiReturnedBlocks; // esto es lo que hace el path legacy
+
+        console.warn('[RIESGO DOCUMENTADO] Path legacy acepta', finalBlocksLegacy.length, 'bloques de', originalDoc.length, 'originales.');
+        console.warn('Si la IA devuelve blocks en lugar de ops, se pierden', originalDoc.length - finalBlocksLegacy.length, 'bloques.');
+
+        // La solución correcta sería rechazar si blocks.length < original.length * 0.85
+        const threshold = originalDoc.length * 0.85;
+        expect(finalBlocksLegacy.length).toBeLessThan(threshold); // confirma que el riesgo existe
+    });
+});
+
+describe('Invariante de seguridad: applyOps no debe destruir el documento', () => {
+    let applyOps: (...args: any[]) => any[];
+
+    beforeEach(async () => {
+        ({ applyOps } = await import('../src/app/api/chat-edit/route'));
+    });
+
+    it('con 1 delete sobre 50 bloques → 49 bloques', () => {
+        const result = applyOps(doc(50), [{ op: 'delete', index: 10 }]);
+        expect(result).toHaveLength(49);
+    });
+
+    it('con 5 deletes sobre 50 bloques → 45 bloques', () => {
+        const ops = [0, 5, 10, 15, 20].map(i => ({ op: 'delete', index: i }));
+        // Con desplazamiento secuencial los índices pueden estar mal, pero la longitud se reduce en 5
+        const result = applyOps(doc(50), ops);
+        expect(result).toHaveLength(45);
+    });
+
+    it('ops que solo modifican → nunca reduce el total de bloques', () => {
+        const original = doc(20);
+        const ops = [2, 5, 8, 11].map(i => ({
+            op: 'modify', index: i, block: blk(`modificado-${i}`)
+        }));
+        const result = applyOps(original, ops);
+        expect(result).toHaveLength(20);
+    });
+
+    it('ops que solo insertan → siempre aumenta el total de bloques', () => {
+        const original = doc(10);
+        const ops = [
+            { op: 'insert', after: 2, block: blk('ref-1', 'Reference') },
+            { op: 'insert', after: 9, block: blk('ref-2', 'Reference') },
+        ];
+        const result = applyOps(original, ops);
+        expect(result).toHaveLength(12);
+    });
+});

@@ -99,6 +99,15 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
         .filter(person => person.last);
 
     if (matches.length > 0) return matches;
+
+    // Fallback: first names without period-terminated abbreviations (e.g. full names)
+    // Match "Lastname, Firstname" pairs where Lastname starts with uppercase
+    const fallbackMatches = [...normalized.matchAll(/([A-ZÁ-ÚÑ][^,]+),\s*([^,]+?)(?=,\s*[A-ZÁ-ÚÑ]|,\s*,|$)/g)]
+        .map(match => ({ last: match[1].trim(), first: match[2].trim() }))
+        .filter(person => person.last && person.first);
+
+    if (fallbackMatches.length > 0) return fallbackMatches;
+
     return normalized ? [{ corporate: normalized }] : [];
 }
 
@@ -108,11 +117,14 @@ function normalizeCitationKey(value: string): string {
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/\[[^\]]+\]/g, '')
         .replace(/\bet\s+al\.?/gi, 'et al')
-        .replace(/[“”"'()\[\].,:;]+/g, ' ')
-        .replace(/\s*&\s*/g, ' & ')
+        .replace(/[“””'()\[\].,:;/\u2013\u2014\u2015]+/g, ' ')  // em-dash, en-dash, slash → space
+        .replace(/\s*&\s*/g, ' ')          // treat & as space (same as comma/y)
         .replace(/\s+/g, ' ')
         .trim()
-        .toLocaleLowerCase();
+        .toLocaleLowerCase()
+        .replace(/\b(?:y|e|and)\b/g, '')   // remove Spanish/English conjunctions (“Salud y Protección” ≡ “Salud, Protección”)
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 function getCorporateCitationAliases(corporate: string): string[] {
@@ -159,6 +171,10 @@ function getReferenceCitationAliases(ref: ReferenceMetadata): string[] {
         aliases.add(`${surnames[0]} & ${surnames[1]}`);
         aliases.add(`${surnames[0]} and ${surnames[1]}`);
         aliases.add(`${surnames[0]} y ${surnames[1]}`);
+        // Also register "et al." alias for 2-author references as a fallback,
+        // in case the body text uses "et al." even when there are only 2 stored authors
+        // (e.g. because the 3rd author was not captured in metadata).
+        aliases.add(`${surnames[0]} et al.`);
     }
     if (surnames.length >= 3) {
         aliases.add(`${surnames[0]} et al.`);
@@ -301,7 +317,7 @@ function getDoiFromReferenceText(text: string): string {
     return raw.replace(/[.,;)\]]+$/, '');
 }
 
-function looksLikeReport(author: string, title: string, publisher: string, url: string): boolean {
+function looksLikeReport(_author: string, title: string, publisher: string, _url: string): boolean {
     const joined = `${title} ${publisher}`.toLocaleLowerCase();
     return /(report|informe|reporte|guideline|guidelines|standard|white paper|brief|assessment|policy|framework|bulletin|review)/i.test(joined);
 }
@@ -474,6 +490,14 @@ function parseCitationRuns(
             candidates.add(words.slice(start).join(' '));
         }
 
+        // Fallback: if the cue ends with "et al", also try the bare surname without it.
+        // This handles cases where the reference metadata has fewer authors than expected
+        // (e.g. only 2 authors stored) so the "et al." alias was never added to tagMap.
+        if (/\bet\s+al\b/.test(normalized)) {
+            const withoutEtAl = normalized.replace(/\s+et\s+al\s*$/, '').trim();
+            if (withoutEtAl) candidates.add(withoutEtAl);
+        }
+
         const trimmedLeadIn = normalized.replace(/^(segun|según|de acuerdo con|according to)\s+/i, '').replace(/^(la|el|los|las)\s+/i, '');
         if (trimmedLeadIn) candidates.add(trimmedLeadIn);
 
@@ -487,6 +511,28 @@ function parseCitationRuns(
 
             const withoutYear = tagMap.get(candidate);
             if (withoutYear) return withoutYear;
+        }
+
+        // Prefix-match fallback for corporate/institutional names and compound surnames:
+        // "Bedoya et al." → tries "bedoya" against "bedoya giraldo_2024" (compound surname)
+        // "Cámara de Comercio" → tries against "camara de comercio de bogota_2024"
+        const normalizedCue = normalizeCitationKey(authorCue);
+        if (normalizedCue.length >= 4) {
+            const cueVariants = [normalizedCue];
+            if (/\bet\s+al\b/.test(normalizedCue)) {
+                const bare = normalizedCue.replace(/\s+et\s+al\s*$/, '').trim();
+                if (bare.length >= 3) cueVariants.push(bare);
+            }
+            const yearSuffix = year ? `_${year}` : '';
+            for (const cueVar of cueVariants) {
+                for (const [key, tag] of tagMap.entries()) {
+                    if (yearSuffix && !key.endsWith(yearSuffix)) continue;
+                    const keyName = yearSuffix ? key.slice(0, -yearSuffix.length) : key;
+                    if (keyName.startsWith(cueVar + ' ') || cueVar.startsWith(keyName + ' ')) {
+                        return tag;
+                    }
+                }
+            }
         }
 
         return null;
@@ -511,7 +557,8 @@ function parseCitationRuns(
     const allMatches: CiteMatch[] = [];
 
     // Patrón 1 — Cita parentética: (García, 2023) / (García & López, 2023) / (García, 2023; López, 2021)
-    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{1,140},\s*(?:n\.d\.|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
+    // Permite siglas entre paréntesis dentro del nombre: (American Society of Hematology (ASH), 2018)
+    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:n\.d\.|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
     let m: RegExpExecArray | null;
     while ((m = PAREN_RE.exec(text)) !== null) {
         const instr = buildInstr(m[1]);
@@ -883,8 +930,11 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 const isItalic = ['Heading3', 'Heading5'].includes(effectiveBlock.type);
                 const baseRunProps = { font: 'Times New Roman' as const, size: 24, bold: isBold, italics: isItalic, color: '000000' };
 
-                // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año)
-                const hasCitations = ['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5'].includes(effectiveBlock.type);
+                // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año).
+                // Usamos lista negra en lugar de lista blanca para cubrir tipos semánticos custom
+                // (Introduction, Methodology, Conclusion, etc.) generados por el LLM.
+                const NO_CITATIONS_TYPES = new Set(['Reference', 'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Figure', 'Table']);
+                const hasCitations = !NO_CITATIONS_TYPES.has(effectiveBlock.type);
                 const textRun = new TextRun({ text, ...baseRunProps });
 
                 const paragraphOptions: any = {
@@ -960,7 +1010,6 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                             }),
                             new Paragraph(paragraphOptions),
                         ];
-                        break;
                     case 'Reference':
                         paragraphOptions.indent = { left: 720, hanging: 720 }; // 0.5 in hanging indent from the 1in page margin
                         break;

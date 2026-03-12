@@ -959,17 +959,92 @@ function classifyEditScope(message: string): EditScope {
 
 interface SectionInfo { section: any[]; start: number; end: number; }
 
+/**
+ * Aplica una lista de operaciones quirúrgicas sobre el array de bloques original.
+ * Todos los índices hacen referencia al documento ORIGINAL (antes de aplicar cualquier op).
+ *
+ * Orden de aplicación para evitar desplazamiento de índices:
+ *   1. modify  — no cambia la longitud, usa índices originales directamente
+ *   2. delete  — en orden DESCENDENTE de índice para que las eliminaciones previas no desplacen los siguientes
+ *   3. insert  — en orden DESCENDENTE de `after` por la misma razón
+ *   4. move    — se resuelve después de las demás (from/to sobre el array ya modificado)
+ *
+ * Operaciones soportadas:
+ *   - {op:"modify", index:N, block:{...}}  — reemplaza el bloque en posición N (índice original)
+ *   - {op:"delete", index:N}               — elimina el bloque en posición N (índice original)
+ *   - {op:"insert", after:N, block:{...}}  — inserta después de N (índice original; -1 = al inicio)
+ *   - {op:"move", from:N, to:N}            — mueve (índices sobre el array ya parcialmente modificado)
+ */
+export function applyOps(originalBlocks: any[], ops: any[]): any[] {
+    const valid = ops.filter(op => op && typeof op.op === 'string');
+
+    // 1. MODIFY: aplicar en cualquier orden (no cambia longitud)
+    const result = [...originalBlocks];
+    for (const op of valid) {
+        if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
+            if (op.index >= 0 && op.index < result.length) {
+                result[op.index] = op.block;
+            }
+        }
+    }
+
+    // 2. DELETE: ordenar de mayor a menor índice para evitar desplazamiento
+    const deleteOps = valid
+        .filter(op => op.op === 'delete' && typeof op.index === 'number')
+        .sort((a, b) => b.index - a.index);
+    for (const op of deleteOps) {
+        if (op.index >= 0 && op.index < result.length) {
+            result.splice(op.index, 1);
+        }
+    }
+
+    // 3. INSERT: ordenar de mayor a menor `after` para mantener posiciones relativas correctas
+    const insertOps = valid
+        .filter(op => op.op === 'insert' && op.block)
+        .sort((a, b) => {
+            const aAfter = typeof a.after === 'number' ? a.after : result.length - 1;
+            const bAfter = typeof b.after === 'number' ? b.after : result.length - 1;
+            return bAfter - aAfter;
+        });
+    for (const op of insertOps) {
+        const after = typeof op.after === 'number' ? op.after : result.length - 1;
+        const insertAt = Math.min(after + 1, result.length);
+        result.splice(Math.max(insertAt, 0), 0, op.block);
+    }
+
+    // 4. MOVE: procesar sobre el array ya modificado (from/to son posiciones actuales)
+    for (const op of valid) {
+        if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
+            if (op.from >= 0 && op.from < result.length) {
+                const [block] = result.splice(op.from, 1);
+                const insertIdx = Math.min(Math.max(op.to, 0), result.length);
+                result.splice(insertIdx, 0, block);
+            }
+        }
+    }
+
+    return result;
+}
+
 export function buildDocumentPromptContext(params: {
     hasDocument: boolean;
     sectionInfo: SectionInfo | null;
     editScope: EditScope;
     blocksJson: string | null;
+    blocks?: any[];
 }): string {
-    const { hasDocument, sectionInfo, editScope, blocksJson } = params;
+    const { hasDocument, sectionInfo, editScope, blocksJson, blocks } = params;
     if (hasDocument) {
-        return sectionInfo
-            ? `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`
-            : `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
+        if (sectionInfo) {
+            return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`;
+        }
+        // Para ediciones completas: presentar bloques numerados por índice
+        // para que la IA pueda referenciarlos en operaciones quirúrgicas
+        if (blocks && blocks.length > 0) {
+            const numberedBlocks = blocks.map((b, i) => `[${i}] ${JSON.stringify(b)}`).join('\n');
+            return `DOCUMENTO COMPLETO (bloques numerados por índice — usa estos índices en las operaciones):\n${numberedBlocks}`;
+        }
+        return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
 
     return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.';
@@ -1021,7 +1096,15 @@ TAREAS PRINCIPALES:
       Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "mejora el tono", "corrige la norma APA".
       ${sectionInfo
             ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones.`
-            : '→ Ejecuta la modificación. Devuelve el DOCUMENTO COMPLETO en "blocks": todos los bloques originales más los cambios. No omitas ningún bloque.'}
+            : `→ Ejecuta la modificación usando OPERACIONES QUIRÚRGICAS. Devuelve solo las ops necesarias en el campo "ops".
+         El servidor aplicará estas ops sobre el documento original — el resto de bloques se conserva automáticamente.
+         OPERACIONES DISPONIBLES (aplícalas en el orden en que deben ejecutarse):
+           - {"op":"modify","index":N,"block":{...bloque completo...}}  → reemplaza el bloque N
+           - {"op":"delete","index":N}                                  → elimina el bloque N
+           - {"op":"insert","after":N,"block":{...bloque completo...}}  → inserta después del bloque N (-1 = al inicio)
+           - {"op":"move","from":N,"to":N}                              → mueve el bloque de posición a posición
+         IMPORTANTE: Los índices corresponden al estado del array DESPUÉS de aplicar las ops anteriores (aplica secuencialmente).
+         Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}
 
    C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
       Ejemplos: "busca en internet", "¿qué dice APA 7?", "dame fuentes reales".
@@ -1821,17 +1904,19 @@ ${buildDocumentPromptContext({
                 sectionInfo,
                 editScope,
                 blocksJson,
+                blocks: sectionInfo ? undefined : blocks,
             })}
 
 ${buildTaskInstructions(agentRole, sectionInfo, editScope)}
 
 RESPONDE EN DOS PARTES:
 1. Primero escribe tu respuesta en español de forma natural y conversacional.
-   - Para tipo B (modificaste el documento): OBLIGATORIO detallar qué cambiaste. Indica cuántos bloques se modificaron, qué tipo de correcciones aplicaste (formato, puntuación, datos bibliográficos, URLs, etc.) y cualquier observación relevante. Mínimo 3 oraciones. NO escribas solo "Hecho." ni respuestas de una sola palabra.
+   - Para tipo B (modificaste el documento): OBLIGATORIO detallar qué cambiaste. Indica qué operaciones aplicaste, sobre qué bloques, y cualquier observación relevante. Mínimo 3 oraciones. NO escribas solo "Hecho." ni respuestas de una sola palabra.
    - Para tipo A/C (no modificaste el documento): Responde directamente la consulta o pide aclaración. Puede ser tan larga como sea necesario.
 2. Luego escribe exactamente en su propia línea, sin nada más: ---JSON---
 3. Luego el JSON puro sin texto extra ni markdown ni bloques de código.
-   - Si modificaste el documento (tipo B): {"blocks":[...],"explanation":""}
+   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":""}
+   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":""}
    - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":""}
 
 Reglas de bloques APA 7:
@@ -1937,14 +2022,24 @@ Reglas de bloques APA 7:
                 }
 
                 const explanation = (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : parsed.explanation ?? 'Hecho.').trim();
-                // Si fue un edit de sección, parcha los bloques devueltos en el documento completo
-                let finalBlocks: any[] | null = parsed.blocks ?? null;
-                if (finalBlocks && sectionInfo) {
-                    finalBlocks = [
-                        ...blocks.slice(0, sectionInfo.start),
-                        ...finalBlocks,
-                        ...blocks.slice(sectionInfo.end + 1),
-                    ];
+
+                // Soporte para el nuevo formato de operaciones quirúrgicas (ops)
+                // La IA devuelve ops[] en lugar del documento completo
+                let finalBlocks: any[] | null = null;
+                if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
+                    // Aplicar operaciones quirúrgicas sobre el array original
+                    finalBlocks = applyOps(blocks, parsed.ops);
+                } else if (Array.isArray(parsed.blocks)) {
+                    // Formato legacy: la IA devolvió bloques completos
+                    finalBlocks = parsed.blocks;
+                    // Si fue un edit de sección, parchar los bloques devueltos en el documento completo
+                    if (finalBlocks && sectionInfo) {
+                        finalBlocks = [
+                            ...blocks.slice(0, sectionInfo.start),
+                            ...finalBlocks,
+                            ...blocks.slice(sectionInfo.end + 1),
+                        ];
+                    }
                 }
 
                 if (finalBlocks) {
