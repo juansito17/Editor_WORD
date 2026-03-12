@@ -101,13 +101,52 @@ function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearc
   return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite' || model === 'gemini-3.1-flash-lite-preview';
 }
 
+interface ReasoningStep {
+  phase: 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect';
+  stepIndex: number;
+  label: string;
+  detail: string;
+  confidence?: number;
+  toolName?: string;
+  outcome?: 'ok' | 'partial' | 'skipped' | 'failed';
+}
+
+interface TaskPlan {
+  taskType: string;
+  steps: string[];
+  estimatedLoops: number;
+  selectedSkills: string[];
+}
+
+interface VerificationCheck {
+  name: string;
+  result: 'ok' | 'warning' | 'fail';
+  detail: string;
+}
+
+interface VerificationResult {
+  passed: boolean;
+  checks: VerificationCheck[];
+  corrections: string[];
+}
+
+interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  thoughts?: string[];
+  selectionPreview?: string;
+  reasoningSteps?: ReasoningStep[];
+  taskPlan?: TaskPlan;
+  verificationResult?: VerificationResult;
+}
+
 interface ChatSession {
   id: string;
   title: string;
   docTitle: string;
   createdAt: number;
   blocks: any[];
-  chatThread: { role: 'user' | 'assistant'; content: string; thoughts?: string[]; selectionPreview?: string }[];
+  chatThread: ChatMessage[];
   canvasHistory?: CanvasRevision[];
   canvasHistoryIndex?: number;
 }
@@ -303,7 +342,7 @@ export default function Home() {
   const [isEditorOpen, setIsEditorOpen] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatMessage, setChatMessage] = useState('');
-  const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string, thoughts?: string[], selectionPreview?: string }[]>([]);
+  const [chatThread, setChatThread] = useState<ChatMessage[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const [canvasHistory, setCanvasHistory] = useState<CanvasRevision[]>([]);
@@ -989,6 +1028,7 @@ ${baseMsg}` : ''}`
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload,
           selectionContext: capturedSelection ?? undefined,
+          userMemory: (() => { try { return JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]'); } catch { return []; } })(),
         }),
       });
 
@@ -1052,13 +1092,71 @@ ${baseMsg}` : ''}`
               scrollToBottom();
             }
 
+            // Paso de razonamiento estructurado
+            if (payload.reasoning_step) {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last && last.role === 'assistant') {
+                  const steps = last.reasoningSteps ?? [];
+                  const existingIdx = steps.findIndex(
+                    (s: ReasoningStep) => s.phase === payload.reasoning_step.phase && s.stepIndex === payload.reasoning_step.stepIndex
+                  );
+                  const newSteps: ReasoningStep[] = existingIdx >= 0
+                    ? [...steps.slice(0, existingIdx), payload.reasoning_step, ...steps.slice(existingIdx + 1)]
+                    : [...steps, payload.reasoning_step];
+                  next[next.length - 1] = { ...last, reasoningSteps: newSteps };
+                }
+                return next;
+              });
+            }
+
+            // Plan de tarea
+            if (payload.task_plan) {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last && last.role === 'assistant') {
+                  next[next.length - 1] = { ...last, taskPlan: payload.task_plan };
+                }
+                return next;
+              });
+            }
+
+            // Resultado de verificación
+            if (payload.verification_result) {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last && last.role === 'assistant') {
+                  next[next.length - 1] = { ...last, verificationResult: payload.verification_result };
+                }
+                return next;
+              });
+            }
+
+            // Guardar preferencias del usuario en memoria persistente
+            if (Array.isArray(payload.memory_set) && payload.memory_set.length > 0) {
+              try {
+                const existing = JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]');
+                const updated = payload.memory_set.reduce(
+                  (acc: { key: string; value: string; updatedAt: number }[], entry: { key: string; value: string }) => {
+                    const cleaned = acc.filter((e) => e.key !== entry.key);
+                    return [...cleaned, { key: entry.key, value: entry.value, updatedAt: Date.now() }];
+                  },
+                  existing
+                );
+                localStorage.setItem('apa-user-memory', JSON.stringify(updated.slice(-50)));
+              } catch { /* silencioso */ }
+            }
+
             // Delta: texto en tiempo real desde el modelo
             if (payload.delta) {
               streamedText += payload.delta;
               setChatThread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: streamedText, thoughts: last?.thoughts };
+                next[next.length - 1] = { ...last, role: 'assistant', content: streamedText };
                 return next;
               });
               scrollToBottom();
@@ -1069,7 +1167,7 @@ ${baseMsg}` : ''}`
               setChatThread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: '__searching__', thoughts: last?.thoughts };
+                next[next.length - 1] = { ...last, role: 'assistant', content: '__searching__' };
                 return next;
               });
             }
@@ -1079,7 +1177,7 @@ ${baseMsg}` : ''}`
               setChatThread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: '__verifying__', thoughts: last?.thoughts };
+                next[next.length - 1] = { ...last, role: 'assistant', content: '__verifying__' };
                 return next;
               });
             }
@@ -1100,7 +1198,7 @@ ${baseMsg}` : ''}`
                 setChatThread(prev => {
                   const next = [...prev];
                   const last = next[next.length - 1];
-                  next[next.length - 1] = { role: 'assistant', content: payload.explanation, thoughts: last?.thoughts };
+                  next[next.length - 1] = { ...last, role: 'assistant', content: payload.explanation };
                   return next;
                 });
                 streamedText = payload.explanation;
@@ -1111,7 +1209,7 @@ ${baseMsg}` : ''}`
               setChatThread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: payload.explanation, thoughts: last?.thoughts };
+                next[next.length - 1] = { ...last, role: 'assistant', content: payload.explanation };
                 return next;
               });
               streamedText = payload.explanation;
@@ -1125,7 +1223,7 @@ ${baseMsg}` : ''}`
         const last = prev[prev.length - 1];
         if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
           const next = [...prev];
-          next[next.length - 1] = { role: 'assistant', content: finalExplanation || 'No se aplicaron cambios visibles.', thoughts: last.thoughts };
+          next[next.length - 1] = { ...last, role: 'assistant', content: finalExplanation || 'No se aplicaron cambios visibles.' };
           return next;
         }
         return prev;
@@ -2155,18 +2253,67 @@ ${baseMsg}` : ''}`
                             {msg.role === 'user' ? 'Tú' : 'IA'}
                           </span>
                         </div>
-                        {msg.thoughts && msg.thoughts.length > 0 && (
+                        {(msg.reasoningSteps && msg.reasoningSteps.length > 0 || msg.thoughts && msg.thoughts.length > 0) && (
                           <details className="mb-2 rounded-lg border border-neutral-200 bg-neutral-50/70 text-xs text-neutral-600 open:bg-white">
-                            <summary className="cursor-pointer select-none px-2.5 py-2 font-medium text-neutral-700">
-                              Pensamiento del agente ({msg.thoughts.length})
+                            <summary className="cursor-pointer select-none px-2.5 py-2 font-medium text-neutral-700 flex items-center gap-1.5">
+                              <span>⚙</span>
+                              <span>Proceso del agente{msg.reasoningSteps && msg.reasoningSteps.length > 0 ? ` (${msg.reasoningSteps.length} pasos)` : ''}</span>
                             </summary>
-                            <div className="px-2.5 pb-2.5 pt-0.5 border-t border-neutral-200">
-                              {msg.thoughts.map((t, idx) => (
-                                <p key={idx} className="flex items-start gap-1.5 leading-relaxed mb-1.5 last:mb-0">
-                                  <span className="inline-block w-1.5 h-1.5 bg-blue-400 rounded-full mt-1 shrink-0" />
-                                  <span>{t}</span>
-                                </p>
-                              ))}
+                            <div className="px-2.5 pb-2.5 pt-1.5 border-t border-neutral-200 space-y-1.5">
+                              {/* Plan de tarea */}
+                              {msg.taskPlan && (
+                                <div className="rounded border border-blue-100 bg-blue-50/60 px-2.5 py-2 text-xs text-blue-800 mb-2">
+                                  <p className="font-semibold mb-1">Plan de ejecución · <span className="font-normal opacity-70">{msg.taskPlan.taskType}</span></p>
+                                  <ol className="list-decimal pl-4 space-y-0.5">
+                                    {msg.taskPlan.steps.map((step: string, si: number) => <li key={si}>{step}</li>)}
+                                  </ol>
+                                </div>
+                              )}
+                              {/* Timeline de razonamiento */}
+                              {msg.reasoningSteps && msg.reasoningSteps.map((step: ReasoningStep, idx: number) => {
+                                const phaseIcon: Record<string, string> = { plan: '⚙', skill_route: '⚡', execute: '▶', verify: '✓', reflect: '💭' };
+                                const phaseColor: Record<string, string> = {
+                                  plan: 'text-neutral-500',
+                                  skill_route: 'text-blue-600',
+                                  execute: 'text-emerald-600',
+                                  verify: step.outcome === 'partial' ? 'text-amber-600' : 'text-emerald-600',
+                                  reflect: 'text-purple-600',
+                                };
+                                return (
+                                  <div key={idx} className="flex items-start gap-1.5">
+                                    <span className={`shrink-0 mt-0.5 ${phaseColor[step.phase] ?? 'text-neutral-400'}`}>{phaseIcon[step.phase] ?? '·'}</span>
+                                    <div className="min-w-0">
+                                      <span className="font-medium">{step.label}</span>
+                                      {step.confidence !== undefined && (
+                                        <span className="ml-1.5 inline-block rounded-full bg-blue-100 px-1.5 py-0 text-[10px] text-blue-700 font-semibold">
+                                          {Math.round(step.confidence * 100)}%
+                                        </span>
+                                      )}
+                                      {step.detail && <p className="text-neutral-400 leading-snug mt-0.5">{step.detail}</p>}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              {/* Resultado de verificación */}
+                              {msg.verificationResult && (
+                                <div className={`mt-1.5 rounded px-2 py-1.5 text-xs ${msg.verificationResult.passed ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' : 'bg-amber-50 text-amber-700 border border-amber-100'}`}>
+                                  <p className="font-semibold">{msg.verificationResult.passed ? '✓ Verificación OK' : '⚠ Verificación con advertencias'}</p>
+                                  {msg.verificationResult.checks.filter((c: VerificationCheck) => c.result !== 'ok').map((c: VerificationCheck, ci: number) => (
+                                    <p key={ci} className="mt-0.5 opacity-90">{c.name}: {c.detail}</p>
+                                  ))}
+                                </div>
+                              )}
+                              {/* Pensamientos legacy (backward compat) */}
+                              {msg.thoughts && msg.thoughts.length > 0 && (
+                                <div className="pt-1 border-t border-neutral-100 mt-1">
+                                  {msg.thoughts.map((t: string, tidx: number) => (
+                                    <p key={tidx} className="flex items-start gap-1.5 leading-relaxed mb-1 last:mb-0 text-neutral-500">
+                                      <span className="inline-block w-1.5 h-1.5 bg-neutral-300 rounded-full mt-1 shrink-0" />
+                                      <span>{t}</span>
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </details>
                         )}

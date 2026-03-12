@@ -2,6 +2,8 @@
 name: Especialista_APA7
 role: formatter
 description: Úsalo para revisiones estrictas de formato, incluyendo niveles de encabezados, sangrías, cursivas en referencias y normas específicas del manual APA 7ma edición.
+triggers: ["apa", "formato apa", "heading", "nivel", "sangría", "márgenes", "portada", "título", "nivel 1", "nivel 2", "encabezado"]
+maxLoops: 1
 ---
 
 # Especialista en Normas APA 7 (Formatter)

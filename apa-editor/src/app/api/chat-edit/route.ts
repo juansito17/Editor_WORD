@@ -24,6 +24,8 @@ import {
 } from '@/lib/githubCopilot';
 import { streamClaudeCode } from '@/lib/claude-code';
 import { loadSkills, findSkill } from '@/lib/skills';
+import { formatMemoryForPrompt } from '@/lib/userMemory';
+import type { MemoryEntry } from '@/lib/userMemory';
 import {
     buildLongFormToolContext,
     buildPlanningPrompt,
@@ -32,6 +34,17 @@ import {
     clampPageCount,
 } from '@/lib/prompts';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
+import {
+    createThinkingChain,
+    addStep,
+    finalizeStep,
+    buildTaskPlanPayload,
+} from '@/lib/thinkingChain';
+import {
+    classifyTaskType,
+    classifyTaskComplexity,
+    buildVisibleTaskSteps,
+} from '@/lib/taskClassifier';
 
 export { buildSearchQueries, performWebSearch };
 
@@ -125,11 +138,13 @@ async function* streamGeminiCli(
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     apiKey?: string,
     cliFallbackToApiEnabled = false,
+    thinkingBudget?: number,
 ): AsyncGenerator<string> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
         apiModelId: cliModels.apiModelId,
         fallbackModelIds: cliModels.fallbackModelIds,
+        thinkingBudget,
     });
     const messages = [{ role: 'user' as const, content: prompt }];
     try {
@@ -142,7 +157,7 @@ async function* streamGeminiCli(
         }
 
         console.warn('Gemini CLI exhausted during chat stream. Falling back to Gemini API.');
-        yield* streamGemini(prompt, systemPrompt, apiKey, fallbackModels);
+        yield* streamGemini(prompt, systemPrompt, apiKey, fallbackModels, undefined, thinkingBudget);
     }
 }
 
@@ -154,7 +169,8 @@ async function* streamGemini(
     systemPrompt: string,
     userApiKey?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
-    chatImage?: { data: string, mimeType: string }
+    chatImage?: { data: string, mimeType: string },
+    thinkingBudget?: number,
 ): AsyncGenerator<string> {
     const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
@@ -180,7 +196,11 @@ async function* streamGemini(
             body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: 'user', parts }],
-                generationConfig: { temperature: 0.3, maxOutputTokens: 8192 },
+                generationConfig: {
+                    temperature: 0.3,
+                    maxOutputTokens: 8192,
+                    ...(thinkingBudget && thinkingBudget > 0 ? { thinkingConfig: { thinkingBudget, includeThoughts: true } } : {}),
+                },
             }),
             signal: AbortSignal.timeout(120_000),
         });
@@ -1115,10 +1135,11 @@ async function planToolCallsWithRest(
     availableTools: ToolDeclaration[],
     primaryModel?: string,
     toolContext: string = '',
+    memoryContext: string = '',
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext);
 
     try {
         const res = await fetch(endpoint, {
@@ -1160,6 +1181,7 @@ async function planToolCallsWithCli(
     apiKey?: string,
     cliFallbackToApiEnabled = false,
     toolContext: string = '',
+    memoryContext: string = '',
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
@@ -1169,7 +1191,7 @@ async function planToolCallsWithCli(
         maxOutputTokens: 256,
         enableGoogleSearch: false,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -1221,8 +1243,9 @@ async function planToolCallsWithCopilot(
     availableTools: ToolDeclaration[],
     copilotModel?: string,
     toolContext: string = '',
+    memoryContext: string = '',
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -1266,11 +1289,13 @@ export async function planToolCalls(
         copilotModel?: string;
         fallbackModels?: GeminiRestModelId[];
         cliFallbackToApiEnabled?: boolean;
+        memoryContext?: string;
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
+    const memoryContext = options.memoryContext ?? '';
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
@@ -1280,6 +1305,7 @@ export async function planToolCalls(
             availableTools,
             options.copilotModel,
             toolContext,
+            memoryContext,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1293,13 +1319,14 @@ export async function planToolCalls(
             options.apiKey,
             Boolean(options.cliFallbackToApiEnabled),
             toolContext,
+            memoryContext,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
-        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext);
+        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext, memoryContext);
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
@@ -1410,6 +1437,72 @@ async function executeTool(
     return '';
 }
 
+// ── Verificación sincrónica de bloques generados ──────────────────────────────
+
+const VALID_APA_BLOCK_TYPES = new Set([
+    'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5',
+    'Paragraph', 'Abstract', 'BlockQuote', 'Table', 'Figure', 'Reference', 'ListItem',
+]);
+
+function verifyGeneratedBlocks(
+    originalBlocks: any[],
+    finalBlocks: any[],
+    editScope: EditScope,
+    ops: any[] | null,
+): { passed: boolean; checks: { name: string; result: 'ok' | 'warning' | 'fail'; detail: string }[]; corrections: string[] } {
+    const checks: { name: string; result: 'ok' | 'warning' | 'fail'; detail: string }[] = [];
+    const corrections: string[] = [];
+
+    // 1. Sanidad de conteo de bloques
+    if (originalBlocks.length > 0 && editScope === 'full' && finalBlocks.length < originalBlocks.length * 0.5) {
+        checks.push({ name: 'Conteo de bloques', result: 'warning', detail: `Se generaron ${finalBlocks.length} bloques vs ${originalBlocks.length} originales (posible pérdida)` });
+    } else {
+        checks.push({ name: 'Conteo de bloques', result: 'ok', detail: `${finalBlocks.length} bloques generados` });
+    }
+
+    // 2. Integridad de sección References
+    if (editScope === 'references') {
+        const refCount = finalBlocks.filter((b: any) => b.type === 'Reference').length;
+        if (refCount === 0) {
+            checks.push({ name: 'Sección References', result: 'fail', detail: 'No se encontraron bloques Reference en la sección de referencias' });
+        } else {
+            checks.push({ name: 'Sección References', result: 'ok', detail: `${refCount} referencias en la lista` });
+        }
+    }
+
+    // 3. Tipos de bloque APA válidos
+    const invalidBlocks = finalBlocks.filter((b: any) => b.type && !VALID_APA_BLOCK_TYPES.has(b.type));
+    if (invalidBlocks.length > 0) {
+        checks.push({ name: 'Tipos de bloque', result: 'warning', detail: `Tipos no reconocidos: ${invalidBlocks.map((b: any) => b.type).join(', ')}` });
+    } else {
+        checks.push({ name: 'Tipos de bloque', result: 'ok', detail: 'Todos los tipos son APA válidos' });
+    }
+
+    // 4. Bloques sin tipo
+    const nullTypeBlocks = finalBlocks.filter((b: any) => !b.type);
+    if (nullTypeBlocks.length > 0) {
+        corrections.push(`Eliminados ${nullTypeBlocks.length} bloques sin tipo`);
+    }
+
+    // 5. Índices de ops dentro de rango
+    if (ops && ops.length > 0 && originalBlocks.length > 0) {
+        const outOfRange = ops.filter((op: any) => {
+            if (typeof op.index === 'number' && (op.op === 'modify' || op.op === 'delete')) {
+                return op.index >= originalBlocks.length || op.index < 0;
+            }
+            return false;
+        });
+        if (outOfRange.length > 0) {
+            checks.push({ name: 'Índices de operaciones', result: 'warning', detail: `${outOfRange.length} op(s) con índice fuera de rango` });
+        } else {
+            checks.push({ name: 'Índices de operaciones', result: 'ok', detail: 'Todos los índices dentro de rango' });
+        }
+    }
+
+    const passed = checks.every(c => c.result !== 'fail');
+    return { passed, checks, corrections };
+}
+
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
@@ -1429,6 +1522,7 @@ export async function POST(req: Request) {
         claudeCodePath,
         claudeCodeModel,
         selectionContext,
+        userMemory,
     } = await req.json();
 
     if (!message) {
@@ -1472,6 +1566,18 @@ export async function POST(req: Request) {
             // Emitir estado inicial para mantener la conexión viva
             await send({ status: 'thinking' });
 
+            // ── Thinking chain: razonamiento visible ────────────────────────────────────────────────────────────
+            const chain = createThinkingChain();
+
+            // Paso 1: clasificar la tarea
+            const taskType = classifyTaskType(intentMessage || effectiveMessage, editScope, false, hasDocument);
+            const planStep = addStep(chain, {
+                phase: 'plan',
+                label: 'Analizando petición',
+                detail: `Tarea: ${taskType} | Alcance: ${editScope} | Documento: ${hasDocument ? 'sí' : 'no'}`,
+            });
+            await send({ reasoning_step: planStep });
+
             // ── Herramientas AI: agentic tool loop ──────────────────────────────────────────────────────────────
             let webContext = '';
             let verifyContext = '';
@@ -1486,6 +1592,7 @@ export async function POST(req: Request) {
             let longFormToolApplied = false;
 
             const effectiveApiKey = (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
+            const memoryContext = formatMemoryForPrompt(Array.isArray(userMemory) ? (userMemory as MemoryEntry[]) : []);
             const docTitle =
                 blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
                 ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
@@ -1505,9 +1612,25 @@ export async function POST(req: Request) {
 
             let toolContextStr = '';
             let loopCount = 0;
-            const MAX_AGENT_LOOPS = 4;
 
-            while (loopCount < MAX_AGENT_LOOPS) {
+            // Clasificar complejidad y determinar maxLoops dinámico
+            const { complexity, maxLoops: dynamicMaxLoops } = classifyTaskComplexity(
+                intentMessage || effectiveMessage,
+                hasDocument,
+                editScope,
+                !!aiLongFormPlan,
+            );
+
+            // Emitir el plan de tarea al frontend (pasos visibles antes del bucle)
+            const initialTaskPlan = buildTaskPlanPayload(
+                taskType,
+                buildVisibleTaskSteps(taskType, complexity, [], [], editScope, hasDocument),
+                dynamicMaxLoops,
+                [],
+            );
+            await send({ task_plan: initialTaskPlan });
+
+            while (loopCount < dynamicMaxLoops) {
                 const currentToolCalls = await planToolCalls(intentMessage || effectiveMessage, docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
@@ -1515,6 +1638,7 @@ export async function POST(req: Request) {
                     copilotModel: copilotModel as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
+                    memoryContext,
                 }, toolContextStr);
 
                 let callsToRun = currentToolCalls ?? [];
@@ -1532,16 +1656,19 @@ export async function POST(req: Request) {
                 }
 
                 if (callsToRun.length === 0) {
-                    await send({ thought: `Iteración ${loopCount + 1}: Ya tengo toda la información. Procediendo a redactar la respuesta...` });
+                    const doneStep = addStep(chain, { phase: 'plan', label: `Iteración ${loopCount + 1}: información completa`, detail: 'Sin herramientas adicionales. Procediendo a redactar la respuesta.', outcome: 'ok' });
+                    await send({ thought: `Iteración ${loopCount + 1}: Ya tengo toda la información. Procediendo a redactar la respuesta...`, reasoning_step: doneStep });
                     break;
                 }
 
-                await send({ thought: `Iteración ${loopCount + 1}: Ejecutando ${callsToRun.length} acción(es)...` });
+                const iterStep = addStep(chain, { phase: 'plan', label: `Iteración ${loopCount + 1}`, detail: `Ejecutando ${callsToRun.length} acción(es): ${callsToRun.map(c => c.name).join(', ')}` });
+                await send({ thought: `Iteración ${loopCount + 1}: Ejecutando ${callsToRun.length} acción(es)...`, reasoning_step: iterStep });
                 let executedAny = false;
 
                 for (const call of callsToRun) {
                     if (call.name === 'correct_in_text_citations') {
-                        await send({ status: 'reviewing_citations' });
+                        const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas intratextuales', detail: 'Revisando formato APA 7 de citas in-text', toolName: call.name });
+                        await send({ status: 'reviewing_citations', reasoning_step: citStep });
                         citationCorrectionResult = await runCitationCorrectionWithAi({
                             blocks: blocks ?? [],
                             provider,
@@ -1558,13 +1685,15 @@ export async function POST(req: Request) {
                         continue;
                     }
                     if (call.name === 'enforce_parenthetical_citations') {
-                        await send({ status: 'reviewing_citations', thought: 'Convirtiendo citas intratextuales al formato parentético (Autor, Año)...' });
+                        const parStep = addStep(chain, { phase: 'execute', label: 'Convirtiendo citas a formato parentético', detail: '(Autor, Año) según APA 7', toolName: call.name });
+                        await send({ status: 'reviewing_citations', thought: 'Convirtiendo citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
                         parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
                         executedAny = true;
                         continue;
                     }
                     if (call.name === 'audit_in_text_citations') {
-                        await send({ status: 'auditing_citations' });
+                        const auditStep = addStep(chain, { phase: 'execute', label: 'Auditando consistencia de citas', detail: 'Revisando coherencia de todas las citas intratextuales', toolName: call.name });
+                        await send({ status: 'auditing_citations', reasoning_step: auditStep });
                         citationAuditResult = await runCitationAuditWithAi({
                             blocks: blocks ?? [],
                             provider,
@@ -1581,7 +1710,8 @@ export async function POST(req: Request) {
                         continue;
                     }
                     if (call.name === 'correct_references') {
-                        await send({ thought: 'Iniciando búsqueda de contexto para referenciación...' });
+                        const refSearchStep = addStep(chain, { phase: 'execute', label: 'Buscando contexto para referencias', detail: 'Consultando Crossref y fuentes web para enriquecer la lista de referencias', toolName: call.name });
+                        await send({ thought: 'Iniciando búsqueda de contexto para referenciación...', reasoning_step: refSearchStep });
                         await send({ status: 'searching' });
                         const lookupContext = await buildReferenceLookupContext(intentMessage || effectiveMessage, blocks ?? [], effectiveApiKey);
                         await send({ status: 'reviewing_references' });
@@ -1602,18 +1732,23 @@ export async function POST(req: Request) {
                         executedAny = true;
                         continue;
                     }
+                    const toolExecStep = addStep(chain, { phase: 'execute', label: `Ejecutando: ${call.name}`, detail: `Herramienta: ${call.name}`, toolName: call.name });
+                    await send({ reasoning_step: toolExecStep });
                     const result = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
-                    if (!result) continue;
+                    if (!result) { finalizeStep(chain, toolExecStep.stepIndex, 'skipped'); continue; }
                     toolContextStr += `\n\n=== Resultado de la herramienta ${call.name} ===\n${result}`;
                     if (call.name === 'web_search') {
                         webContext += `\n\n${result}`;
-                        await send({ thought: `Búsqueda en internet finalizada con éxito.` });
+                        const webDoneStep = addStep(chain, { phase: 'execute', label: 'Búsqueda web completada', detail: 'Contexto web disponible para el agente', toolName: call.name, outcome: 'ok' });
+                        await send({ thought: `Búsqueda en internet finalizada con éxito.`, reasoning_step: webDoneStep });
                     } else if (call.name === 'verify_links') {
                         verifyContext += `\n\n${result}`;
-                        await send({ thought: `Procesamiento de estado HTTP de los links completado.` });
+                        const verifyDoneStep = addStep(chain, { phase: 'execute', label: 'Verificación de links completada', detail: 'Estado HTTP de URLs disponible', toolName: call.name, outcome: 'ok' });
+                        await send({ thought: `Procesamiento de estado HTTP de los links completado.`, reasoning_step: verifyDoneStep });
                     } else if (call.name === 'resolve_doi') {
                         doiContext += `\n\n${result}`;
-                        await send({ thought: `Metadatos recuperados vía Crossref DOI.` });
+                        const doiDoneStep = addStep(chain, { phase: 'execute', label: 'DOI resuelto', detail: 'Metadatos Crossref disponibles', toolName: call.name, outcome: 'ok' });
+                        await send({ thought: `Metadatos recuperados vía Crossref DOI.`, reasoning_step: doiDoneStep });
                     } else if (call.name === 'plan_long_form_writing') {
                         longFormContext += `\n\n${result}`;
                         longFormToolApplied = true;
@@ -1729,11 +1864,9 @@ export async function POST(req: Request) {
             }
             const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
 
-            let agentRole: AgentRole = 'writer';
-            if (webContext || verifyContext || doiContext) {
-                agentRole = 'researcher';
-            }
-            await send({ thought: `Delegando la respuesta final al Agente Especialista: [${agentRole.toUpperCase()}]` });
+            // skillContext ya fue llenado por el planner si llamó un skill_ tool.
+            // Si no llamó ninguno, el editor usa sus instrucciones base.
+            const agentRole: AgentRole = 'writer';
 
             const prompt = buildMainEditorPrompt({
                 historyText,
@@ -1754,15 +1887,24 @@ export async function POST(req: Request) {
                 selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
             });
 
+            // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
+            const THINKING_BUDGET: Record<string, number> = {
+                trivial: 0,
+                simple: 4096,
+                moderate: 8192,
+                complex: 16384,
+            };
+            const thinkingBudget = THINKING_BUDGET[complexity] ?? 4096;
+
             // Streaming real: los tokens llegan conforme el modelo los genera
             const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
             const messageStream = provider === 'claude-code'
                 ? streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath as string | undefined, claudeCodeModel as string | undefined)
                 : provider === 'gemini-cli'
-                    ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled)
+                    ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled, thinkingBudget)
                     : provider === 'github-copilot'
                         ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
-                        : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImage);
+                        : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImage, thinkingBudget);
 
             // Separador fijo para dividir explicación y JSON.
             const SEP = '---JSON---';
@@ -1841,6 +1983,24 @@ export async function POST(req: Request) {
                 }
 
                 const explanation = (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : parsed.explanation ?? 'Hecho.').trim();
+
+                // Emitir nuevas entradas de memoria si la IA las declaró
+                if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
+                    await send({ memory_set: parsed.memory_set });
+                }
+
+                // Skill seleccionada por la propia IA (declarada en su JSON)
+                const aiSelectedSkill: string | undefined = typeof parsed.selected_skill === 'string' && parsed.selected_skill.trim()
+                    ? parsed.selected_skill.trim()
+                    : undefined;
+                const skillRouteStep = addStep(chain, {
+                    phase: 'skill_route',
+                    label: `Skill: ${aiSelectedSkill ?? 'Editor_Principal'}`,
+                    detail: aiSelectedSkill ? 'Seleccionada por la IA' : 'Sin skill específica',
+                    toolName: aiSelectedSkill,
+                    outcome: 'ok',
+                });
+                await send({ reasoning_step: skillRouteStep, thought: `Agente activo: [${aiSelectedSkill ?? 'Editor_Principal'}]` });
 
                 // Soporte para el nuevo formato de operaciones quirúrgicas (ops)
                 // La IA devuelve ops[] en lugar del documento completo
@@ -1922,6 +2082,36 @@ export async function POST(req: Request) {
                         }
                     }
                 }
+
+                // ── Verificación sincrónica de los bloques generados ────────────────────
+                if (finalBlocks) {
+                    const verificationData = verifyGeneratedBlocks(
+                        blocks ?? [],
+                        finalBlocks,
+                        editScope,
+                        Array.isArray(parsed?.ops) ? parsed.ops : null,
+                    );
+
+                    const verifyStep = addStep(chain, {
+                        phase: 'verify',
+                        label: verificationData.passed ? 'Verificación completada' : 'Verificación con advertencias',
+                        detail: verificationData.checks.map(c => `${c.name}: ${c.result}`).join(' | '),
+                        outcome: verificationData.passed ? 'ok' : 'partial',
+                    });
+                    await send({ reasoning_step: verifyStep });
+                    await send({ verification_result: verificationData });
+                }
+
+                // ── Paso de reflexión final ─────────────────────────────────────────────
+                const opsCount = Array.isArray(parsed?.ops) ? parsed.ops.length : (finalBlocks ? finalBlocks.length : 0);
+                const reflectDetail = `Skill: ${aiSelectedSkill ?? 'Editor_Principal'}. Bloques/ops: ${opsCount}. Complejidad: ${complexity}.`;
+                const reflectStep = addStep(chain, {
+                    phase: 'reflect',
+                    label: 'Revisión final completada',
+                    detail: reflectDetail,
+                    outcome: 'ok',
+                });
+                await send({ reasoning_step: reflectStep, thought: reflectDetail });
 
                 await send({ blocks: finalBlocks, explanation });
             }

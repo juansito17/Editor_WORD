@@ -6,6 +6,10 @@ export interface SkillMetadata {
     role?: string;
     system?: string;
     description: string;
+    /** Keywords que disparan esta skill en el router automático */
+    triggers?: string[];
+    /** Sugerencia de número máximo de loops del agente para esta skill */
+    maxLoops?: number;
 }
 
 export interface Skill {
@@ -40,14 +44,22 @@ export function loadSkills(): Skill[] {
                     const roleMatch = yamlRaw.match(/role:\s*(.+)/);
                     const systemMatch = yamlRaw.match(/system:\s*(.+)/);
                     const descMatch = yamlRaw.match(/description:\s*(.+)/);
+                    const triggersMatch = yamlRaw.match(/triggers:\s*\[([^\]]*)\]/);
+                    const maxLoopsMatch = yamlRaw.match(/maxLoops:\s*(\d+)/);
 
                     if (nameMatch && descMatch) {
+                        const rawTriggers = triggersMatch
+                            ? triggersMatch[1].split(',').map(t => t.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
+                            : undefined;
+
                         const skill: Skill = {
                             metadata: {
                                 name: nameMatch[1].trim(),
                                 role: roleMatch ? roleMatch[1].trim() : undefined,
                                 system: systemMatch ? systemMatch[1].trim() : undefined,
-                                description: descMatch[1].trim()
+                                description: descMatch[1].trim(),
+                                triggers: rawTriggers,
+                                maxLoops: maxLoopsMatch ? parseInt(maxLoopsMatch[1], 10) : undefined,
                             },
                             body,
                             path: fullPath

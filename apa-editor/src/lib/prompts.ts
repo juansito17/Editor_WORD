@@ -136,15 +136,16 @@ TAREAS PRINCIPALES:
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = ''): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = ''): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS/SKILLS PREVIAS (Úsalos para decidir si necesitas más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
     return (
-        `${context}Mensaje del usuario: "${message}"\n\n${tc}` +
-        `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. ` +
-        `¿Necesitas alguna herramienta o habilidad especializada (Skill) para responder correctamente? ` +
-        `Si ves una herramienta que empieza por 'skill_', úsala si el usuario pide tareas descritas en su nombre o si crees que sus reglas especializadas ayudarán a la tarea. ` +
-        `Si el usuario solo pide editar texto genérico, no llames ninguna herramienta. ` +
+        `${context}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}` +
+        `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora.\n\n` +
+        `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
+        `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
+        `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
+        `- Nunca llames más de una skill a la vez.\n` +
         `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.`
     );
 }
@@ -219,9 +220,11 @@ RESPONDE EN DOS PARTES:
    - Para tipo A/C (no modificaste el documento): Responde directamente la consulta o pide aclaración. Puede ser tan larga como sea necesario.
 2. Luego escribe exactamente en su propia línea, sin nada más: ---JSON---
 3. Luego el JSON puro sin texto extra ni markdown ni bloques de código.
-   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":""}
-   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":""}
-   - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":""}
+   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - "selected_skill" (opcional): nombre exacto de la skill que aplicaste, o "Editor_Principal".
+   - "memory_set" (opcional): array de preferencias explícitas que el usuario declaró en este mensaje y que deben recordarse entre sesiones. Formato: [{"key":"nombre corto","value":"descripción concisa"}]. Solo incluye si el usuario expresó una preferencia clara (ej: "prefiero citas narrativas", "mi institución es X"). Deja el array vacío si no hay nada que recordar.
 
 Reglas de bloques APA 7:
 - Heading1: centrado, negrita.

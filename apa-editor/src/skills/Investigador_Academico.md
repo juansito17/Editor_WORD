@@ -2,6 +2,8 @@
 name: Investigador_Academico
 role: researcher
 description: Úsalo cuando necesites extraer datos factuales, resumir hallazgos de investigación o procesar información compleja de fuentes externas para presentarla de forma clara y precisa.
+triggers: ["busca", "buscar", "búsqueda", "internet", "web", "investiga", "fuente real", "verifica url", "autor real", "hallazgo"]
+maxLoops: 2
 ---
 
 # Investigador Académico (Researcher)
