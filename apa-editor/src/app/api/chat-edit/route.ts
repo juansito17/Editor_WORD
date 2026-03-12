@@ -24,7 +24,14 @@ import {
 } from '@/lib/githubCopilot';
 import { streamClaudeCode } from '@/lib/claude-code';
 import { loadSkills, findSkill } from '@/lib/skills';
-import type { Skill } from '@/lib/skills';
+import {
+    buildLongFormToolContext,
+    buildPlanningPrompt,
+    buildSectionPrompt,
+    buildMainEditorPrompt,
+    clampPageCount,
+} from '@/lib/prompts';
+import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
 
 export { buildSearchQueries, performWebSearch };
 
@@ -515,40 +522,6 @@ function extractKeepCount(msg: string): number | null {
     return null;
 }
 
-function clampPageCount(value: number): number {
-    return Math.min(50, Math.max(1, Math.round(value)));
-}
-
-export function buildLongFormToolContext(params: {
-    pages: number;
-    message: string;
-    docTitle?: string;
-    topic?: string;
-}): string {
-    const pages = clampPageCount(params.pages);
-    const wordsPerPage = 450;
-    const targetWords = pages * wordsPerPage;
-    const rawTopic = String(params.topic ?? params.docTitle ?? params.message ?? '');
-    const topic = rawTopic
-        .split(' ')
-        .filter(Boolean)
-        .join(' ')
-        .trim()
-        .slice(0, 220);
-
-    return [
-        `MODO REDACCIÓN EXTENSA ACTIVADO: ${pages} página(s) solicitadas.`,
-        `Objetivo de extensión: ~${targetWords} palabras (referencia: ${wordsPerPage} palabras por página).`,
-        `Tema objetivo: ${topic || 'Tema indicado por el usuario'}.`,
-        'GUÍA ADAPTATIVA:',
-        '- Diseña la estructura y profundidad de forma autónoma según el tema y la instrucción actual.',
-        '- Usa subtítulos APA cuando mejoren claridad y cobertura; evita relleno repetitivo.',
-        '- Si el usuario pide referencias, integra citas y referencias finales coherentes con APA 7.',
-        '- Prioriza cumplir la extensión pedida sin sacrificar coherencia.',
-        '- Si estás editando documento, devuelve bloques válidos para insertar directamente.',
-    ].join('\n');
-}
-
 type LongFormSubagentSection = {
     id: string;
     agentName: string;
@@ -690,10 +663,9 @@ async function inferLongFormSubagentPlanWithAi(params: {
     claudeCodePath?: string;
     claudeCodeModel?: string;
 }): Promise<LongFormSubagentPlan | null> {
-    const prompt = [
+    const plannerSkill = findSkill('longform_planner');
+    const plannerInstructions = plannerSkill?.body ?? [
         'Eres un planner de subagentes para redacción académica.',
-        `Mensaje del usuario: ${params.userMessage}`,
-        `Título/contexto del documento: ${params.docTitle || 'N/A'}`,
         'Tu tarea:',
         '1) Detectar si el usuario pidió explícitamente escribir una cantidad de páginas/cuartillas/pages en el mensaje actual.',
         '2) Si NO lo pidió, responde JSON con enabled=false.',
@@ -708,7 +680,13 @@ async function inferLongFormSubagentPlanWithAi(params: {
         '{"enabled":true|false,"pages":5,"rationale":"...","subagents":[{"id":"...","agentName":"...","role":"writer","heading":"...","task":"...","targetWords":500}]}'
     ].join('\n');
 
-    const systemPrompt = 'Devuelve exclusivamente JSON válido para orquestación de subagentes.';
+    const prompt = [
+        plannerInstructions,
+        `Mensaje del usuario: ${params.userMessage}`,
+        `Título/contexto del documento: ${params.docTitle || 'N/A'}`,
+    ].join('\n');
+
+    const systemPrompt = plannerSkill?.metadata.system ?? 'Devuelve exclusivamente JSON válido para orquestación de subagentes.';
 
     try {
         const raw = await generateWithProvider({
@@ -793,7 +771,7 @@ export async function runLongFormSubagents(params: {
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
-    const systemPrompt = 'Eres un redactor académico experto en APA 7. Escribe texto formal, coherente y sin relleno. Por defecto usa citas parentéticas (Autor, Año); usa narrativa solo si el usuario lo exige. Para tres o más autores usa et al. desde la primera cita.';
+    const systemPrompt = findSkill('section_writer')?.body ?? 'Eres un redactor académico experto en APA 7. Escribe texto formal, coherente y sin relleno. Por defecto usa citas parentéticas (Autor, Año); usa narrativa solo si el usuario lo exige. Para tres o más autores usa et al. desde la primera cita.';
     const chunks: string[] = new Array(plan.sections.length).fill('');
     const timeoutMs = parsePositiveIntEnv('SUBAGENT_SECTION_TIMEOUT_MS', DEFAULT_SUBAGENT_SECTION_TIMEOUT_MS);
     const maxRetries = parsePositiveIntEnv('SUBAGENT_SECTION_MAX_RETRIES', DEFAULT_SUBAGENT_SECTION_MAX_RETRIES);
@@ -830,19 +808,7 @@ export async function runLongFormSubagents(params: {
         if (currentIndex >= plan.sections.length) return;
 
         const section = plan.sections[currentIndex];
-        const sectionPrompt = [
-            `TAREA DE SUBAGENTE ${section.agentName} (${section.role})`,
-            `Tema: ${topic}`,
-            `Pedido del usuario: ${params.userMessage}`,
-            `Sección: ${section.heading}`,
-            `Objetivo de la sección: ${section.task}`,
-            `Extensión objetivo: ${section.targetWords} palabras (aprox).`,
-            'Requisitos:',
-            '- Redacta en español académico.',
-            '- No inventes fuentes ni datos verificables no confirmados.',
-            '- Incluye subtítulos internos solo si aportan claridad.',
-            '- Devuelve texto plano, sin JSON ni markdown fences.',
-        ].join('\n');
+        const sectionPrompt = buildSectionPrompt(section, topic, params.userMessage);
 
         let completed = false;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -937,8 +903,6 @@ export async function runLongFormSubagents(params: {
     };
 }
 
-type EditScope = 'full' | 'references' | 'abstract' | 'introduction' | 'conclusion';
-
 /** Detecta si el mensaje apunta a una sección específica del documento (sin llamada extra al LLM). */
 function classifyEditScope(message: string): EditScope {
     const m = normalizeTextForMatching(message);
@@ -956,8 +920,6 @@ function classifyEditScope(message: string): EditScope {
     if (m.includes('conclusion') || m.includes('conclusiones')) return 'conclusion';
     return 'full';
 }
-
-interface SectionInfo { section: any[]; start: number; end: number; }
 
 /**
  * Aplica una lista de operaciones quirúrgicas sobre el array de bloques original.
@@ -1024,104 +986,6 @@ export function applyOps(originalBlocks: any[], ops: any[]): any[] {
     }
 
     return result;
-}
-
-export function buildDocumentPromptContext(params: {
-    hasDocument: boolean;
-    sectionInfo: SectionInfo | null;
-    editScope: EditScope;
-    blocksJson: string | null;
-    blocks?: any[];
-}): string {
-    const { hasDocument, sectionInfo, editScope, blocksJson, blocks } = params;
-    if (hasDocument) {
-        if (sectionInfo) {
-            return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`;
-        }
-        // Para ediciones completas: presentar bloques numerados por índice
-        // para que la IA pueda referenciarlos en operaciones quirúrgicas
-        if (blocks && blocks.length > 0) {
-            const numberedBlocks = blocks.map((b, i) => `[${i}] ${JSON.stringify(b)}`).join('\n');
-            return `DOCUMENTO COMPLETO (bloques numerados por índice — usa estos índices en las operaciones):\n${numberedBlocks}`;
-        }
-        return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
-    }
-
-    return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.';
-}
-
-// La lógica de carga de skills se ha movido a @/lib/skills.ts.
-// buildTaskInstructions ahora usa findSkill de esa librería.
-
-export type AgentRole = 'researcher' | 'writer' | 'formatter' | string | null | undefined;
-
-export function buildTaskInstructions(
-    agentRoleOrSectionInfo: AgentRole | SectionInfo | null,
-    sectionInfoOrEditScope: SectionInfo | EditScope | null,
-    maybeEditScope?: EditScope,
-): string {
-    const usesLegacySignature = typeof sectionInfoOrEditScope === 'string' && maybeEditScope === undefined;
-    const agentRole: AgentRole = usesLegacySignature ? 'general' : (agentRoleOrSectionInfo as AgentRole);
-    const sectionInfo: SectionInfo | null = usesLegacySignature
-        ? (agentRoleOrSectionInfo as SectionInfo | null)
-        : (sectionInfoOrEditScope as SectionInfo | null);
-    const editScope: EditScope = usesLegacySignature
-        ? sectionInfoOrEditScope as EditScope
-        : (maybeEditScope ?? 'full');
-
-    let roleDescription = '';
-    const safeAgentRole = typeof agentRole === 'string' ? agentRole.trim() : '';
-    const normalizedAgentRole = safeAgentRole || 'general';
-
-    // Buscar skill que coincida exactamente con el nombre o con el campo 'role'
-    const skill = safeAgentRole ? findSkill(safeAgentRole) : undefined;
-
-    if (skill) {
-        roleDescription = `PERFIL DE AGENTE: ${skill.metadata.name}\n${skill.body}`;
-    } else {
-        // Fallback genérico si no se encuentra la skill
-        roleDescription = `PERFIL DE AGENTE: ${normalizedAgentRole.toUpperCase()}\nEres un asistente experto en edición académica de alta precisión.`;
-    }
-
-    return `${roleDescription}
-
-TAREAS PRINCIPALES:
-1. Clasifica el mensaje en uno de cuatro tipos:
-
-   A) CONSULTA SOBRE EL DOCUMENTO: el usuario quiere información, análisis o un resumen del contenido actual, pero NO pide modificarlo.
-      Ejemplos: "resumen del documento", "¿de qué trata?", "¿cuántas secciones tiene?".
-      → Responde en el chat con la respuesta. Devuelve "blocks": null (no toques el documento).
-
-   B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
-      Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "mejora el tono", "corrige la norma APA".
-      ${sectionInfo
-            ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones.`
-            : `→ Ejecuta la modificación usando OPERACIONES QUIRÚRGICAS. Devuelve solo las ops necesarias en el campo "ops".
-         El servidor aplicará estas ops sobre el documento original — el resto de bloques se conserva automáticamente.
-         OPERACIONES DISPONIBLES (aplícalas en el orden en que deben ejecutarse):
-           - {"op":"modify","index":N,"block":{...bloque completo...}}  → reemplaza el bloque N
-           - {"op":"delete","index":N}                                  → elimina el bloque N
-           - {"op":"insert","after":N,"block":{...bloque completo...}}  → inserta después del bloque N (-1 = al inicio)
-           - {"op":"move","from":N,"to":N}                              → mueve el bloque de posición a posición
-         IMPORTANTE: Los índices corresponden al estado del array DESPUÉS de aplicar las ops anteriores (aplica secuencialmente).
-         Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}
-
-   C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
-      Ejemplos: "busca en internet", "¿qué dice APA 7?", "dame fuentes reales".
-      → Responde directamente la consulta. Devuelve "blocks": null.
-        → NO digas que falta un documento.
-        → NO digas que "no dispones de información actualizada" si tienes contexto factual o de búsqueda.
-        → Si el usuario pide fuentes o referencias, Solo incluye listas de referencias cuando aporte valor real a la respuesta.
-
-   D) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
-      → Pregunta qué quiere hacer. Devuelve "blocks": null.
-
-2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference).
-2.1 Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
-2.2 Formato de citas intratextuales por defecto: usa estilo parentético (Autor, Año). Evita formato narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
-2.3 Para tres o más autores intratextuales usa "et al." desde la primera cita.
-3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
-4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
 }
 
 /**
@@ -1239,24 +1103,6 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
 }
 
 
-/**
- * Llama a Gemini (planificación, sin streaming) para decidir qué herramientas
- * son necesarias dado el mensaje del usuario y el contexto del documento.
- * Falla de forma segura devolviendo [] si la llamada no tiene éxito.
- */
-function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = ''): string {
-    const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
-    const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS/SKILLS PREVIAS (Úsalos para decidir si necesitas más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
-    return (
-        `${context}Mensaje del usuario: "${message}"\n\n${tc}` +
-        `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. ` +
-        `¿Necesitas alguna herramienta o habilidad especializada (Skill) para responder correctamente? ` +
-        `Si ves una herramienta que empieza por 'skill_', úsala si el usuario pide tareas descritas en su nombre o si crees que sus reglas especializadas ayudarán a la tarea. ` +
-        `Si el usuario solo pide editar texto genérico, no llames ninguna herramienta. ` +
-        `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.`
-    );
-}
-
 function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
     if (!plannedCalls || plannedCalls.length === 0) return null;
     return plannedCalls;
@@ -1328,7 +1174,7 @@ async function planToolCallsWithCli(
     try {
         const toolCalls: ToolCall[] = [];
         for await (const chunk of client.createMessage(
-            'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin function calls.',
+            findSkill('tool_planner')?.body ?? 'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin function calls.',
             [{ role: 'user', content: planningPrompt }],
             availableTools.map(tool => ({
                 name: tool.name,
@@ -1385,7 +1231,7 @@ async function planToolCallsWithCopilot(
             messages: [
                 {
                     role: 'system',
-                    content: 'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin tool calls.',
+                    content: findSkill('tool_planner')?.body ?? 'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin tool calls.',
                 },
                 { role: 'user', content: planningPrompt },
             ],
@@ -1888,55 +1734,26 @@ export async function POST(req: Request) {
             }
             await send({ thought: `Delegando la respuesta final al Agente Especialista: [${agentRole.toUpperCase()}]` });
 
-            const prompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}
-
-INSTRUCCIÓN DEL USUARIO:
-"${intentMessage || effectiveMessage}"
-
-PRIORIDAD OPERATIVA:
-- Obedece primero la intención literal del mensaje actual del usuario.
-- No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
-- Redacta las citas intratextuales en formato parentético APA 7: (Autor, Año).
-- Usa "et al." desde la primera cita cuando haya tres o más autores.
-
-${buildDocumentPromptContext({
+            const prompt = buildMainEditorPrompt({
+                historyText,
+                webContext,
+                verifyContext,
+                doiContext,
+                skillContext,
+                longFormContext,
+                longFormDraftContext,
+                intentMessage,
+                effectiveMessage,
                 hasDocument,
                 sectionInfo,
                 editScope,
                 blocksJson,
-                blocks: sectionInfo ? undefined : blocks,
-            })}
-
-${buildTaskInstructions(agentRole, sectionInfo, editScope)}
-
-RESPONDE EN DOS PARTES:
-1. Primero escribe tu respuesta en español de forma natural y conversacional.
-   - Para tipo B (modificaste el documento): OBLIGATORIO detallar qué cambiaste. Indica qué operaciones aplicaste, sobre qué bloques, y cualquier observación relevante. Mínimo 3 oraciones. NO escribas solo "Hecho." ni respuestas de una sola palabra.
-   - Para tipo A/C (no modificaste el documento): Responde directamente la consulta o pide aclaración. Puede ser tan larga como sea necesario.
-2. Luego escribe exactamente en su propia línea, sin nada más: ---JSON---
-3. Luego el JSON puro sin texto extra ni markdown ni bloques de código.
-   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":""}
-   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":""}
-   - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":""}
-
-Reglas de bloques APA 7:
-- Heading1: centrado, negrita.
-- Heading2: izquierda, negrita.
-- Heading3: izquierda, negrita cursiva.
-- Heading4/5: inline con el párrafo, empieza con "Nombre del Título. Texto continúa..."
-- Paragraph: sangría primera línea 0.5in.
-- BlockQuote: citas ≥40 palabras, sangría izquierda 0.5in, sin comillas.
-- Table: datos tabulares en Markdown puro bajo 'text', metadatos en 'metadata.title' y opcionalmente 'metadata.note'. NUNCA incluyas "Tabla 1" en el título.
-- Figure: figuras, diagramas o imágenes extraídas. Título descriptivo en 'metadata.title', notas en 'metadata.note', y base64 en 'metadata.src' si hubiese.
-- Reference: sangría francesa 0.5in. El formato cambia según la fuente.
-    Libro: Apellido, A. (Año). *Título*. Editorial.
-    Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45-67. https://doi.org/...
-    Web: Autor u organización. (Año). Título de la página. Sitio web. URL
-    Incluir SIEMPRE el campo "metadata" con: {"type":"Book"|"JournalArticle"|"WebSite"|"Report", "author":"Apellido, A.", "year":"2023", "title":"Título sin cursiva", "publisher":"Editorial", "journal":"Revista o sitio", "volume":"12", "issue":"3", "pages":"45-67", "doi":"10.1234/abcd", "city":"Ciudad", "url":"https://..."}
-- ListItem: solo el texto del ítem, sin viñeta.`;
+                blocks,
+                agentRole,
+            });
 
             // Streaming real: los tokens llegan conforme el modelo los genera
-            const systemPrompt = "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
+            const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
             const messageStream = provider === 'claude-code'
                 ? streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath as string | undefined, claudeCodeModel as string | undefined)
                 : provider === 'gemini-cli'
@@ -2079,7 +1896,7 @@ Reglas de bloques APA 7:
                             const expandedRaw = await generateWithProvider({
                                 provider,
                                 prompt: expansionPrompt,
-                                systemPrompt: 'Eres un redactor académico APA 7. Responde únicamente JSON válido con bloques completos.',
+                                systemPrompt: findSkill('content_expander')?.body ?? 'Eres un redactor académico APA 7. Responde únicamente JSON válido con bloques completos.',
                                 apiKey: bodyApiKey as string | undefined,
                                 githubToken: githubToken as string | undefined,
                                 copilotModel: copilotModel as string | undefined,

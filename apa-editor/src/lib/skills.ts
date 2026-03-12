@@ -4,6 +4,7 @@ import path from 'path';
 export interface SkillMetadata {
     name: string;
     role?: string;
+    system?: string;
     description: string;
 }
 
@@ -37,6 +38,7 @@ export function loadSkills(): Skill[] {
 
                     const nameMatch = yamlRaw.match(/name:\s*(.+)/);
                     const roleMatch = yamlRaw.match(/role:\s*(.+)/);
+                    const systemMatch = yamlRaw.match(/system:\s*(.+)/);
                     const descMatch = yamlRaw.match(/description:\s*(.+)/);
 
                     if (nameMatch && descMatch) {
@@ -44,6 +46,7 @@ export function loadSkills(): Skill[] {
                             metadata: {
                                 name: nameMatch[1].trim(),
                                 role: roleMatch ? roleMatch[1].trim() : undefined,
+                                system: systemMatch ? systemMatch[1].trim() : undefined,
                                 description: descMatch[1].trim()
                             },
                             body,
