@@ -24,3 +24,14 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+@keyframes hl-fade-in {
+  from {
+    opacity: 0;
+    border-left-color: transparent;
+    background: transparent;
+  }
+  to {
+    opacity: 1;
+  }
+}

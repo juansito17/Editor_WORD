@@ -185,14 +185,20 @@ export function buildMainEditorPrompt(params: {
     blocksJson: string | null;
     blocks?: any[];
     agentRole: AgentRole;
+    selectionContext?: { blockIndices: number[]; selectedText: string };
 }): string {
     const {
         historyText, webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
+        selectionContext,
     } = params;
 
-    return `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}
+    const selectionCtx = selectionContext
+        ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
+        : '';
+
+    return `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}
 
 INSTRUCCIÓN DEL USUARIO:
 "${intentMessage || effectiveMessage}"

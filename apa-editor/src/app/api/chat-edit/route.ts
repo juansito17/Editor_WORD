@@ -1428,6 +1428,7 @@ export async function POST(req: Request) {
         chatImage,
         claudeCodePath,
         claudeCodeModel,
+        selectionContext,
     } = await req.json();
 
     if (!message) {
@@ -1750,6 +1751,7 @@ export async function POST(req: Request) {
                 blocksJson,
                 blocks,
                 agentRole,
+                selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
             });
 
             // Streaming real: los tokens llegan conforme el modelo los genera

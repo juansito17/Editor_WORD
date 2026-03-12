@@ -107,7 +107,7 @@ interface ChatSession {
   docTitle: string;
   createdAt: number;
   blocks: any[];
-  chatThread: { role: 'user' | 'assistant'; content: string; thoughts?: string[] }[];
+  chatThread: { role: 'user' | 'assistant'; content: string; thoughts?: string[]; selectionPreview?: string }[];
   canvasHistory?: CanvasRevision[];
   canvasHistoryIndex?: number;
 }
@@ -303,7 +303,7 @@ export default function Home() {
   const [isEditorOpen, setIsEditorOpen] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatMessage, setChatMessage] = useState('');
-  const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string, thoughts?: string[] }[]>([]);
+  const [chatThread, setChatThread] = useState<{ role: 'user' | 'assistant', content: string, thoughts?: string[], selectionPreview?: string }[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const [canvasHistory, setCanvasHistory] = useState<CanvasRevision[]>([]);
@@ -321,6 +321,15 @@ export default function Home() {
   const [chatAttachment, setChatAttachment] = useState<{ name: string; text: string } | null>(null);
   const [chatImageAttachment, setChatImageAttachment] = useState<{ name: string; data: string; mimeType: string } | null>(null);
   const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
+  const [canvasSelection, setCanvasSelection] = useState<{ blockIndices: number[]; selectedText: string } | null>(null);
+  const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    if (highlightedBlocks.size === 0) return;
+    const clear = () => setHighlightedBlocks(new Set());
+    document.addEventListener('click', clear, { once: true });
+    return () => document.removeEventListener('click', clear);
+  }, [highlightedBlocks.size]);
 
   // ── Settings ────────────────────────────────────────────────
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -879,6 +888,35 @@ export default function Home() {
     if (chatImageRef.current) chatImageRef.current.value = '';
   };
 
+  const findBlockElement = (node: Node | null): HTMLElement | null => {
+    let el: HTMLElement | null = node instanceof HTMLElement ? node : (node?.parentElement ?? null);
+    while (el) {
+      if (el.dataset?.blockIndex !== undefined) return el;
+      el = el.parentElement;
+    }
+    return null;
+  };
+
+  const handleCanvasMouseUp = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+    const range = sel.getRangeAt(0);
+    const selectedText = range.toString().trim();
+    if (!selectedText) return;
+    const startEl = findBlockElement(range.startContainer);
+    const endEl = findBlockElement(range.endContainer);
+    if (!startEl || !endEl) return;
+    const startIdx = parseInt(startEl.dataset.blockIndex ?? '-1');
+    const endIdx = parseInt(endEl.dataset.blockIndex ?? '-1');
+    if (startIdx < 0 || endIdx < 0) return;
+    const min = Math.min(startIdx, endIdx);
+    const max = Math.max(startIdx, endIdx);
+    setCanvasSelection({
+      blockIndices: Array.from({ length: max - min + 1 }, (_, k) => min + k),
+      selectedText,
+    });
+  };
+
   const handleChatSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if ((!chatMessage.trim() && !chatAttachment && !chatImageAttachment) || isChatting) return;
@@ -893,11 +931,18 @@ ${attachment.text.slice(0, 8000)}${baseMsg ? `
 ${baseMsg}` : ''}`
       : baseMsg;
 
+    const capturedSelection = canvasSelection;
+    const previousBlocks = result?.blocks ?? [];
+
     const displayMsg = attachment
       ? `📎 ${attachment.name}${baseMsg ? ` — ${baseMsg}` : ''}`
       : baseMsg;
 
-    setChatThread(prev => [...prev, { role: 'user', content: displayMsg }]);
+    setChatThread(prev => [...prev, {
+      role: 'user',
+      content: displayMsg,
+      selectionPreview: capturedSelection?.selectedText,
+    }]);
     setChatMessage('');
 
     // Captured reference to pass onto fetch before setting to null
@@ -905,6 +950,7 @@ ${baseMsg}` : ''}`
 
     setChatAttachment(null);
     setChatImageAttachment(null);
+    setCanvasSelection(null);
     setIsChatting(true);
 
     // Crear AbortController para poder cancelar el fetch
@@ -942,6 +988,7 @@ ${baseMsg}` : ''}`
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload,
+          selectionContext: capturedSelection ?? undefined,
         }),
       });
 
@@ -1039,6 +1086,13 @@ ${baseMsg}` : ''}`
 
             // Bloques finales → actualizar el documento (solo si blocks no es null)
             if (payload.blocks && Array.isArray(payload.blocks)) {
+              const newBlocks: any[] = payload.blocks;
+              const changed = new Set<number>();
+              for (let idx = 0; idx < newBlocks.length; idx++) {
+                const prev = idx < previousBlocks.length ? JSON.stringify(previousBlocks[idx]) : null;
+                if (prev !== JSON.stringify(newBlocks[idx])) changed.add(idx);
+              }
+              if (changed.size > 0) setHighlightedBlocks(changed);
               pushCanvasRevision(payload.blocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
               // Si no llegó ningún delta, mostrar explanation directamente
@@ -1884,7 +1938,7 @@ ${baseMsg}` : ''}`
         )}
 
         {/* Main Content: The Canvas */}
-        <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4">
+        <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4" onMouseUp={handleCanvasMouseUp}>
 
           {/* Barra superior con título y botón de exportar */}
           <div className="w-full max-w-204 flex items-center justify-between mb-6">
@@ -1978,7 +2032,27 @@ ${baseMsg}` : ''}`
                           tableNumMap.set(b, tCount);
                         }
                       }
-                      return pageBlocks.map((block, i) => renderBlock(block, i, tableNumMap.get(block)));
+                      return pageBlocks.map((block, i) => {
+                        const globalIdx = result.blocks.indexOf(block);
+                        const isHighlighted = highlightedBlocks.has(globalIdx);
+                        return (
+                          <div
+                            key={`blk-${globalIdx}`}
+                            data-block-index={globalIdx}
+                            style={isHighlighted ? {
+                              position: 'relative',
+                              borderLeft: '3px solid rgb(99,102,241)',
+                              paddingLeft: '10px',
+                              marginLeft: '-13px',
+                              background: 'linear-gradient(to right, rgba(99,102,241,0.07) 0%, rgba(99,102,241,0.02) 60%, transparent 100%)',
+                              borderRadius: '0 4px 4px 0',
+                              animation: 'hl-fade-in 0.35s ease',
+                            } : undefined}
+                          >
+                            {renderBlock(block, i, tableNumMap.get(block))}
+                          </div>
+                        );
+                      });
                     })()}
                   </div>
                 </div>
@@ -2112,7 +2186,21 @@ ${baseMsg}` : ''}`
                             Verificando links...
                           </p>
                         ) : msg.role === 'user' ? (
-                          <p className="leading-relaxed">{msg.content}</p>
+                          <div className="leading-relaxed">
+                            <p>{msg.content}</p>
+                            {msg.selectionPreview && (
+                              <details className="mt-2 rounded-lg border border-blue-400/40 bg-blue-700/20 text-xs open:bg-blue-700/10">
+                                <summary className="cursor-pointer select-none px-2.5 py-1.5 font-semibold text-blue-100 list-none flex items-center gap-1.5">
+                                  <span>📌</span>
+                                  <span>Selección del canvas</span>
+                                  <span className="ml-auto opacity-60 text-[10px]">▾</span>
+                                </summary>
+                                <p className="px-2.5 pb-2.5 pt-1 border-t border-blue-400/30 text-blue-100/90 leading-relaxed whitespace-pre-wrap">
+                                  {msg.selectionPreview}
+                                </p>
+                              </details>
+                            )}
+                          </div>
                         ) : (
                           <div className="leading-relaxed">
                             <ReactMarkdown
@@ -2158,6 +2246,22 @@ ${baseMsg}` : ''}`
                   </button>
                 </div>
 
+                {/* Chip de selección del canvas */}
+                {canvasSelection && (
+                  <div className="mx-4 mb-1 flex items-center gap-2 bg-violet-50 border border-violet-200 rounded-lg px-3 py-1.5 text-xs">
+                    <span className="text-violet-600 shrink-0">📌</span>
+                    <span className="text-violet-700 font-medium flex-1 min-w-0 truncate">
+                      &ldquo;{canvasSelection.selectedText.length > 80 ? canvasSelection.selectedText.slice(0, 80) + '…' : canvasSelection.selectedText}&rdquo;
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setCanvasSelection(null); window.getSelection()?.removeAllRanges(); }}
+                      className="flex-shrink-0 text-violet-400 hover:text-violet-600"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
                 <form onSubmit={handleChatSubmit} className="p-4 pt-2 border-t-0 bg-white">
                   {/* Chip de adjunto PDF */}
                   {chatAttachment && (
