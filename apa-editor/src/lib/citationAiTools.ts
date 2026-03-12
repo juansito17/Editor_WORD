@@ -40,8 +40,8 @@ function buildGeminiCliOptions(fallbackModels?: GeminiRestModelId[]): {
 } {
     const normalized = normalizeGeminiRestFallbackModels(fallbackModels);
     return {
-        apiModelId: normalized[0],
-        fallbackModelIds: normalized.slice(1),
+        apiModelId: normalized[0] as GeminiCliModelId,
+        fallbackModelIds: normalized.slice(1) as GeminiCliModelId[],
     };
 }
 

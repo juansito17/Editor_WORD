@@ -168,6 +168,7 @@ function estimateBlockHeight(block: any): number {
   // Área de contenido: 816px - 2×96px márgenes = 624px ÷ ~8px por carácter (TNR 12pt)
   const cpl = 78;
   switch (block.type) {
+    case 'PageBreak':
     case 'TitlePage': return PAGE_CONTENT_HEIGHT; // ocupa la hoja completa → siguiente bloque en página nueva
     case 'Title':
     case 'Heading1': return lineH;
@@ -187,6 +188,11 @@ function estimateBlockHeight(block: any): number {
       // References tend to be short paragraphs; cap estimation to avoid heading orphaning.
       const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
       return Math.min(lines, 6) * lineH;
+    }
+    case 'Table': {
+      // Estimated height for a table: header row + data rows + margins
+      const rows = parsePipeTableRows(String(block.text ?? '')) || [['', '']];
+      return (rows.length + 2) * lineH;
     }
     default: {
       const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
@@ -228,11 +234,23 @@ function paginateBlocks(blocks: any[]): any[][] {
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
 
+    if (block?.type === 'PageBreak') {
+      if (pages[pages.length - 1].length > 0) {
+        pages.push([]);
+        currentH = 0;
+      }
+      pages[pages.length - 1].push(block);
+      // DO NOT add PAGE_CONTENT_HEIGHT. The next block should flow naturally onto this new page.
+      continue;
+    }
+
     // APA 7: la sección de referencias debe iniciar en una hoja nueva.
     const startsReferencesSection = !referencesSectionStarted && (isReferencesHeading(block, i) || block?.type === 'Reference');
     if (startsReferencesSection) {
       referencesSectionStarted = true;
-      if (pages[pages.length - 1].length > 0) {
+      const currentPage = pages[pages.length - 1];
+      const hasMeaningfulContent = currentPage.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
+      if (hasMeaningfulContent) {
         pages.push([]);
         currentH = 0;
       }
@@ -807,7 +825,12 @@ export default function Home() {
 
       const data = await response.json();
       setContent(data.text);
-      syncCanvasHistoryState([], -1);
+      if (data.blocks && data.blocks.length > 0) {
+        resetCanvasHistory(data.blocks, 'import', 'Documento original importado');
+        setIsEditorOpen(false); // Cierra el editor para mostrar el canvas
+      } else {
+        syncCanvasHistoryState([], -1);
+      }
     } catch (error) {
       console.error(error);
       alert('Error al leer el archivo Word.');
@@ -1316,6 +1339,8 @@ ${baseMsg}` : ''}`
     };
 
     switch (block.type) {
+      case 'PageBreak':
+        return <div key={index} style={{ height: '0px' }} />;
       case 'TitlePage': {
         const m = block.metadata || {};
         // APA 7: título empieza ~3-4 líneas dobles desde el margen superior

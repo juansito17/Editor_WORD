@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('mammoth', () => ({
     extractRawText: vi.fn(),
+    convertToHtml: vi.fn(),
 }));
 
 describe('parse-document route', () => {
@@ -30,6 +31,7 @@ describe('parse-document route', () => {
     it('should normalize mammoth output successfully', async () => {
         const mammoth = await import('mammoth');
         vi.mocked(mammoth.extractRawText).mockResolvedValue({ value: 'Line 1\r\nLine 2\r\n\r\n' } as any);
+        vi.mocked(mammoth.convertToHtml).mockResolvedValue({ value: '<p>Line 1</p><p>Line 2</p>' } as any);
 
         const { POST } = await import('../src/app/api/parse-document/route');
         const form = new FormData();
