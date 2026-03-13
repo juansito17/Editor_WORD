@@ -920,10 +920,15 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
 
                 // Para referencias: insertar zero-width spaces en URLs largas para que
                 // Word pueda hacer line-break y no se salgan del margen de la página.
+                // Para headings: limpiar marcadores markdown redundantes (**) que pueden
+                // quedar al importar desde Word cuando el texto tenía formato bold explícito.
+                const HEADING_TYPES_SET = new Set(['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5']);
                 const text = effectiveBlock.type === 'Reference'
                     ? rawText.replace(/(https?:\/\/[^\s]+)/g, (url: string) =>
                         url.replace(/([/\-_?&=#.])/g, '\u200B$1'))
-                    : rawText;
+                    : HEADING_TYPES_SET.has(effectiveBlock.type)
+                        ? rawText.replace(/\*\*/g, '').replace(/(?<!\*)\*(?!\*)/g, '').trim()
+                        : rawText;
 
                 // Base text format
                 const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(effectiveBlock.type);

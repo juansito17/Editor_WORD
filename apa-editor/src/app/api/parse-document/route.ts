@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import * as mammoth from 'mammoth';
+import mammoth from 'mammoth';
 import JSZip from 'jszip';
 
 function decodeHtmlEntities(text: string): string {
@@ -12,11 +12,15 @@ function decodeHtmlEntities(text: string): string {
 }
 
 function createBlock(tag: string, content: string): any {
-    if (tag === 'h1') return { type: 'Heading1', text: content };
-    if (tag === 'h2') return { type: 'Heading2', text: content };
-    if (tag === 'h3') return { type: 'Heading3', text: content };
-    if (tag === 'h4') return { type: 'Heading4', text: content };
-    if (tag === 'h5' || tag === 'h6') return { type: 'Heading5', text: content };
+    // Headings don't need markdown bold/italic markers — their type implies formatting
+    const isHeading = tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6';
+    const text = isHeading ? content.replace(/\*\*/g, '').replace(/\*/g, '').trim() : content;
+    if (tag === 'h1') return { type: 'Heading1', text };
+    if (tag === 'h2') return { type: 'Heading2', text };
+    if (tag === 'h3') return { type: 'Heading3', text };
+    if (tag === 'h4') return { type: 'Heading4', text };
+    if (tag === 'h5' || tag === 'h6') return { type: 'Heading5', text };
+    if (tag === 'li') return { type: 'ListItem', text: content };
     return { type: 'Paragraph', text: content };
 }
 
@@ -71,23 +75,18 @@ function parseMammothHtmlToBlocks(html: string): any[] {
                     .replace(/<em>(.*?)<\/em>/gi, '*$1*')
                     .replace(/<[^>]+>/g, '')
                     .trim();
-                
                 partText = decodeHtmlEntities(partText);
-                if (partText) {
-                    blocks.push(createBlock(tag, partText));
-                }
-                if (i < parts.length - 1) {
-                    blocks.push({ type: 'PageBreak' });
-                }
+                if (partText) blocks.push(createBlock(tag, partText));
+                if (i < parts.length - 1) blocks.push({ type: 'PageBreak' });
             }
             continue;
         }
 
-        content = content.replace(/<strong>(.*?)<\/strong>/gi, '**$1**')
-                         .replace(/<em>(.*?)<\/em>/gi, '*$1*')
-                         .replace(/<[^>]+>/g, '') 
-                         .trim();
-
+        content = content
+            .replace(/<strong>(.*?)<\/strong>/gi, '**$1**')
+            .replace(/<em>(.*?)<\/em>/gi, '*$1*')
+            .replace(/<[^>]+>/g, '')
+            .trim();
         content = decodeHtmlEntities(content);
         if (!content) continue;
         blocks.push(createBlock(tag, content));
@@ -95,6 +94,201 @@ function parseMammothHtmlToBlocks(html: string): any[] {
 
     return blocks;
 }
+
+// ── Structural normalization ──────────────────────────────────────────────────
+
+function normalizeCoverPage(blocks: any[]): any[] {
+    const firstPageBreakIdx = blocks.findIndex(b => b.type === 'PageBreak');
+    if (firstPageBreakIdx === -1 || firstPageBreakIdx >= 20) return blocks;
+    const cover = blocks.slice(0, firstPageBreakIdx).filter(b => b.text && b.text.trim());
+    if (cover.length === 0 || cover.length > 10) return blocks;
+    const getT = (idx: number) => cover[idx]?.text || '';
+    const titleMetadata = {
+        title: getT(0),
+        author: getT(1),
+        institution: getT(2),
+        course: getT(3),
+        instructor: getT(4),
+        date: getT(5),
+    };
+    return [{ type: 'TitlePage', metadata: titleMetadata }, ...blocks.slice(firstPageBreakIdx)];
+}
+
+function mergeTableTitles(blocks: any[]): any[] {
+    const result = [...blocks];
+    for (let i = 0; i < result.length; i++) {
+        if (result[i].type === 'Table' && i >= 1) {
+            const p1 = result[i - 1];
+            const p2 = i >= 2 ? result[i - 2] : null;
+            let title = '', count = 0;
+            if (p2 && /^\**_*(Tabla|Table)\**_*\s*\d+/i.test(p2.text?.trim() || '')) {
+                title = p1.text || '';
+                count = 2;
+            } else if (/^\**_*(Tabla|Table)\**_*\s*\d+/i.test(p1.text?.trim() || '')) {
+                title = (p1.text || '').replace(/^\**_*(Tabla|Table)\**_*\s*\d+\s*[.:\-]?\s*/i, '').trim();
+                count = 1;
+            }
+            if (count > 0) {
+                result[i] = { ...result[i], metadata: { ...result[i].metadata, title } };
+                result.splice(i - count, count);
+                i -= count;
+            }
+        }
+    }
+    return result;
+}
+
+// ── Reference metadata parsing ────────────────────────────────────────────────
+
+function parseReferenceMetadata(text: string): Record<string, string> {
+    const meta: Record<string, string> = {};
+    const clean = text.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+
+    // Year
+    const yearMatch = clean.match(/\((\d{4}[a-z]?(?:,\s*[A-Za-z]+\.?\s*\d+)?)\)/);
+    if (yearMatch) meta.year = yearMatch[1].match(/\d{4}/)?.[0] ?? yearMatch[1];
+
+    // DOI
+    const doiMatch = clean.match(/https?:\/\/doi\.org\/(10\.[^\s,;]+)/i) ||
+                     clean.match(/\bdoi[:\s]+(10\.[^\s,;]+)/i);
+    if (doiMatch) meta.doi = doiMatch[1].replace(/[.,;)]$/, '');
+
+    // URL (non-DOI)
+    if (!meta.doi) {
+        const urlMatch = clean.match(/https?:\/\/(?!doi\.org)[^\s,;]+/i);
+        if (urlMatch) meta.url = urlMatch[0].replace(/[.,;)]$/, '');
+    }
+
+    // Author — everything before the year parenthesis
+    if (yearMatch) {
+        const yearPos = clean.indexOf(yearMatch[0]);
+        const beforeYear = clean.slice(0, yearPos).replace(/\.$/, '').trim();
+        if (beforeYear) meta.author = beforeYear;
+    }
+
+    // Title — text between closing year paren and next period+space or end
+    if (yearMatch) {
+        const yearEnd = clean.indexOf(yearMatch[0]) + yearMatch[0].length;
+        const afterYear = clean.slice(yearEnd).replace(/^\.\s*/, '').trim();
+        // Title ends at first '. ' (start of journal/publisher info) or italic marker
+        const titleEndMatch = afterYear.match(/^(.+?)\.\s+(?=[A-ZÁÉÍÓÚÑ*])/);
+        if (titleEndMatch) {
+            meta.title = titleEndMatch[1].trim();
+        } else if (afterYear) {
+            meta.title = afterYear.split('\n')[0].trim();
+        }
+    }
+
+    // Volume(Issue), pages — pattern like 12(3), 45-67
+    const volIssueMatch = clean.match(/\b(\d+)\((\d+)\),?\s*([\d\u2013\-]+)/);
+    if (volIssueMatch) {
+        meta.volume = volIssueMatch[1];
+        meta.issue = volIssueMatch[2];
+        meta.pages = volIssueMatch[3];
+    } else {
+        // Pages without volume/issue
+        const pagesMatch = clean.match(/,\s*(pp?\.\s*)?([\d\u2013\-]+)\./);
+        if (pagesMatch) meta.pages = pagesMatch[2];
+    }
+
+    // Type heuristics
+    if (meta.doi || volIssueMatch) {
+        meta.type = 'journal';
+    } else if (meta.url) {
+        meta.type = 'website';
+    } else {
+        meta.type = 'book';
+    }
+
+    return meta;
+}
+
+// ── Section classification ────────────────────────────────────────────────────
+
+const HEADING_TYPES = new Set(['Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5']);
+
+function classifySections(blocks: any[]): any[] {
+    const result = [...blocks];
+    let inReferences = false;
+    let inAbstract = false;
+
+    for (let i = 0; i < result.length; i++) {
+        const block = result[i];
+        if (!block) continue;
+
+        const rawText = (block.text || '').replace(/\*\*/g, '').replace(/\*/g, '').trim();
+
+        if (HEADING_TYPES.has(block.type)) {
+            const isRef = /^(referencias?|references?|bibliograf[ií]a|bibliography)$/i.test(rawText);
+            const isAbs = /^(resumen|abstract|keywords?|palabras\s+clave)$/i.test(rawText);
+            inReferences = isRef;
+            inAbstract = isAbs && !isRef;
+            continue;
+        }
+
+        if (!block.text?.trim()) continue;
+
+        if (inReferences && block.type === 'Paragraph') {
+            // Only classify as Reference if it looks like a reference (has year-like pattern or DOI/URL)
+            const looksLikeRef = /\(\d{4}[a-z]?\)/.test(rawText) ||
+                                 /https?:\/\//.test(rawText) ||
+                                 /\bdoi[:\s]/i.test(rawText) ||
+                                 rawText.length > 40;
+            if (looksLikeRef) {
+                result[i] = {
+                    type: 'Reference',
+                    text: block.text,
+                    metadata: parseReferenceMetadata(block.text),
+                };
+                continue;
+            }
+        }
+
+        if (inAbstract && block.type === 'Paragraph') {
+            result[i] = { type: 'Abstract', text: block.text };
+            inAbstract = false; // Only first paragraph is the abstract body
+        }
+    }
+
+    return result;
+}
+
+// ── Comment marker cleanup ────────────────────────────────────────────────────
+
+function cleanCommentMarkers(blocks: any[]): any[] {
+    return blocks.map(b => {
+        const newB = { ...b };
+        if (newB.text) {
+            newB.text = newB.text.replace(/\[\[C(START|END)_.*?\]\]/g, '').trim();
+        }
+        if (newB.metadata) {
+            const newMeta = { ...newB.metadata };
+            for (const key in newMeta) {
+                if (typeof newMeta[key] === 'string') {
+                    newMeta[key] = newMeta[key]
+                        .replace(/\[\[C(START|END)_.*?\]\]/g, '')
+                        .replace(/\*\*/g, '')
+                        .replace(/\*/g, '')
+                        .trim();
+                }
+            }
+            newB.metadata = newMeta;
+        }
+        return newB;
+    });
+}
+
+// ── Full post-processing pipeline ─────────────────────────────────────────────
+
+function postProcessBlocks(blocks: any[]): any[] {
+    let result = blocks;
+    result = normalizeCoverPage(result);
+    result = mergeTableTitles(result);
+    result = classifySections(result);
+    return result;
+}
+
+// ── Main handler ──────────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
     try {
@@ -107,188 +301,153 @@ export async function POST(req: Request) {
         const buffer = Buffer.from(bytes);
 
         const zip = await JSZip.loadAsync(buffer);
-        let documentXml = zip.file('word/document.xml') ? await zip.file('word/document.xml')!.async('string') : null;
-        let commentsXml = zip.file('word/comments.xml') ? await zip.file('word/comments.xml')!.async('string') : null;
+        const documentXml = zip.file('word/document.xml')
+            ? await zip.file('word/document.xml')!.async('string')
+            : null;
+        const commentsXml = zip.file('word/comments.xml')
+            ? await zip.file('word/comments.xml')!.async('string')
+            : null;
 
         let finalComments: any[] = [];
         let blocks: any[] = [];
 
-        if (documentXml && commentsXml) {
-            // 1. Extraer comentarios base
-            const commentMap = new Map();
-            const commentRegex = /<w:comment[^>]+w:id\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/w:comment>/gi;
-            let cMatch;
-            while ((cMatch = commentRegex.exec(commentsXml)) !== null) {
-                const id = cMatch[1];
-                const commentContent = cMatch[2];
-                const tParts: string[] = [];
-                const tRegex = /<w:t[^>]*>([^<]*)<\/w:t>/gi;
-                let tMatch;
-                while ((tMatch = tRegex.exec(commentContent)) !== null) tParts.push(tMatch[1]);
-                commentMap.set(id, { id, text: tParts.join(' ') });
-            }
+        if (documentXml) {
+            // ── Step 1: Extract comments (if any) ────────────────────────────
+            const commentMap = new Map<string, { id: string; text: string }>();
 
-            // 2. Fragmentar documentXml en párrafos para inyección quirúrgica
-            const pRegex = /(<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>)/gi;
-            let pMatch;
-            const segments = [];
-            let lastIndex = 0;
-            while ((pMatch = pRegex.exec(documentXml!)) !== null) {
-                segments.push({ type: 'outer', content: documentXml!.slice(lastIndex, pMatch.index) });
-                segments.push({ type: 'paragraph', content: pMatch[1] });
-                lastIndex = pRegex.lastIndex;
-            }
-            segments.push({ type: 'outer', content: documentXml!.slice(lastIndex) });
-
-            // 3. Inyectar marcadores dentro de los párrafos correctos
-            for (const [id] of commentMap.entries()) {
-                const startTag = `w:id="${id}"`;
-                const sMarker = `[[CSTART_${id}]]`;
-                const eMarker = `[[CEND_${id}]]`;
-
-                const startSearch = `w:commentRangeStart ${startTag}`;
-                const endSearch = `w:commentRangeEnd ${startTag}`;
-
-                for (let seg of segments) {
-                    if (seg.type === 'paragraph') {
-                        if (seg.content.includes(startSearch)) {
-                            seg.content = seg.content.replace(
-                                new RegExp(`(<w:commentRangeStart[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
-                                `$1<w:r><w:t>${sMarker}</w:t></w:r>`
-                            );
-                        }
-                        if (seg.content.includes(endSearch)) {
-                            seg.content = seg.content.replace(
-                                new RegExp(`(<w:commentRangeEnd[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
-                                `<w:r><w:t>${eMarker}</w:t></w:r>$1`
-                            );
-                        }
-                    } else {
-                        if (seg.content.includes(startSearch)) {
-                            seg.content = seg.content.replace(
-                                new RegExp(`(<w:commentRangeStart[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
-                                `<w:p><w:r><w:t>${sMarker}</w:t></w:r></w:p>$1`
-                            );
-                        }
-                        if (seg.content.includes(endSearch)) {
-                            seg.content = seg.content.replace(
-                                new RegExp(`(<w:commentRangeEnd[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
-                                `$1<w:p><w:r><w:t>${eMarker}</w:t></w:r></w:p>`
-                            );
-                        }
-                    }
+            if (commentsXml) {
+                const commentRegex = /<w:comment[^>]+w:id\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/w:comment>/gi;
+                let cMatch;
+                while ((cMatch = commentRegex.exec(commentsXml)) !== null) {
+                    const id = cMatch[1];
+                    const commentContent = cMatch[2];
+                    const tParts: string[] = [];
+                    const tRegex = /<w:t[^>]*>([^<]*)<\/w:t>/gi;
+                    let tMatch;
+                    while ((tMatch = tRegex.exec(commentContent)) !== null) tParts.push(tMatch[1]);
+                    commentMap.set(id, { id, text: tParts.join(' ') });
                 }
             }
 
-            // Reconstruir Document XML
-            documentXml = segments.map(s => s.content).join('');
-            zip.file('word/document.xml', documentXml!);
-            const modifiedBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+            // ── Step 2: Inject comment markers into XML (only when needed) ───
+            let workingDocXml = documentXml;
 
-            // 4. Mammoth conversion a bloques iniciales
-            const htmlResult = await mammoth.convertToHtml({ buffer: modifiedBuffer }, { styleMap: ["br[type='page'] => hr:fresh"] });
+            if (commentMap.size > 0) {
+                const pRegex = /(<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>)/gi;
+                let pMatch;
+                const segments: { type: string; content: string }[] = [];
+                let lastIndex = 0;
+                while ((pMatch = pRegex.exec(documentXml)) !== null) {
+                    segments.push({ type: 'outer', content: documentXml.slice(lastIndex, pMatch.index) });
+                    segments.push({ type: 'paragraph', content: pMatch[1] });
+                    lastIndex = pRegex.lastIndex;
+                }
+                segments.push({ type: 'outer', content: documentXml.slice(lastIndex) });
+
+                for (const [id] of commentMap.entries()) {
+                    const startTag = `w:id="${id}"`;
+                    const sMarker = `[[CSTART_${id}]]`;
+                    const eMarker = `[[CEND_${id}]]`;
+                    const startSearch = `w:commentRangeStart ${startTag}`;
+                    const endSearch = `w:commentRangeEnd ${startTag}`;
+
+                    for (const seg of segments) {
+                        if (seg.type === 'paragraph') {
+                            if (seg.content.includes(startSearch)) {
+                                seg.content = seg.content.replace(
+                                    new RegExp(`(<w:commentRangeStart[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
+                                    `$1<w:r><w:t>${sMarker}</w:t></w:r>`
+                                );
+                            }
+                            if (seg.content.includes(endSearch)) {
+                                seg.content = seg.content.replace(
+                                    new RegExp(`(<w:commentRangeEnd[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
+                                    `<w:r><w:t>${eMarker}</w:t></w:r>$1`
+                                );
+                            }
+                        } else {
+                            if (seg.content.includes(startSearch)) {
+                                seg.content = seg.content.replace(
+                                    new RegExp(`(<w:commentRangeStart[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
+                                    `<w:p><w:r><w:t>${sMarker}</w:t></w:r></w:p>$1`
+                                );
+                            }
+                            if (seg.content.includes(endSearch)) {
+                                seg.content = seg.content.replace(
+                                    new RegExp(`(<w:commentRangeEnd[^>]+w:id\\s*=\\s*["']${id}["'][^>]*>)`, 'g'),
+                                    `$1<w:p><w:r><w:t>${eMarker}</w:t></w:r></w:p>`
+                                );
+                            }
+                        }
+                    }
+                }
+                workingDocXml = segments.map(s => s.content).join('');
+            }
+
+            // ── Step 3: Convert to blocks via Mammoth ─────────────────────────
+            const workingZip = await JSZip.loadAsync(buffer);
+            if (workingDocXml !== documentXml) {
+                workingZip.file('word/document.xml', workingDocXml);
+            }
+            const workingBuffer = workingDocXml !== documentXml
+                ? await workingZip.generateAsync({ type: 'nodebuffer' })
+                : buffer;
+
+            const htmlResult = await mammoth.convertToHtml(
+                { buffer: workingBuffer },
+                { styleMap: ["br[type='page'] => hr:fresh"] }
+            );
             if (htmlResult.value) {
                 blocks = parseMammothHtmlToBlocks(htmlResult.value);
             }
 
-            // 5. NORMALIZACIÓN ESTRUCTURAL (Afecta índices)
-            // Portada
-            const firstPageBreakIdx = blocks.findIndex(b => b.type === 'PageBreak');
-            if (firstPageBreakIdx !== -1 && firstPageBreakIdx < 20) {
-                const cover = blocks.slice(0, firstPageBreakIdx).filter(b => b.text && b.text.trim());
-                if (cover.length > 0 && cover.length <= 10) {
-                    const getT = (idx: number) => cover[idx]?.text || '';
-                    const titleMetadata = { 
-                        title: getT(0), 
-                        author: getT(1), 
-                        institution: getT(2), 
-                        course: getT(3), 
-                        instructor: getT(4), 
-                        date: getT(5) 
-                    };
-                    blocks.splice(0, firstPageBreakIdx, { type: 'TitlePage', metadata: titleMetadata });
-                }
-            }
+            // ── Step 4: Structural post-processing ────────────────────────────
+            blocks = postProcessBlocks(blocks);
 
-            // Unir títulos de tablas
-            for (let i = 0; i < blocks.length; i++) {
-                if (blocks[i].type === 'Table' && i >= 1) {
-                    const p1 = blocks[i-1], p2 = i >= 2 ? blocks[i-2] : null;
-                    let title = '', count = 0;
-                    if (p2 && /^\**_*(Tabla|Table)\**_*\s*\d+/i.test(p2.text?.trim()||'')) { title = p1.text||''; count = 2; }
-                    else if (/^\**_*(Tabla|Table)\**_*\s*\d+/i.test(p1.text?.trim()||'')) { title = (p1.text||'').replace(/^\**_*(Tabla|Table)\**_*\s*\d+\s*[.:\-]?\s*/i, '').trim(); count = 1; }
-                    if (count > 0) {
-                        blocks[i].metadata = { ...blocks[i].metadata, title: title };
-                        blocks.splice(i - count, count);
-                        i -= count;
-                    }
-                }
-            }
+            // ── Step 5: Map comment markers to block indices ──────────────────
+            if (commentMap.size > 0) {
+                for (const [id, commentData] of commentMap.entries()) {
+                    const sMarker = `[[CSTART_${id}]]`;
+                    const eMarker = `[[CEND_${id}]]`;
 
-            // 6. MAPEO DIFERIDO (Sobre bloques finalizados)
-            for (const [id, commentData] of commentMap.entries()) {
-                const sMarker = `[[CSTART_${id}]]`;
-                const eMarker = `[[CEND_${id}]]`;
-                
-                let sIdx = -1;
-                let eIdx = -1;
+                    let sIdx = -1;
+                    let eIdx = -1;
 
-                for (let i = 0; i < blocks.length; i++) {
-                    const b = blocks[i];
-                    // Buscar en el texto principal o en metadatos (si el marcador cayó ahí por el merge)
-                    const searchStr = (b.text || "") + JSON.stringify(b.metadata || "");
-                    
-                    if (searchStr.includes(sMarker)) {
-                        if (sIdx === -1) sIdx = i;
-                    }
-                    if (searchStr.includes(eMarker)) {
-                        eIdx = i;
-                        if (sIdx === -1) sIdx = i;
-                        break;
-                    }
-                }
-
-                if (sIdx !== -1) {
-                    const end = eIdx !== -1 ? eIdx : sIdx;
-                    const blockIndices = Array.from({ length: end - sIdx + 1 }, (_, k) => sIdx + k);
-                    
-                    // Extraer texto de la selección (limpio)
-                    const selectionRaw = blockIndices.map(idx => {
-                        let t = blocks[idx].text || "";
-                        if (blocks[idx].metadata?.title) t += " " + blocks[idx].metadata.title;
-                        return t;
-                    }).join(' ');
-
-                    const cleanSelection = selectionRaw.replace(/\[\[C(START|END)_.*?\]\]/g, '').replace(/\*\*/g, '').replace(/\*/g, '').trim();
-
-                    finalComments.push({
-                        ...commentData,
-                        blockIndices,
-                        selection: cleanSelection || "Texto seleccionado",
-                        status: 'pending'
-                    });
-                }
-            }
-
-            // 7. LIMPIEZA FINAL DE MARCADORES (En todos los bloques)
-            blocks = blocks.map(b => {
-                const newB = { ...b };
-                if (newB.text) {
-                    newB.text = newB.text.replace(/\[\[C(START|END)_.*?\]\]/g, '').trim();
-                }
-                if (newB.metadata) {
-                    const newMeta = { ...newB.metadata };
-                    for (let key in newMeta) {
-                        if (typeof newMeta[key] === 'string') {
-                            newMeta[key] = newMeta[key].replace(/\[\[C(START|END)_.*?\]\]/g, '').trim();
-                            // Limpiar también formatos de negrita si quedaron en la metadata
-                            newMeta[key] = newMeta[key].replace(/\*\*/g, '').replace(/\*/g, '').trim();
+                    for (let i = 0; i < blocks.length; i++) {
+                        const searchStr = (blocks[i].text || '') + JSON.stringify(blocks[i].metadata || '');
+                        if (searchStr.includes(sMarker) && sIdx === -1) sIdx = i;
+                        if (searchStr.includes(eMarker)) {
+                            eIdx = i;
+                            if (sIdx === -1) sIdx = i;
+                            break;
                         }
                     }
-                    newB.metadata = newMeta;
+
+                    if (sIdx !== -1) {
+                        const end = eIdx !== -1 ? eIdx : sIdx;
+                        const blockIndices = Array.from({ length: end - sIdx + 1 }, (_, k) => sIdx + k);
+                        const selectionRaw = blockIndices.map(idx => {
+                            let t = blocks[idx].text || '';
+                            if (blocks[idx].metadata?.title) t += ' ' + blocks[idx].metadata.title;
+                            return t;
+                        }).join(' ');
+                        const cleanSelection = selectionRaw
+                            .replace(/\[\[C(START|END)_.*?\]\]/g, '')
+                            .replace(/\*\*/g, '')
+                            .replace(/\*/g, '')
+                            .trim();
+                        finalComments.push({
+                            ...commentData,
+                            blockIndices,
+                            selection: cleanSelection || 'Texto seleccionado',
+                            status: 'pending',
+                        });
+                    }
                 }
-                return newB;
-            });
+
+                // ── Step 6: Clean comment markers from all blocks ─────────────
+                blocks = cleanCommentMarkers(blocks);
+            }
         }
 
         const rawText = (await mammoth.extractRawText({ buffer })).value;

@@ -158,6 +158,7 @@ interface ChatSession {
   chatThread: ChatMessage[];
   canvasHistory?: CanvasRevision[];
   canvasHistoryIndex?: number;
+  comments?: Comment[];
 }
 
 interface CanvasRevision {
@@ -366,6 +367,32 @@ function findRelatedComments(solvedComment: { id: string; blockIndices: number[]
   });
 }
 
+function remapCommentBlockIndices(comments: Comment[], blocks: any[]): Comment[] {
+  if (!blocks || blocks.length === 0) return comments;
+  return comments.map(comment => {
+    if (!comment.selection) return comment;
+    const needle = comment.selection.replace(/\s+/g, ' ').trim().slice(0, 80).toLowerCase();
+    // Primer paso: el bloque contiene el texto exacto de la selección
+    for (let i = 0; i < blocks.length; i++) {
+      const blockText = String(blocks[i]?.text ?? '').replace(/\s+/g, ' ').toLowerCase();
+      if (blockText.includes(needle)) {
+        return { ...comment, blockIndices: [i] };
+      }
+    }
+    // Fallback: primeros 40 caracteres de la selección (mínimo 20 para evitar falsos positivos)
+    if (needle.length >= 20) {
+      const shortNeedle = needle.slice(0, 40);
+      for (let i = 0; i < blocks.length; i++) {
+        const blockText = String(blocks[i]?.text ?? '').replace(/\s+/g, ' ').toLowerCase();
+        if (blockText.includes(shortNeedle)) {
+          return { ...comment, blockIndices: [i] };
+        }
+      }
+    }
+    return comment;
+  });
+}
+
 function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], summary: string): CanvasRevision {
   return {
     blocks: cloneBlocks(blocks),
@@ -400,6 +427,7 @@ export default function Home() {
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => crypto.randomUUID());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatPdfRef = useRef<HTMLInputElement>(null);
   const chatImageRef = useRef<HTMLInputElement>(null);
@@ -466,6 +494,10 @@ export default function Home() {
   const [streamingEnabled, setStreamingEnabled] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-streaming') !== 'false';
     return true;
+  });
+  const [autoStructureApplyComments, setAutoStructureApplyComments] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-auto-structure-apply-comments') === 'true';
+    return false;
   });
   const [geminiCliFallbackModels, setGeminiCliFallbackModels] = useState<GeminiRestModelId[]>(() => {
     if (typeof window === 'undefined') return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
@@ -561,6 +593,7 @@ export default function Home() {
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
+    localStorage.setItem('apa-auto-structure-apply-comments', autoStructureApplyComments ? 'true' : 'false');
     localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
     localStorage.setItem('apa-gemini-api-fallback-models', JSON.stringify(geminiApiFallbackModels));
     localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
@@ -774,6 +807,7 @@ export default function Home() {
       chatThread,
       canvasHistory,
       canvasHistoryIndex,
+      comments,
     };
     setSessions(prev => {
       const idx = prev.findIndex(s => s.id === currentSessionId);
@@ -783,7 +817,7 @@ export default function Home() {
       localStorage.setItem('apa-sessions', JSON.stringify(updated));
       return updated;
     });
-  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments]);
 
   const createNewSession = (keepBlocks: boolean) => {
     setCurrentSessionId(crypto.randomUUID());
@@ -806,9 +840,13 @@ export default function Home() {
       ? -1
       : Math.min(Math.max(session.canvasHistoryIndex ?? restoredHistory.length - 1, 0), restoredHistory.length - 1);
 
+    const currentBlocks = restoredIndex >= 0 ? restoredHistory[restoredIndex].blocks : [];
+    const restoredComments = remapCommentBlockIndices(session.comments ?? [], currentBlocks);
+
     setCurrentSessionId(session.id);
     setChatThread(session.chatThread);
     syncCanvasHistoryState(restoredHistory, restoredIndex);
+    setComments(restoredComments);
     setChatMessage('');
     setChatView('chat');
     setIsChatOpen(true);
@@ -955,6 +993,8 @@ export default function Home() {
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
+          applyComments: autoStructureApplyComments && comments.filter(c => c.status === 'pending').length > 0,
+          comments: autoStructureApplyComments ? comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, text: c.text, selection: c.selection })) : undefined,
         }),
       });
 
@@ -984,6 +1024,11 @@ export default function Home() {
             if (payload.blocks) {
               resetCanvasHistory(payload.blocks, 'auto-structure', 'Documento autoestructurado');
               setIsEditorOpen(false); // Auto-close editor on first result to show canvas
+              setComments(prev => remapCommentBlockIndices(prev, payload.blocks));
+            }
+            if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
+              const resolvedSet = new Set<string>(payload.resolvedCommentIds);
+              setComments(prev => prev.map(c => resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c));
             }
           } catch (e) {
             // Ignore malformed lines
@@ -1145,6 +1190,7 @@ ${baseMsg}` : ''}`
           userMemory: (() => { try { return JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]'); } catch { return []; } })(),
           solvingComment: solvingComment ?? undefined,
           relatedComments: relatedComments.length > 0 ? relatedComments : undefined,
+          compressedComments: comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, t: c.text.slice(0, 80), b: c.blockIndices })),
         }),
       });
 
@@ -1306,21 +1352,24 @@ ${baseMsg}` : ''}`
                 const prev = idx < previousBlocks.length ? JSON.stringify(previousBlocks[idx]) : null;
                 if (prev !== JSON.stringify(newBlocks[idx])) changed.add(idx);
               }
-              if (changed.size > 0) setHighlightedBlocks(changed);
+              if (changed.size > 0) {
+                setHighlightedBlocks(changed);
+                setTimeout(() => setHighlightedBlocks(new Set()), 3000);
+              }
               pushCanvasRevision(payload.blocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
-              // Auto-completar el comentario que disparó SOLUCIONAR
-              if (solvingComment) {
-                setComments(prev => prev.map(c =>
-                  c.id === solvingComment.id ? { ...c, status: 'completed' } : c
-                ));
-              }
-              // Auto-completar comentarios relacionados que la IA confirmó como resueltos
-              if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
-                const resolvedSet = new Set<string>(payload.resolvedCommentIds);
-                setComments(prev => prev.map(c =>
+              // Remappe blockIndices a los nuevos bloques y actualiza estados en una sola operación
+              const resolvedSet = new Set<string>(
+                Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []
+              );
+              if (solvingComment) resolvedSet.add(solvingComment.id);
+              setComments(prev => {
+                const remapped = remapCommentBlockIndices(prev, payload.blocks);
+                return remapped.map(c =>
                   resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c
-                ));
+                );
+              });
+              if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
                 setAutoResolvedIds(resolvedSet);
                 setTimeout(() => setAutoResolvedIds(new Set()), 3000);
               }
@@ -2019,6 +2068,18 @@ ${baseMsg}` : ''}`
                           <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${streamingEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
                         </button>
                       </div>
+                      <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                        <div>
+                          <p className="text-sm font-medium">Aplicar comentarios en Auto-estructurar</p>
+                          <p className="text-xs text-neutral-500">Al auto-estructurar, aplica también las correcciones de los comentarios del documento.</p>
+                        </div>
+                        <button
+                          onClick={() => setAutoStructureApplyComments(v => !v)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${autoStructureApplyComments ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                        >
+                          <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${autoStructureApplyComments ? 'translate-x-5' : 'translate-x-0'}`} />
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2441,70 +2502,87 @@ ${baseMsg}` : ''}`
                             {msg.role === 'user' ? 'Tú' : 'IA'}
                           </span>
                         </div>
-                        {(msg.reasoningSteps && msg.reasoningSteps.length > 0 || msg.thoughts && msg.thoughts.length > 0) && (
-                          <details className="mb-2 rounded-lg border border-neutral-200 bg-neutral-50/70 text-xs text-neutral-600 open:bg-white">
-                            <summary className="cursor-pointer select-none px-2.5 py-2 font-medium text-neutral-700 flex items-center gap-1.5">
-                              <span>⚙</span>
-                              <span>Proceso del agente{msg.reasoningSteps && msg.reasoningSteps.length > 0 ? ` (${msg.reasoningSteps.length} pasos)` : ''}</span>
-                            </summary>
-                            <div className="px-2.5 pb-2.5 pt-1.5 border-t border-neutral-200 space-y-1.5">
-                              {/* Plan de tarea */}
-                              {msg.taskPlan && (
-                                <div className="rounded border border-blue-100 bg-blue-50/60 px-2.5 py-2 text-xs text-blue-800 mb-2">
-                                  <p className="font-semibold mb-1">Plan de ejecución · <span className="font-normal opacity-70">{msg.taskPlan.taskType}</span></p>
-                                  <ol className="list-decimal pl-4 space-y-0.5">
-                                    {msg.taskPlan.steps.map((step: string, si: number) => <li key={si}>{step}</li>)}
-                                  </ol>
+                        {(msg.reasoningSteps && msg.reasoningSteps.length > 0 || msg.thoughts && msg.thoughts.length > 0) && (() => {
+                          const isOpen = expandedThoughts.has(i);
+                          const stepCount = msg.reasoningSteps?.length ?? 0;
+                          const thoughtCount = msg.thoughts?.length ?? 0;
+                          return (
+                            <div className="mb-2 rounded-lg border border-neutral-200 text-xs overflow-hidden">
+                              <button
+                                onClick={() => setExpandedThoughts(prev => {
+                                  const next = new Set(prev);
+                                  if (next.has(i)) next.delete(i); else next.add(i);
+                                  return next;
+                                })}
+                                className="w-full cursor-pointer select-none px-3 py-1.5 font-medium text-neutral-500 flex items-center justify-between gap-1.5 hover:bg-neutral-100 transition-colors bg-neutral-50"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-neutral-400">⚙</span>
+                                  <span>Proceso del agente{stepCount > 0 ? ` · ${stepCount} pasos` : ''}{thoughtCount > 0 ? ` · ${thoughtCount} notas` : ''}</span>
                                 </div>
-                              )}
-                              {/* Timeline de razonamiento */}
-                              {msg.reasoningSteps && msg.reasoningSteps.map((step: ReasoningStep, idx: number) => {
-                                const phaseIcon: Record<string, string> = { plan: '⚙', skill_route: '⚡', execute: '▶', verify: '✓', reflect: '💭' };
-                                const phaseColor: Record<string, string> = {
-                                  plan: 'text-neutral-500',
-                                  skill_route: 'text-blue-600',
-                                  execute: 'text-emerald-600',
-                                  verify: step.outcome === 'partial' ? 'text-amber-600' : 'text-emerald-600',
-                                  reflect: 'text-purple-600',
-                                };
-                                return (
-                                  <div key={idx} className="flex items-start gap-1.5">
-                                    <span className={`shrink-0 mt-0.5 ${phaseColor[step.phase] ?? 'text-neutral-400'}`}>{phaseIcon[step.phase] ?? '·'}</span>
-                                    <div className="min-w-0">
-                                      <span className="font-medium">{step.label}</span>
-                                      {step.confidence !== undefined && (
-                                        <span className="ml-1.5 inline-block rounded-full bg-blue-100 px-1.5 py-0 text-[10px] text-blue-700 font-semibold">
-                                          {Math.round(step.confidence * 100)}%
-                                        </span>
-                                      )}
-                                      {step.detail && <p className="text-neutral-400 leading-snug mt-0.5">{step.detail}</p>}
+                                <span className={`transition-transform duration-200 text-neutral-400 text-[10px] ${isOpen ? 'rotate-180' : ''}`}>▼</span>
+                              </button>
+                              {isOpen && (
+                                <div className="px-2.5 pb-2.5 pt-1.5 border-t border-neutral-200 space-y-1.5">
+                                  {/* Plan de tarea */}
+                                  {msg.taskPlan && (
+                                    <div className="rounded border border-blue-100 bg-blue-50/60 px-2.5 py-2 text-xs text-blue-800 mb-2">
+                                      <p className="font-semibold mb-1">Plan de ejecución · <span className="font-normal opacity-70">{msg.taskPlan.taskType}</span></p>
+                                      <ol className="list-decimal pl-4 space-y-0.5">
+                                        {msg.taskPlan.steps.map((step: string, si: number) => <li key={si}>{step}</li>)}
+                                      </ol>
                                     </div>
-                                  </div>
-                                );
-                              })}
-                              {/* Resultado de verificación */}
-                              {msg.verificationResult && (
-                                <div className={`mt-1.5 rounded px-2 py-1.5 text-xs ${msg.verificationResult.passed ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' : 'bg-amber-50 text-amber-700 border border-amber-100'}`}>
-                                  <p className="font-semibold">{msg.verificationResult.passed ? '✓ Verificación OK' : '⚠ Verificación con advertencias'}</p>
-                                  {msg.verificationResult.checks.filter((c: VerificationCheck) => c.result !== 'ok').map((c: VerificationCheck, ci: number) => (
-                                    <p key={ci} className="mt-0.5 opacity-90">{c.name}: {c.detail}</p>
-                                  ))}
-                                </div>
-                              )}
-                              {/* Pensamientos legacy (backward compat) */}
-                              {msg.thoughts && msg.thoughts.length > 0 && (
-                                <div className="pt-1 border-t border-neutral-100 mt-1">
-                                  {msg.thoughts.map((t: string, tidx: number) => (
-                                    <p key={tidx} className="flex items-start gap-1.5 leading-relaxed mb-1 last:mb-0 text-neutral-500">
-                                      <span className="inline-block w-1.5 h-1.5 bg-neutral-300 rounded-full mt-1 shrink-0" />
-                                      <span>{t}</span>
-                                    </p>
-                                  ))}
+                                  )}
+                                  {/* Timeline de razonamiento */}
+                                  {msg.reasoningSteps && msg.reasoningSteps.map((step: ReasoningStep, idx: number) => {
+                                    const phaseIcon: Record<string, string> = { plan: '⚙', skill_route: '⚡', execute: '▶', verify: '✓', reflect: '💭' };
+                                    const phaseColor: Record<string, string> = {
+                                      plan: 'text-neutral-500',
+                                      skill_route: 'text-blue-600',
+                                      execute: 'text-emerald-600',
+                                      verify: step.outcome === 'partial' ? 'text-amber-600' : 'text-emerald-600',
+                                      reflect: 'text-purple-600',
+                                    };
+                                    return (
+                                      <div key={idx} className="flex items-start gap-1.5">
+                                        <span className={`shrink-0 mt-0.5 ${phaseColor[step.phase] ?? 'text-neutral-400'}`}>{phaseIcon[step.phase] ?? '·'}</span>
+                                        <div className="min-w-0">
+                                          <span className="font-medium">{step.label}</span>
+                                          {step.confidence !== undefined && (
+                                            <span className="ml-1.5 inline-block rounded-full bg-blue-100 px-1.5 py-0 text-[10px] text-blue-700 font-semibold">
+                                              {Math.round(step.confidence * 100)}%
+                                            </span>
+                                          )}
+                                          {step.detail && <p className="text-neutral-400 leading-snug mt-0.5">{step.detail}</p>}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                  {/* Resultado de verificación */}
+                                  {msg.verificationResult && (
+                                    <div className={`mt-1.5 rounded px-2 py-1.5 text-xs ${msg.verificationResult.passed ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' : 'bg-amber-50 text-amber-700 border border-amber-100'}`}>
+                                      <p className="font-semibold">{msg.verificationResult.passed ? '✓ Verificación OK' : '⚠ Verificación con advertencias'}</p>
+                                      {msg.verificationResult.checks.filter((c: VerificationCheck) => c.result !== 'ok').map((c: VerificationCheck, ci: number) => (
+                                        <p key={ci} className="mt-0.5 opacity-90">{c.name}: {c.detail}</p>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {/* Pensamientos */}
+                                  {msg.thoughts && msg.thoughts.length > 0 && (
+                                    <div className="pt-1 border-t border-neutral-100 mt-1">
+                                      {msg.thoughts.map((t: string, tidx: number) => (
+                                        <p key={tidx} className="flex items-start gap-1.5 leading-relaxed mb-1 last:mb-0 text-neutral-500">
+                                          <span className="inline-block w-1.5 h-1.5 bg-neutral-300 rounded-full mt-1 shrink-0" />
+                                          <span>{t}</span>
+                                        </p>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </div>
-                          </details>
-                        )}
+                          );
+                        })()}
                         {msg.content === '__thinking__' ? (
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">
                             <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />

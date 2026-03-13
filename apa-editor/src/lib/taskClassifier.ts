@@ -83,42 +83,41 @@ export function buildVisibleTaskSteps(
     hasDocument: boolean,
 ): string[] {
     const steps: string[] = [];
-    let i = 1;
 
     // Paso 1: análisis de la petición
-    steps.push(`${i++}. Analizar la petición y el alcance del documento`);
+    steps.push(`Analizar la petición y el alcance del documento`);
     if (editScope !== 'full') {
         steps[steps.length - 1] += ` (sección: ${editScope})`;
     }
 
     // Paso 2: skill seleccionada
     if (selectedSkills.length > 0) {
-        steps.push(`${i++}. Activar ${selectedSkills.slice(0, 2).join(' + ')}`);
+        steps.push(`Activar ${selectedSkills.slice(0, 2).join(' + ')}`);
     }
 
     // Pasos de herramientas
     for (const tool of plannedToolNames) {
-        if (tool === 'web_search') steps.push(`${i++}. Buscar información en internet`);
-        else if (tool === 'verify_links') steps.push(`${i++}. Verificar estado HTTP de los enlaces`);
-        else if (tool === 'resolve_doi') steps.push(`${i++}. Resolver metadatos DOI vía Crossref`);
-        else if (tool === 'correct_in_text_citations') steps.push(`${i++}. Revisar y corregir citas intratextuales`);
-        else if (tool === 'audit_in_text_citations') steps.push(`${i++}. Auditar consistencia de citas`);
-        else if (tool === 'correct_references') steps.push(`${i++}. Corregir lista de referencias bibliográficas`);
-        else if (tool === 'plan_long_form_writing') steps.push(`${i++}. Planificar escritura por secciones (subagentes)`);
-        else if (tool.startsWith('skill_')) steps.push(`${i++}. Cargar instrucciones especializadas: ${tool.replace('skill_', '')}`);
+        if (tool === 'web_search') steps.push(`Buscar información en internet`);
+        else if (tool === 'verify_links') steps.push(`Verificar estado HTTP de los enlaces`);
+        else if (tool === 'resolve_doi') steps.push(`Resolver metadatos DOI vía Crossref`);
+        else if (tool === 'correct_in_text_citations') steps.push(`Revisar y corregir citas intratextuales`);
+        else if (tool === 'audit_in_text_citations') steps.push(`Auditar consistencia de citas`);
+        else if (tool === 'correct_references') steps.push(`Corregir lista de referencias bibliográficas`);
+        else if (tool === 'plan_long_form_writing') steps.push(`Planificar escritura por secciones (subagentes)`);
+        else if (tool.startsWith('skill_')) steps.push(`Cargar instrucciones especializadas: ${tool.replace('skill_', '')}`);
     }
 
     // Paso de redacción/respuesta
     if (taskType === 'general_query') {
-        steps.push(`${i++}. Responder a la consulta`);
+        steps.push(`Responder a la consulta`);
     } else if (taskType === 'long_form') {
-        steps.push(`${i++}. Generar documento completo con bloques APA`);
+        steps.push(`Generar documento completo con bloques APA`);
     } else if (hasDocument) {
-        steps.push(`${i++}. Aplicar cambios al documento`);
+        steps.push(`Aplicar cambios al documento`);
     }
 
     // Paso de verificación siempre al final
-    steps.push(`${i++}. Verificar bloques generados`);
+    steps.push(`Verificar bloques generados`);
 
     return steps;
 }

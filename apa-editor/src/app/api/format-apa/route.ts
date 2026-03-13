@@ -333,6 +333,8 @@ export async function POST(req: Request) {
         cliFallbackToApiEnabled = false,
         claudeCodePath,
         claudeCodeModel,
+        applyComments = false,
+        comments: pendingComments = [],
     } = await req.json() as {
         text?: string;
         provider?: AiProvider;
@@ -343,6 +345,8 @@ export async function POST(req: Request) {
         cliFallbackToApiEnabled?: boolean;
         claudeCodePath?: string;
         claudeCodeModel?: string;
+        applyComments?: boolean;
+        comments?: Array<{ id: string; text: string; selection: string }>;
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -519,7 +523,63 @@ export async function POST(req: Request) {
 
                 finalBlocks = normalizeApaBlocks(finalBlocks);
 
-                sendEvent({ status: 'Completado', blocks: finalBlocks });
+                // Paso opcional: aplicar correcciones de comentarios
+                let resolvedCommentIds: string[] = [];
+                if (applyComments && pendingComments.length > 0) {
+                    sendEvent({ status: `Aplicando ${pendingComments.length} corrección(es) de comentarios...` });
+                    try {
+                        const commentsContext = pendingComments.map((c, i) =>
+                            `${i + 1}. [id: "${c.id}"] Comentario: "${c.text}" — Texto original: "${c.selection}"`
+                        ).join('\n');
+
+                        const commentPrompt = `Tienes el siguiente documento estructurado en formato JSON APA 7 y una lista de comentarios de corrección que deben aplicarse al texto. Para cada comentario, localiza el fragmento de texto al que se refiere y aplica la corrección indicada. Mantén el formato APA 7 y la estructura de bloques existente. Devuelve el JSON completo con todos los bloques (modificados y no modificados) y la lista de IDs de comentarios que aplicaste.
+
+COMENTARIOS A APLICAR:
+${commentsContext}
+
+DOCUMENTO ACTUAL (JSON):
+${JSON.stringify({ blocks: finalBlocks }, null, 2)}
+
+Responde SOLO con un objeto JSON con esta forma exacta:
+{
+  "blocks": [...],
+  "resolved_comment_ids": ["id1", "id2", ...]
+}`;
+
+                        const rawCommentResult = await invokeModel(
+                            'Eres un editor académico experto en normas APA 7. Tu tarea es aplicar correcciones específicas señaladas por comentarios de revisión. Localiza cada fragmento indicado, aplica la corrección y devuelve el documento JSON completo con todos los bloques y los IDs de comentarios resueltos.',
+                            commentPrompt,
+                            provider,
+                            apiKey,
+                            githubToken,
+                            copilotModel,
+                            fallbackModels,
+                            cliFallbackToApiEnabled,
+                            modelTimeoutMs,
+                            claudeCodePath,
+                            claudeCodeModel,
+                        );
+
+                        const cleaned = stripCodeFences(rawCommentResult);
+                        const start = cleaned.indexOf('{');
+                        const end = cleaned.lastIndexOf('}');
+                        if (start !== -1 && end > start) {
+                            const parsed = JSON.parse(jsonrepair(cleaned.slice(start, end + 1)));
+                            if (Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
+                                finalBlocks = normalizeApaBlocks(parsed.blocks);
+                            }
+                            if (Array.isArray(parsed.resolved_comment_ids)) {
+                                resolvedCommentIds = parsed.resolved_comment_ids.map(String);
+                            } else {
+                                resolvedCommentIds = pendingComments.map(c => c.id);
+                            }
+                        }
+                    } catch (commentError) {
+                        console.warn('Comment application pass failed, keeping structured blocks:', commentError);
+                    }
+                }
+
+                sendEvent({ status: 'Completado', blocks: finalBlocks, resolvedCommentIds: resolvedCommentIds.length > 0 ? resolvedCommentIds : undefined });
 
             } catch (error: any) {
                 console.error('Error formatting APA:', error);

@@ -136,8 +136,8 @@ function buildCommentResolutionContext(
         for (const c of related.slice(0, 5)) {
             lines.push(`  - id:"${c.id}" | "${c.text}" | bloques:[${c.blockIndices.join(',')}]`);
         }
-        lines.push('Si tu cambio resuelve alguno de ellos, inclúyelos en resolved_comment_ids del JSON de respuesta.');
     }
+    lines.push('\nSi resuelves algún comentario relacionado, incluye sus IDs en resolved_comment_ids del JSON.');
     return lines.join('\n');
 }
 
@@ -261,10 +261,12 @@ async function* streamGemini(
                     if (json === '[DONE]') return;
                     try {
                         const chunk = JSON.parse(json);
-                        const text: string = chunk.candidates?.[0]?.content?.parts
-                            ?.map((p: any) => p.text ?? '')
-                            .join('') ?? '';
-                        if (text) yield text;
+                        const parts: any[] = chunk.candidates?.[0]?.content?.parts ?? [];
+                        for (const p of parts) {
+                            if (!p.text) continue;
+                            // Thinking tokens vienen con thought:true — los marcamos para separarlos del delta
+                            yield p.thought ? `\x00THOUGHT\x00${p.text}` : p.text;
+                        }
                     } catch { /* skip malformed chunk */ }
                 }
             }
@@ -1139,7 +1141,13 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
         }
     }));
 
-    return [...baseTools, ...skillTools];
+    const commentTool: ToolDeclaration = {
+        name: 'resolve_comments',
+        description: 'Carga el contexto de los comentarios de revisión pendientes del documento para resolverlos. Úsala cuando el usuario pida resolver, solucionar, corregir o atender los comentarios del documento.',
+        parameters: { type: 'object', properties: {} },
+    };
+
+    return [...baseTools, ...skillTools, commentTool];
 }
 
 
@@ -1545,6 +1553,7 @@ export async function POST(req: Request) {
         userMemory,
         solvingComment,
         relatedComments,
+        compressedComments,
     } = await req.json();
 
     if (!message) {
@@ -1754,6 +1763,20 @@ export async function POST(req: Request) {
                         executedAny = true;
                         continue;
                     }
+                    if (call.name === 'resolve_comments') {
+                        // En flujo SOLUCIONAR ya existe commentContext específico — no duplicar con todos los comentarios
+                        if (!solvingComment) {
+                            const compressed: { id: string; t: string; b: number[] }[] = Array.isArray(compressedComments) ? compressedComments : [];
+                            if (compressed.length > 0) {
+                                const commentStep = addStep(chain, { phase: 'execute', label: `Cargando ${compressed.length} comentarios pendientes`, detail: 'Contexto de revisión disponible para el editor', toolName: call.name, outcome: 'ok' });
+                                await send({ reasoning_step: commentStep, thought: `Procesando ${compressed.length} comentarios de revisión pendientes.` });
+                                const commentLines = compressed.map(c => `  - id:"${c.id}" | bloques:[${c.b.join(',')}] | "${c.t}"`).join('\n');
+                                skillContext += `\n\nCOMENTARIOS DE REVISIÓN PENDIENTES:\n${commentLines}\n\nResuelve los que sean aplicables según el mensaje del usuario e incluye sus IDs en resolved_comment_ids del JSON.`;
+                            }
+                        }
+                        executedAny = true;
+                        continue;
+                    }
                     const toolExecStep = addStep(chain, { phase: 'execute', label: `Ejecutando: ${call.name}`, detail: `Herramienta: ${call.name}`, toolName: call.name });
                     await send({ reasoning_step: toolExecStep });
                     const result = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
@@ -1890,7 +1913,7 @@ export async function POST(req: Request) {
             // Si no llamó ninguno, el editor usa sus instrucciones base.
             const agentRole: AgentRole = 'writer';
 
-            // Contexto de comentario siendo resuelto
+            // Contexto de comentario siendo resuelto (solo flujo SOLUCIONAR)
             const commentContext = buildCommentResolutionContext(solvingComment, relatedComments ?? []);
 
             const prompt = buildMainEditorPrompt({
@@ -1941,6 +1964,12 @@ export async function POST(req: Request) {
             let sepEndIdx = -1;    // índice donde termina el separador
 
             for await (const text of messageStream) {
+                // Thinking tokens de Gemini — emitir como thought, no acumular en buffer
+                if (text.startsWith('\x00THOUGHT\x00')) {
+                    const thoughtText = text.slice('\x00THOUGHT\x00'.length);
+                    if (thoughtText.trim()) await send({ thought: thoughtText });
+                    continue;
+                }
                 buffer += text;
 
                 if (!expDone) {
