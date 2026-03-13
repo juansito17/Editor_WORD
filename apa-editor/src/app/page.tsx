@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus } from 'lucide-react';
 import { motion } from 'framer-motion';
+import CommentSidebar, { CommentCard } from './CommentSidebar';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
@@ -34,6 +35,14 @@ const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
 ];
 
 const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-3-flash-preview';
+
+interface Comment {
+  id: string;
+  text: string;
+  blockIndices: number[];
+  selection: string;
+  status: 'pending' | 'completed';
+}
 
 function splitPipeCells(line: string): string[] {
   const trimmed = line.trim();
@@ -342,6 +351,21 @@ function areBlocksEqual(left: any[] | null | undefined, right: any[] | null | un
   }
 }
 
+function findRelatedComments(solvedComment: { id: string; blockIndices: number[]; status: string }, allComments: { id: string; blockIndices: number[]; status: string }[]): { id: string; blockIndices: number[]; status: string }[] {
+  const solvedIndices = new Set(solvedComment.blockIndices);
+  const minSolved = Math.min(...solvedComment.blockIndices);
+  const maxSolved = Math.max(...solvedComment.blockIndices);
+  const NEARBY_RANGE = 3;
+  return allComments.filter(c => {
+    if (c.id === solvedComment.id || c.status !== 'pending') return false;
+    const hasDirect = c.blockIndices.some(i => solvedIndices.has(i));
+    if (hasDirect) return true;
+    const minC = Math.min(...c.blockIndices);
+    const maxC = Math.max(...c.blockIndices);
+    return maxC >= minSolved - NEARBY_RANGE && minC <= maxSolved + NEARBY_RANGE;
+  });
+}
+
 function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], summary: string): CanvasRevision {
   return {
     blocks: cloneBlocks(blocks),
@@ -354,6 +378,8 @@ function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], s
 
 export default function Home() {
   const [content, setContent] = useState('');
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressStatus, setProgressStatus] = useState('');
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
@@ -363,6 +389,9 @@ export default function Home() {
   const [chatThread, setChatThread] = useState<ChatMessage[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const solvingCommentRef = useRef<Comment | null>(null);
+  const relatedCommentsCacheRef = useRef<Comment[]>([]);
+  const [autoResolvedIds, setAutoResolvedIds] = useState<Set<string>>(new Set());
   const [canvasHistory, setCanvasHistory] = useState<CanvasRevision[]>([]);
   const [canvasHistoryIndex, setCanvasHistoryIndex] = useState(-1);
   const canvasHistoryRef = useRef<CanvasRevision[]>([]);
@@ -381,12 +410,8 @@ export default function Home() {
   const [canvasSelection, setCanvasSelection] = useState<{ blockIndices: number[]; selectedText: string } | null>(null);
   const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
 
-  useEffect(() => {
-    if (highlightedBlocks.size === 0) return;
-    const clear = () => setHighlightedBlocks(new Set());
-    document.addEventListener('click', clear, { once: true });
-    return () => document.removeEventListener('click', clear);
-  }, [highlightedBlocks.size]);
+  // Se eliminó el listener global que limpiaba el resaltado para evitar conflictos con el sidebar.
+  // El resaltado ahora es persistente hasta que se selecciona otro comentario o se cierra el documento.
 
   // ── Settings ────────────────────────────────────────────────
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -802,6 +827,56 @@ export default function Home() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
+  // ── Lógica de Comentarios ──────────────────────────────────────────────────
+  const handleSelectComment = (comment: Comment) => {
+    // Si ya está seleccionado, lo deseleccionamos (toggle)
+    if (selectedCommentId === comment.id) {
+      setSelectedCommentId(null);
+      setHighlightedBlocks(new Set());
+      setCanvasSelection(null);
+      return;
+    }
+
+    // Actualización atómica de estados
+    setSelectedCommentId(comment.id);
+    setHighlightedBlocks(new Set(comment.blockIndices));
+    setCanvasSelection({
+      blockIndices: comment.blockIndices,
+      selectedText: comment.selection,
+    });
+
+    // Scroll robusto con reintento si el elemento aún no está en el DOM
+    const tryScroll = (attempts = 0) => {
+      const element = document.getElementById(`block-${comment.blockIndices[0]}`);
+      if (element) {
+        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (attempts < 5) {
+        setTimeout(() => tryScroll(attempts + 1), 100);
+      }
+    };
+    tryScroll();
+  };
+
+  const handleSolveComment = (comment: Comment) => {
+    solvingCommentRef.current = comment;
+    relatedCommentsCacheRef.current = findRelatedComments(comment, comments) as Comment[];
+    setChatMessage(`Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`);
+    setCanvasSelection({
+      blockIndices: comment.blockIndices,
+      selectedText: comment.selection,
+    });
+    setIsChatOpen(true);
+    setChatView('chat');
+    setTimeout(() => {
+      handleChatSubmit();
+    }, 100);
+  };
+
+  const handleCompleteComment = (comment: Comment) => {
+    setComments(prev => prev.map(c => c.id === comment.id ? { ...c, status: 'completed' } : c));
+  };
+  // ─────────────────────────────────────────────────────────────────────────────
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -825,6 +900,17 @@ export default function Home() {
 
       const data = await response.json();
       setContent(data.text);
+      if (data.comments && Array.isArray(data.comments)) {
+        setComments(data.comments.map((c: any, idx: number) => ({
+          id: c.id || String(idx),
+          text: c.text,
+          blockIndices: c.blockIndices,
+          selection: c.selection,
+          status: c.status || 'pending',
+        })));
+      } else {
+        setComments([]);
+      }
       if (data.blocks && data.blocks.length > 0) {
         resetCanvasHistory(data.blocks, 'import', 'Documento original importado');
         setIsEditorOpen(false); // Cierra el editor para mostrar el canvas
@@ -983,6 +1069,11 @@ export default function Home() {
     e?.preventDefault();
     if ((!chatMessage.trim() && !chatAttachment && !chatImageAttachment) || isChatting) return;
 
+    const solvingComment = solvingCommentRef.current;
+    const relatedComments = relatedCommentsCacheRef.current;
+    solvingCommentRef.current = null;
+    relatedCommentsCacheRef.current = [];
+
     const attachment = chatAttachment;
     const baseMsg = chatMessage.trim();
     const userMsg = attachment
@@ -1052,6 +1143,8 @@ ${baseMsg}` : ''}`
           chatImage: imageToUpload,
           selectionContext: capturedSelection ?? undefined,
           userMemory: (() => { try { return JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]'); } catch { return []; } })(),
+          solvingComment: solvingComment ?? undefined,
+          relatedComments: relatedComments.length > 0 ? relatedComments : undefined,
         }),
       });
 
@@ -1216,6 +1309,21 @@ ${baseMsg}` : ''}`
               if (changed.size > 0) setHighlightedBlocks(changed);
               pushCanvasRevision(payload.blocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
+              // Auto-completar el comentario que disparó SOLUCIONAR
+              if (solvingComment) {
+                setComments(prev => prev.map(c =>
+                  c.id === solvingComment.id ? { ...c, status: 'completed' } : c
+                ));
+              }
+              // Auto-completar comentarios relacionados que la IA confirmó como resueltos
+              if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
+                const resolvedSet = new Set<string>(payload.resolvedCommentIds);
+                setComments(prev => prev.map(c =>
+                  resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c
+                ));
+                setAutoResolvedIds(resolvedSet);
+                setTimeout(() => setAutoResolvedIds(new Set()), 3000);
+              }
               // Si no llegó ningún delta, mostrar explanation directamente
               if (!streamedText && payload.explanation) {
                 setChatThread(prev => {
@@ -2123,14 +2231,17 @@ ${baseMsg}` : ''}`
 
           {/* Hojas de documento (multi-página estilo Word) */}
           {result?.blocks ? (
-            paginateBlocks(result.blocks).map((pageBlocks, pageIndex) => (
+            paginateBlocks(result.blocks).map((pageBlocks: any[], pageIndex: number) => (
               <div
                 key={pageIndex}
-                className="w-full max-w-204 min-h-264 bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8 animate-in fade-in duration-500"
-                style={{ padding: '1in' }}
+                className="flex gap-12 mb-12 animate-in fade-in duration-500"
               >
-                {/* Número de página: top-right — APA 7 estudiantil incluye la página 1 en la portada */}
-                {
+                {/* La Hoja Blanca */}
+                <div
+                  className="w-204 min-h-264 bg-white shadow-[0_4px_32px_rgba(0,0,0,0.15)] border border-neutral-200 relative shrink-0"
+                  style={{ padding: '1in' }}
+                >
+                  {/* Número de página */}
                   <div style={{
                     position: 'absolute',
                     top: '0.4in',
@@ -2142,42 +2253,91 @@ ${baseMsg}` : ''}`
                   }}>
                     {pageIndex + 1}
                   </div>
-                }
 
-                <div className="w-full text-neutral-800">
-                  <div className="space-y-0">
-                    {(() => {
-                      const tableNumMap = new Map<any, number>();
-                      let tCount = 0;
-                      for (const b of result.blocks) {
-                        if (b.type === 'Table' || (b.type === 'Paragraph' && parsePipeTableRows(String(b.text ?? '')))) {
-                          tCount++;
-                          tableNumMap.set(b, tCount);
+                  <div className="w-full text-neutral-800 relative">
+                    <div className="space-y-0">
+                      {(() => {
+                        const tableNumMap = new Map<any, number>();
+                        let tCount = 0;
+                        for (const b of result.blocks) {
+                          if (b.type === 'Table' || (b.type === 'Paragraph' && parsePipeTableRows(String(b.text ?? '')))) {
+                            tCount++;
+                            tableNumMap.set(b, tCount);
+                          }
                         }
-                      }
-                      return pageBlocks.map((block, i) => {
-                        const globalIdx = result.blocks.indexOf(block);
-                        const isHighlighted = highlightedBlocks.has(globalIdx);
-                        return (
-                          <div
-                            key={`blk-${globalIdx}`}
-                            data-block-index={globalIdx}
-                            style={isHighlighted ? {
-                              position: 'relative',
-                              borderLeft: '3px solid rgb(99,102,241)',
-                              paddingLeft: '10px',
-                              marginLeft: '-13px',
-                              background: 'linear-gradient(to right, rgba(99,102,241,0.07) 0%, rgba(99,102,241,0.02) 60%, transparent 100%)',
-                              borderRadius: '0 4px 4px 0',
-                              animation: 'hl-fade-in 0.35s ease',
-                            } : undefined}
-                          >
-                            {renderBlock(block, i, tableNumMap.get(block))}
-                          </div>
-                        );
-                      });
-                    })()}
+
+                        return pageBlocks.map((block, i) => {
+                          const globalIdx = result.blocks.indexOf(block);
+                          const isHighlighted = highlightedBlocks.has(globalIdx);
+                          const commentsInBlock = comments.filter(c => c.blockIndices[0] === globalIdx);
+
+                          return (
+                            <div key={`blk-container-${globalIdx}`} className="relative group">
+                              {commentsInBlock.length > 0 && (
+                                <div className="absolute -left-12 top-2 flex flex-col gap-1 z-20">
+                                  {commentsInBlock.map(c => (
+                                    <button 
+                                      key={`mark-${c.id}`}
+                                      onClick={() => handleSelectComment(c)}
+                                      className={`w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-sm hover:scale-110 active:scale-95 ${
+                                        selectedCommentId === c.id ? 'bg-blue-600 text-white animate-pulse' : 'bg-white text-neutral-400 border border-neutral-200 hover:text-blue-500 hover:border-blue-200'
+                                      }`}
+                                    >
+                                      <MessageSquare className="w-3.5 h-3.5" />
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div
+                                id={`block-${globalIdx}`}
+                                data-block-index={globalIdx}
+                                style={isHighlighted ? {
+                                  position: 'relative',
+                                  borderLeft: '3px solid rgb(99,102,241)',
+                                  paddingLeft: '10px',
+                                  marginLeft: '-13px',
+                                  background: 'linear-gradient(to right, rgba(99,102,241,0.07) 0%, rgba(99,102,241,0.02) 60%, transparent 100%)',
+                                  borderRadius: '0 4px 4px 0',
+                                } : undefined}
+                              >
+                                {renderBlock(block, i, tableNumMap.get(block))}
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
                   </div>
+                </div>
+
+                {/* Gutter de Comentarios (Fuera de la hoja, estilo Word) */}
+                <div className="w-80 shrink-0" style={{ paddingTop: '1in' }}>
+                  {pageBlocks.map((block) => {
+                    const globalIdx = result.blocks.indexOf(block);
+                    const commentsInBlock = comments.filter(c => c.blockIndices[0] === globalIdx);
+                    const estimatedH = estimateBlockHeight(block);
+                    
+                    return (
+                      <div 
+                        key={`gutter-${globalIdx}`}
+                        style={{ minHeight: `${estimatedH}px` }}
+                        className="transition-all duration-300"
+                      >
+                        {commentsInBlock.map(comment => (
+                          <CommentCard
+                            key={comment.id}
+                            comment={comment}
+                            isSelected={selectedCommentId === comment.id}
+                            onSelect={handleSelectComment}
+                            onSolve={handleSolveComment}
+                            onComplete={handleCompleteComment}
+                            isAutoResolved={autoResolvedIds.has(comment.id)}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             ))
@@ -2194,6 +2354,8 @@ ${baseMsg}` : ''}`
             </div>
           )}
         </section>
+
+        {/* Sidebar: Comentarios (Eliminado del sidebar fijo para pasarlo al layout de página) */}
 
         {/* Right Sidebar: Assistant Chat */}
         {isChatOpen && (
@@ -2234,7 +2396,8 @@ ${baseMsg}` : ''}`
               </div>
             </div>
 
-            {/* Vista: Chat */}
+
+        {/* Sidebar: Chat Asistente */}
             {chatView === 'chat' && (
               <>
                 <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-neutral-50/30">

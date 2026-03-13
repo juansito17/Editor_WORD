@@ -121,6 +121,26 @@ function sse(data: object): string {
     return `data: ${JSON.stringify(data)}\n\n`;
 }
 
+function buildCommentResolutionContext(
+    solving: { id: string; text: string; blockIndices: number[]; selection: string } | undefined,
+    related: { id: string; text: string; blockIndices: number[] }[]
+): string {
+    if (!solving) return '';
+    const lines: string[] = [
+        '\n\nCONTEXTO DE RESOLUCIÓN DE COMENTARIOS:',
+        `Comentario principal (id: "${solving.id}"): "${solving.text}"`,
+        `Fragmento: "${String(solving.selection).slice(0, 200)}"`,
+    ];
+    if (related?.length > 0) {
+        lines.push('\nComentarios relacionados pendientes (evalúa si tu cambio los resuelve también):');
+        for (const c of related.slice(0, 5)) {
+            lines.push(`  - id:"${c.id}" | "${c.text}" | bloques:[${c.blockIndices.join(',')}]`);
+        }
+        lines.push('Si tu cambio resuelve alguno de ellos, inclúyelos en resolved_comment_ids del JSON de respuesta.');
+    }
+    return lines.join('\n');
+}
+
 function classifyError(err: any): 'rate_limit' | 'auth' | 'timeout' | 'unknown' {
     const msg = String(err?.message ?? '').toLowerCase();
     const status = err?.status ?? 0;
@@ -1523,6 +1543,8 @@ export async function POST(req: Request) {
         claudeCodeModel,
         selectionContext,
         userMemory,
+        solvingComment,
+        relatedComments,
     } = await req.json();
 
     if (!message) {
@@ -1868,6 +1890,9 @@ export async function POST(req: Request) {
             // Si no llamó ninguno, el editor usa sus instrucciones base.
             const agentRole: AgentRole = 'writer';
 
+            // Contexto de comentario siendo resuelto
+            const commentContext = buildCommentResolutionContext(solvingComment, relatedComments ?? []);
+
             const prompt = buildMainEditorPrompt({
                 historyText,
                 webContext,
@@ -1885,6 +1910,7 @@ export async function POST(req: Request) {
                 blocks,
                 agentRole,
                 selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
+                commentContext,
             });
 
             // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
@@ -2113,7 +2139,16 @@ export async function POST(req: Request) {
                 });
                 await send({ reasoning_step: reflectStep, thought: reflectDetail });
 
-                await send({ blocks: finalBlocks, explanation });
+                // Extraer IDs de comentarios relacionados que la IA resolvió
+                const resolvedCommentIds: string[] = Array.isArray(parsed.resolved_comment_ids)
+                    ? parsed.resolved_comment_ids.filter((v: unknown) => typeof v === 'string')
+                    : [];
+
+                await send({
+                    blocks: finalBlocks,
+                    explanation,
+                    ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
+                });
             }
 
         } catch (err: any) {

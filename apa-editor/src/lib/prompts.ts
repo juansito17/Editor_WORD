@@ -187,19 +187,20 @@ export function buildMainEditorPrompt(params: {
     blocks?: any[];
     agentRole: AgentRole;
     selectionContext?: { blockIndices: number[]; selectedText: string };
+    commentContext?: string;
 }): string {
     const {
         historyText, webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
-        selectionContext,
+        selectionContext, commentContext,
     } = params;
 
     const selectionCtx = selectionContext
         ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
         : '';
 
-    return `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}
+    return `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
 
 INSTRUCCIÓN DEL USUARIO:
 "${intentMessage || effectiveMessage}"
@@ -220,11 +221,12 @@ RESPONDE EN DOS PARTES:
    - Para tipo A/C (no modificaste el documento): Responde directamente la consulta o pide aclaración. Puede ser tan larga como sea necesario.
 2. Luego escribe exactamente en su propia línea, sin nada más: ---JSON---
 3. Luego el JSON puro sin texto extra ni markdown ni bloques de código.
-   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[]}
-   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
+   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
    - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
    - "selected_skill" (opcional): nombre exacto de la skill que aplicaste, o "Editor_Principal".
    - "memory_set" (opcional): array de preferencias explícitas que el usuario declaró en este mensaje y que deben recordarse entre sesiones. Formato: [{"key":"nombre corto","value":"descripción concisa"}]. Solo incluye si el usuario expresó una preferencia clara (ej: "prefiero citas narrativas", "mi institución es X"). Deja el array vacío si no hay nada que recordar.
+   - "resolved_comment_ids" (opcional): array de strings con los IDs de los comentarios relacionados (recibidos en CONTEXTO DE RESOLUCIÓN DE COMENTARIOS) que también quedan completamente resueltos por tus cambios. Omite o deja vacío si no aplica.
 
 Reglas de bloques APA 7:
 - Heading1: centrado, negrita.
