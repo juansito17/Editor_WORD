@@ -367,19 +367,46 @@ function findRelatedComments(solvedComment: { id: string; blockIndices: number[]
   });
 }
 
+// Embebe los IDs de comentarios directamente en cada bloque al importar
+function embedCommentIdsInBlocks(blocks: any[], comments: Comment[]): any[] {
+  return blocks.map((block, idx) => {
+    const ids = comments.filter(c => c.blockIndices[0] === idx).map(c => c.id);
+    if (ids.length > 0) return { ...block, commentIds: ids };
+    return block;
+  });
+}
+
+// Sincroniza comment.blockIndices leyendo block.commentIds (O(n), sin búsqueda de texto)
+function syncCommentIndicesFromBlocks(comments: Comment[], blocks: any[]): Comment[] {
+  if (!blocks || blocks.length === 0) return comments;
+  const map = new Map<string, number>();
+  blocks.forEach((block, idx) => {
+    if (Array.isArray(block.commentIds)) {
+      block.commentIds.forEach((id: string) => map.set(id, idx));
+    }
+  });
+  return comments.map(c => {
+    const idx = map.get(c.id);
+    return idx !== undefined ? { ...c, blockIndices: [idx] } : c;
+  });
+}
+
+// Fallback por texto: solo se usa si los bloques no tienen commentIds embebidos
 function remapCommentBlockIndices(comments: Comment[], blocks: any[]): Comment[] {
   if (!blocks || blocks.length === 0) return comments;
+  // Si los bloques tienen commentIds, usar sincronización directa
+  if (blocks.some(b => Array.isArray(b.commentIds))) {
+    return syncCommentIndicesFromBlocks(comments, blocks);
+  }
   return comments.map(comment => {
     if (!comment.selection) return comment;
     const needle = comment.selection.replace(/\s+/g, ' ').trim().slice(0, 80).toLowerCase();
-    // Primer paso: el bloque contiene el texto exacto de la selección
     for (let i = 0; i < blocks.length; i++) {
       const blockText = String(blocks[i]?.text ?? '').replace(/\s+/g, ' ').toLowerCase();
       if (blockText.includes(needle)) {
         return { ...comment, blockIndices: [i] };
       }
     }
-    // Fallback: primeros 40 caracteres de la selección (mínimo 20 para evitar falsos positivos)
     if (needle.length >= 20) {
       const shortNeedle = needle.slice(0, 40);
       for (let i = 0; i < blocks.length; i++) {
@@ -938,19 +965,19 @@ export default function Home() {
 
       const data = await response.json();
       setContent(data.text);
-      if (data.comments && Array.isArray(data.comments)) {
-        setComments(data.comments.map((c: any, idx: number) => ({
-          id: c.id || String(idx),
-          text: c.text,
-          blockIndices: c.blockIndices,
-          selection: c.selection,
-          status: c.status || 'pending',
-        })));
-      } else {
-        setComments([]);
-      }
+      const importedComments: Comment[] = data.comments && Array.isArray(data.comments)
+        ? data.comments.map((c: any, idx: number) => ({
+            id: c.id || String(idx),
+            text: c.text,
+            blockIndices: c.blockIndices,
+            selection: c.selection,
+            status: c.status || 'pending',
+          }))
+        : [];
+      setComments(importedComments);
       if (data.blocks && data.blocks.length > 0) {
-        resetCanvasHistory(data.blocks, 'import', 'Documento original importado');
+        const blocksWithIds = embedCommentIdsInBlocks(data.blocks, importedComments);
+        resetCanvasHistory(blocksWithIds, 'import', 'Documento original importado');
         setIsEditorOpen(false); // Cierra el editor para mostrar el canvas
       } else {
         syncCanvasHistoryState([], -1);
@@ -1024,7 +1051,7 @@ export default function Home() {
             if (payload.blocks) {
               resetCanvasHistory(payload.blocks, 'auto-structure', 'Documento autoestructurado');
               setIsEditorOpen(false); // Auto-close editor on first result to show canvas
-              setComments(prev => remapCommentBlockIndices(prev, payload.blocks));
+              setComments(prev => syncCommentIndicesFromBlocks(prev, payload.blocks));
             }
             if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
               const resolvedSet = new Set<string>(payload.resolvedCommentIds);
@@ -1364,8 +1391,8 @@ ${baseMsg}` : ''}`
               );
               if (solvingComment) resolvedSet.add(solvingComment.id);
               setComments(prev => {
-                const remapped = remapCommentBlockIndices(prev, payload.blocks);
-                return remapped.map(c =>
+                const synced = syncCommentIndicesFromBlocks(prev, payload.blocks);
+                return synced.map(c =>
                   resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c
                 );
               });
@@ -2330,7 +2357,9 @@ ${baseMsg}` : ''}`
                         return pageBlocks.map((block, i) => {
                           const globalIdx = result.blocks.indexOf(block);
                           const isHighlighted = highlightedBlocks.has(globalIdx);
-                          const commentsInBlock = comments.filter(c => c.blockIndices[0] === globalIdx);
+                          const commentsInBlock = Array.isArray(block.commentIds)
+                            ? comments.filter(c => block.commentIds.includes(c.id))
+                            : comments.filter(c => c.blockIndices[0] === globalIdx);
 
                           return (
                             <div key={`blk-container-${globalIdx}`} className="relative group">
@@ -2376,7 +2405,9 @@ ${baseMsg}` : ''}`
                 <div className="w-80 shrink-0" style={{ paddingTop: '1in' }}>
                   {pageBlocks.map((block) => {
                     const globalIdx = result.blocks.indexOf(block);
-                    const commentsInBlock = comments.filter(c => c.blockIndices[0] === globalIdx);
+                    const commentsInBlock = Array.isArray(block.commentIds)
+                      ? comments.filter(c => block.commentIds.includes(c.id))
+                      : comments.filter(c => c.blockIndices[0] === globalIdx);
                     const estimatedH = estimateBlockHeight(block);
                     
                     return (

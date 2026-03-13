@@ -227,6 +227,7 @@ RESPONDE EN DOS PARTES:
    - "selected_skill" (opcional): nombre exacto de la skill que aplicaste, o "Editor_Principal".
    - "memory_set" (opcional): array de preferencias explícitas que el usuario declaró en este mensaje y que deben recordarse entre sesiones. Formato: [{"key":"nombre corto","value":"descripción concisa"}]. Solo incluye si el usuario expresó una preferencia clara (ej: "prefiero citas narrativas", "mi institución es X"). Deja el array vacío si no hay nada que recordar.
    - "resolved_comment_ids" (opcional): array de strings con los IDs de los comentarios relacionados (recibidos en CONTEXTO DE RESOLUCIÓN DE COMENTARIOS) que también quedan completamente resueltos por tus cambios. Omite o deja vacío si no aplica.
+   - IMPORTANTE: Si un bloque tiene el campo "commentIds", cópialo exactamente en el bloque de salida. Nunca elimines ese campo.
 
 Reglas de bloques APA 7:
 - Heading1: centrado, negrita.

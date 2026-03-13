@@ -987,7 +987,12 @@ export function applyOps(originalBlocks: any[], ops: any[]): any[] {
     for (const op of valid) {
         if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
             if (op.index >= 0 && op.index < result.length) {
-                result[op.index] = op.block;
+                // Preservar commentIds del original si el AI los omitió
+                const original = result[op.index];
+                result[op.index] = {
+                    ...op.block,
+                    commentIds: op.block.commentIds ?? original?.commentIds,
+                };
             }
         }
     }
