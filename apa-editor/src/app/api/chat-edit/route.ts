@@ -4,7 +4,6 @@ import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import fs from 'node:fs';
 import path from 'node:path';
-import { topKByRelevance } from '@/lib/embeddingCache';
 import { buildSearchQueries, buildWebSearchContext, performWebSearch } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
@@ -403,32 +402,16 @@ function countWordsInBlocks(blocks: any[] | null | undefined): number {
     }, 0);
 }
 
-function isLikelyFollowUpMessage(message: string): boolean {
-    const trimmed = message.trim();
-    if (!trimmed) return false;
-    if (trimmed.length <= 40) return true;
-
-    const normalized = normalizeTextForMatching(trimmed);
-    const hints = [
-        'eso', 'esa', 'ese', 'esto', 'lo', 'la', 'le',
-        'ahi', 'alli', 'aqui', 'quedo', 'repetida', 'repetido',
-        'corrige', 'arregla', 'ajusta', 'ese nombre', 'la profe', 'portada',
-    ];
-
-    return hints.some(hint => normalized.includes(hint));
-}
-
 function buildEffectiveMessage(message: string, history: { role: string; content: string }[]): string {
     const trimmed = message.trim();
-    if (!isLikelyFollowUpMessage(trimmed) || history.length === 0) {
-        return trimmed;
-    }
+    if (!trimmed || history.length === 0) return trimmed;
 
+    // Siempre incluir contexto de la conversación anterior — el AI decide qué es relevante
     const lastUser = [...history].reverse().find(item => item.role === 'user' && item.content.trim());
     const lastAssistant = [...history].reverse().find(item => item.role !== 'user' && item.content.trim());
     const contextParts = [trimmed];
 
-    if (lastUser?.content && normalizeTextForMatching(lastUser.content) !== normalizeTextForMatching(trimmed)) {
+    if (lastUser?.content && lastUser.content.trim() !== trimmed) {
         contextParts.push(`Contexto del pedido anterior: ${lastUser.content.trim()}`);
     }
 
@@ -439,37 +422,9 @@ function buildEffectiveMessage(message: string, history: { role: string; content
     return contextParts.join('\n');
 }
 
-function shouldLookupAllReferences(message: string): boolean {
-    const normalized = normalizeTextForMatching(message);
-    const lookupAllHints = [
-        'todas',
-        'cada una',
-        'cada referencia',
-        'toda la bibliografia',
-        'todas las referencias',
-    ];
-    return lookupAllHints.some(hint => normalized.includes(hint));
-}
-
-function selectRelevantReferenceBlocks(message: string, blocks: any[]): any[] {
-    const referenceBlocks = Array.isArray(blocks) ? blocks.filter(block => block?.type === 'Reference') : [];
-    if (referenceBlocks.length <= 1) return referenceBlocks;
-    if (shouldLookupAllReferences(message)) return referenceBlocks;
-
-    const needle = normalizeTextForMatching(message);
-    const scored = referenceBlocks
-        .map(block => {
-            const haystack = normalizeTextForMatching(String(block.text ?? ''));
-            const score = haystack
-                .split(' ')
-                .filter(token => token.length >= 4 && needle.includes(token))
-                .length;
-            return { block, score };
-        })
-        .sort((a, b) => b.score - a.score);
-
-    if ((scored[0]?.score ?? 0) <= 0) return referenceBlocks.slice(0, 1);
-    return scored.filter(item => item.score > 0).slice(0, 2).map(item => item.block);
+function selectRelevantReferenceBlocks(_message: string, blocks: any[]): any[] {
+    // Siempre enviar todas las referencias — el AI decide cuáles son relevantes
+    return Array.isArray(blocks) ? blocks.filter(block => block?.type === 'Reference') : [];
 }
 
 async function buildPublicReferenceLookupContext(message: string, blocks: any[]): Promise<string> {
@@ -515,7 +470,7 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
         const referenceQueries = references
             .map(referenceBlock => String(referenceBlock.text ?? '').trim())
             .filter(Boolean)
-            .slice(0, shouldLookupAllReferences(message) ? 8 : 3);
+            .slice(0, 8);
 
         const contexts = await Promise.all(referenceQueries.map(async query => {
             try {
@@ -538,31 +493,6 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
 // ── Edit scope: sección específica vs documento completo ──────────────────────
 
 /** Extrae el número de ítems a conservar del mensaje del usuario, si está presente. */
-function extractKeepCount(msg: string): number | null {
-    const wordMap: Record<string, number> = {
-        'una': 1, 'uno': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
-        'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9, 'diez': 10,
-    };
-
-    const normalized = normalizeTextForMatching(msg);
-    const tokens = normalized.split(' ').filter(Boolean);
-    const verbs = new Set(['solo', 'unicamente', 'conserva', 'conservar', 'deja', 'dejar', 'manten', 'keep']);
-
-    for (let i = 0; i < tokens.length; i++) {
-        if (!verbs.has(tokens[i])) continue;
-
-        let j = i + 1;
-        while (j < tokens.length && (tokens[j] === 'solo' || tokens[j] === 'un')) j++;
-        if (j >= tokens.length) continue;
-
-        const raw = tokens[j];
-        const numeric = Number(raw);
-        if (Number.isFinite(numeric) && numeric > 0) return Math.floor(numeric);
-        if (wordMap[raw]) return wordMap[raw];
-    }
-
-    return null;
-}
 
 type LongFormSubagentSection = {
     id: string;
@@ -946,20 +876,8 @@ export async function runLongFormSubagents(params: {
 }
 
 /** Detecta si el mensaje apunta a una sección específica del documento (sin llamada extra al LLM). */
-function classifyEditScope(message: string): EditScope {
-    const m = normalizeTextForMatching(message);
-    const hasAny = (terms: string[]) => terms.some(term => m.includes(term));
-
-    if (hasAny(['referencia', 'referencias', 'bibliografia', 'bibliography', 'reference', 'references', 'fuentes bibliograficas'])) {
-        return 'references';
-    }
-
-    const asksCreateAbstract = ['crea abstract', 'agrega abstract', 'anade abstract', 'genera abstract', 'incluye abstract', 'crear abstract']
-        .some(term => m.includes(term) || m.includes(`${term} un`));
-
-    if ((m.includes('abstract') || m.includes('resumen')) && !asksCreateAbstract) return 'abstract';
-    if (m.includes('introduccion')) return 'introduction';
-    if (m.includes('conclusion') || m.includes('conclusiones')) return 'conclusion';
+function classifyEditScope(_message: string): EditScope {
+    // El AI recibe siempre el documento completo y decide qué editar por sí mismo
     return 'full';
 }
 
@@ -1881,37 +1799,7 @@ export async function POST(req: Request) {
                 return;
             }
 
-            // ── Pre-filtrado semántico de referencias ─────────────────────────────────────────
-            // Si el usuario pide conservar N referencias, usamos embeddings para elegir
-            // las más relevantes al documento ANTES de enviarlas al LLM.
-            let focusedBlocks: any[] = sectionInfo ? sectionInfo.section : blocksPayload;
-            if (editScope === 'references' && sectionInfo && effectiveApiKey) {
-                const keepN = extractKeepCount(message);
-                if (keepN !== null) {
-                    const headingBlocks = sectionInfo.section.filter((b: any) => b.type !== 'Reference');
-                    const refBlocks = sectionInfo.section.filter((b: any) => b.type === 'Reference');
-                    if (refBlocks.length > keepN) {
-                        const docContext = (blocks ?? [])
-                            .filter((b: any) => ['TitlePage', 'Title', 'Heading1', 'Paragraph'].includes(b.type))
-                            .slice(0, 5)
-                            .map((b: any) => b.text ?? b.metadata?.title ?? '')
-                            .join(' ')
-                            .slice(0, 600)
-                            .trim();
-                        try {
-                            const selectedIdx = await topKByRelevance({
-                                query: docContext || intentMessage || effectiveMessage,
-                                candidates: refBlocks.map((b: any) => b.text ?? ''),
-                                topK: keepN,
-                                apiKey: effectiveApiKey,
-                            });
-                            focusedBlocks = [...headingBlocks, ...selectedIdx.map(i => refBlocks[i])];
-                        } catch (embErr) {
-                            console.warn('Embedding pre-filter failed, using full section:', embErr);
-                        }
-                    }
-                }
-            }
+            const focusedBlocks: any[] = sectionInfo ? sectionInfo.section : blocksPayload;
             const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
 
             // skillContext ya fue llenado por el planner si llamó un skill_ tool.

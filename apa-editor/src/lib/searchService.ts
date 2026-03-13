@@ -7,8 +7,6 @@ import {
     type WebSearchModelId,
 } from '@/lib/referenceTools';
 
-const WEB_SEARCH_RE = /\b(busca|buscar|encuentra|encontrar|localiza|localizar|googlea|investiga|investigar|consulta en internet|referencia de|autor de|artículo de|paper de|doi de|libro de|publicación de|fuente sobre|información sobre|qué dice|quién escribió|año de publicación|cuándo se publicó|datos (de|del|sobre|actualizados)|cifras (de|del|sobre)|estadísticas|estadística|fuente(s)? primaria|dato(s)? actualizado|reciente(s)?|último(s)? informe|último(s)? reporte|noticias (de|sobre)|según (el|la|los|las)|informe (de|del|sobre)|reporte (de|del|sobre)|índice (de|del)|porcentaje (de|del)|tasa (de|del)|crecimiento (de|del)|mercado (de|del)|sector (de|del)|fuente(s)? real(es)?|referencia(s)? real(es)?|fuente(s)? de verdad|referencia(s)? de verdad|fuente(s)? verdadera(s)?|fuente(s)? válida(s)?|fuente(s)? verificada(s)?|fuente(s)? existente(s)?|fuente(s)? bibliográfica(s)?|referencia(s)? bibliográfica(s)?)\b|\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|añade|suma)\b.{0,60}\b(fuentes?|referencias?)\b/i;
-const ADD_REFS_RE = /\b(agrega(r)?|añade|añadir|incluye|incluir|inserta(r)?|pon(er)?|coloca(r)?|suma|dame|sugiere|genera|crea|necesito)\b.{0,60}\b(fuentes?|referencias?)\b|\b(fuentes?|referencias?)\b.{0,40}\b(real(es)?|de verdad|verdadera(s)?|válida(s)?|verificada(s)?|existente(s)?|bibliográfica(s)?|académica(s)?)\b/i;
 
 export type SourceExcerpt = {
     title: string;
@@ -27,14 +25,6 @@ export type SearchContextResult = Awaited<ReturnType<typeof webSearch>> & {
 const SOURCE_EXCERPT_CACHE_TAG = 'web-source-excerpt-v1';
 const SOURCE_EXCERPT_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const sourceExcerptMemoryCache = new Map<string, SourceExcerptCacheEntry>();
-
-function needsWebSearch(message: string): boolean {
-    return WEB_SEARCH_RE.test(message);
-}
-
-function isAddingReferences(message: string): boolean {
-    return ADD_REFS_RE.test(message);
-}
 
 function normalizeTextForMatching(value: string): string {
     return value
@@ -66,18 +56,11 @@ export function buildSearchQueries(message: string, blocks: any[]): string[] {
     const trimmedMessage = message.trim();
     const queries = [trimmedMessage];
 
+    // Enriquecer la búsqueda con el título del documento si está disponible
     if (Array.isArray(blocks) && blocks.length > 0) {
-        const titleBlock = blocks.find((b: any) => ['Heading1', 'Title'].includes(b.type));
-        const title = titleBlock?.text?.trim() ?? '';
-        const firstParagraph = blocks.find((b: any) => b.type === 'Paragraph')?.text?.trim() ?? '';
-        const docContext = `${title} ${firstParagraph}`.slice(0, 220).trim();
-
-        if (isAddingReferences(trimmedMessage) && docContext) {
-            queries.push(`referencias bibliográficas académicas ${docContext}`);
-            if (title) {
-                queries.push(`fuentes académicas ${title}`);
-            }
-        } else if (needsWebSearch(trimmedMessage) && title) {
+        const titleBlock = blocks.find((b: any) => ['Heading1', 'Title', 'TitlePage'].includes(b.type));
+        const title = (titleBlock?.metadata?.title ?? titleBlock?.text ?? '').trim();
+        if (title && !trimmedMessage.toLowerCase().includes(title.toLowerCase().slice(0, 20))) {
             queries.push(`${trimmedMessage.slice(0, 180)} ${title}`.trim());
         }
     }

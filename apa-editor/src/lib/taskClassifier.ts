@@ -1,7 +1,7 @@
 /**
  * taskClassifier.ts
- * Clasifica la complejidad de una tarea sin llamar a la IA,
- * y genera los pasos visibles del plan de ejecución.
+ * Genera los pasos visibles del plan de ejecución.
+ * La clasificación de intención queda en manos del AI.
  */
 
 export type TaskComplexity = 'trivial' | 'simple' | 'moderate' | 'complex';
@@ -17,85 +17,46 @@ export type TaskType =
     | 'translation'
     | 'general_query';
 
-const CITATION_KEYWORDS = ['cita', 'citación', 'citas', 'intext', 'in-text', 'parentétic', 'parenthetical', 'apa', 'formato'];
-const REFERENCE_KEYWORDS = ['referencia', 'referencias', 'bibliography', 'doi', 'bibliografía', 'fuente', 'fuentes'];
-const RESEARCH_KEYWORDS = ['busca', 'búsqueda', 'buscar', 'internet', 'web', 'investiga', 'autor real', 'verifica url'];
-const LONGFORM_KEYWORDS = ['escribe', 'redacta', 'genera', 'crea', 'desarrolla', 'páginas', 'palabras', 'completo', 'completa'];
-const CONSISTENCY_KEYWORDS = ['consistencia', 'coherencia', 'contradicción', 'revisar todo', 'audita', 'audit'];
-const TRANSLATION_KEYWORDS = ['traduce', 'traducción', 'inglés', 'español', 'translate'];
-const FOLLOWUP_KEYWORDS = ['eso', 'ahí', 'allí', 'corrige', 'corrígelo', 'ajusta', 'mejora', 'ok', 'bien', 'perfecto', 'sí'];
-
-function msgContainsAny(msg: string, keywords: string[]): boolean {
-    const lower = msg.toLowerCase();
-    return keywords.some(k => lower.includes(k));
-}
-
-/** Detecta el tipo de tarea a partir del mensaje y contexto */
+/** El AI decide qué tipo de tarea es — siempre retorna generic */
 export function classifyTaskType(
-    message: string,
-    editScope: EditScope,
-    hasWebContext: boolean,
+    _message: string,
+    _editScope: EditScope,
+    _hasWebContext: boolean,
     hasDocument: boolean,
 ): TaskType {
-    if (msgContainsAny(message, TRANSLATION_KEYWORDS)) return 'translation';
-    if (msgContainsAny(message, LONGFORM_KEYWORDS) && !hasDocument) return 'long_form';
-    if (msgContainsAny(message, CONSISTENCY_KEYWORDS)) return 'consistency_check';
-    if (editScope === 'references' || msgContainsAny(message, REFERENCE_KEYWORDS)) return 'reference_correction';
-    if (msgContainsAny(message, CITATION_KEYWORDS)) return 'citation_review';
-    if (hasWebContext || msgContainsAny(message, RESEARCH_KEYWORDS)) return 'research_edit';
-    if (msgContainsAny(message, FOLLOWUP_KEYWORDS) && message.trim().split(' ').length < 6) return 'simple_edit';
-    if (!hasDocument) return 'general_query';
-    return 'simple_edit';
+    return hasDocument ? 'simple_edit' : 'general_query';
 }
 
-/** Determina la complejidad y el número máximo de loops del agente */
+/** Determina el número máximo de loops del agente */
 export function classifyTaskComplexity(
-    message: string,
-    hasDocument: boolean,
-    editScope: EditScope,
+    _message: string,
+    _hasDocument: boolean,
+    _editScope: EditScope,
     hasLongFormPlan: boolean,
     skillMaxLoops?: number,
 ): { complexity: TaskComplexity; maxLoops: number } {
     if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 4 };
-
-    if (msgContainsAny(message, CONSISTENCY_KEYWORDS)) return { complexity: 'complex', maxLoops: 4 };
-    if (msgContainsAny(message, RESEARCH_KEYWORDS)) return { complexity: 'moderate', maxLoops: 2 };
-    if (editScope === 'references' || msgContainsAny(message, REFERENCE_KEYWORDS)) return { complexity: 'moderate', maxLoops: 2 };
-    if (msgContainsAny(message, CITATION_KEYWORDS)) return { complexity: 'moderate', maxLoops: 2 };
-
-    const words = message.trim().split(/\s+/).length;
-    const isShortFollowUp = words < 6 && msgContainsAny(message, FOLLOWUP_KEYWORDS);
-
-    if (isShortFollowUp) return { complexity: 'trivial', maxLoops: 1 };
-    if (!hasDocument) return { complexity: 'simple', maxLoops: 1 };
-
-    const resolvedMax = skillMaxLoops ?? 1;
-    return { complexity: 'simple', maxLoops: resolvedMax };
+    const maxLoops = skillMaxLoops ?? 3;
+    return { complexity: 'moderate', maxLoops };
 }
 
 /** Genera los pasos visibles del plan de ejecución para el usuario */
 export function buildVisibleTaskSteps(
-    taskType: TaskType,
-    complexity: TaskComplexity,
+    _taskType: TaskType,
+    _complexity: TaskComplexity,
     plannedToolNames: string[],
     selectedSkills: string[],
-    editScope: EditScope,
+    _editScope: EditScope,
     hasDocument: boolean,
 ): string[] {
     const steps: string[] = [];
 
-    // Paso 1: análisis de la petición
     steps.push(`Analizar la petición y el alcance del documento`);
-    if (editScope !== 'full') {
-        steps[steps.length - 1] += ` (sección: ${editScope})`;
-    }
 
-    // Paso 2: skill seleccionada
     if (selectedSkills.length > 0) {
         steps.push(`Activar ${selectedSkills.slice(0, 2).join(' + ')}`);
     }
 
-    // Pasos de herramientas
     for (const tool of plannedToolNames) {
         if (tool === 'web_search') steps.push(`Buscar información en internet`);
         else if (tool === 'verify_links') steps.push(`Verificar estado HTTP de los enlaces`);
@@ -107,16 +68,12 @@ export function buildVisibleTaskSteps(
         else if (tool.startsWith('skill_')) steps.push(`Cargar instrucciones especializadas: ${tool.replace('skill_', '')}`);
     }
 
-    // Paso de redacción/respuesta
-    if (taskType === 'general_query') {
-        steps.push(`Responder a la consulta`);
-    } else if (taskType === 'long_form') {
-        steps.push(`Generar documento completo con bloques APA`);
-    } else if (hasDocument) {
+    if (hasDocument) {
         steps.push(`Aplicar cambios al documento`);
+    } else {
+        steps.push(`Responder a la consulta`);
     }
 
-    // Paso de verificación siempre al final
     steps.push(`Verificar bloques generados`);
 
     return steps;

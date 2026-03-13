@@ -897,14 +897,12 @@ export default function Home() {
     // Si ya está seleccionado, lo deseleccionamos (toggle)
     if (selectedCommentId === comment.id) {
       setSelectedCommentId(null);
-      setHighlightedBlocks(new Set());
       setCanvasSelection(null);
       return;
     }
 
-    // Actualización atómica de estados
+    // No toca highlightedBlocks — ese estado es exclusivo para resaltar cambios del AI
     setSelectedCommentId(comment.id);
-    setHighlightedBlocks(new Set(comment.blockIndices));
     setCanvasSelection({
       blockIndices: comment.blockIndices,
       selectedText: comment.selection,
@@ -1379,10 +1377,7 @@ ${baseMsg}` : ''}`
                 const prev = idx < previousBlocks.length ? JSON.stringify(previousBlocks[idx]) : null;
                 if (prev !== JSON.stringify(newBlocks[idx])) changed.add(idx);
               }
-              if (changed.size > 0) {
-                setHighlightedBlocks(changed);
-                setTimeout(() => setHighlightedBlocks(new Set()), 3000);
-              }
+              if (changed.size > 0) setHighlightedBlocks(changed);
               pushCanvasRevision(payload.blocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
               // Remappe blockIndices a los nuevos bloques y actualiza estados en una sola operación
@@ -2257,7 +2252,7 @@ ${baseMsg}` : ''}`
         )}
 
         {/* Main Content: The Canvas */}
-        <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4" onMouseUp={handleCanvasMouseUp}>
+        <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4" onMouseUp={handleCanvasMouseUp} onClick={() => { if (highlightedBlocks.size > 0) setHighlightedBlocks(new Set()); }}>
 
           {/* Barra superior con título y botón de exportar */}
           <div className="w-full max-w-204 flex items-center justify-between mb-6">
@@ -2360,17 +2355,34 @@ ${baseMsg}` : ''}`
                           const commentsInBlock = Array.isArray(block.commentIds)
                             ? comments.filter(c => block.commentIds.includes(c.id))
                             : comments.filter(c => c.blockIndices[0] === globalIdx);
+                          const isCommentSelected = commentsInBlock.some(c => c.id === selectedCommentId);
+
+                          const blockStyle: React.CSSProperties | undefined = isCommentSelected ? {
+                            position: 'relative',
+                            borderLeft: '3px solid rgb(245,158,11)',
+                            paddingLeft: '10px',
+                            marginLeft: '-13px',
+                            background: 'linear-gradient(to right, rgba(245,158,11,0.08) 0%, rgba(245,158,11,0.02) 60%, transparent 100%)',
+                            borderRadius: '0 4px 4px 0',
+                          } : isHighlighted ? {
+                            position: 'relative',
+                            borderLeft: '3px solid rgb(99,102,241)',
+                            paddingLeft: '10px',
+                            marginLeft: '-13px',
+                            background: 'linear-gradient(to right, rgba(99,102,241,0.07) 0%, rgba(99,102,241,0.02) 60%, transparent 100%)',
+                            borderRadius: '0 4px 4px 0',
+                          } : undefined;
 
                           return (
                             <div key={`blk-container-${globalIdx}`} className="relative group">
                               {commentsInBlock.length > 0 && (
                                 <div className="absolute -left-12 top-2 flex flex-col gap-1 z-20">
                                   {commentsInBlock.map(c => (
-                                    <button 
+                                    <button
                                       key={`mark-${c.id}`}
-                                      onClick={() => handleSelectComment(c)}
+                                      onClick={(e) => { e.stopPropagation(); handleSelectComment(c); }}
                                       className={`w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-sm hover:scale-110 active:scale-95 ${
-                                        selectedCommentId === c.id ? 'bg-blue-600 text-white animate-pulse' : 'bg-white text-neutral-400 border border-neutral-200 hover:text-blue-500 hover:border-blue-200'
+                                        selectedCommentId === c.id ? 'bg-amber-500 text-white animate-pulse' : 'bg-white text-neutral-400 border border-neutral-200 hover:text-amber-500 hover:border-amber-200'
                                       }`}
                                     >
                                       <MessageSquare className="w-3.5 h-3.5" />
@@ -2382,14 +2394,7 @@ ${baseMsg}` : ''}`
                               <div
                                 id={`block-${globalIdx}`}
                                 data-block-index={globalIdx}
-                                style={isHighlighted ? {
-                                  position: 'relative',
-                                  borderLeft: '3px solid rgb(99,102,241)',
-                                  paddingLeft: '10px',
-                                  marginLeft: '-13px',
-                                  background: 'linear-gradient(to right, rgba(99,102,241,0.07) 0%, rgba(99,102,241,0.02) 60%, transparent 100%)',
-                                  borderRadius: '0 4px 4px 0',
-                                } : undefined}
+                                style={blockStyle}
                               >
                                 {renderBlock(block, i, tableNumMap.get(block))}
                               </div>

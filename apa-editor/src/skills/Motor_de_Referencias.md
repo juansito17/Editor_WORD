@@ -2,7 +2,6 @@
 name: Motor_de_Referencias
 role: internal_reference_corrector
 description: Instrucciones para la corrección profunda de la lista de referencias final.
-triggers: ["referencia", "referencias", "bibliografía", "bibliography", "lista de referencias", "fuente", "doi", "corrige referencia"]
 maxLoops: 2
 ---
 
