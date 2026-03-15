@@ -1507,10 +1507,10 @@ export async function POST(req: Request) {
                 : '';
 
             const hasDocument = Array.isArray(blocks) && blocks.length > 0;
-            let blocksPayload = blocks;
-            if (hasDocument && blocks.length > 60) {
-                blocksPayload = [...blocks.slice(0, 40), ...blocks.slice(-10)];
-            }
+            const focalIndices = new Set<number>([
+                ...((selectionContext as { blockIndices?: number[] } | null)?.blockIndices ?? []),
+                ...((solvingComment as { blockIndices?: number[] } | null)?.blockIndices ?? []),
+            ]);
 
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
             const editScope = hasDocument ? classifyEditScope(intentMessage || effectiveMessage) : 'full';
@@ -1799,7 +1799,7 @@ export async function POST(req: Request) {
                 return;
             }
 
-            const focusedBlocks: any[] = sectionInfo ? sectionInfo.section : blocksPayload;
+            const focusedBlocks: any[] = sectionInfo ? sectionInfo.section : blocks;
             const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
 
             // skillContext ya fue llenado por el planner si llamó un skill_ tool.
@@ -1827,6 +1827,7 @@ export async function POST(req: Request) {
                 agentRole,
                 selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
                 commentContext,
+                focalIndices,
             });
 
             // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)

@@ -1,5 +1,13 @@
 import { findSkill } from '@/lib/skills';
 
+// ── Constantes de compresión de contexto ─────────────────────────────────────
+
+// Presupuesto total del prompt (~50k tokens a 4 chars/token para texto, conservador por costo)
+const TOTAL_PROMPT_CHAR_BUDGET = 200_000;
+// Mínimo garantizado al documento aunque el resto del contexto sea grande
+const DOCUMENT_CHAR_BUDGET_MIN = 30_000;
+const FOCAL_RADIUS = 15;
+
 // ── Tipos compartidos ────────────────────────────────────────────────────────
 
 export type EditScope = 'full' | 'references' | 'abstract' | 'introduction' | 'conclusion';
@@ -44,21 +52,56 @@ export function buildLongFormToolContext(params: {
     ].join('\n');
 }
 
+export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<number>, charBudget?: number): string {
+    const budget = charBudget ?? TOTAL_PROMPT_CHAR_BUDGET;
+    const totalChars = blocks.reduce((s, b) => s + JSON.stringify(b).length, 0);
+
+    if (totalChars <= budget) {
+        const lines = blocks.map((b, i) => `[${i}] ${JSON.stringify(b)}`);
+        return `DOCUMENTO COMPLETO (bloques numerados por índice — usa estos índices en las operaciones):\n${lines.join('\n')}`;
+    }
+
+    const focal = new Set<number>();
+    if (focalIndices.size > 0) {
+        focalIndices.forEach(idx => {
+            for (let i = Math.max(0, idx - FOCAL_RADIUS); i <= Math.min(blocks.length - 1, idx + FOCAL_RADIUS); i++) {
+                focal.add(i);
+            }
+        });
+    } else {
+        for (let i = 0; i < Math.min(25, blocks.length); i++) focal.add(i);
+        for (let i = Math.max(0, blocks.length - 15); i < blocks.length; i++) focal.add(i);
+    }
+
+    const lines = blocks.map((block, i) => {
+        if (focal.has(i)) return `[${i}] ${JSON.stringify(block)}`;
+        const text = String(block?.text ?? block?.metadata?.title ?? '').slice(0, 120);
+        if (block?.type === 'Reference') {
+            const m = block?.metadata ?? {};
+            return `[${i}] Reference | ${m.author ?? ''} (${m.year ?? '?'}) — ${(m.title ?? text).slice(0, 80)}`;
+        }
+        return `[${i}] ${block?.type ?? 'Block'} | ${text}`;
+    });
+
+    return `DOCUMENTO (zona focal en JSON completo, resto comprimido — usa los índices en tus operaciones):\n${lines.join('\n')}`;
+}
+
 export function buildDocumentPromptContext(params: {
     hasDocument: boolean;
     sectionInfo: SectionInfo | null;
     editScope: EditScope;
     blocksJson: string | null;
     blocks?: any[];
+    focalIndices?: Set<number>;
+    charBudget?: number;
 }): string {
-    const { hasDocument, sectionInfo, editScope, blocksJson, blocks } = params;
+    const { hasDocument, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget } = params;
     if (hasDocument) {
         if (sectionInfo) {
             return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`;
         }
         if (blocks && blocks.length > 0) {
-            const numberedBlocks = blocks.map((b, i) => `[${i}] ${JSON.stringify(b)}`).join('\n');
-            return `DOCUMENTO COMPLETO (bloques numerados por índice — usa estos índices en las operaciones):\n${numberedBlocks}`;
+            return buildCompressedDocumentContext(blocks, focalIndices ?? new Set(), charBudget);
         }
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
@@ -188,17 +231,22 @@ export function buildMainEditorPrompt(params: {
     agentRole: AgentRole;
     selectionContext?: { blockIndices: number[]; selectedText: string };
     commentContext?: string;
+    focalIndices?: Set<number>;
 }): string {
     const {
         historyText, webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
-        selectionContext, commentContext,
+        selectionContext, commentContext, focalIndices,
     } = params;
 
     const selectionCtx = selectionContext
         ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
         : '';
+
+    // Presupuesto dinámico: documento recibe lo que sobra del presupuesto total tras restar el resto del contexto
+    const otherContextChars = [historyText, webContext, verifyContext, doiContext, skillContext, longFormContext, longFormDraftContext, selectionCtx, commentContext ?? ''].reduce((s, c) => s + c.length, 0);
+    const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, TOTAL_PROMPT_CHAR_BUDGET - otherContextChars);
 
     return `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
 
@@ -211,7 +259,7 @@ PRIORIDAD OPERATIVA:
 - Redacta las citas intratextuales en formato parentético APA 7: (Autor, Año).
 - Usa "et al." desde la primera cita cuando haya tres o más autores.
 
-${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks })}
+${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}
 
 ${buildTaskInstructions(agentRole, sectionInfo, editScope)}
 

@@ -102,7 +102,8 @@ function normalizeCoverPage(blocks: any[]): any[] {
     if (firstPageBreakIdx === -1 || firstPageBreakIdx >= 20) return blocks;
     const cover = blocks.slice(0, firstPageBreakIdx).filter(b => b.text && b.text.trim());
     if (cover.length === 0 || cover.length > 10) return blocks;
-    const getT = (idx: number) => cover[idx]?.text || '';
+    const stripMd = (s: string) => s.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+    const getT = (idx: number) => stripMd(cover[idx]?.text || '');
     const titleMetadata = {
         title: getT(0),
         author: getT(1),
@@ -285,6 +286,10 @@ function postProcessBlocks(blocks: any[]): any[] {
     result = normalizeCoverPage(result);
     result = mergeTableTitles(result);
     result = classifySections(result);
+    // Strip all PageBreak blocks: normalizeCoverPage already used them to detect the cover page,
+    // and Word's embedded auto-page-breaks (lastRenderedPageBreak) create half-full pages in the
+    // canvas. The canvas re-paginates the content via its own height-based algorithm.
+    result = result.filter(b => b.type !== 'PageBreak');
     return result;
 }
 

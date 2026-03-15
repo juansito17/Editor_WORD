@@ -5,6 +5,8 @@ export type ReferenceReviewInput = {
     publisher?: string;
     journal?: string;
     url?: string;
+    doi?: string;
+    volume?: string;
 };
 
 export type ReferenceReviewFlags = {
@@ -27,12 +29,15 @@ function hasUsableReferenceUrl(url?: string): boolean {
 }
 
 export function getReferenceReviewFlags(reference: ReferenceReviewInput): ReferenceReviewFlags {
+    const hasLink = hasUsableReferenceUrl(reference.url) || !!reference.doi;
+    // Una referencia de revista (tiene volumen o DOI) se considera con fuente aunque no tenga publisher/journal explícito
+    const isJournalLike = !!reference.doi || !!reference.volume;
     return {
         missingAuthor: !reference.author,
         missingYear: !reference.year || reference.year === 'n.d.',
-        missingSourceContainer: (!reference.publisher && !reference.journal && !reference.url) || /^In\s+/i.test(reference.publisher ?? ''),
+        missingSourceContainer: !isJournalLike && (!reference.publisher && !reference.journal && !reference.url) || /^In\s+/i.test(reference.publisher ?? ''),
         genericFallbackType: reference.type === 'Book' && !reference.publisher && !reference.journal,
-        missingUrl: !hasUsableReferenceUrl(reference.url),
+        missingUrl: !hasLink,
     };
 }
 

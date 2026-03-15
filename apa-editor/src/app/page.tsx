@@ -169,8 +169,10 @@ interface CanvasRevision {
 }
 
 // ── Paginación estilo Word ────────────────────────────────────────────────────
-// Altura útil por hoja carta a 96 dpi: 1056px - 2×96px (márgenes 1in) = 864px
+// Hoja carta a 96 dpi: 816×1056px; márgenes 1in (96px) en todos los lados
+// Área de contenido: 624×864px
 const PAGE_CONTENT_HEIGHT = 864;
+const PAGE_CONTENT_WIDTH = 624; // 8.5in - 2×1in = 6.5in × 96dpi
 
 function estimateBlockHeight(block: any): number {
   // 12pt a 96dpi = 16px; interlineado doble = 32px por línea
@@ -245,7 +247,12 @@ function paginateBlocks(blocks: any[]): any[][] {
     const block = blocks[i];
 
     if (block?.type === 'PageBreak') {
-      if (pages[pages.length - 1].length > 0) {
+      const currentPage = pages[pages.length - 1];
+      const hasMeaningfulContent = currentPage.some(b =>
+        b.type !== 'PageBreak' &&
+        !(b.type === 'Paragraph' && !b.text?.trim())
+      );
+      if (hasMeaningfulContent) {
         pages.push([]);
         currentH = 0;
       }
@@ -289,6 +296,78 @@ function paginateBlocks(blocks: any[]): any[][] {
   return pages;
 }
 
+// ── Paginación con alturas reales (DOM measurement) ───────────────────────────
+// Reemplaza paginateBlocks cuando se dispone de alturas medidas en el navegador.
+// Si una altura medida es 0 o falta, cae en estimateBlockHeight como respaldo.
+function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): any[][] {
+  const pages: any[][] = [[]];
+  let currentH = 0;
+  let referencesSectionStarted = false;
+
+  const isHeadingBlock = (b: any): boolean =>
+    ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(b?.type);
+  const isListItemBlock = (b: any): boolean => b?.type === 'ListItem';
+
+  const findNextNonEmptyBlock = (fromIndex: number): any | null => {
+    for (let j = fromIndex + 1; j < blocks.length; j++) {
+      const c = blocks[j];
+      if (c?.type === 'Paragraph' && String(c?.text ?? '').trim().length === 0) continue;
+      return c;
+    }
+    return null;
+  };
+
+  const isReferencesHeading = (block: any, index: number): boolean => {
+    if (!block || !isHeadingBlock(block)) return false;
+    return findNextNonEmptyBlock(index)?.type === 'Reference';
+  };
+
+  const getH = (block: any, index: number): number => {
+    // TitlePage siempre ocupa la página entera para garantizar que quede sola
+    if (block?.type === 'TitlePage') return PAGE_CONTENT_HEIGHT;
+    const measured = measuredHeights[index];
+    return (measured && measured > 0) ? measured : estimateBlockHeight(block);
+  };
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+
+    // PageBreak explícito (raro con el nuevo import, pero defensivo)
+    if (block?.type === 'PageBreak') {
+      const cp = pages[pages.length - 1];
+      const hasMeaningful = cp.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
+      if (hasMeaningful) { pages.push([]); currentH = 0; }
+      pages[pages.length - 1].push(block);
+      continue;
+    }
+
+    // APA 7: Referencias empiezan en página nueva
+    const startsRef = !referencesSectionStarted && (isReferencesHeading(block, i) || block?.type === 'Reference');
+    if (startsRef) {
+      referencesSectionStarted = true;
+      const cp = pages[pages.length - 1];
+      const hasMeaningful = cp.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
+      if (hasMeaningful) { pages.push([]); currentH = 0; }
+    }
+
+    const h = getH(block, i);
+    const nextBlock = blocks[i + 1];
+    const isHeading = isHeadingBlock(block);
+    const isListItem = isListItemBlock(block);
+    const needsCompanion = (isHeading || isListItem) && Boolean(nextBlock) &&
+      (isHeading || isListItemBlock(nextBlock));
+    const needed = h + (needsCompanion ? getH(nextBlock, i + 1) : 0);
+
+    if (currentH + needed > PAGE_CONTENT_HEIGHT && pages[pages.length - 1].length > 0) {
+      pages.push([]);
+      currentH = 0;
+    }
+    pages[pages.length - 1].push(block);
+    currentH += h;
+  }
+  return pages;
+}
+
 function getDocTitle(blocks: any[]): string {
   if (!blocks || blocks.length === 0) return 'Sin documento';
   const tp = blocks.find(b => b.type === 'TitlePage');
@@ -319,7 +398,7 @@ function renderTitlePageValue(value: unknown): string {
     return [given, family].filter(Boolean).join(' ').trim();
   }
 
-  return typeof value === 'string' ? value.trim() : '';
+  return typeof value === 'string' ? value.replace(/\*\*/g, '').replace(/\*/g, '').trim() : '';
 }
 
 function smartSessionTitle(thread: { role: string; content: string }[]): string {
@@ -444,6 +523,9 @@ export default function Home() {
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const solvingCommentRef = useRef<Comment | null>(null);
+  // ── Medición real de alturas para paginación fiel ──────────────────────────
+  const [blockHeights, setBlockHeights] = useState<number[]>([]);
+  const blockMeasureRefs = useRef<(HTMLDivElement | null)[]>([]);
   const relatedCommentsCacheRef = useRef<Comment[]>([]);
   const [autoResolvedIds, setAutoResolvedIds] = useState<Set<string>>(new Set());
   const [canvasHistory, setCanvasHistory] = useState<CanvasRevision[]>([]);
@@ -813,6 +895,18 @@ export default function Home() {
   useEffect(() => {
     canvasHistoryIndexRef.current = canvasHistoryIndex;
   }, [canvasHistoryIndex]);
+
+  // Medir alturas reales de bloques después de cada cambio en result.blocks
+  useEffect(() => {
+    if (!result?.blocks?.length) { setBlockHeights([]); return; }
+    const raf = requestAnimationFrame(() => {
+      const heights = blockMeasureRefs.current
+        .slice(0, result.blocks.length)
+        .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
+      setBlockHeights(heights);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [result?.blocks]);
 
   // Cargar sesiones guardadas al iniciar
   useEffect(() => {
@@ -1606,7 +1700,7 @@ ${baseMsg}` : ''}`
         return (
           <div key={index} style={{ ...base, textIndent: 0, marginTop: '6pt', marginBottom: '6pt' }}>
             {tableNum != null && <p style={{ ...base, fontWeight: 'bold' }}>Tabla {tableNum}</p>}
-            {block?.metadata?.title && <p style={{ ...base, fontStyle: 'italic' }}>{String(block.metadata.title).replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '')}</p>}
+            {block?.metadata?.title && <p style={{ ...base, fontStyle: 'italic' }}>{String(block.metadata.title).replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '').replace(/\*\*/g, '').replace(/\*/g, '').trim()}</p>}
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
@@ -2312,9 +2406,35 @@ ${baseMsg}` : ''}`
             </div>
           )}
 
+          {/* Contenedor de medición oculto — renderiza todos los bloques con el ancho
+              exacto del área de contenido para medir alturas reales antes de paginar */}
+          {result?.blocks && (
+            <div
+              style={{
+                position: 'fixed',
+                top: 0,
+                left: '-9999px',
+                visibility: 'hidden',
+                pointerEvents: 'none',
+                width: `${PAGE_CONTENT_WIDTH}px`,
+                fontFamily: "'Times New Roman', 'Times', serif",
+                fontSize: '12pt',
+                lineHeight: '2',
+                color: '#000',
+              }}
+              aria-hidden="true"
+            >
+              {result.blocks.map((block, i) => (
+                <div key={`measure-${i}`} ref={el => { blockMeasureRefs.current[i] = el; }}>
+                  {renderBlock(block, i, undefined)}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Hojas de documento (multi-página estilo Word) */}
           {result?.blocks ? (
-            paginateBlocks(result.blocks).map((pageBlocks: any[], pageIndex: number) => (
+            paginateBlocksWithHeights(result.blocks, blockHeights).map((pageBlocks: any[], pageIndex: number) => (
               <div
                 key={pageIndex}
                 className="flex gap-12 mb-12 animate-in fade-in duration-500"
@@ -2327,7 +2447,7 @@ ${baseMsg}` : ''}`
                   {/* Número de página */}
                   <div style={{
                     position: 'absolute',
-                    top: '0.4in',
+                    top: '0.5in',
                     right: '1in',
                     fontFamily: "'Times New Roman', serif",
                     fontSize: '12pt',
@@ -2413,12 +2533,13 @@ ${baseMsg}` : ''}`
                     const commentsInBlock = Array.isArray(block.commentIds)
                       ? comments.filter(c => block.commentIds.includes(c.id))
                       : comments.filter(c => c.blockIndices[0] === globalIdx);
-                    const estimatedH = estimateBlockHeight(block);
-                    
+                    const measuredH = blockHeights[globalIdx];
+                    const gutterH = (measuredH && measuredH > 0) ? measuredH : estimateBlockHeight(block);
+
                     return (
-                      <div 
+                      <div
                         key={`gutter-${globalIdx}`}
-                        style={{ minHeight: `${estimatedH}px` }}
+                        style={{ minHeight: `${gutterH}px` }}
                         className="transition-all duration-300"
                       >
                         {commentsInBlock.map(comment => (
