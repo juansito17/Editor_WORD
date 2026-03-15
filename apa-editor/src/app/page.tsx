@@ -202,9 +202,12 @@ function estimateBlockHeight(block: any): number {
       return Math.min(lines, 6) * lineH;
     }
     case 'Table': {
-      // Estimated height for a table: header row + data rows + margins
+      // Las celdas de tabla usan lineHeight 1.2 (no doble espacio).
+      // ~19px por línea de celda. Estimamos 1 línea por celda promedio.
+      const tableLineH = 19;
       const rows = parsePipeTableRows(String(block.text ?? '')) || [['', '']];
-      return (rows.length + 2) * lineH;
+      // +2: "Tabla N" heading + title italic (usando lineH del doc)
+      return (rows.length * tableLineH) + (2 * lineH) + 16; // +16px nota
     }
     default: {
       const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
@@ -897,15 +900,20 @@ export default function Home() {
   }, [canvasHistoryIndex]);
 
   // Medir alturas reales de bloques después de cada cambio en result.blocks
+  // Double-RAF: primer frame garantiza que React commitó el DOM,
+  // segundo frame garantiza que el layout está estable antes de medir.
   useEffect(() => {
     if (!result?.blocks?.length) { setBlockHeights([]); return; }
-    const raf = requestAnimationFrame(() => {
-      const heights = blockMeasureRefs.current
-        .slice(0, result.blocks.length)
-        .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
-      setBlockHeights(heights);
+    let raf2: number;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const heights = blockMeasureRefs.current
+          .slice(0, result.blocks.length)
+          .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
+        setBlockHeights(heights);
+      });
     });
-    return () => cancelAnimationFrame(raf);
+    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
   }, [result?.blocks]);
 
   // Cargar sesiones guardadas al iniciar
@@ -1581,7 +1589,8 @@ ${baseMsg}` : ''}`
   /** Convierte Markdown inline (*italic*, **bold**, ***bold-italic***) a elementos React. */
   const renderInline = (text: string): React.ReactNode => {
     if (!text) return text;
-    const parts = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_)/);
+    // Split on markdown formatting AND URLs (https://...) so DOIs render as clickable links
+    const parts = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_|https?:\/\/[^\s,;)>\]]+)/);
     if (parts.length === 1) return text;
     return parts.map((part, i) => {
       if (part.startsWith('***') && part.endsWith('***'))
@@ -1590,11 +1599,13 @@ ${baseMsg}` : ''}`
         return <strong key={i}>{part.slice(2, -2)}</strong>;
       if ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_')))
         return <em key={i}>{part.slice(1, -1)}</em>;
+      if (part.startsWith('http://') || part.startsWith('https://'))
+        return <a key={i} href={part} target="_blank" rel="noopener noreferrer" style={{ color: '#0563C1', textDecoration: 'underline' }}>{part}</a>;
       return part;
     });
   };
 
-  const renderBlock = (block: any, index: number, tableNum?: number) => {
+  const renderBlock = (block: any, index: number, tableNum?: number, figureNum?: number, autoRefHeading?: boolean) => {
     // APA 7: Times New Roman 12pt, doble espacio, sin espacio extra entre párrafos
     const base: React.CSSProperties = {
       fontFamily: "'Times New Roman', 'Times', serif",
@@ -1662,20 +1673,31 @@ ${baseMsg}` : ''}`
         }
         return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
       }
-      case 'Abstract':
+      case 'Abstract': {
         // APA 7: título "Abstract" centrado+negrita, párrafo SIN sangría de primera línea
+        const kw = block.metadata?.keywords;
+        const kwStr = Array.isArray(kw) ? kw.join(', ') : (typeof kw === 'string' ? kw : '');
         return (
           <div key={index}>
-            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>Abstract</p>
+            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{block.metadata?.label || 'Resumen'}</p>
             <p style={{ ...base }}>{renderInline(block.text)}</p>
+            {kwStr && (
+              <p style={{ ...base }}>
+                <em><strong>Palabras clave:</strong></em>{' '}{kwStr}
+              </p>
+            )}
           </div>
         );
+      }
       case 'BlockQuote':
-        return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{renderInline(block.text)}</p>;
-      case 'Reference':
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in', paddingRight: '0.5in' }}>{renderInline(block.text)}</p>;
+      case 'Reference': {
         const referenceWarnings = block.metadata ? getReferenceCanvasWarnings(block.metadata) : [];
         return (
           <div key={index}>
+            {autoRefHeading && (
+              <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', marginBottom: 0 }}>Referencias</p>
+            )}
             <p style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{renderInline(block.text)}</p>
             {referenceWarnings.map((warning, warningIndex) => (
               <p key={warningIndex} style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
@@ -1684,6 +1706,7 @@ ${baseMsg}` : ''}`
             ))}
           </div>
         );
+      }
       case 'ListItem':
         return (
           <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start', paddingLeft: '0.5in', textIndent: '-0.25in' }}>
@@ -1696,26 +1719,63 @@ ${baseMsg}` : ''}`
         if (!rows || rows.length === 0) {
           return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
         }
+        // APA 7 §7.14: doble espacio en todo el contenido de la tabla (igual que el DOCX).
+        const cellStyle: React.CSSProperties = {
+          fontFamily: "'Times New Roman', Times, serif",
+          fontSize: '12pt',
+          lineHeight: '2',
+          padding: '3px 8px',
+          verticalAlign: 'top',
+          color: '#000',
+        };
+        const dataRows = rows.slice(1);
 
         return (
-          <div key={index} style={{ ...base, textIndent: 0, marginTop: '6pt', marginBottom: '6pt' }}>
-            {tableNum != null && <p style={{ ...base, fontWeight: 'bold' }}>Tabla {tableNum}</p>}
-            {block?.metadata?.title && <p style={{ ...base, fontStyle: 'italic' }}>{String(block.metadata.title).replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '').replace(/\*\*/g, '').replace(/\*/g, '').trim()}</p>}
+          <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
+            {/* Número de tabla: negrita, sin cursiva */}
+            {tableNum != null && (
+              <p style={{ ...base, fontWeight: 'bold', marginBottom: 0 }}>Tabla {tableNum}</p>
+            )}
+            {/* Título de tabla: cursiva, sin "Tabla N" */}
+            {block?.metadata?.title && (
+              <p style={{ ...base, fontStyle: 'italic', marginBottom: '4pt' }}>
+                {renderInline(
+                  String(block.metadata.title)
+                    .replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '')
+                    .replace(/\*\*/g, '')
+                    .replace(/\*/g, '')
+                    .trim()
+                )}
+              </p>
+            )}
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
                   {rows[0].map((cell, cellIndex) => (
-                    <th key={cellIndex} style={{ borderTop: '1px solid #000', borderBottom: '1px solid #000', textAlign: 'left', padding: '4px 6px', fontWeight: 'bold' }}>
+                    <th key={cellIndex} style={{
+                      ...cellStyle,
+                      fontWeight: 'bold',
+                      // APA 7: primera columna (stub) alineada a la izquierda,
+                      // el resto centradas.
+                      textAlign: cellIndex === 0 ? 'left' : 'center',
+                      borderTop: '1.5px solid #000',
+                      borderBottom: '1.5px solid #000',
+                    }}>
                       {renderInline(cell)}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {rows.slice(1).map((row, rowIndex) => (
+                {dataRows.map((row, rowIndex) => (
                   <tr key={rowIndex}>
                     {row.map((cell, cellIndex) => (
-                      <td key={cellIndex} style={{ borderBottom: rowIndex === rows.length - 2 ? '1px solid #000' : 'none', padding: '4px 6px', verticalAlign: 'top' }}>
+                      <td key={cellIndex} style={{
+                        ...cellStyle,
+                        textAlign: cellIndex === 0 ? 'left' : 'center',
+                        // Solo la última fila lleva borde inferior (APA 7)
+                        borderBottom: rowIndex === dataRows.length - 1 ? '1.5px solid #000' : 'none',
+                      }}>
                         {renderInline(cell)}
                       </td>
                     ))}
@@ -1723,7 +1783,39 @@ ${baseMsg}` : ''}`
                 ))}
               </tbody>
             </table>
-            {block?.metadata?.note && <p style={{ ...base }}><em>Nota.</em> {String(block.metadata.note)}</p>}
+            {/* Nota de tabla: "Nota." en cursiva + texto con renderInline */}
+            {block?.metadata?.note && (
+              <p style={{ ...base, marginTop: '4pt' }}>
+                <em>Nota.</em>{' '}
+                {renderInline(
+                  String(block.metadata.note).replace(/\*\*/g, '').replace(/\*/g, '')
+                )}
+              </p>
+            )}
+          </div>
+        );
+      }
+      case 'Figure': {
+        const fm = block.metadata || {};
+        return (
+          <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
+            {figureNum != null && (
+              <p style={{ ...base, fontWeight: 'bold' }}>Figura {figureNum}</p>
+            )}
+            {fm.title && (
+              <p style={{ ...base, fontStyle: 'italic' }}>
+                {String(fm.title).replace(/^Figura\s+\d+[\.:]?\s*/i, '').trim()}
+              </p>
+            )}
+            {fm.src
+              ? <img src={fm.src} alt={fm.title || 'Figura'} style={{ maxWidth: '100%', display: 'block', margin: '0 auto' }} />
+              : <p style={{ ...base, textAlign: 'center', color: '#ef4444' }}>[Imagen no extraída]</p>
+            }
+            {fm.note && (
+              <p style={{ ...base }}>
+                <em>Nota.</em>{' '}{renderInline(String(fm.note))}
+              </p>
+            )}
           </div>
         );
       }
@@ -2462,10 +2554,27 @@ ${baseMsg}` : ''}`
                       {(() => {
                         const tableNumMap = new Map<any, number>();
                         let tCount = 0;
+                        const figureNumMap = new Map<any, number>();
+                        let fCount = 0;
                         for (const b of result.blocks) {
                           if (b.type === 'Table' || (b.type === 'Paragraph' && parsePipeTableRows(String(b.text ?? '')))) {
                             tCount++;
                             tableNumMap.set(b, tCount);
+                          }
+                          if (b.type === 'Figure') {
+                            fCount++;
+                            figureNumMap.set(b, fCount);
+                          }
+                        }
+                        // Auto-insert "Referencias" heading if the first Reference block lacks one
+                        const REFS_HEADING_RE = /^(referencias|references|bibliografía|bibliography)$/i;
+                        let firstRefWithoutHeading: any = null;
+                        for (let j = 0; j < result.blocks.length; j++) {
+                          if (result.blocks[j].type === 'Reference') {
+                            const prev = j > 0 ? result.blocks[j - 1] : null;
+                            const prevIsRefHeading = prev && ['Heading1', 'Title'].includes(prev.type) && REFS_HEADING_RE.test((prev.text || '').trim());
+                            if (!prevIsRefHeading) firstRefWithoutHeading = result.blocks[j];
+                            break;
                           }
                         }
 
@@ -2516,7 +2625,7 @@ ${baseMsg}` : ''}`
                                 data-block-index={globalIdx}
                                 style={blockStyle}
                               >
-                                {renderBlock(block, i, tableNumMap.get(block))}
+                                {renderBlock(block, i, tableNumMap.get(block), figureNumMap.get(block), block === firstRefWithoutHeading)}
                               </div>
                             </div>
                           );

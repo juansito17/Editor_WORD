@@ -306,7 +306,7 @@ function normalizeApaBlocks(blocks: any[]): any[] {
         const type = normalizeBlockType(block.type, rawText);
         const text = normalizeBlockText(type, rawText);
 
-        if (!text && !['TitlePage', 'Table', 'Figure'].includes(type)) continue;
+        if (!text && !['TitlePage', 'Table', 'Figure', 'Reference'].includes(type)) continue;
 
         normalizedBlocks.push({ type, text, metadata });
     }
@@ -335,6 +335,7 @@ export async function POST(req: Request) {
         claudeCodeModel,
         applyComments = false,
         comments: pendingComments = [],
+        disableEnrichment = false,
     } = await req.json() as {
         text?: string;
         provider?: AiProvider;
@@ -347,6 +348,7 @@ export async function POST(req: Request) {
         claudeCodeModel?: string;
         applyComments?: boolean;
         comments?: Array<{ id: string; text: string; selection: string }>;
+        disableEnrichment?: boolean;
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -388,7 +390,7 @@ export async function POST(req: Request) {
                     const prompt = `${actorSkill?.body ?? 'Actúa como un editor experto en estilo APA 7ª Edición...'}\n\nTEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):\n${currentTextChunk}`;
 
                     const rawActorResult = await invokeModel(
-                        'Eres un editor estructural experto en normas APA 7ª edición. Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura.',
+                        'Eres un editor estructural experto en normas APA 7ª edición. Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura. Para cada bloque Reference incluye en metadata el campo "type" OBLIGATORIO: "JournalArticle" si hay revista con volumen/número, "Book" si hay editorial, "Report" si el autor es un organismo oficial, "InternetSite" si solo hay URL, "DocumentFromInternetSite" para documentos de organismos con URL.',
                         prompt,
                         provider,
                         apiKey,
@@ -420,7 +422,7 @@ export async function POST(req: Request) {
                             const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
                             const verificationResult = await invokeModel(
-                                'Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course.',
+                                'Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type (uno de: JournalArticle, Book, Report, InternetSite, DocumentFromInternetSite); si falta, infierelo del texto de la referencia.',
                                 verificationPrompt,
                                 provider,
                                 apiKey,
@@ -455,18 +457,22 @@ export async function POST(req: Request) {
                 let finalBlocks = allBlocks;
 
                 if (referencesCount > 0) {
-                    sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
-                    finalBlocks = await withTimeout(
-                        Promise.all(allBlocks.map(async (block) => {
-                            if (block.type === 'Reference' && block.metadata) {
-                                return { ...block, metadata: await enrichReference(block.metadata) };
-                            }
-                            return block;
-                        })),
-                        crossrefTimeoutMs,
-                        'Enriquecimiento CrossRef',
-                    );
-                    finalBlocks = normalizeApaBlocks(finalBlocks);
+                    if (!disableEnrichment) {
+                        sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
+                        finalBlocks = await withTimeout(
+                            Promise.all(allBlocks.map(async (block) => {
+                                if (block.type === 'Reference' && block.metadata) {
+                                    return { ...block, metadata: await enrichReference(block.metadata) };
+                                }
+                                return block;
+                            })),
+                            crossrefTimeoutMs,
+                            'Enriquecimiento CrossRef',
+                        );
+                        finalBlocks = normalizeApaBlocks(finalBlocks);
+                    } else {
+                        console.log('Skipping CrossRef enrichment as requested (disableEnrichment: true)');
+                    }
 
                     sendEvent({ status: 'Revisando referencias con IA especializada...' });
                     try {
@@ -481,7 +487,8 @@ export async function POST(req: Request) {
                                 cliFallbackToApiEnabled,
                                 claudeCodePath,
                                 claudeCodeModel,
-                                userMessage: 'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
+                                userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') + 
+                                            'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
                             }),
                             aiReviewTimeoutMs,
                             'Revisión de referencias IA',

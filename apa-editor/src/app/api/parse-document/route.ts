@@ -82,6 +82,19 @@ function parseMammothHtmlToBlocks(html: string): any[] {
             continue;
         }
 
+        // Detect embedded images before stripping HTML — create Figure blocks
+        const imgTagMatch = content.match(/<img\s[^>]*src="([^"]+)"[^>]*\/?>/i);
+        if (imgTagMatch?.[1]) {
+            const captionText = decodeHtmlEntities(
+                content
+                    .replace(/<img\s[^>]*\/?>/gi, '')
+                    .replace(/<[^>]+>/g, '')
+                    .trim()
+            );
+            blocks.push({ type: 'Figure', text: '', metadata: { src: imgTagMatch[1], title: captionText } });
+            continue;
+        }
+
         content = content
             .replace(/<strong>(.*?)<\/strong>/gi, '**$1**')
             .replace(/<em>(.*?)<\/em>/gi, '*$1*')
@@ -400,7 +413,14 @@ export async function POST(req: Request) {
 
             const htmlResult = await mammoth.convertToHtml(
                 { buffer: workingBuffer },
-                { styleMap: ["br[type='page'] => hr:fresh"] }
+                {
+                    styleMap: ["br[type='page'] => hr:fresh"],
+                    convertImage: mammoth.images.imgElement((image: any) =>
+                        image.read('base64').then((data: string) => ({
+                            src: `data:${image.contentType};base64,${data}`,
+                        }))
+                    ),
+                }
             );
             if (htmlResult.value) {
                 blocks = parseMammothHtmlToBlocks(htmlResult.value);

@@ -22,8 +22,8 @@ Debes actuar como un auditor estricto de estructura académica. Si el Actor dej�
 
 ## Reglas Obligatorias de Auditoría
 
-- Si existe una tabla de contenido o índice, elimínalo del JSON final.
-- Si ves etiquetas HTML como `<i>`, `<em>`, `<b>` o similares dentro de `text`, elimínalas.
+- Si existe una tabla de contenido o índice, elimínalo del JSON final. **ATENCIÓN:** No confundas el listado de Referencias con un índice; las referencias deben conservarse siempre.
+- Si ve etiquetas HTML como `<i>`, `<em>`, `<b>` o similares dentro de `text`, elimínalas.
 - Si hay dos encabezados consecutivos "Referencias" o equivalentes, deja solo uno.
 - Si hay bloques duplicados por error evidente de estructuración, conserva solo la versión más limpia.
 - Si una línea parece navegación interna y no contenido real del documento, elimínala.
@@ -32,7 +32,9 @@ Debes actuar como un auditor estricto de estructura académica. Si el Actor dej�
 - Si `metadata.title` del bloque `TitlePage` está vacío o ausente, identifica el título de la portada original: busca la línea que exprese el tema del trabajo (puede ser una palabra inventada, nombre de proyecto, frase descriptiva), descartando nombres de personas, instituciones, programas académicos, asignaturas y fechas. Nunca dejes `metadata.title` vacío si había una portada en la entrada.
 - Si el Actor colocó al docente dentro de `author`, muévelo a `instructor` si la portada evidencia ese rol.
 - Si el Actor puso programa, carrera o facultad en `course` pero también existe una asignatura explícita, conserva la información institucional en `affiliation` y usa la asignatura en `course`.
-- No reescribas el cuerpo del documento salvo para corregir estructura, citas o referencias.
+- No reescribas el cuerpo del documento salvo para corregir estructura, citas o referencias. **CRÍTICO:** Asegura que no se pierdan bloques de referencia legítimos.
+- Para cada bloque `"Reference"`, verifica que `metadata.type` esté presente y sea uno de: `"JournalArticle"`, `"Book"`, `"Report"`, `"InternetSite"`, `"DocumentFromInternetSite"`. Si el Actor no lo incluyó, infierelo del texto: presencia de revista+volumen → `"JournalArticle"`; editorial reconocida → `"Book"`; organismo autor con URL → `"Report"` o `"DocumentFromInternetSite"`; solo URL sin editorial → `"InternetSite"`.
+- Para cada bloque `"Reference"`, verifica que `metadata.year` tenga un valor. Si el texto no muestra año, asigna `"s.f."`. No dejes este campo vacío.
 
 ## Criterios de Rechazo del JSON de Entrada
 
