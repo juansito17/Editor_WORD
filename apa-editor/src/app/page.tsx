@@ -42,6 +42,8 @@ interface Comment {
   blockIndices: number[];
   selection: string;
   status: 'pending' | 'completed';
+  author?: string;
+  date?: string;
 }
 
 function splitPipeCells(line: string): string[] {
@@ -452,7 +454,7 @@ function findRelatedComments(solvedComment: { id: string; blockIndices: number[]
 // Embebe los IDs de comentarios directamente en cada bloque al importar
 function embedCommentIdsInBlocks(blocks: any[], comments: Comment[]): any[] {
   return blocks.map((block, idx) => {
-    const ids = comments.filter(c => c.blockIndices[0] === idx).map(c => c.id);
+    const ids = comments.filter(c => c.blockIndices.includes(idx)).map(c => c.id);
     if (ids.length > 0) return { ...block, commentIds: ids };
     return block;
   });
@@ -1072,6 +1074,8 @@ export default function Home() {
             blockIndices: c.blockIndices,
             selection: c.selection,
             status: c.status || 'pending',
+            author: c.author || undefined,
+            date: c.date || undefined,
           }))
         : [];
       setComments(importedComments);
@@ -1151,11 +1155,12 @@ export default function Home() {
             if (payload.blocks) {
               resetCanvasHistory(payload.blocks, 'auto-structure', 'Documento autoestructurado');
               setIsEditorOpen(false); // Auto-close editor on first result to show canvas
-              setComments(prev => syncCommentIndicesFromBlocks(prev, payload.blocks));
-            }
-            if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
-              const resolvedSet = new Set<string>(payload.resolvedCommentIds);
-              setComments(prev => prev.map(c => resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c));
+              const resolvedSet = new Set<string>(Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []);
+              setComments(prev => {
+                const synced = syncCommentIndicesFromBlocks(prev, payload.blocks);
+                if (resolvedSet.size === 0) return synced;
+                return synced.map(c => resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c);
+              });
             }
           } catch (e) {
             // Ignore malformed lines
@@ -2583,7 +2588,7 @@ ${baseMsg}` : ''}`
                           const isHighlighted = highlightedBlocks.has(globalIdx);
                           const commentsInBlock = Array.isArray(block.commentIds)
                             ? comments.filter(c => block.commentIds.includes(c.id))
-                            : comments.filter(c => c.blockIndices[0] === globalIdx);
+                            : comments.filter(c => c.blockIndices.includes(globalIdx));
                           const isCommentSelected = commentsInBlock.some(c => c.id === selectedCommentId);
 
                           const blockStyle: React.CSSProperties | undefined = isCommentSelected ? {

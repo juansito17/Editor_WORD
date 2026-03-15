@@ -535,9 +535,13 @@ export async function POST(req: Request) {
                 if (applyComments && pendingComments.length > 0) {
                     sendEvent({ status: `Aplicando ${pendingComments.length} corrección(es) de comentarios...` });
                     try {
-                        const commentsContext = pendingComments.map((c, i) =>
-                            `${i + 1}. [id: "${c.id}"] Comentario: "${c.text}" — Texto original: "${c.selection}"`
-                        ).join('\n');
+                        const commentsContext = pendingComments.map((c: any, i: number) => {
+                            const blockIdx = finalBlocks.findIndex((b: any) =>
+                                Array.isArray(b.commentIds) && b.commentIds.includes(c.id)
+                            );
+                            const blockRef = blockIdx >= 0 ? ` — Bloque índice ${blockIdx}` : '';
+                            return `${i + 1}. [id: "${c.id}"]${blockRef} Comentario: "${c.text}" — Texto original: "${c.selection}"`;
+                        }).join('\n');
 
                         const commentPrompt = `Tienes el siguiente documento estructurado en formato JSON APA 7 y una lista de comentarios de corrección que deben aplicarse al texto. Para cada comentario, localiza el fragmento de texto al que se refiere y aplica la corrección indicada. Mantén el formato APA 7 y la estructura de bloques existente. Devuelve el JSON completo con todos los bloques (modificados y no modificados) y la lista de IDs de comentarios que aplicaste.
 
@@ -577,9 +581,9 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             }
                             if (Array.isArray(parsed.resolved_comment_ids)) {
                                 resolvedCommentIds = parsed.resolved_comment_ids.map(String);
-                            } else {
-                                resolvedCommentIds = pendingComments.map(c => c.id);
                             }
+                            // If AI didn't return resolved_comment_ids, leave resolvedCommentIds = []
+                            // so comments remain pending rather than being falsely marked as completed.
                         }
                     } catch (commentError) {
                         console.warn('Comment application pass failed, keeping structured blocks:', commentError);

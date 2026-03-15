@@ -331,7 +331,7 @@ export async function POST(req: Request) {
 
         if (documentXml) {
             // ── Step 1: Extract comments (if any) ────────────────────────────
-            const commentMap = new Map<string, { id: string; text: string }>();
+            const commentMap = new Map<string, { id: string; text: string; author: string; date: string }>();
 
             if (commentsXml) {
                 const commentRegex = /<w:comment[^>]+w:id\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/w:comment>/gi;
@@ -343,7 +343,14 @@ export async function POST(req: Request) {
                     const tRegex = /<w:t[^>]*>([^<]*)<\/w:t>/gi;
                     let tMatch;
                     while ((tMatch = tRegex.exec(commentContent)) !== null) tParts.push(tMatch[1]);
-                    commentMap.set(id, { id, text: tParts.join(' ') });
+                    const authorMatch = cMatch[0].match(/w:author\s*=\s*["']([^"']+)["']/);
+                    const dateMatch = cMatch[0].match(/w:date\s*=\s*["']([^"']+)["']/);
+                    commentMap.set(id, {
+                        id,
+                        text: tParts.join(' '),
+                        author: authorMatch?.[1] ?? '',
+                        date: dateMatch?.[1] ?? '',
+                    });
                 }
             }
 

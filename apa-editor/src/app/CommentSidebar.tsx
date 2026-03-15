@@ -8,6 +8,8 @@ export interface Comment {
   blockIndices: number[];
   selection: string;
   status: 'pending' | 'completed';
+  author?: string;
+  date?: string;
 }
 
 interface CardProps {
@@ -20,6 +22,16 @@ interface CardProps {
 }
 
 export const CommentCard: React.FC<CardProps> = ({ comment, isSelected, onSelect, onSolve, onComplete, isAutoResolved }) => {
+  const formattedDate = comment.date
+    ? (() => {
+        try {
+          return new Date(comment.date).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
+        } catch {
+          return comment.date;
+        }
+      })()
+    : null;
+
   return (
     <motion.div
       layout
@@ -44,9 +56,14 @@ export const CommentCard: React.FC<CardProps> = ({ comment, isSelected, onSelect
 
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between mb-1">
-            <span className="text-[10px] font-black text-neutral-500 uppercase tracking-widest truncate">
-              REVISIÓN APA
-            </span>
+            <div className="flex flex-col min-w-0">
+              <span className="text-[10px] font-black text-neutral-500 uppercase tracking-widest truncate">
+                {comment.author || 'REVISIÓN APA'}
+              </span>
+              {formattedDate && (
+                <span className="text-[9px] text-neutral-400 leading-tight">{formattedDate}</span>
+              )}
+            </div>
             <div className="flex items-center gap-1">
               {comment.status === 'completed' && <CheckCircle2 className="w-3.5 h-3.5 text-green-500" />}
               <button className="p-1 hover:bg-neutral-100 rounded transition-colors text-neutral-400">
