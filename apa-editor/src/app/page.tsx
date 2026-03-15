@@ -10,7 +10,7 @@ import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHub
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
-type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview';
+type WebSearchModelId = 'gemini-2.5-flash' | 'gemini-2.5-flash-lite';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-3-flash-preview',
@@ -29,12 +29,11 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
 ];
 
 const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
-  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite-preview',
 ];
 
-const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-3-flash-preview';
+const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
 
 interface Comment {
   id: string;
@@ -597,6 +596,10 @@ export default function Home() {
     const stored = localStorage.getItem('apa-claude-code-model');
     return (CLAUDE_CODE_MODEL_OPTIONS as readonly string[]).includes(stored ?? '') ? stored as ClaudeCodeModelId : DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
   });
+  const [claudeEffortLevel, setClaudeEffortLevel] = useState<'low' | 'normal' | 'high'>(() => {
+    if (typeof window === 'undefined') return 'low';
+    return (localStorage.getItem('apa-claude-effort-level') as 'low' | 'normal' | 'high') ?? 'low';
+  });
   const [cliUseApiForWebTools, setCliUseApiForWebTools] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-use-api-tools') === 'true';
     return false;
@@ -704,6 +707,8 @@ export default function Home() {
     localStorage.setItem('apa-github-copilot-model', githubCopilotModel);
     localStorage.setItem('apa-claude-code-path', claudeCodePath.trim());
     localStorage.setItem('apa-claude-code-model', claudeCodeModel);
+    localStorage.setItem('apa-claude-effort-level', claudeEffortLevel);
+    fetch('/api/claude-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ effortLevel: claudeEffortLevel }) }).catch(() => {});
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
@@ -2094,6 +2099,22 @@ ${baseMsg}` : ''}`
                             </select>
                             <p className="text-xs text-neutral-400">Requiere tener ese modelo disponible en tu suscripción de Claude.</p>
                           </div>
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="claude-effort-level-input">
+                              Nivel de esfuerzo
+                            </label>
+                            <select
+                              id="claude-effort-level-input"
+                              value={claudeEffortLevel}
+                              onChange={e => setClaudeEffortLevel(e.target.value as 'low' | 'normal' | 'high')}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                            >
+                              <option value="low">Bajo (más barato)</option>
+                              <option value="normal">Normal</option>
+                              <option value="high">Alto (más costoso)</option>
+                            </select>
+                            <p className="text-xs text-neutral-400">Controla cuánto razona Claude por respuesta. Se guarda en ~/.claude/settings.json.</p>
+                          </div>
                         </>
                       )}
 
@@ -2150,7 +2171,7 @@ ${baseMsg}` : ''}`
                             </p>
                           </div>
 
-                          {aiProvider === 'github-copilot' && (
+                          {(aiProvider === 'github-copilot' || aiProvider === 'claude-code') && (
                             <div className="flex flex-col gap-1.5">
                               <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
                                 Modelo auxiliar para búsquedas web (Google)

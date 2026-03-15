@@ -30,6 +30,7 @@ async function* runClaudeProcess(options: {
 
     args.push(
         '--output-format', 'stream-json',
+        '--verbose',
         '--max-turns', '1',
         '--model', modelId,
         '-p',

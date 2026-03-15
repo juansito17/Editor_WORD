@@ -8,4 +8,4 @@ export const CLAUDE_CODE_MODEL_OPTIONS = [
 
 export type ClaudeCodeModelId = typeof CLAUDE_CODE_MODEL_OPTIONS[number];
 
-export const DEFAULT_CLAUDE_CODE_MODEL = 'claude-sonnet-4-6';
+export const DEFAULT_CLAUDE_CODE_MODEL = 'claude-haiku-4-5';
