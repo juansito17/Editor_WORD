@@ -62,6 +62,7 @@ Debes usar los siguientes tipos: "TitlePage", "Abstract", "Title", "Heading1", "
 6. **TABLAS Y FIGURAS:**
    - Tablas: Usa Markdown en `text`. En `metadata.title` pon SOLO el título descriptivo (p. ej. `"Distribución de participantes por edad"`), SIN incluir `"Tabla N"` ni ningún número. En `metadata.note` pon el texto de la nota sin `"Nota."` al inicio.
    - Figuras: En `metadata.title` pon SOLO el título descriptivo sin `"Figura N"`. En `metadata.note` pon el texto sin `"Nota."` al inicio.
+   - **CRÍTICO — Detección de figuras:** Clasifica algo como `"Figure"` ÚNICAMENTE si el texto fuente contiene explícitamente la etiqueta `"Figura N"` o `"Figure N"` (donde N es un número). Si el texto fuente NO tiene esa etiqueta, aunque sea un pie de imagen o una nota con fuente, NO lo clasifiques como Figure; trátalo como `Paragraph`. No inventes bloques Figure a partir de texto descriptivo, tablas de contenido, encabezados de sección ni notas sueltas.
 
 7. **REFERENCIAS:**
    - Cada entrada es un bloque "Reference" con metadatos completos. El campo `metadata` DEBE incluir:

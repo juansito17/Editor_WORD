@@ -324,6 +324,17 @@ function getReviewedBlocks(review: unknown): any[] | null {
     return normalizeApaBlocks((review as { blocks: any[] }).blocks);
 }
 
+function actorOutputPassesQuickCheck(blocks: any[]): boolean {
+    if (blocks.length < 2) return false;
+    const htmlTagRe = /<\/?(?:div|span|p|br|h[1-6]|ul|ol|li|table|td|tr|th|strong|em|b|i|a)\b[^>]*>/i;
+    if (blocks.some((b: any) => typeof b.text === 'string' && htmlTagRe.test(b.text))) return false;
+    const refTexts = blocks
+        .filter((b: any) => b.type === 'Reference' && typeof b.text === 'string')
+        .map((b: any) => b.text.trim().toLowerCase().slice(0, 80));
+    if (new Set(refTexts).size < refTexts.length) return false;
+    return true;
+}
+
 export async function POST(req: Request) {
     const {
         text,
@@ -338,6 +349,10 @@ export async function POST(req: Request) {
         applyComments = false,
         comments: pendingComments = [],
         disableEnrichment = false,
+        disableEvaluator = false,
+        disableRefCorrection = false,
+        disableCitationCorrection = false,
+        chunkSize = 3500,
     } = await req.json() as {
         text?: string;
         provider?: AiProvider;
@@ -351,6 +366,10 @@ export async function POST(req: Request) {
         applyComments?: boolean;
         comments?: Array<{ id: string; text: string; selection: string }>;
         disableEnrichment?: boolean;
+        disableEvaluator?: boolean;
+        disableRefCorrection?: boolean;
+        disableCitationCorrection?: boolean;
+        chunkSize?: number;
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -370,7 +389,8 @@ export async function POST(req: Request) {
 
             try {
                 sendEvent({ status: "Cortando documento en pedazos seguros..." });
-                const chunks = chunkText(normalizeListItems(text), 3500);
+                const effectiveChunkSize = (chunkSize === 3000 || chunkSize === 5000 || chunkSize === 7000) ? chunkSize : 3500;
+                const chunks = chunkText(normalizeListItems(text), effectiveChunkSize);
                 let allBlocks: any[] = [];
 
                 for (let i = 0; i < chunks.length; i++) {
@@ -417,8 +437,10 @@ export async function POST(req: Request) {
                     }
 
                     if (actorBlocks) {
-                        sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
                         let verifiedBlocksForChunk = actorBlocks;
+                        const shouldRunEvaluator = !disableEvaluator && !actorOutputPassesQuickCheck(actorBlocks);
+                        if (shouldRunEvaluator) {
+                        sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
                         try {
                             const evaluatorSkill = findSkill('internal_structurer_evaluator');
                             const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
@@ -441,6 +463,9 @@ export async function POST(req: Request) {
                         } catch (e) {
                             // Fallback to actor blocks if verification fails
                             console.warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
+                        }
+                        } else {
+                            sendEvent({ status: `Fragmento ${i + 1}/${chunks.length}: verificador omitido.` });
                         }
 
                         // Save the winner blocks to cache
@@ -476,59 +501,63 @@ export async function POST(req: Request) {
                         console.log('Skipping CrossRef enrichment as requested (disableEnrichment: true)');
                     }
 
-                    sendEvent({ status: 'Revisando referencias con IA especializada...' });
-                    try {
-                        const referenceReview = await withTimeout(
-                            (signal) => runReferenceCorrectionWithAi({
-                                blocks: finalBlocks,
-                                provider,
-                                apiKey,
-                                githubToken,
-                                copilotModel,
-                                fallbackModels,
-                                cliFallbackToApiEnabled,
-                                claudeCodePath,
-                                claudeCodeModel,
-                                signal,
-                                userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
-                                            'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
-                            }),
-                            aiReviewTimeoutMs,
-                            'Revisión de referencias IA',
-                        );
-                        const reviewedBlocks = getReviewedBlocks(referenceReview);
-                        if (reviewedBlocks) {
-                            finalBlocks = reviewedBlocks;
+                    if (!disableRefCorrection) {
+                        sendEvent({ status: 'Revisando referencias con IA especializada...' });
+                        try {
+                            const referenceReview = await withTimeout(
+                                (signal) => runReferenceCorrectionWithAi({
+                                    blocks: finalBlocks,
+                                    provider,
+                                    apiKey,
+                                    githubToken,
+                                    copilotModel,
+                                    fallbackModels,
+                                    cliFallbackToApiEnabled,
+                                    claudeCodePath,
+                                    claudeCodeModel,
+                                    signal,
+                                    userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
+                                                'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
+                                }),
+                                aiReviewTimeoutMs,
+                                'Revisión de referencias IA',
+                            );
+                            const reviewedBlocks = getReviewedBlocks(referenceReview);
+                            if (reviewedBlocks) {
+                                finalBlocks = reviewedBlocks;
+                            }
+                        } catch (referenceError) {
+                            console.warn('Reference AI review failed during format-apa, keeping enriched blocks:', referenceError);
                         }
-                    } catch (referenceError) {
-                        console.warn('Reference AI review failed during format-apa, keeping enriched blocks:', referenceError);
                     }
 
-                    sendEvent({ status: 'Revisando citas con IA especializada...' });
-                    try {
-                        const citationReview = await withTimeout(
-                            (signal) => runCitationCorrectionWithAi({
-                                blocks: finalBlocks,
-                                provider,
-                                apiKey,
-                                githubToken,
-                                copilotModel,
-                                fallbackModels,
-                                cliFallbackToApiEnabled,
-                                claudeCodePath,
-                                claudeCodeModel,
-                                signal,
-                                userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
-                            }),
-                            aiReviewTimeoutMs,
-                            'Revisión de citas IA',
-                        );
-                        const reviewedBlocks = getReviewedBlocks(citationReview);
-                        if (reviewedBlocks) {
-                            finalBlocks = reviewedBlocks;
+                    if (!disableCitationCorrection) {
+                        sendEvent({ status: 'Revisando citas con IA especializada...' });
+                        try {
+                            const citationReview = await withTimeout(
+                                (signal) => runCitationCorrectionWithAi({
+                                    blocks: finalBlocks,
+                                    provider,
+                                    apiKey,
+                                    githubToken,
+                                    copilotModel,
+                                    fallbackModels,
+                                    cliFallbackToApiEnabled,
+                                    claudeCodePath,
+                                    claudeCodeModel,
+                                    signal,
+                                    userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
+                                }),
+                                aiReviewTimeoutMs,
+                                'Revisión de citas IA',
+                            );
+                            const reviewedBlocks = getReviewedBlocks(citationReview);
+                            if (reviewedBlocks) {
+                                finalBlocks = reviewedBlocks;
+                            }
+                        } catch (citationError) {
+                            console.warn('Citation AI review failed during format-apa, keeping enriched blocks:', citationError);
                         }
-                    } catch (citationError) {
-                        console.warn('Citation AI review failed during format-apa, keeping enriched blocks:', citationError);
                     }
                 }
 

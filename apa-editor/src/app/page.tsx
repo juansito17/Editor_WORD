@@ -630,6 +630,33 @@ export default function Home() {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-auto-structure-apply-comments') === 'true';
     return false;
   });
+  const [useEvaluator, setUseEvaluator] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-use-evaluator') !== 'false';
+    return true;
+  });
+  const [useCrossRef, setUseCrossRef] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-use-crossref') !== 'false';
+    return true;
+  });
+  const [useRefCorrection, setUseRefCorrection] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-use-ref-correction') !== 'false';
+    return true;
+  });
+  const [useCitationCorrection, setUseCitationCorrection] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-use-citation-correction') !== 'false';
+    return true;
+  });
+  const [autoStructureChunkSize, setAutoStructureChunkSize] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const v = Number(localStorage.getItem('apa-chunk-size'));
+      if (v === 3000 || v === 5000 || v === 7000) return v;
+    }
+    return 3500;
+  });
+  const [economyMode, setEconomyMode] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-economy-mode') === 'true';
+    return false;
+  });
   const [geminiCliFallbackModels, setGeminiCliFallbackModels] = useState<GeminiRestModelId[]>(() => {
     if (typeof window === 'undefined') return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
     try {
@@ -756,6 +783,12 @@ export default function Home() {
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
     localStorage.setItem('apa-auto-structure-apply-comments', autoStructureApplyComments ? 'true' : 'false');
+    localStorage.setItem('apa-use-evaluator', useEvaluator ? 'true' : 'false');
+    localStorage.setItem('apa-use-crossref', useCrossRef ? 'true' : 'false');
+    localStorage.setItem('apa-use-ref-correction', useRefCorrection ? 'true' : 'false');
+    localStorage.setItem('apa-use-citation-correction', useCitationCorrection ? 'true' : 'false');
+    localStorage.setItem('apa-chunk-size', String(autoStructureChunkSize));
+    localStorage.setItem('apa-economy-mode', economyMode ? 'true' : 'false');
     localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
     localStorage.setItem('apa-gemini-api-fallback-models', JSON.stringify(geminiApiFallbackModels));
     localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
@@ -1174,6 +1207,11 @@ export default function Home() {
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           applyComments: autoStructureApplyComments && comments.filter(c => c.status === 'pending').length > 0,
           comments: autoStructureApplyComments ? comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, text: c.text, selection: c.selection })) : undefined,
+          disableEvaluator: economyMode ? true : !useEvaluator,
+          disableEnrichment: economyMode ? true : !useCrossRef,
+          disableRefCorrection: economyMode ? true : !useRefCorrection,
+          disableCitationCorrection: economyMode ? true : !useCitationCorrection,
+          chunkSize: economyMode ? 5000 : autoStructureChunkSize,
         }),
       });
 
@@ -1311,6 +1349,11 @@ ${baseMsg}` : ''}`
 
     const capturedSelection = canvasSelection;
     const previousBlocks = result?.blocks ?? [];
+
+    // Auto-checkpoint antes de cada mensaje del usuario (si hay documento)
+    if (result?.blocks?.length) {
+      saveCheckpoint();
+    }
 
     const displayMsg = attachment
       ? `📎 ${attachment.name}${baseMsg ? ` — ${baseMsg}` : ''}`
@@ -2396,6 +2439,87 @@ ${baseMsg}` : ''}`
                           <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${autoStructureApplyComments ? 'translate-x-5' : 'translate-x-0'}`} />
                         </button>
                       </div>
+
+                      {/* Modo económico */}
+                      <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-amber-200 bg-amber-50">
+                        <div>
+                          <p className="text-sm font-medium">Modo económico</p>
+                          <p className="text-xs text-neutral-500">Desactiva Verificador, CrossRef y revisiones de IA. Usa fragmentos de 5 000 caracteres (−67% llamadas).</p>
+                        </div>
+                        <button
+                          onClick={() => setEconomyMode(v => !v)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${economyMode ? 'bg-amber-500' : 'bg-neutral-300'}`}
+                        >
+                          <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${economyMode ? 'translate-x-5' : 'translate-x-0'}`} />
+                        </button>
+                      </div>
+
+                      {/* Controles individuales — atenuados si modo económico activo */}
+                      <div className={economyMode ? 'opacity-40 pointer-events-none' : ''}>
+                        <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                          <div>
+                            <p className="text-sm font-medium">Verificador de estructura</p>
+                            <p className="text-xs text-neutral-500">Audita el resultado del Actor (1 llamada IA por fragmento). Desactívalo para mayor velocidad.</p>
+                          </div>
+                          <button
+                            onClick={() => setUseEvaluator(v => !v)}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${useEvaluator ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                          >
+                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${useEvaluator ? 'translate-x-5' : 'translate-x-0'}`} />
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                          <div>
+                            <p className="text-sm font-medium">Enriquecimiento CrossRef</p>
+                            <p className="text-xs text-neutral-500">Consulta CrossRef para completar metadatos de referencias. Sin coste de IA.</p>
+                          </div>
+                          <button
+                            onClick={() => setUseCrossRef(v => !v)}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${useCrossRef ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                          >
+                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${useCrossRef ? 'translate-x-5' : 'translate-x-0'}`} />
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                          <div>
+                            <p className="text-sm font-medium">Revisión de referencias con IA</p>
+                            <p className="text-xs text-neutral-500">Corrección APA 7 de la lista de referencias (1 llamada IA total).</p>
+                          </div>
+                          <button
+                            onClick={() => setUseRefCorrection(v => !v)}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${useRefCorrection ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                          >
+                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${useRefCorrection ? 'translate-x-5' : 'translate-x-0'}`} />
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                          <div>
+                            <p className="text-sm font-medium">Revisión de citas con IA</p>
+                            <p className="text-xs text-neutral-500">Corrige citas intratextuales contra las referencias finales (1 llamada IA total).</p>
+                          </div>
+                          <button
+                            onClick={() => setUseCitationCorrection(v => !v)}
+                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${useCitationCorrection ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                          >
+                            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${useCitationCorrection ? 'translate-x-5' : 'translate-x-0'}`} />
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between p-3 mt-3 rounded-xl border border-neutral-200">
+                          <div>
+                            <p className="text-sm font-medium">Tamaño de fragmento</p>
+                            <p className="text-xs text-neutral-500">Fragmentos más grandes = menos llamadas, menor precisión.</p>
+                          </div>
+                          <select
+                            value={autoStructureChunkSize}
+                            onChange={e => setAutoStructureChunkSize(Number(e.target.value))}
+                            className="text-sm border border-neutral-300 rounded-lg px-2 py-1 bg-white"
+                          >
+                            <option value={3000}>3 000 chars (preciso)</option>
+                            <option value={5000}>5 000 chars (normal)</option>
+                            <option value={7000}>7 000 chars (rápido)</option>
+                          </select>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2958,23 +3082,18 @@ ${baseMsg}` : ''}`
                           );
                         })()}
                         {msg.checkpoint ? (
-                          <div className="flex flex-col gap-2 py-0.5">
-                            <div className="flex items-center gap-2">
-                              <div className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center shrink-0">
-                                <History className="w-3 h-3 text-emerald-600" />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <p className="text-xs font-semibold text-emerald-700">{msg.checkpoint.label}</p>
-                                <p className="text-[10px] text-neutral-400">Estado guardado del documento</p>
-                              </div>
+                          <button
+                            onClick={() => setRestoreDialog({ id: msg.checkpoint!.id, label: msg.checkpoint!.label })}
+                            className="flex items-center gap-2 py-0.5 w-full text-left hover:opacity-80 transition-opacity"
+                          >
+                            <div className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center shrink-0">
+                              <History className="w-3 h-3 text-emerald-600" />
                             </div>
-                            <button
-                              onClick={() => setRestoreDialog({ id: msg.checkpoint!.id, label: msg.checkpoint!.label })}
-                              className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg px-3 py-1.5 hover:bg-emerald-100 transition-all font-semibold text-left w-full"
-                            >
-                              ↩ Restaurar a este punto
-                            </button>
-                          </div>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-semibold text-emerald-700">{msg.checkpoint.label}</p>
+                              <p className="text-[10px] text-neutral-400">Toca para restaurar este punto</p>
+                            </div>
+                          </button>
                         ) : msg.content === '__thinking__' ? (
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">
                             <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
@@ -3048,15 +3167,6 @@ ${baseMsg}` : ''}`
                   >
                     <FilePlus className="w-3 h-3" />
                     Mismo doc
-                  </button>
-                  <button
-                    onClick={saveCheckpoint}
-                    disabled={!result?.blocks?.length}
-                    title="Guardar checkpoint"
-                    className="flex items-center justify-center gap-1.5 text-xs bg-emerald-50 text-emerald-700 px-3 py-1.5 rounded-lg hover:bg-emerald-100 font-semibold transition-all border border-emerald-200 disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <History className="w-3 h-3" />
-                    Checkpoint
                   </button>
                 </div>
 

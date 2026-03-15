@@ -114,6 +114,18 @@ type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem']);
 
+const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
+
+export function requiresCitationReview(blocks: any[]): boolean {
+    const { textBlocks, references } = buildCitationContext(blocks);
+    if (textBlocks.length === 0 || references.length === 0) return false;
+    const allText = textBlocks.map((b: any) => b.text).join('\n');
+    const matches = [...allText.matchAll(PARENTHETICAL_CITATION_RE_LOCAL)];
+    if (matches.length === 0) return false;
+    const badPatternRe = /\(\s*\d{4}[a-z]?\s*\)|\(\s*,|\s{2,}/;
+    return matches.some(m => badPatternRe.test(m[0]));
+}
+
 function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[]; references: CitationReferenceBlock[] } {
     const textBlocks = blocks
         .map((block, index) => ({ block, index }))
@@ -415,6 +427,9 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
 }
 
 export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput): Promise<CitationAiCorrectionResult> {
+    if (!requiresCitationReview(input.blocks)) {
+        return { blocks: input.blocks, explanation: 'Citas sin patrones problemáticos, revisión omitida.', modifiedBlocks: 0, updates: [] };
+    }
     const internalInput: InternalInvokeCitationAiInput = { ...input, mode: 'correct' };
     const raw = await invokeCitationAi(internalInput);
     const parsed = await parseCitationAiResponse<{ explanation?: string; updates?: CitationAiUpdate[] }>(raw, internalInput);
