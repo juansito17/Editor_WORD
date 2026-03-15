@@ -5,6 +5,7 @@ import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { invokeClaudeCode } from '@/lib/claude-code';
 import { findSkill } from './skills';
 import { auditInTextCitations } from './citationCorrection';
+import { requiresReferenceReview } from './referenceReview';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
 
@@ -64,6 +65,7 @@ type InvokeReferenceAiInput = {
     lookupContext?: string;
     claudeCodePath?: string;
     claudeCodeModel?: string;
+    signal?: AbortSignal;
 };
 
 type ReferenceAiUpdate = {
@@ -120,10 +122,22 @@ function buildReferenceContext(blocks: any[]) {
     const references = blocks
         .map((block, index) => ({ block, index }))
         .filter(({ block }) => block?.type === 'Reference')
+        .filter(({ block }) => requiresReferenceReview(block?.metadata ?? {}))
         .map(({ block, index }) => ({
             blockIndex: index,
             text: String(block.text ?? ''),
-            metadata: block?.metadata && typeof block.metadata === 'object' ? block.metadata : undefined,
+            // Solo campos necesarios para la corrección — omitir metadata voluminosa
+            metadata: block?.metadata && typeof block.metadata === 'object' ? {
+                type: block.metadata.type,
+                author: block.metadata.author,
+                year: block.metadata.year,
+                title: block.metadata.title,
+                publisher: block.metadata.publisher,
+                journal: block.metadata.journal,
+                url: block.metadata.url,
+                doi: block.metadata.doi,
+                volume: block.metadata.volume,
+            } : undefined,
         }));
 
     return {
@@ -211,11 +225,16 @@ async function invokeGeminiRest(
     prompt: string,
     apiKey: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    outerSignal?: AbortSignal,
 ): Promise<string> {
     let lastError: Error | null = null;
 
     for (const model of fallbackModels) {
+        if (outerSignal?.aborted) break;
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const signal = outerSignal
+            ? AbortSignal.any([outerSignal, AbortSignal.timeout(25_000)])
+            : AbortSignal.timeout(25_000);
         const response = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -223,7 +242,7 @@ async function invokeGeminiRest(
                 contents: [{ role: 'user', parts: [{ text: prompt }] }],
                 generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' },
             }),
-            signal: AbortSignal.timeout(90_000),
+            signal,
         });
 
         if (!response.ok) {
@@ -247,7 +266,7 @@ async function invokeGeminiRest(
     throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles para la revisión de referencias.');
 }
 
-async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelId[]): Promise<string> {
+async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelId[], outerSignal?: AbortSignal): Promise<string> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
         apiModelId: cliModels.apiModelId,
@@ -255,9 +274,14 @@ async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelI
         temperature: 0.1,
         maxOutputTokens: 8192,
     });
+    const signal = outerSignal
+        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
+        : AbortSignal.timeout(70_000);
     const result = await client.generateContent(
         'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
         [{ role: 'user', content: prompt }],
+        undefined,
+        signal,
     );
     if (!result.text.trim()) {
         throw new Error('Gemini CLI no devolvió contenido para la revisión de referencias.');
@@ -265,7 +289,10 @@ async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelI
     return result.text;
 }
 
-async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?: string): Promise<string> {
+async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?: string, outerSignal?: AbortSignal): Promise<string> {
+    const signal = outerSignal
+        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
+        : AbortSignal.timeout(70_000);
     return invokeCopilotTextCompletion({
         githubToken: githubToken ?? '',
         model,
@@ -273,44 +300,46 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
         prompt,
         temperature: 0.1,
         maxTokens: 8192,
-        signal: AbortSignal.timeout(90_000),
+        signal,
     });
 }
 
-async function invokeClaudeCodeForReference(prompt: string, claudeCodePath?: string, claudeCodeModel?: string): Promise<string> {
+async function invokeClaudeCodeForReference(prompt: string, claudeCodePath?: string, claudeCodeModel?: string, signal?: AbortSignal): Promise<string> {
     return invokeClaudeCode({
         systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
         prompt,
         claudeCodePath,
         modelId: claudeCodeModel,
+        signal,
     });
 }
 
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
     const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext);
+    const sig = input.signal;
     if (input.provider === 'claude-code') {
-        return invokeClaudeCodeForReference(prompt, input.claudeCodePath, input.claudeCodeModel);
+        return invokeClaudeCodeForReference(prompt, input.claudeCodePath, input.claudeCodeModel, sig);
     }
     if (input.provider === 'github-copilot') {
-        return invokeGitHubCopilot(prompt, input.githubToken, input.copilotModel);
+        return invokeGitHubCopilot(prompt, input.githubToken, input.copilotModel, sig);
     }
     if (input.provider === 'gemini-cli') {
         try {
-            return await invokeGeminiCli(prompt, input.fallbackModels);
+            return await invokeGeminiCli(prompt, input.fallbackModels, sig);
         } catch (error) {
             if (!canFallbackFromCliToApi(error, Boolean(input.cliFallbackToApiEnabled), input.apiKey)) {
                 throw error;
             }
 
             console.warn('Gemini CLI exhausted during reference review. Falling back to Gemini API.');
-            return invokeGeminiRest(prompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels));
+            return invokeGeminiRest(prompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
         }
     }
 
     if (!input.apiKey) {
-        return invokeGeminiCli(prompt, input.fallbackModels);
+        return invokeGeminiCli(prompt, input.fallbackModels, sig);
     }
-    return invokeGeminiRest(prompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels));
+    return invokeGeminiRest(prompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
 }
 
 async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAiInput): Promise<T> {
@@ -320,24 +349,25 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
         const repairPrompt = buildRepairPrompt(raw);
         try {
             let repairedRaw: string;
+            const sig = input.signal;
             if (input.provider === 'claude-code') {
-                repairedRaw = await invokeClaudeCodeForReference(repairPrompt, input.claudeCodePath, input.claudeCodeModel);
+                repairedRaw = await invokeClaudeCodeForReference(repairPrompt, input.claudeCodePath, input.claudeCodeModel, sig);
             } else if (input.provider === 'github-copilot') {
-                repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel);
+                repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel, sig);
             } else if (input.provider === 'gemini-cli') {
                 try {
-                    repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels);
+                    repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels, sig);
                 } catch (error) {
                     if (!canFallbackFromCliToApi(error, Boolean(input.cliFallbackToApiEnabled), input.apiKey)) {
                         throw error;
                     }
 
-                    repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels));
+                    repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
                 }
             } else if (!input.apiKey) {
-                repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels);
+                repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels, sig);
             } else {
-                repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels));
+                repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
             }
             return parseAiJson<T>(repairedRaw);
         } catch {
@@ -347,6 +377,11 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
 }
 
 export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput): Promise<ReferenceAiCorrectionResult> {
+    const referencesNeedingReview = input.blocks.filter(b => b?.type === 'Reference' && requiresReferenceReview(b?.metadata ?? {}));
+    if (referencesNeedingReview.length === 0) {
+        return { blocks: input.blocks, explanation: 'Todas las referencias ya cumplen los requisitos APA 7.', modifiedBlocks: 0, updates: [] };
+    }
+
     const raw = await invokeReferenceAi(input);
     const parsed = await parseReferenceAiResponse<{ explanation?: string; updates?: ReferenceAiUpdate[] }>(raw, input);
     const updates = Array.isArray(parsed.updates)

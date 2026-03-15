@@ -105,6 +105,7 @@ type InvokeCitationAiInput = {
     userMessage?: string;
     claudeCodePath?: string;
     claudeCodeModel?: string;
+    signal?: AbortSignal;
 };
 
 type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
@@ -258,11 +259,16 @@ async function invokeGeminiRest(
     prompt: string,
     apiKey: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    outerSignal?: AbortSignal,
 ): Promise<string> {
     let lastError: Error | null = null;
 
     for (const model of fallbackModels) {
+        if (outerSignal?.aborted) break;
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const signal = outerSignal
+            ? AbortSignal.any([outerSignal, AbortSignal.timeout(25_000)])
+            : AbortSignal.timeout(25_000);
         const response = await fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -270,7 +276,7 @@ async function invokeGeminiRest(
                 contents: [{ role: 'user', parts: [{ text: prompt }] }],
                 generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' },
             }),
-            signal: AbortSignal.timeout(90_000),
+            signal,
         });
 
         if (!response.ok) {
@@ -294,7 +300,7 @@ async function invokeGeminiRest(
     throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles para la revisión de citas.');
 }
 
-async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelId[]): Promise<string> {
+async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelId[], outerSignal?: AbortSignal): Promise<string> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
         apiModelId: cliModels.apiModelId,
@@ -302,9 +308,14 @@ async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelI
         temperature: 0.1,
         maxOutputTokens: 8192,
     });
+    const signal = outerSignal
+        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
+        : AbortSignal.timeout(70_000);
     const result = await client.generateContent(
         'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
         [{ role: 'user', content: prompt }],
+        undefined,
+        signal,
     );
     if (!result.text.trim()) {
         throw new Error('Gemini CLI no devolvió contenido para la revisión de citas.');
@@ -312,7 +323,10 @@ async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelI
     return result.text;
 }
 
-async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?: string): Promise<string> {
+async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?: string, outerSignal?: AbortSignal): Promise<string> {
+    const signal = outerSignal
+        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
+        : AbortSignal.timeout(70_000);
     return invokeCopilotTextCompletion({
         githubToken: githubToken ?? '',
         model,
@@ -320,50 +334,51 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
         prompt,
         temperature: 0.1,
         maxTokens: 8192,
-        signal: AbortSignal.timeout(90_000),
+        signal,
     });
 }
 
-async function invokeClaudeCodeForCitation(prompt: string, claudeCodePath?: string, claudeCodeModel?: string): Promise<string> {
+async function invokeClaudeCodeForCitation(prompt: string, claudeCodePath?: string, claudeCodeModel?: string, signal?: AbortSignal): Promise<string> {
     return invokeClaudeCode({
         systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
         prompt,
         claudeCodePath,
         modelId: claudeCodeModel,
+        signal,
     });
 }
 
-async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, signal: sig }: InternalInvokeCitationAiInput): Promise<string> {
     const prompt = mode === 'correct'
         ? buildCorrectionPrompt(blocks, userMessage)
         : buildAuditPrompt(blocks, userMessage);
 
     if (provider === 'claude-code') {
-        return invokeClaudeCodeForCitation(prompt, claudeCodePath, claudeCodeModel);
+        return invokeClaudeCodeForCitation(prompt, claudeCodePath, claudeCodeModel, sig);
     }
 
     if (provider === 'github-copilot') {
-        return invokeGitHubCopilot(prompt, githubToken, copilotModel);
+        return invokeGitHubCopilot(prompt, githubToken, copilotModel, sig);
     }
 
     if (provider === 'gemini-cli') {
         try {
-            return await invokeGeminiCli(prompt, fallbackModels);
+            return await invokeGeminiCli(prompt, fallbackModels, sig);
         } catch (error) {
             if (!canFallbackFromCliToApi(error, Boolean(cliFallbackToApiEnabled), apiKey)) {
                 throw error;
             }
 
             console.warn('Gemini CLI exhausted during citation review. Falling back to Gemini API.');
-            return invokeGeminiRest(prompt, apiKey ?? '', normalizeGeminiRestFallbackModels(fallbackModels));
+            return invokeGeminiRest(prompt, apiKey ?? '', normalizeGeminiRestFallbackModels(fallbackModels), sig);
         }
     }
 
     if (!apiKey) {
-        return invokeGeminiCli(prompt, fallbackModels);
+        return invokeGeminiCli(prompt, fallbackModels, sig);
     }
 
-    return invokeGeminiRest(prompt, apiKey, normalizeGeminiRestFallbackModels(fallbackModels));
+    return invokeGeminiRest(prompt, apiKey, normalizeGeminiRestFallbackModels(fallbackModels), sig);
 }
 
 async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCitationAiInput): Promise<T> {

@@ -765,10 +765,11 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
     }
     docxContent.push(docxTable);
     if (m.note) {
-        // Note below table — use parseCitationRuns so (Author, Year) citations are recognized by Word
+        // Note below table — strip markdown asterisks (present when loaded from .docx without auto-structure)
+        const noteText = String(m.note).replace(/\*\*/g, '').replace(/\*/g, '').replace(/^Nota\.\s*/i, '');
         const noteRuns = [
             new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }),
-            ...parseCitationRuns(m.note, tagMap, { font: 'Times New Roman', size: 24 }),
+            ...parseCitationRuns(noteText, tagMap, { font: 'Times New Roman', size: 24 }),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
     }
@@ -814,7 +815,8 @@ function buildFigureBlock(block: any, figureIndex: number): any[] {
     }
 
     if (m.note) {
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }), new TextRun({ text: m.note, font: 'Times New Roman', size: 24 })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        const figNoteText = String(m.note).replace(/\*\*/g, '').replace(/\*/g, '').replace(/^Nota\.\s*/i, '');
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }), new TextRun({ text: figNoteText, font: 'Times New Roman', size: 24 })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
     }
 
     return docxContent;

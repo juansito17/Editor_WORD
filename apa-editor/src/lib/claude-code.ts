@@ -11,8 +11,9 @@ async function* runClaudeProcess(options: {
     prompt: string;
     claudeCodePath: string;
     modelId: string;
+    signal?: AbortSignal;
 }): AsyncGenerator<string> {
-    const { systemPrompt, prompt, claudeCodePath, modelId } = options;
+    const { systemPrompt, prompt, claudeCodePath, modelId, signal } = options;
 
     // Use a temp file for the system prompt on Windows or when it's long
     const useTempFile = process.platform === 'win32' || systemPrompt.length > 4000;
@@ -46,6 +47,14 @@ async function* runClaudeProcess(options: {
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
     });
+
+    if (signal) {
+        if (signal.aborted) {
+            proc.kill();
+            throw new Error('Claude Code cancelado antes de iniciar.');
+        }
+        signal.addEventListener('abort', () => proc.kill(), { once: true });
+    }
 
     proc.stdin.write(JSON.stringify(messages));
     proc.stdin.end();
@@ -131,12 +140,14 @@ export async function* streamClaudeCode(options: {
     prompt: string;
     claudeCodePath?: string;
     modelId?: string;
+    signal?: AbortSignal;
 }): AsyncGenerator<string> {
     yield* runClaudeProcess({
         systemPrompt: options.systemPrompt,
         prompt: options.prompt,
         claudeCodePath: options.claudeCodePath?.trim() || 'claude',
         modelId: options.modelId?.trim() || DEFAULT_CLAUDE_CODE_MODEL,
+        signal: options.signal,
     });
 }
 
@@ -145,6 +156,7 @@ export async function invokeClaudeCode(options: {
     prompt: string;
     claudeCodePath?: string;
     modelId?: string;
+    signal?: AbortSignal;
 }): Promise<string> {
     let result = '';
     for await (const chunk of streamClaudeCode(options)) {

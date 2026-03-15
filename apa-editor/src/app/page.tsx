@@ -148,6 +148,18 @@ interface ChatMessage {
   reasoningSteps?: ReasoningStep[];
   taskPlan?: TaskPlan;
   verificationResult?: VerificationResult;
+  checkpoint?: { id: string; label: string };
+}
+
+interface Checkpoint {
+  id: string;
+  label: string;
+  createdAt: number;
+  blocks: any[];
+  comments: Comment[];
+  chatThread: ChatMessage[];
+  canvasHistory: CanvasRevision[];
+  canvasHistoryIndex: number;
 }
 
 interface ChatSession {
@@ -406,7 +418,7 @@ function renderTitlePageValue(value: unknown): string {
 }
 
 function smartSessionTitle(thread: { role: string; content: string }[]): string {
-  const userMsgs = thread.filter(m => m.role === 'user' && m.content && m.content !== '__thinking__' && m.content !== '__searching__' && m.content !== '__verifying__');
+  const userMsgs = thread.filter(m => m.role === 'user' && m.content && m.content !== '__thinking__' && m.content !== '__searching__' && m.content !== '__verifying__' && m.content !== '__checkpoint__');
   if (userMsgs.length === 0) return 'Nueva sesión';
   let text = userMsgs[0].content.trim().replace(/[.!?\s]+$/, '');
   if (text.length < 22 && userMsgs[1]) {
@@ -539,6 +551,8 @@ export default function Home() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => crypto.randomUUID());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
+  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -698,6 +712,35 @@ export default function Home() {
     const nextIndex = canvasHistoryIndexRef.current + delta;
     if (nextIndex < 0 || nextIndex >= canvasHistoryRef.current.length) return;
     syncCanvasHistoryState(canvasHistoryRef.current, nextIndex);
+  };
+
+  const saveCheckpoint = () => {
+    const id = crypto.randomUUID();
+    const count = chatThread.filter(m => m.checkpoint).length + 1;
+    const label = `Checkpoint ${count}`;
+    setCheckpoints(prev => [...prev, {
+      id,
+      label,
+      createdAt: Date.now(),
+      blocks: result?.blocks ? cloneBlocks(result.blocks) : [],
+      comments: [...comments],
+      chatThread: [...chatThread],
+      canvasHistory: [...canvasHistoryRef.current],
+      canvasHistoryIndex: canvasHistoryIndexRef.current,
+    }]);
+    setChatThread(prev => [...prev, { role: 'assistant', content: '__checkpoint__', checkpoint: { id, label } }]);
+  };
+
+  const restoreCheckpoint = (checkpointId: string, withChanges: boolean) => {
+    const cp = checkpoints.find(c => c.id === checkpointId);
+    if (!cp) return;
+    const cpMsg: ChatMessage = { role: 'assistant', content: '__checkpoint__', checkpoint: { id: cp.id, label: cp.label } };
+    setChatThread([...cp.chatThread, cpMsg]);
+    if (!withChanges) {
+      syncCanvasHistoryState(cp.canvasHistory, cp.canvasHistoryIndex);
+      setComments(cp.comments);
+    }
+    setRestoreDialog(null);
   };
 
   const saveSettings = () => {
@@ -1879,6 +1922,45 @@ ${baseMsg}` : ''}`
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
 
+      {/* ── Restore Checkpoint Dialog ───────────────────────────────── */}
+      {restoreDialog && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl shadow-2xl p-6 w-80 flex flex-col gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-100 flex items-center justify-center shrink-0">
+                <History className="w-5 h-5 text-emerald-600" />
+              </div>
+              <div>
+                <p className="font-bold text-neutral-800 text-sm">Restaurar {restoreDialog.label}</p>
+                <p className="text-xs text-neutral-500">¿Cómo deseas volver?</p>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                onClick={() => restoreCheckpoint(restoreDialog.id, false)}
+                className="flex flex-col items-start gap-0.5 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 hover:bg-emerald-100 transition-all text-left"
+              >
+                <span className="font-semibold text-emerald-800 text-sm">Sin cambios</span>
+                <span className="text-xs text-emerald-600">Vuelve el documento y el chat al estado exacto del checkpoint</span>
+              </button>
+              <button
+                onClick={() => restoreCheckpoint(restoreDialog.id, true)}
+                className="flex flex-col items-start gap-0.5 bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 hover:bg-blue-100 transition-all text-left"
+              >
+                <span className="font-semibold text-blue-800 text-sm">Con cambios</span>
+                <span className="text-xs text-blue-600">Mantiene los cambios del documento pero regresa el chat a este punto</span>
+              </button>
+              <button
+                onClick={() => setRestoreDialog(null)}
+                className="text-xs text-neutral-400 hover:text-neutral-600 py-1 text-center"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── Settings Modal ──────────────────────────────────────────── */}
       {isSettingsOpen && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-[2px] px-4 py-6">
@@ -2666,7 +2748,7 @@ ${baseMsg}` : ''}`
                   {pageBlocks.map((block) => {
                     const globalIdx = result.blocks.indexOf(block);
                     const commentsInBlock = Array.isArray(block.commentIds)
-                      ? comments.filter(c => block.commentIds.includes(c.id))
+                      ? comments.filter(c => block.commentIds.includes(c.id) && c.blockIndices[0] === globalIdx)
                       : comments.filter(c => c.blockIndices[0] === globalIdx);
                     const measuredH = blockHeights[globalIdx];
                     const gutterH = (measuredH && measuredH > 0) ? measuredH : estimateBlockHeight(block);
@@ -2875,7 +2957,25 @@ ${baseMsg}` : ''}`
                             </div>
                           );
                         })()}
-                        {msg.content === '__thinking__' ? (
+                        {msg.checkpoint ? (
+                          <div className="flex flex-col gap-2 py-0.5">
+                            <div className="flex items-center gap-2">
+                              <div className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center shrink-0">
+                                <History className="w-3 h-3 text-emerald-600" />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-xs font-semibold text-emerald-700">{msg.checkpoint.label}</p>
+                                <p className="text-[10px] text-neutral-400">Estado guardado del documento</p>
+                              </div>
+                            </div>
+                            <button
+                              onClick={() => setRestoreDialog({ id: msg.checkpoint!.id, label: msg.checkpoint!.label })}
+                              className="text-xs bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg px-3 py-1.5 hover:bg-emerald-100 transition-all font-semibold text-left w-full"
+                            >
+                              ↩ Restaurar a este punto
+                            </button>
+                          </div>
+                        ) : msg.content === '__thinking__' ? (
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">
                             <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
                             Pensando...
@@ -2948,6 +3048,15 @@ ${baseMsg}` : ''}`
                   >
                     <FilePlus className="w-3 h-3" />
                     Mismo doc
+                  </button>
+                  <button
+                    onClick={saveCheckpoint}
+                    disabled={!result?.blocks?.length}
+                    title="Guardar checkpoint"
+                    className="flex items-center justify-center gap-1.5 text-xs bg-emerald-50 text-emerald-700 px-3 py-1.5 rounded-lg hover:bg-emerald-100 font-semibold transition-all border border-emerald-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <History className="w-3 h-3" />
+                    Checkpoint
                   </button>
                 </div>
 

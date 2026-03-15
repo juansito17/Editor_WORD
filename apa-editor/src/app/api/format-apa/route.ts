@@ -83,15 +83,17 @@ function parsePositiveIntEnv(name: string, fallback: number): number {
     return Math.floor(parsed);
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+    const controller = new AbortController();
     return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => {
+            controller.abort();
             const timeoutError = new Error(`${label} excedió el tiempo límite (${timeoutMs}ms).`);
             (timeoutError as any).status = 408;
             reject(timeoutError);
         }, timeoutMs);
 
-        promise
+        promiseFactory(controller.signal)
             .then(value => {
                 clearTimeout(timer);
                 resolve(value);
@@ -352,7 +354,7 @@ export async function POST(req: Request) {
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
-    const aiReviewTimeoutMs = parsePositiveIntEnv('FORMAT_APA_AI_REVIEW_TIMEOUT_MS', 35_000);
+    const aiReviewTimeoutMs = parsePositiveIntEnv('FORMAT_APA_AI_REVIEW_TIMEOUT_MS', 90_000);
     const crossrefTimeoutMs = parsePositiveIntEnv('FORMAT_APA_CROSSREF_TIMEOUT_MS', 20_000);
 
     if (!text) {
@@ -460,7 +462,7 @@ export async function POST(req: Request) {
                     if (!disableEnrichment) {
                         sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
                         finalBlocks = await withTimeout(
-                            Promise.all(allBlocks.map(async (block) => {
+                            (_signal) => Promise.all(allBlocks.map(async (block) => {
                                 if (block.type === 'Reference' && block.metadata) {
                                     return { ...block, metadata: await enrichReference(block.metadata) };
                                 }
@@ -477,7 +479,7 @@ export async function POST(req: Request) {
                     sendEvent({ status: 'Revisando referencias con IA especializada...' });
                     try {
                         const referenceReview = await withTimeout(
-                            runReferenceCorrectionWithAi({
+                            (signal) => runReferenceCorrectionWithAi({
                                 blocks: finalBlocks,
                                 provider,
                                 apiKey,
@@ -487,7 +489,8 @@ export async function POST(req: Request) {
                                 cliFallbackToApiEnabled,
                                 claudeCodePath,
                                 claudeCodeModel,
-                                userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') + 
+                                signal,
+                                userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
                                             'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
                             }),
                             aiReviewTimeoutMs,
@@ -504,7 +507,7 @@ export async function POST(req: Request) {
                     sendEvent({ status: 'Revisando citas con IA especializada...' });
                     try {
                         const citationReview = await withTimeout(
-                            runCitationCorrectionWithAi({
+                            (signal) => runCitationCorrectionWithAi({
                                 blocks: finalBlocks,
                                 provider,
                                 apiKey,
@@ -514,6 +517,7 @@ export async function POST(req: Request) {
                                 cliFallbackToApiEnabled,
                                 claudeCodePath,
                                 claudeCodeModel,
+                                signal,
                                 userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                             }),
                             aiReviewTimeoutMs,
