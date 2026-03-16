@@ -21,7 +21,7 @@ import {
     extractCopilotToolCalls,
     streamCopilotTextCompletion,
 } from '@/lib/githubCopilot';
-import { streamClaudeCode } from '@/lib/claude-code';
+import { streamClaudeCode, invokeClaudeCode } from '@/lib/claude-code';
 import { loadSkills, findSkill } from '@/lib/skills';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import type { MemoryEntry } from '@/lib/userMemory';
@@ -114,6 +114,38 @@ function extractJsonObject(raw: string): string {
         throw new Error('La respuesta del modelo no contiene un objeto JSON completo.');
     }
     return cleaned.slice(start, end + 1);
+}
+
+/**
+ * Intenta rescatar un JSON truncado (ej: cortado a mitad de una URL por un 429).
+ * Cierra strings abiertas y balances los brackets { [ que no se cerraron.
+ */
+function rescueTruncatedJson(raw: string): string {
+    const stack: string[] = [];
+    let inString = false;
+    let escape = false;
+
+    for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (escape) {
+            escape = false;
+            continue;
+        }
+        if (ch === '\\' && inString) { escape = true; continue; }
+        if (ch === '"') { inString = !inString; continue; }
+        if (!inString) {
+            if (ch === '{') stack.push('}');
+            else if (ch === '[') stack.push(']');
+            else if ((ch === '}' || ch === ']') && stack.length > 0) stack.pop();
+        }
+    }
+
+    let result = raw;
+    // Cerrar string abierta
+    if (inString) result += '"';
+    // Cerrar el último valor incompleto con null para que jsonrepair lo maneje
+    result += stack.reverse().join('');
+    return result;
 }
 
 function sse(data: object): string {
@@ -1046,8 +1078,9 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
     const hasRestApiKey = Boolean(options.apiKey?.trim());
     const canUsePublicReferenceSearch = options.provider === 'github-copilot';
 
+    const usesPublicSearchFallback = options.provider === 'gemini-cli' || options.provider === 'claude-code';
     const baseTools = loadBaseTools().filter(tool => {
-        if (tool.name === 'web_search' && !hasRestApiKey && !canUsePublicReferenceSearch) {
+        if (tool.name === 'web_search' && !hasRestApiKey && !canUsePublicReferenceSearch && !usesPublicSearchFallback) {
             return false;
         }
         return true;
@@ -1230,6 +1263,35 @@ async function planToolCallsWithCopilot(
     }
 }
 
+async function planToolCallsWithClaudeCode(
+    message: string,
+    docTitle: string,
+    availableTools: ToolDeclaration[],
+    claudeCodePath?: string,
+    claudeCodeModel?: string,
+    toolContext: string = '',
+    memoryContext: string = '',
+): Promise<ToolCall[] | null> {
+    const toolList = availableTools
+        .map(t => `- ${t.name}: ${t.description}`)
+        .join('\n');
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext) +
+        `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
+        `Responde ÚNICAMENTE con un array JSON de herramientas a invocar. Formato: [{"name":"tool_name","args":{}}]. Si no se necesita ninguna herramienta, responde []. No incluyas explicaciones ni markdown.`;
+    const systemPrompt = 'Eres un planificador de herramientas. Analiza el mensaje del usuario y devuelve SOLO un array JSON con las herramientas necesarias. Sin texto adicional.';
+    try {
+        const raw = await invokeClaudeCode({ systemPrompt, prompt: planningPrompt, claudeCodePath, modelId: claudeCodeModel });
+        const jsonMatch = raw.match(/\[[\s\S]*\]/);
+        if (!jsonMatch) return null;
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (!Array.isArray(parsed)) return null;
+        return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+    } catch (e) {
+        console.warn('planToolCallsWithClaudeCode failed:', e);
+        return null;
+    }
+}
+
 export async function planToolCalls(
     message: string,
     docTitle: string,
@@ -1241,6 +1303,8 @@ export async function planToolCalls(
         fallbackModels?: GeminiRestModelId[];
         cliFallbackToApiEnabled?: boolean;
         memoryContext?: string;
+        claudeCodePath?: string;
+        claudeCodeModel?: string;
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -1269,6 +1333,19 @@ export async function planToolCalls(
             normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey,
             Boolean(options.cliFallbackToApiEnabled),
+            toolContext,
+            memoryContext,
+        );
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+    }
+
+    if (options.provider === 'claude-code') {
+        const plannedCalls = await planToolCallsWithClaudeCode(
+            message,
+            docTitle,
+            availableTools,
+            options.claudeCodePath,
+            options.claudeCodeModel,
             toolContext,
             memoryContext,
         );
@@ -1393,6 +1470,7 @@ async function executeTool(
 const VALID_APA_BLOCK_TYPES = new Set([
     'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5',
     'Paragraph', 'Abstract', 'BlockQuote', 'Table', 'Figure', 'Reference', 'ListItem',
+    'chart-request', // bloque transitorio: el frontend lo convierte en Figure vía /api/generate-chart
 ]);
 
 function verifyGeneratedBlocks(
@@ -1593,6 +1671,8 @@ export async function POST(req: Request) {
                     fallbackModels,
                     cliFallbackToApiEnabled,
                     memoryContext,
+                    claudeCodePath: claudeCodePath as string | undefined,
+                    claudeCodeModel: claudeCodeModel as string | undefined,
                 }, toolContextStr);
 
                 let callsToRun = currentToolCalls ?? [];
@@ -1917,18 +1997,24 @@ export async function POST(req: Request) {
                     const jsonToParse = extractJsonObject(jsonRaw);
                     parsed = JSON.parse(jsonrepair(jsonToParse));
                 } catch (parseError: any) {
-                    console.error('Failed to parse AI JSON response:', {
-                        error: parseError.message,
-                        position: parseError.position,
-                        jsonRawPreview: jsonRaw.slice(0, 500) + '...',
-                        bufferLength: buffer.length,
-                        sepEndIdx
-                    });
-                    // Fallback: tratar como Tipo A si el JSON es insalvable
-                    const unsent = buffer.slice(expStreamed);
-                    if (unsent && streaming) await send({ delta: unsent });
-                    await send({ blocks: null, explanation: buffer.trim() });
-                    return;
+                    // Segundo intento: rescatar JSON truncado (común cuando un 429 corta la respuesta)
+                    try {
+                        const rescued = rescueTruncatedJson(jsonRaw.slice(jsonRaw.indexOf('{')));
+                        parsed = JSON.parse(jsonrepair(rescued));
+                    } catch {
+                        console.error('Failed to parse AI JSON response:', {
+                            error: parseError.message,
+                            position: parseError.position,
+                            jsonRawPreview: jsonRaw.slice(0, 500) + '...',
+                            bufferLength: buffer.length,
+                            sepEndIdx
+                        });
+                        // Fallback final: tratar como Tipo A (texto plano)
+                        const unsent = buffer.slice(expStreamed);
+                        if (unsent && streaming) await send({ delta: unsent });
+                        await send({ blocks: null, explanation: buffer.trim() });
+                        return;
+                    }
                 }
 
                 const explanation = (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : parsed.explanation ?? 'Hecho.').trim();

@@ -28,6 +28,13 @@ Corregir y normalizar referencias de tipos especializados con criterio conservad
 3. Prioriza DOI sobre URL cuando ambos existan.
 4. Mantiene consistencia entre texto visible y metadata estructurada.
 5. Respeta sangria francesa y puntuacion APA en el texto de referencia.
+6. Mapeo obligatorio del campo `metadata.type` segun el tipo de fuente:
+   - Tesis/disertacion → `"Report"`
+   - Ponencia/actas de conferencia → `"BookSection"`
+   - Dataset → `"DocumentFromInternetSite"`
+   - Software/repositorio → `"DocumentFromInternetSite"`
+   - Material audiovisual → `"DocumentFromInternetSite"`
+   - Normativa/legislacion → `"Report"`
 
 ## Salida Esperada
 

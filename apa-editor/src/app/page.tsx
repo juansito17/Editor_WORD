@@ -644,6 +644,8 @@ export default function Home() {
   const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
   const [canvasSelection, setCanvasSelection] = useState<{ blockIndices: number[]; selectedText: string } | null>(null);
   const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
+  const [isGeneratingChart, setIsGeneratingChart] = useState(false);
+  const [chartGenerationError, setChartGenerationError] = useState<string | null>(null);
 
   // Se eliminó el listener global que limpiaba el resaltado para evitar conflictos con el sidebar.
   // El resaltado ahora es persistente hasta que se selecciona otro comentario o se cierra el documento.
@@ -1077,6 +1079,72 @@ export default function Home() {
       });
     });
     return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+  }, [result?.blocks]);
+
+  // Interceptar bloques chart-request y resolverlos via /api/generate-chart → Figure
+  useEffect(() => {
+    if (!result?.blocks) return;
+    const chartRequests = result.blocks
+      .map((b, i) => ({ block: b, i }))
+      .filter(({ block }) => block.type === 'chart-request');
+    if (chartRequests.length === 0) return;
+
+    setIsGeneratingChart(true);
+    setChartGenerationError(null);
+
+    const resolve = async () => {
+      const newBlocks = [...result.blocks];
+      const errors: string[] = [];
+
+      for (const { block, i } of chartRequests) {
+        try {
+          const res = await fetch('/api/generate-chart', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(block.spec ?? {}),
+          });
+          const json = await res.json();
+          if (!res.ok || json.error) {
+            errors.push(json.error ?? 'Error desconocido');
+            newBlocks[i] = {
+              type: 'Figure',
+              metadata: {
+                title: block.spec?.title ?? 'Figura (error al generar)',
+                src: null,
+                note: `Error al generar la gráfica: ${json.error ?? 'Error desconocido'}`,
+              },
+            };
+          } else {
+            newBlocks[i] = {
+              type: 'Figure',
+              metadata: {
+                title: block.spec?.title ?? '',
+                src: json.src,
+                note: block.spec?.note ?? json.note ?? null,
+              },
+            };
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Error de red';
+          errors.push(msg);
+          newBlocks[i] = {
+            type: 'Figure',
+            metadata: {
+              title: block.spec?.title ?? 'Figura (error al generar)',
+              src: null,
+              note: `Error: ${msg}`,
+            },
+          };
+        }
+      }
+
+      pushCanvasRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`);
+      setIsGeneratingChart(false);
+      if (errors.length > 0) setChartGenerationError(errors.join('; '));
+    };
+
+    resolve();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result?.blocks]);
 
   // Cargar sesiones guardadas al iniciar
@@ -2809,6 +2877,37 @@ ${baseMsg}` : ''}`
                   </motion.div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Overlay: generando gráfica con Python/matplotlib */}
+          {isGeneratingChart && (
+            <div
+              className="fixed top-16 left-0 right-0 bottom-0 z-50 flex items-center justify-center"
+              style={{ backgroundColor: 'rgba(40,40,40,0.55)', backdropFilter: 'blur(3px)' }}
+            >
+              <div className="bg-white p-8 rounded-2xl shadow-2xl border border-neutral-100 flex flex-col items-center">
+                <Loader2 className="w-12 h-12 text-emerald-600 animate-spin mb-6" />
+                <p className="text-neutral-700 font-bold text-lg text-center mb-2">Generando gráfica…</p>
+                <p className="text-xs text-emerald-600 text-center font-mono bg-emerald-50 border border-emerald-100 px-4 py-2 rounded-full">
+                  Python · matplotlib · estilo APA 7
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Error al generar gráfica */}
+          {chartGenerationError && !isGeneratingChart && (
+            <div className="fixed bottom-6 right-6 z-50 max-w-sm bg-red-50 border border-red-200 rounded-xl px-4 py-3 shadow-lg flex items-start gap-3">
+              <span className="text-red-500 text-lg">⚠</span>
+              <div>
+                <p className="text-sm font-semibold text-red-700">Error al generar la gráfica</p>
+                <p className="text-xs text-red-600 mt-0.5">{chartGenerationError}</p>
+              </div>
+              <button
+                onClick={() => setChartGenerationError(null)}
+                className="ml-auto text-red-400 hover:text-red-600 text-xs"
+              >✕</button>
             </div>
           )}
 

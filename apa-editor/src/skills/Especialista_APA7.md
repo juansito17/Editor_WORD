@@ -14,15 +14,21 @@ Garantizar que cada detalle del documento cumpla con la normativa APA 7 de forma
 
 ## Puntos Críticos de Revisión:
 1. **Encabezados:**
-   - Nivel 1: Centrado, Negrita, Título del Caso.
+   - Nivel 1: Centrado, Negrita, Title Case. Usado para encabezados de sección principal.
    - Nivel 2: Alineado a la izquierda, Negrita.
    - Nivel 3: Alineado a la izquierda, Negrita Cursiva.
    - Nivel 4: Sangría, negrita, termina con punto y continúa en la misma línea.
    - Nivel 5: Sangría, negrita cursiva, termina con punto y continúa en la misma línea.
 2. **Citas Intratextuales:** Usa por defecto el formato parentético `(Autor, Año)`. Usa cita narrativa `Autor (Año)` solo cuando el usuario lo solicite explícitamente. Maneja correctamente `et al.` para tres o más autores desde la primera cita.
    - Política técnica obligatoria: para dos autores parentéticos usa `&`; para tres o más usa `et al.` desde la primera mención.
-3. **Referencias Finales:** Verifica sangría francesa, orden alfabético y cursivas en títulos de libros o revistas.
+   - Citas directas cortas (<40 palabras): entre comillas dobles, incluyen `p. XX`.
+   - Citas directas largas (≥40 palabras): bloque sangrado 0.5in, sin comillas, `(Autor, año, p. XX)` al final fuera del punto.
+   - Mismo autor y año: sufijos `a`, `b`, `c` en el año.
+   - Fuentes secundarias: `(como se citó en Autor, año)`.
+3. **Referencias Finales:** Verifica sangría francesa, orden alfabético, cursivas en títulos de libros o revistas, y sufijos `a/b/c` cuando el mismo autor tiene varias obras del mismo año.
 4. **Tablas y Figuras:** Verifica que tengan el número, título y notas en el formato correcto.
+5. **Abstract/Resumen:** Encabezado Level 1 (negrita, centrado), 150–250 palabras, sin sangría en primera línea. Palabras clave al final en formato `*Palabras clave:*` itálica + términos en minúscula separados por comas.
+6. **Formato tipográfico:** Un solo espacio después de punto. Números menores a 10 en letras, 10 en adelante en cifras (excepto estadísticas, medidas y unidades).
 
 ## Restricciones:
 - No inventes referencias ni completes metadatos dudosos con suposiciones.

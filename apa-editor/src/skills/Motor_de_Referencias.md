@@ -19,6 +19,10 @@ Eres un editor experto en la lista de referencias final. Tu objetivo es asegurar
 7. **Limpieza:** Elimina etiquetas HTML, Markdown decorativo y duplicados evidentes causados por ruido de formato.
 8. **Prioridad de Fuente:** Si el texto visible de la referencia es más fiable que unos metadatos conflictivos o pobres, alinea los metadatos con el texto visible, no al revés.
 9. **Conservadurismo:** Si no puedes inferir un campo con alta confianza, déjalo vacío o intacto; no completes con suposiciones.
+10. **Mismo autor, mismo año:** ordenar cronológicamente y añadir sufijos `a`, `b`, `c` al año en el campo `year` del metadata y en el texto visible (Ej: `García, J. (2020a).`).
+11. **Sin autor:** alfabetizar por el título de la obra (ignorar artículos iniciales "El", "La", "Un", "The", "A").
+12. **Fechas específicas** (periódicos, noticias, posts, blogs): usar formato `Año, Mes Día` — Ej: `2023, marzo 15`. Mes en español si el documento está en español.
+13. **Número de páginas del artículo:** no va en la referencia de JournalArticle (solo el rango de páginas del artículo en la revista, si aplica, va en el campo `pages` del metadata en formato `XX–XX` con en-dash).
 
 ## Formato de Salida:
 ESTRICTAMENTE un objeto JSON:
