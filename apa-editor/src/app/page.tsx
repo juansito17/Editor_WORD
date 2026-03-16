@@ -369,7 +369,7 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
     // Retroceder al límite de palabra más cercano
     let splitPos = charLimit;
     while (splitPos > 0 && text[splitPos] !== ' ' && text[splitPos] !== '\n') splitPos--;
-    if (splitPos < cpl) return null; // no encontramos un buen punto de corte
+    if (splitPos < Math.floor(cpl / 2)) return null; // no encontramos un buen punto de corte
 
     const firstText = text.slice(0, splitPos).trimEnd();
     const secondText = text.slice(splitPos).trimStart();
@@ -419,6 +419,28 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
     if (currentH + needed > PAGE_CONTENT_HEIGHT && pages[pages.length - 1].length > 0) {
       // Intentar dividir el bloque para aprovechar el espacio restante
       const remaining = PAGE_CONTENT_HEIGHT - currentH;
+
+      // Caso A: heading+compañero no caben juntos → intentar dividir el compañero
+      // para que [heading + primera parte del compañero] quepan en esta página.
+      if (needsCompanion && nextItem) {
+        const companionAvailable = remaining - h;
+        if (companionAvailable >= lineH * 2) {
+          const companionSplit = trySplit(nextBlock, nextItem.originalIdx, companionAvailable);
+          if (companionSplit) {
+            const [compFirst, compSecond] = companionSplit;
+            pages[pages.length - 1].push(block);
+            currentH += h;
+            pages[pages.length - 1].push(compFirst);
+            pages.push([]);
+            currentH = 0;
+            // Reemplazar el siguiente item con la segunda parte del compañero
+            queue.splice(qi, 1, { block: compSecond, originalIdx: nextItem.originalIdx });
+            continue;
+          }
+        }
+      }
+
+      // Caso B: intentar dividir el bloque actual
       const split = trySplit(block, originalIdx, remaining);
       if (split) {
         const [firstPart, secondPart] = split;
@@ -2930,7 +2952,7 @@ ${baseMsg}` : ''}`
                 </div>
 
                 {/* Gutter de Comentarios (Fuera de la hoja, estilo Word) */}
-                <div className="w-80 shrink-0" style={{ paddingTop: '1in' }}>
+                {comments.length > 0 && <div className="w-80 shrink-0" style={{ paddingTop: '1in' }}>
                   {pageBlocks.map((block, gutterI) => {
                     const globalIdx = typeof block._globalIdx === 'number' ? block._globalIdx : result.blocks.indexOf(block);
                     const commentsInBlock = Array.isArray(block.commentIds)
@@ -2960,7 +2982,7 @@ ${baseMsg}` : ''}`
                       </div>
                     );
                   })}
-                </div>
+                </div>}
               </div>
             ))
           ) : (

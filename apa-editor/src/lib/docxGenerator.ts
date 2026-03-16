@@ -18,6 +18,7 @@ export type ReferenceMetadata = {
     doi?: string;
     editor?: string;     // BookSection: editor(s) of the containing book
     bookTitle?: string;  // BookSection: title of the containing book
+    edition?: string;    // Book: edition number/label e.g. "3rd" or "3.ª"
 };
 
 const WORD_CITATION_LCID = '1033';
@@ -115,6 +116,22 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
     return normalized ? [{ corporate: normalized }] : [];
 }
 
+// APA 7: para rangos de páginas usar en-dash (–) en vez de guion (-)
+function toEnDash(pages: string): string {
+    return pages.replace(/\s*-\s*/g, '–');
+}
+
+// APA 7: si hay más de 20 autores mostrar los primeros 19, luego … y el último
+function truncateAuthors(author: string): string {
+    const authors = splitAuthors(author);
+    if (authors.length <= 20) return author;
+    const fmt = (a: { last?: string; first?: string; corporate?: string }) =>
+        a.corporate ?? (a.last && a.first ? `${a.last}, ${a.first}` : a.last ?? '');
+    const first19 = authors.slice(0, 19).map(fmt).join(', ');
+    const last = fmt(authors[authors.length - 1]);
+    return `${first19}, … ${last}`;
+}
+
 function normalizeCitationKey(value: string): string {
     return value
         .normalize('NFD')
@@ -188,7 +205,7 @@ function getReferenceCitationAliases(ref: ReferenceMetadata): string[] {
 }
 
 function buildReferencePlainText(ref: ReferenceMetadata): string {
-    const author = ref.author?.trim() || 'Autor desconocido';
+    const author = truncateAuthors(ref.author?.trim() || 'Autor desconocido');
     const year = normalizeYear(ref.year);
     const title = ref.title?.trim() || 'Sin título';
     const url = ref.doi ? `https://doi.org/${ref.doi}` : (ref.url?.trim() || '');
@@ -200,10 +217,10 @@ function buildReferencePlainText(ref: ReferenceMetadata): string {
             .filter(Boolean)
             .join('');
         const articleTail = [journal, volumeIssue].filter(Boolean).join(', ');
-        const pages = ref.pages?.trim() ? `, ${ref.pages.trim()}` : '';
+        const pages = ref.pages?.trim() ? `, ${toEnDash(ref.pages.trim())}` : '';
         return [
             `${author} (${year}). ${title}.`,
-            articleTail ? `${articleTail}${pages}.` : (ref.pages?.trim() ? `${ref.pages.trim()}.` : ''),
+            articleTail ? `${articleTail}${pages}.` : (ref.pages?.trim() ? `${toEnDash(ref.pages.trim())}.` : ''),
             url,
         ].filter(Boolean).join(' ').trim();
     }
@@ -216,22 +233,27 @@ function buildReferencePlainText(ref: ReferenceMetadata): string {
         const editorPart = editor ? (/[&,]/.test(editor) ? `In ${editor} (Eds.), ` : `In ${editor} (Ed.), `) : 'In ';
         return [
             `${author} (${year}). ${title}.`,
-            `${editorPart}${bookTitle}${pages ? ` (pp. ${pages}).` : '.'}`,
+            `${editorPart}${bookTitle}${pages ? ` (pp. ${toEnDash(pages)}).` : '.'}`,
             publisher ? `${publisher}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
     }
 
+    const edition = ref.edition?.trim() || '';
+    const editionStr = edition ? ` (${edition} ed.)` : '';
     const publisher = ref.publisher?.trim() || '';
+    const showPub = publisher &&
+        type !== 'InternetSite' &&
+        publisher.toLowerCase() !== author.toLowerCase();
     return [
-        `${author} (${year}). ${title}.`,
-        publisher ? `${publisher}.` : '',
+        `${author} (${year}). ${title}${editionStr}.`,
+        showPub ? `${publisher}.` : '',
         url,
     ].filter(Boolean).join(' ').trim();
 }
 
 function buildReferenceRuns(ref: ReferenceMetadata): (TextRun | ExternalHyperlink)[] {
-    const author = ref.author?.trim() || 'Autor desconocido';
+    const author = truncateAuthors(ref.author?.trim() || 'Autor desconocido');
     const year = normalizeYear(ref.year);
     const title = ref.title?.trim() || 'Sin título';
     const url = ref.doi ? `https://doi.org/${ref.doi}` : (ref.url?.trim() || '');
@@ -250,13 +272,12 @@ function buildReferenceRuns(ref: ReferenceMetadata): (TextRun | ExternalHyperlin
             const journalText = volume ? `${journal}, ${volume}` : journal;
             runs.push(new TextRun({ text: journalText, ...base, italics: true }));
             if (issue) runs.push(new TextRun({ text: `(${issue})`, ...base }));
-            if (pages) runs.push(new TextRun({ text: `, ${pages}`, ...base }));
+            if (pages) runs.push(new TextRun({ text: `, ${toEnDash(pages)}`, ...base }));
             runs.push(new TextRun({ text: '. ', ...base }));
         } else if (pages) {
-            runs.push(new TextRun({ text: `${pages}. `, ...base }));
+            runs.push(new TextRun({ text: `${toEnDash(pages)}. `, ...base }));
         }
     } else if (type === 'BookSection') {
-        // APA 7: chapter title plain, "In Editor (Ed./Eds.), Book Title (pp. X-X). Publisher."
         const editor = ref.editor?.trim() || '';
         const bookTitle = ref.bookTitle?.trim() || '';
         const pages = ref.pages?.trim() || '';
@@ -269,15 +290,22 @@ function buildReferenceRuns(ref: ReferenceMetadata): (TextRun | ExternalHyperlin
         if (bookTitle) {
             runs.push(new TextRun({ text: bookTitle, ...base, italics: true }));
         }
-        runs.push(new TextRun({ text: pages ? ` (pp. ${pages}). ` : '. ', ...base }));
+        runs.push(new TextRun({ text: pages ? ` (pp. ${toEnDash(pages)}). ` : '. ', ...base }));
         if (publisher) {
             runs.push(new TextRun({ text: `${publisher}. `, ...base }));
         }
     } else {
+        const edition = ref.edition?.trim() || '';
+        const editionStr = edition ? ` (${edition} ed.)` : '';
         runs.push(new TextRun({ text: title, ...base, italics: true }));
-        runs.push(new TextRun({ text: '. ', ...base }));
-        if (ref.publisher?.trim()) {
-            runs.push(new TextRun({ text: `${ref.publisher.trim()}. `, ...base }));
+        runs.push(new TextRun({ text: `${editionStr}. `, ...base }));
+        // APA 7: omit publisher for websites; for other types omit if publisher == author
+        const pub = ref.publisher?.trim() || '';
+        const showPublisher = pub &&
+            type !== 'InternetSite' &&
+            pub.toLowerCase() !== author.toLowerCase();
+        if (showPublisher) {
+            runs.push(new TextRun({ text: `${pub}. `, ...base }));
         }
     }
 
@@ -534,7 +562,7 @@ function parseCitationRuns(
     tagMap: Map<string, string>,  // "García_2023" → "Ref1"
     runProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string }
 ): (TextRun | SimpleField)[] {
-    interface CiteMatch { start: number; end: number; fullText: string; instr: string; }
+    interface CiteMatch { start: number; end: number; fullText: string; instr: string; isNarrative?: boolean; authorText?: string; yearText?: string; }
 
     function getAuthorCueCandidates(authorCue: string): string[] {
         const normalized = normalizeCitationKey(authorCue);
@@ -633,7 +661,15 @@ function parseCitationRuns(
         const year = m[2].match(/n\.d\.|\d{4}[a-z]?/)?.[0] ?? '';
         const tag = resolveCitationTag(m[1], year);
         if (tag) {
-            allMatches.push({ start: m.index, end: m.index + m[0].length, fullText: m[0], instr: ` CITATION ${tag} \\l ${WORD_CITATION_LCID} ` });
+            allMatches.push({
+                start: m.index,
+                end: m.index + m[0].length,
+                fullText: m[0],
+                instr: ` CITATION ${tag} \\l ${WORD_CITATION_LCID} \\f `,
+                isNarrative: true,
+                authorText: m[1],
+                yearText: m[2],
+            });
         }
     }
 
@@ -644,7 +680,12 @@ function parseCitationRuns(
     for (const cm of allMatches) {
         if (cm.start < last) continue; // solapamiento, saltar
         if (cm.start > last) runs.push(new TextRun({ text: text.slice(last, cm.start), ...runProps }));
-        runs.push(new SimpleField(cm.instr, cm.fullText));
+        if (cm.isNarrative) {
+            runs.push(new TextRun({ text: cm.authorText + ' ', ...runProps }));
+            runs.push(new SimpleField(cm.instr, cm.yearText!));
+        } else {
+            runs.push(new SimpleField(cm.instr, cm.fullText));
+        }
         last = cm.end;
     }
     if (last < text.length) runs.push(new TextRun({ text: text.slice(last), ...runProps }));
@@ -1249,6 +1290,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         if (ref.year) source.ele('b:Year').txt(String(ref.year)).up();
         if (ref.publisher) source.ele('b:Publisher').txt(String(ref.publisher)).up();
         if (ref.city) source.ele('b:City').txt(String(ref.city)).up();
+        if (ref.edition) source.ele('b:Edition').txt(String(ref.edition)).up();
         if (ref.journal) source.ele('b:JournalName').txt(String(ref.journal)).up();
         if (ref.volume) source.ele('b:Volume').txt(String(ref.volume)).up();
         if (ref.issue) source.ele('b:Issue').txt(String(ref.issue)).up();
