@@ -315,7 +315,12 @@ function paginateBlocks(blocks: any[]): any[][] {
 // ── Paginación con alturas reales (DOM measurement) ───────────────────────────
 // Reemplaza paginateBlocks cuando se dispone de alturas medidas en el navegador.
 // Si una altura medida es 0 o falta, cae en estimateBlockHeight como respaldo.
+// Los bloques divisibles (Paragraph, BlockQuote, Abstract, Reference) se parten
+// en límite de palabra cuando no caben completos, igual que hace Word.
 function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): any[][] {
+  const lineH = 32; // 12pt × doble espacio × 96dpi/72 ≈ 32px
+  const cpl = 76;   // caracteres por línea estimados (TNR 12pt, 6.5in)
+
   const pages: any[][] = [[]];
   let currentH = 0;
   let referencesSectionStarted = false;
@@ -323,6 +328,8 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
   const isHeadingBlock = (b: any): boolean =>
     ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(b?.type);
   const isListItemBlock = (b: any): boolean => b?.type === 'ListItem';
+  const isSplittable = (b: any): boolean =>
+    ['Paragraph', 'BlockQuote', 'Abstract', 'Reference'].includes(b?.type);
 
   const findNextNonEmptyBlock = (fromIndex: number): any | null => {
     for (let j = fromIndex + 1; j < blocks.length; j++) {
@@ -338,17 +345,51 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
     return findNextNonEmptyBlock(index)?.type === 'Reference';
   };
 
-  const getH = (block: any, index: number): number => {
-    // TitlePage siempre ocupa la página entera para garantizar que quede sola
+  const getH = (block: any, originalIdx: number): number => {
     if (block?.type === 'TitlePage') return PAGE_CONTENT_HEIGHT;
-    const measured = measuredHeights[index];
+    // Los fragmentos de bloque divididos llevan su propia altura pre-calculada
+    if (typeof block?._splitHeight === 'number') return block._splitHeight;
+    const measured = measuredHeights[originalIdx];
     return (measured && measured > 0) ? measured : estimateBlockHeight(block);
   };
 
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
+  // Divide un bloque en dos partes en límite de palabra para que la primera parte
+  // quepa en `availableHeight`. Devuelve [primera, segunda] o null si no se pudo dividir.
+  const trySplit = (block: any, originalIdx: number, availableHeight: number): [any, any] | null => {
+    if (!isSplittable(block)) return null;
+    const text = String(block.text ?? '');
+    if (!text.trim()) return null;
 
-    // PageBreak explícito (raro con el nuevo import, pero defensivo)
+    const linesAvailable = Math.floor(availableHeight / lineH);
+    if (linesAvailable < 2) return null; // menos de 2 líneas disponibles: no dividir
+
+    const charLimit = linesAvailable * cpl;
+    if (charLimit >= text.length) return null; // cabe completo
+
+    // Retroceder al límite de palabra más cercano
+    let splitPos = charLimit;
+    while (splitPos > 0 && text[splitPos] !== ' ' && text[splitPos] !== '\n') splitPos--;
+    if (splitPos < cpl) return null; // no encontramos un buen punto de corte
+
+    const firstText = text.slice(0, splitPos).trimEnd();
+    const secondText = text.slice(splitPos).trimStart();
+    if (!firstText || !secondText) return null;
+
+    const firstH = linesAvailable * lineH;
+    const secondH = getH(block, originalIdx) - firstH;
+
+    const first = { ...block, text: firstText, _globalIdx: originalIdx, _splitHeight: firstH };
+    const second = { ...block, text: secondText, _globalIdx: originalIdx, _splitHeight: Math.max(secondH, lineH), _isContinuation: true };
+    return [first, second];
+  };
+
+  // Cola de trabajo: preserva el índice original de cada bloque
+  const queue: Array<{ block: any; originalIdx: number }> = blocks.map((block, i) => ({ block, originalIdx: i }));
+  let qi = 0;
+
+  while (qi < queue.length) {
+    const { block, originalIdx } = queue[qi++];
+
     if (block?.type === 'PageBreak') {
       const cp = pages[pages.length - 1];
       const hasMeaningful = cp.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
@@ -358,7 +399,7 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
     }
 
     // APA 7: Referencias empiezan en página nueva
-    const startsRef = !referencesSectionStarted && (isReferencesHeading(block, i) || block?.type === 'Reference');
+    const startsRef = !referencesSectionStarted && (isReferencesHeading(block, originalIdx) || block?.type === 'Reference');
     if (startsRef) {
       referencesSectionStarted = true;
       const cp = pages[pages.length - 1];
@@ -366,20 +407,37 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
       if (hasMeaningful) { pages.push([]); currentH = 0; }
     }
 
-    const h = getH(block, i);
-    const nextBlock = blocks[i + 1];
+    const h = getH(block, originalIdx);
+    const nextItem = queue[qi];
+    const nextBlock = nextItem?.block;
     const isHeading = isHeadingBlock(block);
     const isListItem = isListItemBlock(block);
     const needsCompanion = (isHeading || isListItem) && Boolean(nextBlock) &&
       (isHeading || isListItemBlock(nextBlock));
-    const needed = h + (needsCompanion ? getH(nextBlock, i + 1) : 0);
+    const needed = h + (needsCompanion ? getH(nextBlock, nextItem.originalIdx) : 0);
 
     if (currentH + needed > PAGE_CONTENT_HEIGHT && pages[pages.length - 1].length > 0) {
-      pages.push([]);
-      currentH = 0;
+      // Intentar dividir el bloque para aprovechar el espacio restante
+      const remaining = PAGE_CONTENT_HEIGHT - currentH;
+      const split = trySplit(block, originalIdx, remaining);
+      if (split) {
+        const [firstPart, secondPart] = split;
+        pages[pages.length - 1].push(firstPart);
+        pages.push([]);
+        currentH = 0;
+        // Reencolar la segunda parte para procesar en la nueva página
+        queue.splice(qi, 0, { block: secondPart, originalIdx });
+      } else {
+        // No se puede dividir: saltar a nueva página
+        pages.push([]);
+        currentH = 0;
+        pages[pages.length - 1].push(block);
+        currentH += h;
+      }
+    } else {
+      pages[pages.length - 1].push(block);
+      currentH += h;
     }
-    pages[pages.length - 1].push(block);
-    currentH += h;
   }
   return pages;
 }
@@ -1775,9 +1833,11 @@ ${baseMsg}` : ''}`
         const kwStr = Array.isArray(kw) ? kw.join(', ') : (typeof kw === 'string' ? kw : '');
         return (
           <div key={index}>
-            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{block.metadata?.label || 'Resumen'}</p>
+            {!block._isContinuation && (
+              <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{block.metadata?.label || 'Resumen'}</p>
+            )}
             <p style={{ ...base }}>{renderInline(block.text)}</p>
-            {kwStr && (
+            {!block._isContinuation && kwStr && (
               <p style={{ ...base }}>
                 <em><strong>Palabras clave:</strong></em>{' '}{kwStr}
               </p>
@@ -1794,7 +1854,7 @@ ${baseMsg}` : ''}`
             {autoRefHeading && (
               <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', marginBottom: 0 }}>Referencias</p>
             )}
-            <p style={{ ...base, paddingLeft: '0.5in', textIndent: '-0.5in' }}>{renderInline(block.text)}</p>
+            <p style={{ ...base, paddingLeft: '0.5in', textIndent: block._isContinuation ? 0 : '-0.5in' }}>{renderInline(block.text)}</p>
             {referenceWarnings.map((warning, warningIndex) => (
               <p key={warningIndex} style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
                 {warning}
@@ -1936,7 +1996,7 @@ ${baseMsg}` : ''}`
             </div>
           );
         }
-        return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, textIndent: block._isContinuation ? 0 : '0.5in' }}>{renderInline(block.text)}</p>;
       }
     }
   };
@@ -2784,34 +2844,36 @@ ${baseMsg}` : ''}`
                   <div className="w-full text-neutral-800 relative">
                     <div className="space-y-0">
                       {(() => {
-                        const tableNumMap = new Map<any, number>();
+                        // Mapas por índice (no por referencia) para soportar bloques divididos (_globalIdx)
+                        const tableNumByIdx = new Map<number, number>();
                         let tCount = 0;
-                        const figureNumMap = new Map<any, number>();
+                        const figureNumByIdx = new Map<number, number>();
                         let fCount = 0;
-                        for (const b of result.blocks) {
+                        for (let bi = 0; bi < result.blocks.length; bi++) {
+                          const b = result.blocks[bi];
                           if (b.type === 'Table' || (b.type === 'Paragraph' && parsePipeTableRows(String(b.text ?? '')))) {
                             tCount++;
-                            tableNumMap.set(b, tCount);
+                            tableNumByIdx.set(bi, tCount);
                           }
                           if (b.type === 'Figure') {
                             fCount++;
-                            figureNumMap.set(b, fCount);
+                            figureNumByIdx.set(bi, fCount);
                           }
                         }
                         // Auto-insert "Referencias" heading if the first Reference block lacks one
                         const REFS_HEADING_RE = /^(referencias|references|bibliografía|bibliography)$/i;
-                        let firstRefWithoutHeading: any = null;
+                        let firstRefGlobalIdx = -1;
                         for (let j = 0; j < result.blocks.length; j++) {
                           if (result.blocks[j].type === 'Reference') {
                             const prev = j > 0 ? result.blocks[j - 1] : null;
                             const prevIsRefHeading = prev && ['Heading1', 'Title'].includes(prev.type) && REFS_HEADING_RE.test((prev.text || '').trim());
-                            if (!prevIsRefHeading) firstRefWithoutHeading = result.blocks[j];
+                            if (!prevIsRefHeading) firstRefGlobalIdx = j;
                             break;
                           }
                         }
 
                         return pageBlocks.map((block, i) => {
-                          const globalIdx = result.blocks.indexOf(block);
+                          const globalIdx = typeof block._globalIdx === 'number' ? block._globalIdx : result.blocks.indexOf(block);
                           const isHighlighted = highlightedBlocks.has(globalIdx);
                           const commentsInBlock = Array.isArray(block.commentIds)
                             ? comments.filter(c => block.commentIds.includes(c.id))
@@ -2835,7 +2897,7 @@ ${baseMsg}` : ''}`
                           } : undefined;
 
                           return (
-                            <div key={`blk-container-${globalIdx}`} className="relative group">
+                            <div key={`blk-container-${pageIndex}-${i}`} className="relative group">
                               {commentsInBlock.length > 0 && (
                                 <div className="absolute -left-12 top-2 flex flex-col gap-1 z-20">
                                   {commentsInBlock.map(c => (
@@ -2857,7 +2919,7 @@ ${baseMsg}` : ''}`
                                 data-block-index={globalIdx}
                                 style={blockStyle}
                               >
-                                {renderBlock(block, i, tableNumMap.get(block), figureNumMap.get(block), block === firstRefWithoutHeading)}
+                                {renderBlock(block, i, tableNumByIdx.get(globalIdx), figureNumByIdx.get(globalIdx), globalIdx === firstRefGlobalIdx && !block._isContinuation)}
                               </div>
                             </div>
                           );
@@ -2869,17 +2931,18 @@ ${baseMsg}` : ''}`
 
                 {/* Gutter de Comentarios (Fuera de la hoja, estilo Word) */}
                 <div className="w-80 shrink-0" style={{ paddingTop: '1in' }}>
-                  {pageBlocks.map((block) => {
-                    const globalIdx = result.blocks.indexOf(block);
+                  {pageBlocks.map((block, gutterI) => {
+                    const globalIdx = typeof block._globalIdx === 'number' ? block._globalIdx : result.blocks.indexOf(block);
                     const commentsInBlock = Array.isArray(block.commentIds)
                       ? comments.filter(c => block.commentIds.includes(c.id) && c.blockIndices[0] === globalIdx)
                       : comments.filter(c => c.blockIndices[0] === globalIdx);
-                    const measuredH = blockHeights[globalIdx];
-                    const gutterH = (measuredH && measuredH > 0) ? measuredH : estimateBlockHeight(block);
+                    const gutterH = typeof block._splitHeight === 'number'
+                      ? block._splitHeight
+                      : (blockHeights[globalIdx] && blockHeights[globalIdx] > 0) ? blockHeights[globalIdx] : estimateBlockHeight(block);
 
                     return (
                       <div
-                        key={`gutter-${globalIdx}`}
+                        key={`gutter-${pageIndex}-${gutterI}`}
                         style={{ minHeight: `${gutterH}px` }}
                         className="transition-all duration-300"
                       >

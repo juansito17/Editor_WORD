@@ -954,6 +954,21 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     run: { color: '0563C1', underline: { type: 'single' as const } },
                 },
             },
+            // Estilo "Bibliography" requerido por Word para reconocer la lista de referencias
+            // con el botón "Actualizar citas y bibliografía". El ID debe ser exactamente "Bibliography".
+            paragraphStyles: [
+                {
+                    id: 'Bibliography',
+                    name: 'Bibliography',
+                    basedOn: 'Normal',
+                    quickFormat: true,
+                    run: { ...APA_HEADING_RUN },
+                    paragraph: {
+                        spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
+                        indent: { left: 720, hanging: 720 },
+                    },
+                },
+            ],
         },
         sections: [{
             headers: {
@@ -1152,7 +1167,9 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         ];
                     }
                     case 'Reference':
-                        paragraphOptions.indent = { left: 720, hanging: 720 }; // 0.5 in hanging indent from the 1in page margin
+                        // El estilo "Bibliography" ya define la sangría francesa (0.5in).
+                        // Word necesita este styleId para detectar la lista con "Actualizar bibliografía".
+                        paragraphOptions.style = 'Bibliography';
                         break;
                     case 'ListItem':
                         paragraphOptions.indent = { left: 720, hanging: 360 }; // APA-like list hanging indent
@@ -1199,8 +1216,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         .ele('b:Sources', {
             'xmlns:b': 'http://schemas.openxmlformats.org/officeDocument/2006/bibliography',
             'xmlns': 'http://schemas.openxmlformats.org/officeDocument/2006/bibliography',
-            'SelectedStyle': '/APASeventhEdition.XSL',
-            'StyleName': 'APA Seventh Edition',
+            'SelectedStyle': '\\APASeventhEdition.xsl',
+            'StyleName': 'APA',
         });
 
     references.forEach((ref, index) => {
@@ -1277,16 +1294,19 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
 
     // 7. Convert w:fldSimple CITATION fields → w:sdt with <w:citation/> + complex fldChar fields.
     //    Word only shows "Editar cita / Editar fuente" when the field is inside an SDT with <w:citation/>.
+    //    Also wrap consecutive Bibliography-styled paragraphs in w:sdt with <w:bibliography/> so
+    //    Word's "Actualizar citas y bibliografía" button can update the list.
     const docXmlFile = zip.file('word/document.xml');
     if (docXmlFile) {
         let docXml = await docXmlFile.async('string');
+
+        // 7a. CITATION fldSimple → w:sdt<w:citation/>
         const FLD_RE = /<w:fldSimple w:instr="([^"]+)">([\s\S]*?)<\/w:fldSimple>/g;
         docXml = docXml.replace(FLD_RE, (_match, instr, innerRuns) => {
             const tMatch = innerRuns.match(/<w:t[^>]*>([^<]*)<\/w:t>/);
             const cachedText = tMatch ? tMatch[1] : '';
             const rPrMatch = innerRuns.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/);
             const rPr = rPrMatch ? `<w:rPr>${rPrMatch[1]}</w:rPr>` : '';
-            // Wrap in w:sdt with <w:citation/> — required for Word's citation context menu
             return [
                 `<w:sdt>`,
                 `<w:sdtPr><w:citation/></w:sdtPr>`,
@@ -1301,8 +1321,77 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 `</w:sdt>`,
             ].join('');
         });
+
+        // 7b. Build bibliography SDT structure matching exactly what Word's "Insertar bibliografía" produces.
+        //     Word uses TWO nested SDTs:
+        //     - Outer: docPartGallery="Bibliographies" — wraps heading + inner SDT
+        //     - Inner: <w:bibliography/> — contains BIBLIOGRAPHY fldChar + cached reference paragraphs
+        //     Without the outer SDT, Word's "Actualizar citas y bibliografía" does not detect the section.
+
+        const sdtId  = Math.floor(Math.random() * 2147483647);
+        const sdtId2 = Math.floor(Math.random() * 2147483647);
+
+        // (?:(?!<\/w:p>)[\s\S])*? prevents crossing </w:p> before finding pStyle, so only genuine
+        // Bibliography paragraphs are matched (not preceding normal paragraphs).
+        const BIBLIO_BLOCK_RE = /((?:<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Bibliography"\s*\/>[\s\S]*?<\/w:p>\s*)+)/g;
+
+        const FIELD_BEGIN = `<w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+            `<w:r><w:instrText>BIBLIOGRAPHY</w:instrText></w:r>` +
+            `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`;
+        const FIELD_END_PARA = `<w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:fldChar w:fldCharType="end"/></w:r></w:p>`;
+
+        // Match the "Referencias" heading paragraph that immediately precedes the bibliography block.
+        // We need to include it inside the outer docPartGallery SDT (as Word does).
+        // All [\s\S]*? segments use (?:(?!<\/w:p>)[\s\S])*? to prevent crossing paragraph boundaries
+        const HEADING_RE = /(<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Heading1"\s*\/>(?:(?!<\/w:p>)[\s\S])*?<w:t[^>]*>Referencias<\/w:t>(?:(?!<\/w:p>)[\s\S])*?<\/w:p>\s*)((?:<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Bibliography"\s*\/>[\s\S]*?<\/w:p>\s*)+)/g;
+
+        let replaced = false;
+        docXml = docXml.replace(HEADING_RE, (_, headingPara, biblioParas) => {
+            replaced = true;
+            const withBegin = biblioParas.replace('</w:pPr>', '</w:pPr>' + FIELD_BEGIN);
+            const innerSdt = [
+                `<w:sdt>`,
+                `<w:sdtPr><w:id w:val="${sdtId}"/><w:bibliography/></w:sdtPr>`,
+                `<w:sdtEndPr/>`,
+                `<w:sdtContent>`,
+                withBegin,
+                FIELD_END_PARA,
+                `</w:sdtContent>`,
+                `</w:sdt>`,
+            ].join('');
+            return [
+                `<w:sdt>`,
+                `<w:sdtPr><w:id w:val="${sdtId2}"/><w:docPartObj><w:docPartGallery w:val="Bibliographies"/><w:docPartUnique/></w:docPartObj></w:sdtPr>`,
+                `<w:sdtEndPr/>`,
+                `<w:sdtContent>`,
+                headingPara,
+                innerSdt,
+                `</w:sdtContent>`,
+                `</w:sdt>`,
+            ].join('');
+        });
+
+        // Fallback: if heading not found (e.g. document has no "Referencias" heading), wrap only the bib block
+        if (!replaced) {
+            docXml = docXml.replace(BIBLIO_BLOCK_RE, (biblioParas) => {
+                const withBegin = biblioParas.replace('</w:pPr>', '</w:pPr>' + FIELD_BEGIN);
+                return [
+                    `<w:sdt>`,
+                    `<w:sdtPr><w:id w:val="${sdtId}"/><w:bibliography/></w:sdtPr>`,
+                    `<w:sdtEndPr/>`,
+                    `<w:sdtContent>`,
+                    withBegin,
+                    FIELD_END_PARA,
+                    `</w:sdtContent>`,
+                    `</w:sdt>`,
+                ].join('');
+            });
+        }
+
         zip.file('word/document.xml', docXml);
     }
+
+    // (No w:bibliographyStyle injection — Word itself does not add this element)
 
     return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
 }
