@@ -288,7 +288,8 @@ Reglas de bloques APA 7:
 - Paragraph: sangría primera línea 0.5in.
 - BlockQuote: citas ≥40 palabras, sangría izquierda 0.5in, sin comillas.
 - Table: datos tabulares en Markdown puro bajo 'text', metadatos en 'metadata.title' y opcionalmente 'metadata.note'. NUNCA incluyas "Tabla 1" en el título.
-- Figure: figuras, diagramas o imágenes extraídas. Título descriptivo en 'metadata.title', notas en 'metadata.note', y base64 en 'metadata.src' si hubiese.
+- Figure: figuras, diagramas o imágenes extraídas del documento original. Título descriptivo en 'metadata.title', notas en 'metadata.note', y base64 en 'metadata.src' si hubiese. NO uses Figure para gráficas nuevas.
+- chart-request: OBLIGATORIO para cualquier gráfica nueva generada por el sistema (barras, líneas, dispersión, pastel, histograma, etc.). NUNCA uses Figure para crear gráficas; usa siempre chart-request. El frontend lo convierte automáticamente en imagen. Formato: {"type":"chart-request","spec":{"chart_type":"bar","title":"Título descriptivo","xlabel":"Eje X","ylabel":"Eje Y","data":[10,20,30],"labels":["A","B","C"],"note":"Nota APA 7."}}.
 - Reference: sangría francesa 0.5in. El formato cambia según la fuente.
     Libro: Apellido, A. (Año). *Título*. Editorial.
     Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45-67. https://doi.org/...

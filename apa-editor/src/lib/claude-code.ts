@@ -1,7 +1,4 @@
 import { spawn } from 'child_process';
-import os from 'os';
-import fs from 'fs';
-import path from 'path';
 export { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL } from './claudeCodeModels';
 export type { ClaudeCodeModelId } from './claudeCodeModels';
 import { DEFAULT_CLAUDE_CODE_MODEL } from './claudeCodeModels';
@@ -15,17 +12,15 @@ async function* runClaudeProcess(options: {
 }): AsyncGenerator<string> {
     const { systemPrompt, prompt, claudeCodePath, modelId, signal } = options;
 
-    // Use a temp file for the system prompt on Windows or when it's long
-    const useTempFile = process.platform === 'win32' || systemPrompt.length > 4000;
-    let tempFile: string | null = null;
+    // On Windows, very long args can hit the CreateProcess limit (~32767 chars).
+    // When the system prompt would push us over the safe threshold, embed it inside
+    // the stdin message instead of passing it as a CLI arg.
+    const WINDOWS_ARG_SAFE_LIMIT = 20_000;
+    const embedSystemPrompt = process.platform === 'win32' && systemPrompt.length > WINDOWS_ARG_SAFE_LIMIT;
 
     const args: string[] = [];
 
-    if (useTempFile) {
-        tempFile = path.join(os.tmpdir(), `claude-sp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
-        fs.writeFileSync(tempFile, systemPrompt, 'utf8');
-        args.push('--system-prompt-file', tempFile);
-    } else {
+    if (!embedSystemPrompt) {
         args.push('--system-prompt', systemPrompt);
     }
 
@@ -37,7 +32,10 @@ async function* runClaudeProcess(options: {
         '-p',
     );
 
-    const messages = [{ role: 'user', content: prompt }];
+    const userContent = embedSystemPrompt
+        ? `<system>\n${systemPrompt}\n</system>\n\n${prompt}`
+        : prompt;
+    const messages = [{ role: 'user', content: userContent }];
 
     // Remove ANTHROPIC_API_KEY so Claude Code manages its own auth
     const env: NodeJS.ProcessEnv = { ...process.env };
@@ -127,9 +125,7 @@ async function* runClaudeProcess(options: {
             } catch { /* skip */ }
         }
     } finally {
-        if (tempFile) {
-            try { fs.unlinkSync(tempFile); } catch { /* ignore cleanup errors */ }
-        }
+        // no-op: nothing to clean up
     }
 
     await exitPromise;

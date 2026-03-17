@@ -1639,7 +1639,9 @@ export async function POST(req: Request) {
             const planStep = addStep(chain, {
                 phase: 'plan',
                 label: 'Analizando petición',
-                detail: `Tarea: ${taskType} | Alcance: ${editScope} | Documento: ${hasDocument ? 'sí' : 'no'}`,
+                detail: hasDocument
+                    ? editScope !== 'full' ? `Enfocado en: ${editScope}` : undefined
+                    : 'Sin documento — modo consulta',
             });
             await send({ reasoning_step: planStep });
 
@@ -1726,13 +1728,20 @@ export async function POST(req: Request) {
                 }
 
                 if (callsToRun.length === 0) {
-                    const doneStep = addStep(chain, { phase: 'plan', label: `Iteración ${loopCount + 1}: información completa`, detail: 'Sin herramientas adicionales. Procediendo a redactar la respuesta.', outcome: 'ok' });
-                    await send({ thought: `Iteración ${loopCount + 1}: Ya tengo toda la información. Procediendo a redactar la respuesta...`, reasoning_step: doneStep });
+                    const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', outcome: 'ok' });
+                    await send({ reasoning_step: doneStep });
                     break;
                 }
 
-                const iterStep = addStep(chain, { phase: 'plan', label: `Iteración ${loopCount + 1}`, detail: `Ejecutando ${callsToRun.length} acción(es): ${callsToRun.map(c => c.name).join(', ')}` });
-                await send({ thought: `Iteración ${loopCount + 1}: Ejecutando ${callsToRun.length} acción(es)...`, reasoning_step: iterStep });
+                const toolLabels = callsToRun.map(c => {
+                    if (c.name === 'web_search') return 'Búsqueda web';
+                    if (c.name === 'verify_links') return 'Verificar enlaces';
+                    if (c.name === 'resolve_doi') return 'Resolver DOI';
+                    if (c.name.startsWith('skill_')) return c.name.replace('skill_', '');
+                    return c.name;
+                });
+                const iterStep = addStep(chain, { phase: 'plan', label: toolLabels.join(' + ') });
+                await send({ reasoning_step: iterStep });
                 let executedAny = false;
 
                 for (const call of callsToRun) {
@@ -2088,12 +2097,13 @@ export async function POST(req: Request) {
                     : undefined;
                 const skillRouteStep = addStep(chain, {
                     phase: 'skill_route',
-                    label: `Skill: ${aiSelectedSkill ?? 'Editor_Principal'}`,
-                    detail: aiSelectedSkill ? 'Seleccionada por la IA' : 'Sin skill específica',
+                    label: aiSelectedSkill
+                        ? aiSelectedSkill.replace(/_/g, ' ')
+                        : 'Editor general',
                     toolName: aiSelectedSkill,
                     outcome: 'ok',
                 });
-                await send({ reasoning_step: skillRouteStep, thought: `Agente activo: [${aiSelectedSkill ?? 'Editor_Principal'}]` });
+                await send({ reasoning_step: skillRouteStep });
 
                 // Soporte para el nuevo formato de operaciones quirúrgicas (ops)
                 // La IA devuelve ops[] en lugar del documento completo
@@ -2197,14 +2207,16 @@ export async function POST(req: Request) {
 
                 // ── Paso de reflexión final ─────────────────────────────────────────────
                 const opsCount = Array.isArray(parsed?.ops) ? parsed.ops.length : (finalBlocks ? finalBlocks.length : 0);
-                const reflectDetail = `Skill: ${aiSelectedSkill ?? 'Editor_Principal'}. Bloques/ops: ${opsCount}. Complejidad: ${complexity}.`;
+                const reflectDetail = finalBlocks
+                    ? `${opsCount} operación${opsCount !== 1 ? 'es' : ''} aplicada${opsCount !== 1 ? 's' : ''} al documento`
+                    : 'Respuesta generada sin modificar el documento';
                 const reflectStep = addStep(chain, {
                     phase: 'reflect',
-                    label: 'Revisión final completada',
+                    label: 'Listo',
                     detail: reflectDetail,
                     outcome: 'ok',
                 });
-                await send({ reasoning_step: reflectStep, thought: reflectDetail });
+                await send({ reasoning_step: reflectStep });
 
                 // Extraer IDs de comentarios relacionados que la IA resolvió
                 const resolvedCommentIds: string[] = Array.isArray(parsed.resolved_comment_ids)

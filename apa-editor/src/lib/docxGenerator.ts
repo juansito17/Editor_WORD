@@ -1312,14 +1312,24 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     const itemRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/></Relationships>`;
     zip.file('customXml/_rels/item1.xml.rels', itemRelsXml);
 
+    // 4b. customXml/item2.xml — canvas block data for lossless round-trip re-import
+    const blocksB64 = Buffer.from(JSON.stringify(blocks)).toString('base64');
+    zip.file('customXml/item2.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><apa:blocks xmlns:apa="urn:apa-editor:blocks"><apa:data>${blocksB64}</apa:data></apa:blocks>`);
+    const guid2 = crypto.randomUUID().toUpperCase();
+    zip.file('customXml/itemProps2.xml', `<?xml version="1.0" encoding="UTF-8" standalone="no"?><ds:datastoreItem ds:itemID="{${guid2}}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="urn:apa-editor:blocks"/></ds:schemaRefs></ds:datastoreItem>`);
+    zip.file('customXml/_rels/item2.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps2.xml"/></Relationships>`);
+
     // 5. [Content_Types].xml — add Override ONLY for itemProps1 (item1.xml is covered by Default xml)
     const contentTypesFile = zip.file('[Content_Types].xml');
     if (contentTypesFile) {
         let ct = await contentTypesFile.async('string');
         if (!ct.includes('customXml/itemProps1.xml')) {
             ct = ct.replace('</Types>', `<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/></Types>`);
-            zip.file('[Content_Types].xml', ct);
         }
+        if (!ct.includes('customXml/itemProps2.xml')) {
+            ct = ct.replace('</Types>', `<Override PartName="/customXml/itemProps2.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/></Types>`);
+        }
+        zip.file('[Content_Types].xml', ct);
     }
 
     // 6. word/_rels/document.xml.rels — customXml relationship goes here (NOT in _rels/.rels)
@@ -1330,8 +1340,12 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         if (!rels.includes('customXml/item1.xml')) {
             const rel = `<Relationship Id="rIdBib1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>`;
             rels = rels.replace('</Relationships>', rel + '</Relationships>');
-            zip.file('word/_rels/document.xml.rels', rels);
         }
+        if (!rels.includes('customXml/item2.xml')) {
+            const rel2 = `<Relationship Id="rIdBlocks1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item2.xml"/>`;
+            rels = rels.replace('</Relationships>', rel2 + '</Relationships>');
+        }
+        zip.file('word/_rels/document.xml.rels', rels);
     }
 
     // 7. Convert w:fldSimple CITATION fields → w:sdt with <w:citation/> + complex fldChar fields.

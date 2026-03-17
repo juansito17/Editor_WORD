@@ -818,6 +818,21 @@ export default function Home() {
     syncCanvasHistoryState(nextRevisions, nextRevisions.length - 1);
   };
 
+  // Reemplaza la revisión actual en lugar de agregar una nueva.
+  // Usado por el generador de gráficas para que el undo salte directamente
+  // al estado previo al chart-request, sin pasar por el estado intermedio.
+  const replaceCurrentRevision = (blocks: any[], summary: string) => {
+    const currentRevisions = canvasHistoryRef.current;
+    const currentIndex = canvasHistoryIndexRef.current;
+    if (currentIndex < 0) {
+      pushCanvasRevision(blocks, summary);
+      return;
+    }
+    const updated = [...currentRevisions];
+    updated[currentIndex] = createCanvasRevision(blocks, 'chat', summary);
+    syncCanvasHistoryState(updated, currentIndex);
+  };
+
   const moveCanvasHistory = (direction: 'undo' | 'redo') => {
     const delta = direction === 'undo' ? -1 : 1;
     const nextIndex = canvasHistoryIndexRef.current + delta;
@@ -1140,7 +1155,7 @@ export default function Home() {
         }
       }
 
-      pushCanvasRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`);
+      replaceCurrentRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`);
       setIsGeneratingChart(false);
       if (errors.length > 0) setChartGenerationError(errors.join('; '));
     };
@@ -2078,8 +2093,16 @@ ${baseMsg}` : ''}`
           </div>
         );
       }
+      case 'chart-request': {
+        return (
+          <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt', textAlign: 'center', color: '#6b7280', fontStyle: 'italic' }}>
+            ⏳ Generando gráfica con Python/matplotlib…
+          </div>
+        );
+      }
       case 'Figure': {
         const fm = block.metadata || {};
+        const isErrorFigure = fm.src == null && typeof fm.note === 'string' && fm.note.startsWith('Error al generar');
         return (
           <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
             {figureNum != null && (
@@ -2092,9 +2115,11 @@ ${baseMsg}` : ''}`
             )}
             {fm.src
               ? <img src={fm.src} alt={fm.title || 'Figura'} style={{ maxWidth: '100%', display: 'block', margin: '0 auto' }} />
-              : <p style={{ ...base, textAlign: 'center', color: '#ef4444' }}>[Imagen no extraída]</p>
+              : isErrorFigure
+                ? <p style={{ ...base, textAlign: 'center', color: '#ef4444' }}>{fm.note}</p>
+                : <p style={{ ...base, textAlign: 'center', color: '#9ca3af', fontStyle: 'italic' }}>[Imagen no disponible]</p>
             }
-            {fm.note && (
+            {fm.note && !isErrorFigure && (
               <p style={{ ...base }}>
                 <em>Nota.</em>{' '}{renderInline(String(fm.note))}
               </p>
@@ -3237,7 +3262,7 @@ ${baseMsg}` : ''}`
                               >
                                 <div className="flex items-center gap-1.5">
                                   <span className="text-neutral-400">⚙</span>
-                                  <span>Proceso del agente{stepCount > 0 ? ` · ${stepCount} pasos` : ''}{thoughtCount > 0 ? ` · ${thoughtCount} notas` : ''}</span>
+                                  <span>Ver proceso{stepCount > 0 ? ` · ${stepCount} pasos` : ''}</span>
                                 </div>
                                 <span className={`transition-transform duration-200 text-neutral-400 text-[10px] ${isOpen ? 'rotate-180' : ''}`}>▼</span>
                               </button>
@@ -3246,7 +3271,17 @@ ${baseMsg}` : ''}`
                                   {/* Plan de tarea */}
                                   {msg.taskPlan && (
                                     <div className="rounded border border-blue-100 bg-blue-50/60 px-2.5 py-2 text-xs text-blue-800 mb-2">
-                                      <p className="font-semibold mb-1">Plan de ejecución · <span className="font-normal opacity-70">{msg.taskPlan.taskType}</span></p>
+                                      <p className="font-semibold mb-1">Plan de ejecución · <span className="font-normal opacity-70">{{
+                                    simple_edit: 'Edición',
+                                    format_review: 'Revisión de formato',
+                                    citation_review: 'Revisión de citas',
+                                    reference_correction: 'Corrección de referencias',
+                                    research_edit: 'Investigación + edición',
+                                    long_form: 'Escritura extendida',
+                                    consistency_check: 'Verificación de consistencia',
+                                    translation: 'Traducción',
+                                    general_query: 'Consulta',
+                                  }[msg.taskPlan.taskType as string] ?? msg.taskPlan.taskType}</span></p>
                                       <ol className="list-decimal pl-4 space-y-0.5">
                                         {msg.taskPlan.steps.map((step: string, si: number) => <li key={si}>{step}</li>)}
                                       </ol>
@@ -3254,13 +3289,13 @@ ${baseMsg}` : ''}`
                                   )}
                                   {/* Timeline de razonamiento */}
                                   {msg.reasoningSteps && msg.reasoningSteps.map((step: ReasoningStep, idx: number) => {
-                                    const phaseIcon: Record<string, string> = { plan: '⚙', skill_route: '⚡', execute: '▶', verify: '✓', reflect: '💭' };
+                                    const phaseIcon: Record<string, string> = { plan: '◦', skill_route: '◈', execute: '◎', verify: '✓', reflect: '✦' };
                                     const phaseColor: Record<string, string> = {
-                                      plan: 'text-neutral-500',
-                                      skill_route: 'text-blue-600',
+                                      plan: 'text-neutral-400',
+                                      skill_route: 'text-indigo-500',
                                       execute: 'text-emerald-600',
-                                      verify: step.outcome === 'partial' ? 'text-amber-600' : 'text-emerald-600',
-                                      reflect: 'text-purple-600',
+                                      verify: step.outcome === 'partial' ? 'text-amber-500' : 'text-emerald-500',
+                                      reflect: 'text-indigo-500',
                                     };
                                     return (
                                       <div key={idx} className="flex items-start gap-1.5">
@@ -3277,10 +3312,10 @@ ${baseMsg}` : ''}`
                                       </div>
                                     );
                                   })}
-                                  {/* Resultado de verificación */}
-                                  {msg.verificationResult && (
-                                    <div className={`mt-1.5 rounded px-2 py-1.5 text-xs ${msg.verificationResult.passed ? 'bg-emerald-50 text-emerald-700 border border-emerald-100' : 'bg-amber-50 text-amber-700 border border-amber-100'}`}>
-                                      <p className="font-semibold">{msg.verificationResult.passed ? '✓ Verificación OK' : '⚠ Verificación con advertencias'}</p>
+                                  {/* Resultado de verificación — solo mostrar si hay advertencias */}
+                                  {msg.verificationResult && !msg.verificationResult.passed && (
+                                    <div className="mt-1.5 rounded px-2 py-1.5 text-xs bg-amber-50 text-amber-700 border border-amber-100">
+                                      <p className="font-semibold">⚠ Advertencias</p>
                                       {msg.verificationResult.checks.filter((c: VerificationCheck) => c.result !== 'ok').map((c: VerificationCheck, ci: number) => (
                                         <p key={ci} className="mt-0.5 opacity-90">{c.name}: {c.detail}</p>
                                       ))}

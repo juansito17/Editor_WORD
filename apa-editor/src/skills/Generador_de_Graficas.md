@@ -1,7 +1,7 @@
 ---
 name: Generador_de_Graficas
 role: chart_generator
-description: Genera gráficas y figuras (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área) en formato APA 7 a partir de datos del usuario e inserta la figura en el documento con título en cursiva y nota de figura correctos.
+description: Activar siempre que el usuario pida añadir, crear, insertar o generar una gráfica, figura o visualización de cualquier tipo (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área). Si el usuario no proporciona datos, esta skill los extrae del documento o se los solicita al usuario antes de generar la figura APA 7.
 maxLoops: 1
 ---
 

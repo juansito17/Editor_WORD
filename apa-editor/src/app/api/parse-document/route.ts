@@ -319,6 +319,24 @@ export async function POST(req: Request) {
         const buffer = Buffer.from(bytes);
 
         const zip = await JSZip.loadAsync(buffer);
+
+        // Fast-path: docx exported by this app contains original canvas blocks in customXml/item2.xml.
+        // Restore them directly for a lossless round-trip, skipping heuristic Mammoth parsing.
+        const canvasDataFile = zip.file('customXml/item2.xml');
+        if (canvasDataFile) {
+            try {
+                const canvasXml = await canvasDataFile.async('string');
+                const dataMatch = canvasXml.match(/<apa:data>([^<]+)<\/apa:data>/);
+                if (dataMatch) {
+                    const restoredBlocks = JSON.parse(Buffer.from(dataMatch[1].trim(), 'base64').toString('utf-8'));
+                    const rawText = (await mammoth.extractRawText({ buffer })).value;
+                    return NextResponse.json({ text: rawText, blocks: restoredBlocks, comments: [] });
+                }
+            } catch {
+                // Fall through to normal Mammoth-based parsing
+            }
+        }
+
         const documentXml = zip.file('word/document.xml')
             ? await zip.file('word/document.xml')!.async('string')
             : null;

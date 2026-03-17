@@ -218,7 +218,7 @@ RENDERERS = {
 
 def main():
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode('utf-8')
         spec = json.loads(raw)
     except json.JSONDecodeError as e:
         print(f'JSON inválido: {e}', file=sys.stderr)
