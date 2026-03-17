@@ -1120,10 +1120,11 @@ async function planToolCallsWithRest(
     primaryModel?: string,
     toolContext: string = '',
     memoryContext: string = '',
+    executedTools: string[] = [],
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools);
 
     try {
         const res = await fetch(endpoint, {
@@ -1166,6 +1167,7 @@ async function planToolCallsWithCli(
     cliFallbackToApiEnabled = false,
     toolContext: string = '',
     memoryContext: string = '',
+    executedTools: string[] = [],
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
@@ -1175,7 +1177,7 @@ async function planToolCallsWithCli(
         maxOutputTokens: 256,
         enableGoogleSearch: false,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -1213,7 +1215,7 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             console.warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext);
+            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools);
         }
         console.warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
@@ -1228,8 +1230,9 @@ async function planToolCallsWithCopilot(
     copilotModel?: string,
     toolContext: string = '',
     memoryContext: string = '',
+    executedTools: string[] = [],
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -1271,16 +1274,23 @@ async function planToolCallsWithClaudeCode(
     claudeCodeModel?: string,
     toolContext: string = '',
     memoryContext: string = '',
+    executedTools: string[] = [],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools
         .map(t => `- ${t.name}: ${t.description}`)
         .join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Responde ÚNICAMENTE con un array JSON de herramientas a invocar. Formato: [{"name":"tool_name","args":{}}]. Si no se necesita ninguna herramienta, responde []. No incluyas explicaciones ni markdown.`;
     const systemPrompt = 'Eres un planificador de herramientas. Analiza el mensaje del usuario y devuelve SOLO un array JSON con las herramientas necesarias. Sin texto adicional.';
     try {
-        const raw = await invokeClaudeCode({ systemPrompt, prompt: planningPrompt, claudeCodePath, modelId: claudeCodeModel });
+        const raw = await invokeClaudeCode({
+            systemPrompt,
+            prompt: planningPrompt,
+            claudeCodePath,
+            modelId: claudeCodeModel,
+            signal: AbortSignal.timeout(20_000),
+        });
         const jsonMatch = raw.match(/\[[\s\S]*\]/);
         if (!jsonMatch) return null;
         const parsed = JSON.parse(jsonMatch[0]);
@@ -1305,12 +1315,14 @@ export async function planToolCalls(
         memoryContext?: string;
         claudeCodePath?: string;
         claudeCodeModel?: string;
+        executedTools?: string[];
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
     const memoryContext = options.memoryContext ?? '';
+    const executedTools = options.executedTools ?? [];
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
@@ -1321,6 +1333,7 @@ export async function planToolCalls(
             options.copilotModel,
             toolContext,
             memoryContext,
+            executedTools,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1335,6 +1348,7 @@ export async function planToolCalls(
             Boolean(options.cliFallbackToApiEnabled),
             toolContext,
             memoryContext,
+            executedTools,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1348,17 +1362,36 @@ export async function planToolCalls(
             options.claudeCodeModel,
             toolContext,
             memoryContext,
+            executedTools,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
-        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext, memoryContext);
+        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools);
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     return null;
+}
+
+/** Registra métricas de ejecución de herramienta (fire-and-forget, patrón openclaw after_tool_call). */
+function logToolCall(toolName: string, durationMs: number, resultLen: number, error?: string): void {
+    if (error) {
+        console.warn(`[tool] ${toolName} ERROR en ${durationMs}ms — ${error}`);
+    } else {
+        console.info(`[tool] ${toolName} OK en ${durationMs}ms — ${resultLen} chars`);
+    }
+}
+
+/** Trunca el resultado de una herramienta si supera el límite de caracteres (context guard inspirado en openclaw). */
+const MAX_TOOL_RESULT_CHARS = 6000;
+function guardToolResult(result: string, toolName: string): string {
+    if (result.length <= MAX_TOOL_RESULT_CHARS) return result;
+    const truncated = result.slice(0, MAX_TOOL_RESULT_CHARS);
+    console.warn(`guardToolResult: resultado de "${toolName}" truncado (${result.length} → ${MAX_TOOL_RESULT_CHARS} chars)`);
+    return truncated + `\n\n[...resultado truncado: ${result.length - MAX_TOOL_RESULT_CHARS} caracteres omitidos para preservar el contexto]`;
 }
 
 /** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
@@ -1644,6 +1677,7 @@ export async function POST(req: Request) {
 
             let toolContextStr = '';
             let loopCount = 0;
+            const executedToolNames: string[] = [];
 
             // Clasificar complejidad y determinar maxLoops dinámico
             const { complexity, maxLoops: dynamicMaxLoops } = classifyTaskComplexity(
@@ -1673,9 +1707,11 @@ export async function POST(req: Request) {
                     memoryContext,
                     claudeCodePath: claudeCodePath as string | undefined,
                     claudeCodeModel: claudeCodeModel as string | undefined,
+                    executedTools: executedToolNames,
                 }, toolContextStr);
 
-                let callsToRun = currentToolCalls ?? [];
+                // Filtrar herramientas ya ejecutadas (no-repeat, patrón openclaw)
+                let callsToRun = (currentToolCalls ?? []).filter(c => !executedToolNames.includes(c.name));
                 if (!longFormToolApplied && aiLongFormPlan && !callsToRun.some(call => call.name === 'plan_long_form_writing')) {
                     callsToRun = [
                         ...callsToRun,
@@ -1703,6 +1739,7 @@ export async function POST(req: Request) {
                     if (call.name === 'correct_in_text_citations') {
                         const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas intratextuales', detail: 'Revisando formato APA 7 de citas in-text', toolName: call.name });
                         await send({ status: 'reviewing_citations', reasoning_step: citStep });
+                        const t0cit = Date.now();
                         citationCorrectionResult = await runCitationCorrectionWithAi({
                             blocks: blocks ?? [],
                             provider,
@@ -1715,19 +1752,25 @@ export async function POST(req: Request) {
                             claudeCodeModel: claudeCodeModel as string | undefined,
                             userMessage: intentMessage || effectiveMessage,
                         });
+                        logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0);
+                        executedToolNames.push(call.name);
                         executedAny = true;
                         continue;
                     }
                     if (call.name === 'enforce_parenthetical_citations') {
                         const parStep = addStep(chain, { phase: 'execute', label: 'Convirtiendo citas a formato parentético', detail: '(Autor, Año) según APA 7', toolName: call.name });
                         await send({ status: 'reviewing_citations', thought: 'Convirtiendo citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
+                        const t0par = Date.now();
                         parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
+                        logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0);
+                        executedToolNames.push(call.name);
                         executedAny = true;
                         continue;
                     }
                     if (call.name === 'audit_in_text_citations') {
                         const auditStep = addStep(chain, { phase: 'execute', label: 'Auditando consistencia de citas', detail: 'Revisando coherencia de todas las citas intratextuales', toolName: call.name });
                         await send({ status: 'auditing_citations', reasoning_step: auditStep });
+                        const t0audit = Date.now();
                         citationAuditResult = await runCitationAuditWithAi({
                             blocks: blocks ?? [],
                             provider,
@@ -1740,6 +1783,8 @@ export async function POST(req: Request) {
                             claudeCodeModel: claudeCodeModel as string | undefined,
                             userMessage: intentMessage || effectiveMessage,
                         });
+                        logToolCall(call.name, Date.now() - t0audit, 0);
+                        executedToolNames.push(call.name);
                         executedAny = true;
                         continue;
                     }
@@ -1747,6 +1792,7 @@ export async function POST(req: Request) {
                         const refSearchStep = addStep(chain, { phase: 'execute', label: 'Buscando contexto para referencias', detail: 'Consultando Crossref y fuentes web para enriquecer la lista de referencias', toolName: call.name });
                         await send({ thought: 'Iniciando búsqueda de contexto para referenciación...', reasoning_step: refSearchStep });
                         await send({ status: 'searching' });
+                        const t0ref = Date.now();
                         const lookupContext = await buildReferenceLookupContext(intentMessage || effectiveMessage, blocks ?? [], effectiveApiKey);
                         await send({ status: 'reviewing_references' });
                         await send({ thought: 'Evaluando y corrigiendo lista de referencias...', status: 'reviewing_references' });
@@ -1763,6 +1809,8 @@ export async function POST(req: Request) {
                             userMessage: intentMessage || effectiveMessage,
                             lookupContext,
                         });
+                        logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0);
+                        executedToolNames.push(call.name);
                         executedAny = true;
                         continue;
                     }
@@ -1777,13 +1825,23 @@ export async function POST(req: Request) {
                                 skillContext += `\n\nCOMENTARIOS DE REVISIÓN PENDIENTES:\n${commentLines}\n\nResuelve los que sean aplicables según el mensaje del usuario e incluye sus IDs en resolved_comment_ids del JSON.`;
                             }
                         }
+                        executedToolNames.push(call.name);
                         executedAny = true;
                         continue;
                     }
                     const toolExecStep = addStep(chain, { phase: 'execute', label: `Ejecutando: ${call.name}`, detail: `Herramienta: ${call.name}`, toolName: call.name });
                     await send({ reasoning_step: toolExecStep });
-                    const result = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
-                    if (!result) { finalizeStep(chain, toolExecStep.stepIndex, 'skipped'); continue; }
+                    const toolStartMs = Date.now();
+                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
+                    if (!rawResult) {
+                        logToolCall(call.name, Date.now() - toolStartMs, 0, 'resultado vacío');
+                        finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
+                        continue;
+                    }
+                    // Context guard: truncar resultados grandes antes de inyectar al contexto (patrón openclaw)
+                    const result = guardToolResult(rawResult, call.name);
+                    logToolCall(call.name, Date.now() - toolStartMs, result.length);
+                    executedToolNames.push(call.name);
                     toolContextStr += `\n\n=== Resultado de la herramienta ${call.name} ===\n${result}`;
                     if (call.name === 'web_search') {
                         webContext += `\n\n${result}`;

@@ -2,7 +2,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus } from 'lucide-react';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus, Plus } from 'lucide-react';
 import { motion } from 'framer-motion';
 import CommentSidebar, { CommentCard } from './CommentSidebar';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
@@ -642,6 +642,8 @@ export default function Home() {
   const [chatAttachment, setChatAttachment] = useState<{ name: string; text: string } | null>(null);
   const [chatImageAttachment, setChatImageAttachment] = useState<{ name: string; data: string; mimeType: string } | null>(null);
   const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const attachMenuRef = useRef<HTMLDivElement>(null);
   const [canvasSelection, setCanvasSelection] = useState<{ blockIndices: number[]; selectedText: string } | null>(null);
   const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
   const [isGeneratingChart, setIsGeneratingChart] = useState(false);
@@ -1155,6 +1157,18 @@ export default function Home() {
     }
   }, []);
 
+  // Cerrar menú de adjuntos al hacer clic fuera
+  useEffect(() => {
+    if (!attachMenuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (attachMenuRef.current && !attachMenuRef.current.contains(e.target as Node)) {
+        setAttachMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [attachMenuOpen]);
+
   // Auto-guardar sesión cuando cambia el hilo de chat
   useEffect(() => {
     if (!currentSessionId || chatThread.length === 0) return;
@@ -1445,6 +1459,29 @@ export default function Home() {
     };
     reader.readAsDataURL(file);
     if (chatImageRef.current) chatImageRef.current.value = '';
+  };
+
+  const handleChatPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        e.preventDefault();
+        const file = item.getAsFile();
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          const result = event.target?.result as string;
+          if (result) {
+            const [meta, data] = result.split(',');
+            const mimeType = meta.split(':')[1].split(';')[0];
+            setChatImageAttachment({ name: 'imagen-pegada.png', data, mimeType });
+          }
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+    }
   };
 
   const findBlockElement = (node: Node | null): HTMLElement | null => {
@@ -3399,15 +3436,6 @@ ${baseMsg}` : ''}`
                       className="hidden"
                       onChange={handleChatPdfChange}
                     />
-                    <button
-                      type="button"
-                      title="Adjuntar PDF"
-                      disabled={isChatting || isLoadingAttachment}
-                      onClick={() => chatPdfRef.current?.click()}
-                      className="p-2 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30 shrink-0"
-                    >
-                      {isLoadingAttachment ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
-                    </button>
                     <input
                       ref={chatImageRef}
                       type="file"
@@ -3415,15 +3443,43 @@ ${baseMsg}` : ''}`
                       className="hidden"
                       onChange={handleChatImageChange}
                     />
-                    <button
-                      type="button"
-                      title="Adjuntar Imagen para extraer Tablas o Figuras"
-                      disabled={isChatting || Boolean(chatImageAttachment)}
-                      onClick={() => chatImageRef.current?.click()}
-                      className="p-2 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30 shrink-0"
-                    >
-                      <ImagePlus className="w-4 h-4" />
-                    </button>
+                    {/* Botón + con menú de adjuntos */}
+                    <div ref={attachMenuRef} className="relative shrink-0">
+                      <button
+                        type="button"
+                        title="Adjuntar archivo o imagen"
+                        disabled={isChatting}
+                        onClick={() => setAttachMenuOpen(prev => !prev)}
+                        className="p-2 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
+                      >
+                        {isLoadingAttachment ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                      </button>
+                      {attachMenuOpen && (
+                        <div
+                          className="absolute bottom-full left-0 mb-1 w-44 bg-white border border-neutral-200 rounded-xl shadow-lg overflow-hidden z-50"
+                          onMouseLeave={() => setAttachMenuOpen(false)}
+                        >
+                          <button
+                            type="button"
+                            disabled={isLoadingAttachment}
+                            onClick={() => { setAttachMenuOpen(false); chatPdfRef.current?.click(); }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <Paperclip className="w-4 h-4 shrink-0" />
+                            Archivo / PDF
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(chatImageAttachment)}
+                            onClick={() => { setAttachMenuOpen(false); chatImageRef.current?.click(); }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <ImagePlus className="w-4 h-4 shrink-0" />
+                            Imagen
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <textarea
                       value={chatMessage}
                       onChange={(e) => setChatMessage(e.target.value)}
@@ -3433,6 +3489,7 @@ ${baseMsg}` : ''}`
                           void handleChatSubmit();
                         }
                       }}
+                      onPaste={handleChatPaste}
                       placeholder={result?.blocks ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
                       rows={2}
                       className="flex-1 pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium resize-none"
