@@ -1,4 +1,15 @@
 "use client";
+// generateId() requires a secure context (HTTPS/localhost).
+// This fallback works on plain HTTP (e.g. local network access via IP).
+function generateId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
 import React, { useRef, useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -629,7 +640,7 @@ export default function Home() {
   const canvasHistoryRef = useRef<CanvasRevision[]>([]);
   const canvasHistoryIndexRef = useRef(-1);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [currentSessionId, setCurrentSessionId] = useState<string>(() => crypto.randomUUID());
+  const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string } | null>(null);
@@ -841,7 +852,7 @@ export default function Home() {
   };
 
   const saveCheckpoint = () => {
-    const id = crypto.randomUUID();
+    const id = generateId();
     const count = chatThread.filter(m => m.checkpoint).length + 1;
     const label = `Checkpoint ${count}`;
     setCheckpoints(prev => [...prev, {
@@ -860,8 +871,8 @@ export default function Home() {
   const restoreCheckpoint = (checkpointId: string, withChanges: boolean) => {
     const cp = checkpoints.find(c => c.id === checkpointId);
     if (!cp) return;
-    const cpMsg: ChatMessage = { role: 'assistant', content: '__checkpoint__', checkpoint: { id: cp.id, label: cp.label } };
-    setChatThread([...cp.chatThread, cpMsg]);
+    // cp.chatThread already ends with the __checkpoint__ message — restore as-is
+    setChatThread([...cp.chatThread]);
     if (!withChanges) {
       syncCanvasHistoryState(cp.canvasHistory, cp.canvasHistoryIndex);
       setComments(cp.comments);
@@ -951,7 +962,10 @@ export default function Home() {
     if (aiProvider === 'gemini-api') return getAuxiliaryApiKey();
     if (aiProvider === 'github-copilot') return getAuxiliaryApiKey();
     if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
-    return undefined;
+    // Para otros proveedores (claude-code, etc.): enviar la key auxiliar si está configurada,
+    // ya que la búsqueda web siempre requiere Gemini API key independientemente del proveedor principal.
+    const auxKey = getAuxiliaryApiKey();
+    return auxKey || undefined;
   };
 
   const handleClearCache = async () => {
@@ -1209,7 +1223,7 @@ export default function Home() {
   }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments]);
 
   const createNewSession = (keepBlocks: boolean) => {
-    setCurrentSessionId(crypto.randomUUID());
+    setCurrentSessionId(generateId());
     setChatThread([]);
     setChatMessage('');
     if (!keepBlocks) {
@@ -2485,11 +2499,11 @@ ${baseMsg}` : ''}`
                         </>
                       )}
 
-                      {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                      {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
                         <>
                           <div className="flex flex-col gap-1.5">
                             <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
-                              {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key auxiliar (Google AI Studio)'}
+                              {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key para búsqueda web (Google AI Studio)'}
                             </label>
                             <input
                               id="api-key-input"
@@ -3234,8 +3248,30 @@ ${baseMsg}` : ''}`
                       </div>
                     </div>
                   )}
-                  {chatThread.map((msg, i) => (
-                    <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  {chatThread.map((msg, i) => {
+                    // Skip the invisible checkpoint sentinel message
+                    if (msg.content === '__checkpoint__') return null;
+                    // Checkpoint: find the nearest checkpoint BEFORE this user message
+                    const prevCheckpoint = msg.role === 'user'
+                      ? (() => {
+                          // walk backwards to find the most recent __checkpoint__ message before index i
+                          for (let j = i - 1; j >= 0; j--) {
+                            if (chatThread[j].checkpoint) return chatThread[j].checkpoint ?? null;
+                            if (chatThread[j].role === 'user') break; // stop at previous user msg
+                          }
+                          return null;
+                        })()
+                      : null;
+                    return (<div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} items-end gap-1`}>
+                      {msg.role === 'user' && prevCheckpoint && (
+                        <button
+                          onClick={() => setRestoreDialog({ id: prevCheckpoint.id, label: prevCheckpoint.label })}
+                          className="shrink-0 w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center hover:bg-neutral-200 transition-colors mb-0.5"
+                          title="Restaurar a este punto"
+                        >
+                          <Undo2 className="w-3 h-3 text-neutral-500" />
+                        </button>
+                      )}
                       <div className={`max-w-[90%] p-3 rounded-2xl text-sm shadow-sm ${msg.role === 'user'
                         ? 'bg-blue-600 text-white rounded-br-none'
                         : 'bg-white border border-neutral-200 text-neutral-800 rounded-bl-none'
@@ -3337,20 +3373,7 @@ ${baseMsg}` : ''}`
                             </div>
                           );
                         })()}
-                        {msg.checkpoint ? (
-                          <button
-                            onClick={() => setRestoreDialog({ id: msg.checkpoint!.id, label: msg.checkpoint!.label })}
-                            className="flex items-center gap-2 py-0.5 w-full text-left hover:opacity-80 transition-opacity"
-                          >
-                            <div className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center shrink-0">
-                              <History className="w-3 h-3 text-emerald-600" />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-xs font-semibold text-emerald-700">{msg.checkpoint.label}</p>
-                              <p className="text-[10px] text-neutral-400">Toca para restaurar este punto</p>
-                            </div>
-                          </button>
-                        ) : msg.content === '__thinking__' ? (
+                        {msg.content === '__checkpoint__' ? null : msg.content === '__thinking__' ? (
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">
                             <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
                             Pensando...
@@ -3405,7 +3428,7 @@ ${baseMsg}` : ''}`
                         )}
                       </div>
                     </div>
-                  ))}
+                  ); })}
                   <div ref={chatEndRef} />
                 </div>
 

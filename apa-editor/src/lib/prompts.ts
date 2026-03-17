@@ -159,6 +159,7 @@ TAREAS PRINCIPALES:
            - {"op":"insert","after":N,"block":{...bloque completo...}}  → inserta después del bloque N (-1 = al inicio)
            - {"op":"move","from":N,"to":N}                              → mueve el bloque de posición a posición
          IMPORTANTE: Los índices corresponden al estado del array DESPUÉS de aplicar las ops anteriores (aplica secuencialmente).
+         REGLA DE REFERENCIAS: Todo bloque nuevo con type="Reference" debe insertarse SIEMPRE después del último bloque existente con type="Reference" (al final de la sección de Referencias). NUNCA insertes bloques Reference en el cuerpo del texto.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}
 
    C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
@@ -179,14 +180,17 @@ TAREAS PRINCIPALES:
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = []): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = []): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
+    const headingsCtx = docHeadings.length > 0
+        ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
+        : '';
     const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS/SKILLS PREVIAS (Úsalos para decidir si necesitas más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
     const executedNote = executedTools.length > 0
         ? `HERRAMIENTAS YA EJECUTADAS EN ESTA SESIÓN (no volver a invocar): ${executedTools.join(', ')}.\n\n`
         : '';
     return (
-        `${context}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${executedNote}` +
+        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${executedNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora.\n\n` +
         `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +

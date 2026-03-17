@@ -52,20 +52,87 @@ function dedupeSearchQueries(queries: string[]): string[] {
     return deduped.slice(0, 3);
 }
 
-export function buildSearchQueries(message: string, blocks: any[]): string[] {
-    const trimmedMessage = message.trim();
-    const queries = [trimmedMessage];
+export function buildSearchQueries(message: string, _blocks: any[]): string[] {
+    return dedupeSearchQueries([message.trim()]);
+}
 
-    // Enriquecer la búsqueda con el título del documento si está disponible
-    if (Array.isArray(blocks) && blocks.length > 0) {
-        const titleBlock = blocks.find((b: any) => ['Heading1', 'Title', 'TitlePage'].includes(b.type));
-        const title = (titleBlock?.metadata?.title ?? titleBlock?.text ?? '').trim();
-        if (title && !trimmedMessage.toLowerCase().includes(title.toLowerCase().slice(0, 20))) {
-            queries.push(`${trimmedMessage.slice(0, 180)} ${title}`.trim());
-        }
+/**
+ * Usa un LLM para generar 2-3 queries de búsqueda inteligentes basadas en el
+ * contenido real del documento y el pedido del usuario.
+ * Si no hay API key o falla, devuelve el mensaje del usuario como fallback.
+ */
+export async function generateSearchQueries(options: {
+    userMessage: string;
+    blocks: any[];
+    docTitle: string;
+    apiKey?: string;
+}): Promise<string[]> {
+    const { userMessage, blocks, docTitle, apiKey } = options;
+
+    if (!apiKey?.trim()) {
+        return dedupeSearchQueries([userMessage.trim() || docTitle || 'información académica']);
     }
 
-    return dedupeSearchQueries(queries);
+    // Extracto de párrafos reales (no headings estructurales)
+    const paragraphs = Array.isArray(blocks)
+        ? blocks
+            .filter((b: any) => b.type === 'Paragraph' && typeof b.text === 'string' && b.text.trim().length > 40)
+            .map((b: any) => (b.text as string).trim())
+            .join(' ')
+            .slice(0, 1500)
+        : '';
+
+    const docContext = [
+        docTitle ? `Título: ${docTitle}` : '',
+        paragraphs ? `Contenido: ${paragraphs}` : '',
+    ].filter(Boolean).join('\n');
+
+    if (!docContext) {
+        return dedupeSearchQueries([userMessage.trim() || 'información académica']);
+    }
+
+    const prompt = `Eres un asistente de búsqueda académica. Genera 2-3 queries de búsqueda web específicas y variadas para encontrar información relevante sobre el tema de este documento académico.
+
+${docContext}
+
+Pedido del usuario: "${userMessage}"
+
+Reglas:
+- Busca el TEMA REAL del documento (sector, fenómeno, industria, país) — NO el nombre de empresas ni entidades ficticias
+- Varía los ángulos: estadísticas/datos, estudios académicos, tendencias recientes
+- Usa español o inglés según lo que mejor devuelva resultados académicos
+- Sé específico: incluye año (ej: 2023 o 2024), país o región si es relevante
+
+Responde ÚNICAMENTE con un JSON array de strings. Ejemplo: ["comercio electrónico Colombia 2024 estadísticas", "e-commerce Latin America growth trends", "ventas online Colombia DANE 2023"]`;
+
+    try {
+        const model = 'gemini-2.5-flash-lite';
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                generationConfig: { temperature: 0, maxOutputTokens: 200 },
+            }),
+            signal: AbortSignal.timeout(8_000),
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const text: string = json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+        const match = text.match(/\[[\s\S]*\]/);
+        if (match) {
+            const parsed = JSON.parse(match[0]);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                return dedupeSearchQueries(parsed.map(String).filter(Boolean));
+            }
+        }
+    } catch {
+        // silencioso — usar fallback
+    }
+
+    return dedupeSearchQueries([userMessage.trim() || docTitle || 'información académica']);
 }
 
 function mergeWebSearchResults(entries: Array<{ query: string; result: Awaited<ReturnType<typeof webSearch>> }>): Awaited<ReturnType<typeof webSearch>> {

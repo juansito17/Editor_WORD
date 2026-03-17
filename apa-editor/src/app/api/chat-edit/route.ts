@@ -4,7 +4,7 @@ import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildSearchQueries, buildWebSearchContext, performWebSearch } from '../../../lib/searchService';
+import { buildSearchQueries, buildWebSearchContext, generateSearchQueries, performWebSearch } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
@@ -914,66 +914,38 @@ function classifyEditScope(_message: string): EditScope {
 }
 
 /**
- * Aplica una lista de operaciones quirúrgicas sobre el array de bloques original.
- * Todos los índices hacen referencia al documento ORIGINAL (antes de aplicar cualquier op).
- *
- * Orden de aplicación para evitar desplazamiento de índices:
- *   1. modify  — no cambia la longitud, usa índices originales directamente
- *   2. delete  — en orden DESCENDENTE de índice para que las eliminaciones previas no desplacen los siguientes
- *   3. insert  — en orden DESCENDENTE de `after` por la misma razón
- *   4. move    — se resuelve después de las demás (from/to sobre el array ya modificado)
+ * Aplica una lista de operaciones quirúrgicas sobre el array de bloques.
+ * Las ops se aplican en ORDEN SECUENCIAL: cada índice corresponde al estado del array
+ * DESPUÉS de haber aplicado todas las ops anteriores — igual que le indica el prompt a la IA.
  *
  * Operaciones soportadas:
- *   - {op:"modify", index:N, block:{...}}  — reemplaza el bloque en posición N (índice original)
- *   - {op:"delete", index:N}               — elimina el bloque en posición N (índice original)
- *   - {op:"insert", after:N, block:{...}}  — inserta después de N (índice original; -1 = al inicio)
- *   - {op:"move", from:N, to:N}            — mueve (índices sobre el array ya parcialmente modificado)
+ *   - {op:"modify", index:N, block:{...}}  — reemplaza el bloque en posición N
+ *   - {op:"delete", index:N}               — elimina el bloque en posición N
+ *   - {op:"insert", after:N, block:{...}}  — inserta después de N (-1 = al inicio)
+ *   - {op:"move", from:N, to:N}            — mueve el bloque de `from` a `to`
  */
 export function applyOps(originalBlocks: any[], ops: any[]): any[] {
+    const result = [...originalBlocks];
     const valid = ops.filter(op => op && typeof op.op === 'string');
 
-    // 1. MODIFY: aplicar en cualquier orden (no cambia longitud)
-    const result = [...originalBlocks];
     for (const op of valid) {
         if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
             if (op.index >= 0 && op.index < result.length) {
-                // Preservar commentIds del original si el AI los omitió
                 const original = result[op.index];
                 result[op.index] = {
                     ...op.block,
                     commentIds: op.block.commentIds ?? original?.commentIds,
                 };
             }
-        }
-    }
-
-    // 2. DELETE: ordenar de mayor a menor índice para evitar desplazamiento
-    const deleteOps = valid
-        .filter(op => op.op === 'delete' && typeof op.index === 'number')
-        .sort((a, b) => b.index - a.index);
-    for (const op of deleteOps) {
-        if (op.index >= 0 && op.index < result.length) {
-            result.splice(op.index, 1);
-        }
-    }
-
-    // 3. INSERT: ordenar de mayor a menor `after` para mantener posiciones relativas correctas
-    const insertOps = valid
-        .filter(op => op.op === 'insert' && op.block)
-        .sort((a, b) => {
-            const aAfter = typeof a.after === 'number' ? a.after : result.length - 1;
-            const bAfter = typeof b.after === 'number' ? b.after : result.length - 1;
-            return bAfter - aAfter;
-        });
-    for (const op of insertOps) {
-        const after = typeof op.after === 'number' ? op.after : result.length - 1;
-        const insertAt = Math.min(after + 1, result.length);
-        result.splice(Math.max(insertAt, 0), 0, op.block);
-    }
-
-    // 4. MOVE: procesar sobre el array ya modificado (from/to son posiciones actuales)
-    for (const op of valid) {
-        if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
+        } else if (op.op === 'delete' && typeof op.index === 'number') {
+            if (op.index >= 0 && op.index < result.length) {
+                result.splice(op.index, 1);
+            }
+        } else if (op.op === 'insert' && op.block) {
+            const after = typeof op.after === 'number' ? op.after : result.length - 1;
+            const insertAt = Math.min(after + 1, result.length);
+            result.splice(Math.max(insertAt, 0), 0, op.block);
+        } else if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
             if (op.from >= 0 && op.from < result.length) {
                 const [block] = result.splice(op.from, 1);
                 const insertIdx = Math.min(Math.max(op.to, 0), result.length);
@@ -1121,10 +1093,11 @@ async function planToolCallsWithRest(
     toolContext: string = '',
     memoryContext: string = '',
     executedTools: string[] = [],
+    docHeadings: string[] = [],
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings);
 
     try {
         const res = await fetch(endpoint, {
@@ -1168,6 +1141,7 @@ async function planToolCallsWithCli(
     toolContext: string = '',
     memoryContext: string = '',
     executedTools: string[] = [],
+    docHeadings: string[] = [],
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
@@ -1177,7 +1151,7 @@ async function planToolCallsWithCli(
         maxOutputTokens: 256,
         enableGoogleSearch: false,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -1215,7 +1189,7 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             console.warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools);
+            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools, docHeadings);
         }
         console.warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
@@ -1231,8 +1205,9 @@ async function planToolCallsWithCopilot(
     toolContext: string = '',
     memoryContext: string = '',
     executedTools: string[] = [],
+    docHeadings: string[] = [],
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -1275,11 +1250,12 @@ async function planToolCallsWithClaudeCode(
     toolContext: string = '',
     memoryContext: string = '',
     executedTools: string[] = [],
+    docHeadings: string[] = [],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools
         .map(t => `- ${t.name}: ${t.description}`)
         .join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Responde ÚNICAMENTE con un array JSON de herramientas a invocar. Formato: [{"name":"tool_name","args":{}}]. Si no se necesita ninguna herramienta, responde []. No incluyas explicaciones ni markdown.`;
     const systemPrompt = 'Eres un planificador de herramientas. Analiza el mensaje del usuario y devuelve SOLO un array JSON con las herramientas necesarias. Sin texto adicional.';
@@ -1289,7 +1265,7 @@ async function planToolCallsWithClaudeCode(
             prompt: planningPrompt,
             claudeCodePath,
             modelId: claudeCodeModel,
-            signal: AbortSignal.timeout(20_000),
+            signal: AbortSignal.timeout(45_000),
         });
         const jsonMatch = raw.match(/\[[\s\S]*\]/);
         if (!jsonMatch) return null;
@@ -1316,6 +1292,7 @@ export async function planToolCalls(
         claudeCodePath?: string;
         claudeCodeModel?: string;
         executedTools?: string[];
+        docHeadings?: string[];
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -1323,6 +1300,7 @@ export async function planToolCalls(
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
     const memoryContext = options.memoryContext ?? '';
     const executedTools = options.executedTools ?? [];
+    const docHeadings = options.docHeadings ?? [];
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
@@ -1334,6 +1312,7 @@ export async function planToolCalls(
             toolContext,
             memoryContext,
             executedTools,
+            docHeadings,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1349,6 +1328,7 @@ export async function planToolCalls(
             toolContext,
             memoryContext,
             executedTools,
+            docHeadings,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1363,13 +1343,14 @@ export async function planToolCalls(
             toolContext,
             memoryContext,
             executedTools,
+            docHeadings,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
-        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools);
+        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools, docHeadings);
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
@@ -1387,11 +1368,15 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, er
 
 /** Trunca el resultado de una herramienta si supera el límite de caracteres (context guard inspirado en openclaw). */
 const MAX_TOOL_RESULT_CHARS = 6000;
+// web_search ya aplica su propio límite interno en buildWebSearchContext (~6000 chars de resultados
+// más metadatos de fuentes), así que necesita un techo más alto para no cortar las URLs/fuentes.
+const MAX_TOOL_RESULT_CHARS_WEB = 12_000;
 function guardToolResult(result: string, toolName: string): string {
-    if (result.length <= MAX_TOOL_RESULT_CHARS) return result;
-    const truncated = result.slice(0, MAX_TOOL_RESULT_CHARS);
-    console.warn(`guardToolResult: resultado de "${toolName}" truncado (${result.length} → ${MAX_TOOL_RESULT_CHARS} chars)`);
-    return truncated + `\n\n[...resultado truncado: ${result.length - MAX_TOOL_RESULT_CHARS} caracteres omitidos para preservar el contexto]`;
+    const limit = toolName === 'web_search' ? MAX_TOOL_RESULT_CHARS_WEB : MAX_TOOL_RESULT_CHARS;
+    if (result.length <= limit) return result;
+    const truncated = result.slice(0, limit);
+    console.warn(`guardToolResult: resultado de "${toolName}" truncado (${result.length} → ${limit} chars)`);
+    return truncated + `\n\n[...resultado truncado: ${result.length - limit} caracteres omitidos para preservar el contexto]`;
 }
 
 /** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
@@ -1401,12 +1386,15 @@ async function executeTool(
     apiKey: string | undefined,
     webSearchPrimaryModel: WebSearchModelId | undefined,
     send: (data: object) => Promise<void>,
+    userMessage: string = '',
+    docTitle: string = '',
 ): Promise<string> {
     if (call.name === 'web_search') {
         await send({ status: 'searching' });
         try {
-            const query = String(call.args.query ?? '');
-            const { result, mode } = await performWebSearch(buildSearchQueries(query, blocks), apiKey, webSearchPrimaryModel);
+            // Ignorar la query del planner — generar queries inteligentes con el LLM
+            const queries = await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
+            const { result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel);
             await send({ status: 'thinking' });
             return buildWebSearchContext(result, mode);
         } catch (e) {
@@ -1664,6 +1652,13 @@ export async function POST(req: Request) {
                 blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
                 ?? blocks?.find((b: any) => ['Title', 'Heading1'].includes(b.type))?.text?.trim()
                 ?? '';
+            // Extracto temático: primeros párrafos con contenido real (no headings estructurales)
+            const docHeadings: string[] = Array.isArray(blocks)
+                ? blocks
+                    .filter((b: any) => b.type === 'Paragraph' && b.text?.trim().length > 40)
+                    .map((b: any) => (b.text as string).trim().slice(0, 200))
+                    .slice(0, 3)
+                : [];
             const aiLongFormPlan = await inferLongFormSubagentPlanWithAi({
                 userMessage: intentMessage || effectiveMessage,
                 docTitle,
@@ -1710,10 +1705,13 @@ export async function POST(req: Request) {
                     claudeCodePath: claudeCodePath as string | undefined,
                     claudeCodeModel: claudeCodeModel as string | undefined,
                     executedTools: executedToolNames,
+                    docHeadings,
                 }, toolContextStr);
 
-                // Filtrar herramientas ya ejecutadas (no-repeat, patrón openclaw)
-                let callsToRun = (currentToolCalls ?? []).filter(c => !executedToolNames.includes(c.name));
+                // Filtrar herramientas ya ejecutadas — web_search puede repetirse con queries distintas
+                const repeatable = new Set(['web_search']);
+                let callsToRun = (currentToolCalls ?? []).filter(c => repeatable.has(c.name) || !executedToolNames.includes(c.name));
+
                 if (!longFormToolApplied && aiLongFormPlan && !callsToRun.some(call => call.name === 'plan_long_form_writing')) {
                     callsToRun = [
                         ...callsToRun,
@@ -1841,7 +1839,7 @@ export async function POST(req: Request) {
                     const toolExecStep = addStep(chain, { phase: 'execute', label: `Ejecutando: ${call.name}`, detail: `Herramienta: ${call.name}`, toolName: call.name });
                     await send({ reasoning_step: toolExecStep });
                     const toolStartMs = Date.now();
-                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send);
+                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle);
                     if (!rawResult) {
                         logToolCall(call.name, Date.now() - toolStartMs, 0, 'resultado vacío');
                         finalizeStep(chain, toolExecStep.stepIndex, 'skipped');

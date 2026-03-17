@@ -74,14 +74,15 @@ async function* runClaudeProcess(options: {
         ));
     });
 
-    proc.on('close', (code) => {
-        if (code !== 0) {
+    proc.on('close', (code, signal) => {
+        if (code === 0 || (code === null && signal)) {
+            // code=null + signal means killed by OS signal (e.g. SIGTERM from AbortSignal timeout) — treat as cancellation, not error
+            exitResolve();
+        } else {
             exitReject(new Error(
                 `Claude Code terminó con código ${code}.` +
                 (stderrOutput ? ` stderr: ${stderrOutput.slice(0, 300)}` : '')
             ));
-        } else {
-            exitResolve();
         }
     });
 

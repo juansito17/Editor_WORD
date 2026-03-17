@@ -27,7 +27,7 @@
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Consulta de búsqueda optimizada. Incluye el tema del documento para obtener referencias relevantes."
+                    "description": "Consulta de búsqueda académica. Genera una query con los temas reales del documento: área temática, sector, fenómeno o datos que se investigan (ej: 'comercio electrónico Colombia estadísticas 2024', 'consumo digital LATAM tendencias'). Si el usuario pide 'busca más info' sin especificar, infiere el tema central del documento a partir de sus secciones y genera una query relevante."
                 }
             },
             "required": [

@@ -818,7 +818,7 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
     return docxContent;
 }
 
-function buildFigureBlock(block: any, figureIndex: number): any[] {
+function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, string> = new Map()): any[] {
     const m = block.metadata || {};
     const docxContent = [];
 
@@ -857,7 +857,11 @@ function buildFigureBlock(block: any, figureIndex: number): any[] {
 
     if (m.note) {
         const figNoteText = String(m.note).replace(/\*\*/g, '').replace(/\*/g, '').replace(/^Nota\.\s*/i, '');
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }), new TextRun({ text: figNoteText, font: 'Times New Roman', size: 24 })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        const noteRuns = [
+            new TextRun({ text: `Nota. `, font: 'Times New Roman', size: 24, italics: true }),
+            ...parseCitationRuns(figNoteText, tagMap, { font: 'Times New Roman', size: 24 }),
+        ];
+        docxContent.push(new Paragraph({ children: noteRuns, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
     }
 
     return docxContent;
@@ -1076,7 +1080,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
 
                 if (effectiveBlock.type === 'Figure') {
                     figureCount++;
-                    return buildFigureBlock(effectiveBlock, figureCount);
+                    return buildFigureBlock(effectiveBlock, figureCount, tagMap);
                 }
 
                 const referenceMeta: ReferenceMetadata | null = effectiveBlock.type === 'Reference'
