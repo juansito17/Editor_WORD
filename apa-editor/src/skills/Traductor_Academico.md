@@ -1,5 +1,6 @@
 ---
 name: Traductor_Academico
+role: academic_translator
 description: Úsalo cuando el usuario solicita traducir un texto del inglés al español (o viceversa), o mejorar la formalidad de un texto traducido previamente para que encaje en un documento de investigación académica.
 ---
 

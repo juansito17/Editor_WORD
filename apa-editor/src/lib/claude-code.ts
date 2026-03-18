@@ -9,8 +9,9 @@ async function* runClaudeProcess(options: {
     claudeCodePath: string;
     modelId: string;
     signal?: AbortSignal;
+    images?: { data: string; mimeType: string }[];
 }): AsyncGenerator<string> {
-    const { systemPrompt, prompt, claudeCodePath, modelId, signal } = options;
+    const { systemPrompt, prompt, claudeCodePath, modelId, signal, images } = options;
 
     // On Windows, very long args can hit the CreateProcess limit (~32767 chars).
     // When the system prompt would push us over the safe threshold, embed it inside
@@ -32,9 +33,22 @@ async function* runClaudeProcess(options: {
         '-p',
     );
 
-    const userContent = embedSystemPrompt
+    const textContent = embedSystemPrompt
         ? `<system>\n${systemPrompt}\n</system>\n\n${prompt}`
         : prompt;
+
+    let userContent: string | any[];
+    if (images && images.length > 0) {
+        userContent = [
+            ...images.map(img => ({
+                type: 'image',
+                source: { type: 'base64', media_type: img.mimeType, data: img.data },
+            })),
+            { type: 'text', text: textContent },
+        ];
+    } else {
+        userContent = textContent;
+    }
     const messages = [{ role: 'user', content: userContent }];
 
     // Remove ANTHROPIC_API_KEY so Claude Code manages its own auth
@@ -138,6 +152,7 @@ export async function* streamClaudeCode(options: {
     claudeCodePath?: string;
     modelId?: string;
     signal?: AbortSignal;
+    images?: { data: string; mimeType: string }[];
 }): AsyncGenerator<string> {
     yield* runClaudeProcess({
         systemPrompt: options.systemPrompt,
@@ -145,6 +160,7 @@ export async function* streamClaudeCode(options: {
         claudeCodePath: options.claudeCodePath?.trim() || 'claude',
         modelId: options.modelId?.trim() || DEFAULT_CLAUDE_CODE_MODEL,
         signal: options.signal,
+        images: options.images,
     });
 }
 

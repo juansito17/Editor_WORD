@@ -10,7 +10,7 @@ function generateId(): string {
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
 }
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus, Plus } from 'lucide-react';
@@ -156,6 +156,7 @@ interface ChatMessage {
   content: string;
   thoughts?: string[];
   selectionPreview?: string;
+  images?: { name: string; data: string; mimeType: string }[];
   reasoningSteps?: ReasoningStep[];
   taskPlan?: TaskPlan;
   verificationResult?: VerificationResult;
@@ -614,6 +615,71 @@ function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], s
     createdAt: Date.now(),
   };
 }
+// ─── ChatInputArea: componente aislado para evitar re-renders al escribir ─────
+interface ChatInputAreaHandle {
+  setValue: (v: string) => void;
+}
+
+interface ChatInputAreaProps {
+  onSubmit: (message: string) => void;
+  onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
+  isChatting: boolean;
+  placeholder: string;
+  hasAttachment: boolean;
+  onStop: () => void;
+}
+
+const ChatInputArea = React.memo(React.forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(function ChatInputArea({
+  onSubmit, onPaste, isChatting, placeholder, hasAttachment, onStop,
+}, ref) {
+  const [value, setValue] = React.useState('');
+
+  React.useImperativeHandle(ref, () => ({ setValue }), []);
+
+  const submit = () => {
+    if (!value.trim() && !hasAttachment) return;
+    onSubmit(value);
+    setValue('');
+  };
+
+  return (
+    <>
+      <textarea
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            submit();
+          }
+        }}
+        onPaste={onPaste}
+        placeholder={placeholder}
+        rows={2}
+        className="flex-1 pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium resize-none"
+      />
+      {isChatting ? (
+        <button
+          type="button"
+          title="Detener generación"
+          onClick={onStop}
+          className="absolute right-2 top-2 p-2 text-red-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
+        >
+          <Square className="w-4 h-4 fill-current" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={submit}
+          disabled={(!value.trim() && !hasAttachment) || isChatting}
+          className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
+        >
+          <Send className="w-4 h-4" />
+        </button>
+      )}
+    </>
+  );
+}));
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function Home() {
@@ -625,7 +691,6 @@ export default function Home() {
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(false);
-  const [chatMessage, setChatMessage] = useState('');
   const [chatThread, setChatThread] = useState<ChatMessage[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -651,7 +716,7 @@ export default function Home() {
   const chatImageRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [chatAttachment, setChatAttachment] = useState<{ name: string; text: string } | null>(null);
-  const [chatImageAttachment, setChatImageAttachment] = useState<{ name: string; data: string; mimeType: string } | null>(null);
+  const [chatImageAttachment, setChatImageAttachment] = useState<{ name: string; data: string; mimeType: string }[]>([]);
   const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const attachMenuRef = useRef<HTMLDivElement>(null);
@@ -659,6 +724,13 @@ export default function Home() {
   const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
   const [isGeneratingChart, setIsGeneratingChart] = useState(false);
   const [chartGenerationError, setChartGenerationError] = useState<string | null>(null);
+
+  // Refs estables para callbacks del ChatInputArea (evitan re-renders al escribir)
+  const chatInputAreaRef = useRef<ChatInputAreaHandle>(null);
+  const handleSubmitRef = useRef<(msg: string) => void>(() => {});
+  const handlePasteRef = useRef<(e: React.ClipboardEvent<HTMLTextAreaElement>) => void>(() => {});
+  const stableOnSubmit = useCallback((msg: string) => handleSubmitRef.current(msg), []);
+  const stableOnPaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => handlePasteRef.current(e), []);
 
   // Se eliminó el listener global que limpiaba el resaltado para evitar conflictos con el sidebar.
   // El resaltado ahora es persistente hasta que se selecciona otro comentario o se cierra el documento.
@@ -1225,7 +1297,7 @@ export default function Home() {
   const createNewSession = (keepBlocks: boolean) => {
     setCurrentSessionId(generateId());
     setChatThread([]);
-    setChatMessage('');
+    chatInputAreaRef.current?.setValue('');
     if (!keepBlocks) {
       syncCanvasHistoryState([], -1);
       setContent('');
@@ -1250,7 +1322,6 @@ export default function Home() {
     setChatThread(session.chatThread);
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
-    setChatMessage('');
     setChatView('chat');
     setIsChatOpen(true);
   };
@@ -1299,7 +1370,7 @@ export default function Home() {
   const handleSolveComment = (comment: Comment) => {
     solvingCommentRef.current = comment;
     relatedCommentsCacheRef.current = findRelatedComments(comment, comments) as Comment[];
-    setChatMessage(`Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`);
+    chatInputAreaRef.current?.setValue(`Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`);
     setCanvasSelection({
       blockIndices: comment.blockIndices,
       selectedText: comment.selection,
@@ -1474,19 +1545,21 @@ export default function Home() {
   };
 
   const handleChatImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files ?? []);
+    if (!files.length) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const result = event.target?.result as string;
-      if (result) {
-        const [meta, data] = result.split(',');
-        const mimeType = meta.split(':')[1].split(';')[0];
-        setChatImageAttachment({ name: file.name, data, mimeType });
-      }
-    };
-    reader.readAsDataURL(file);
+    files.forEach(file => {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const result = event.target?.result as string;
+        if (result) {
+          const [meta, data] = result.split(',');
+          const mimeType = meta.split(':')[1].split(';')[0];
+          setChatImageAttachment(prev => [...prev, { name: file.name, data, mimeType }]);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
     if (chatImageRef.current) chatImageRef.current.value = '';
   };
 
@@ -1504,7 +1577,7 @@ export default function Home() {
           if (result) {
             const [meta, data] = result.split(',');
             const mimeType = meta.split(':')[1].split(';')[0];
-            setChatImageAttachment({ name: 'imagen-pegada.png', data, mimeType });
+            setChatImageAttachment(prev => [...prev, { name: `imagen-pegada-${Date.now()}.png`, data, mimeType }]);
           }
         };
         reader.readAsDataURL(file);
@@ -1542,9 +1615,8 @@ export default function Home() {
     });
   };
 
-  const handleChatSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if ((!chatMessage.trim() && !chatAttachment && !chatImageAttachment) || isChatting) return;
+  const handleChatSubmit = async (message: string) => {
+    if ((!message.trim() && !chatAttachment && !chatImageAttachment.length) || isChatting) return;
 
     const solvingComment = solvingCommentRef.current;
     const relatedComments = relatedCommentsCacheRef.current;
@@ -1552,14 +1624,15 @@ export default function Home() {
     relatedCommentsCacheRef.current = [];
 
     const attachment = chatAttachment;
-    const baseMsg = chatMessage.trim();
+    const baseMsg = message.trim();
+    const imageCount = chatImageAttachment.length;
     const userMsg = attachment
       ? `[PDF adjunto: "${attachment.name}"]
 
 ${attachment.text.slice(0, 8000)}${baseMsg ? `
 
 ${baseMsg}` : ''}`
-      : baseMsg;
+      : baseMsg || (imageCount > 0 ? `[${imageCount === 1 ? '1 imagen adjunta' : `${imageCount} imágenes adjuntas`}]` : '');
 
     const capturedSelection = canvasSelection;
     const previousBlocks = result?.blocks ?? [];
@@ -1577,14 +1650,14 @@ ${baseMsg}` : ''}`
       role: 'user',
       content: displayMsg,
       selectionPreview: capturedSelection?.selectedText,
+      images: chatImageAttachment.length > 0 ? [...chatImageAttachment] : undefined,
     }]);
-    setChatMessage('');
 
     // Captured reference to pass onto fetch before setting to null
-    const imageToUpload = chatImageAttachment ? { data: chatImageAttachment.data, mimeType: chatImageAttachment.mimeType } : undefined;
+    const imageToUpload = chatImageAttachment.length > 0 ? chatImageAttachment.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
 
     setChatAttachment(null);
-    setChatImageAttachment(null);
+    setChatImageAttachment([]);
     setCanvasSelection(null);
     setIsChatting(true);
 
@@ -1603,7 +1676,7 @@ ${baseMsg}` : ''}`
         body: JSON.stringify({
           blocks: result?.blocks ?? [],
           message: userMsg,
-          history: chatThread.slice(-4).map(m => ({ role: m.role, content: m.content })),
+          history: chatThread.map(m => ({ role: m.role, content: m.content })),
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
@@ -1622,7 +1695,7 @@ ${baseMsg}` : ''}`
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
-          chatImage: imageToUpload,
+          chatImage: imageToUpload ?? [],
           selectionContext: capturedSelection ?? undefined,
           userMemory: (() => { try { return JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]'); } catch { return []; } })(),
           solvingComment: solvingComment ?? undefined,
@@ -1869,6 +1942,10 @@ ${baseMsg}` : ''}`
       setIsChatting(false);
     }
   };
+
+  // Actualizar refs en cada render para que los callbacks estables siempre tengan el closure más reciente
+  handleSubmitRef.current = handleChatSubmit;
+  handlePasteRef.current = handleChatPaste;
 
   const handleDownloadDocx = async () => {
     if (!result?.blocks) return;
@@ -3239,7 +3316,7 @@ ${baseMsg}` : ''}`
                         ].map(s => (
                           <button
                             key={s}
-                            onClick={() => setChatMessage(s)}
+                            onClick={() => chatInputAreaRef.current?.setValue(s)}
                             className="text-left text-xs bg-white border border-neutral-200 rounded-xl px-3 py-2 hover:border-blue-400 hover:bg-blue-50 transition-all text-neutral-700"
                           >
                             {s}
@@ -3390,7 +3467,20 @@ ${baseMsg}` : ''}`
                           </p>
                         ) : msg.role === 'user' ? (
                           <div className="leading-relaxed">
-                            <p>{msg.content}</p>
+                            {msg.images && msg.images.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 mb-2">
+                                {msg.images.map((img, idx) => (
+                                  <img
+                                    key={idx}
+                                    src={`data:${img.mimeType};base64,${img.data}`}
+                                    alt={img.name}
+                                    title={img.name}
+                                    className="h-20 w-20 object-cover rounded-lg border border-blue-400/40"
+                                  />
+                                ))}
+                              </div>
+                            )}
+                            {msg.content && <p>{msg.content}</p>}
                             {msg.selectionPreview && (
                               <details className="mt-2 rounded-lg border border-blue-400/40 bg-blue-700/20 text-xs open:bg-blue-700/10">
                                 <summary className="cursor-pointer select-none px-2.5 py-1.5 font-semibold text-blue-100 list-none flex items-center gap-1.5">
@@ -3465,7 +3555,7 @@ ${baseMsg}` : ''}`
                     </button>
                   </div>
                 )}
-                <form onSubmit={handleChatSubmit} className="p-4 pt-2 border-t-0 bg-white">
+                <form onSubmit={(e) => e.preventDefault()} className="p-4 pt-2 border-t-0 bg-white">
                   {/* Chip de adjunto PDF */}
                   {chatAttachment && (
                     <div className="flex items-center gap-2 mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700 font-medium">
@@ -3476,14 +3566,26 @@ ${baseMsg}` : ''}`
                       </button>
                     </div>
                   )}
-                  {/* Chip de adjunto Imagen */}
-                  {chatImageAttachment && (
-                    <div className="flex items-center gap-2 mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700 font-medium">
-                      <ImagePlus className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate flex-1">{chatImageAttachment.name}</span>
-                      <button type="button" onClick={() => setChatImageAttachment(null)} className="shrink-0 hover:text-blue-900">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                  {/* Miniaturas de imágenes adjuntas */}
+                  {chatImageAttachment.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {chatImageAttachment.map((img, i) => (
+                        <div key={i} className="relative group">
+                          <img
+                            src={`data:${img.mimeType};base64,${img.data}`}
+                            alt={img.name}
+                            title={img.name}
+                            className="h-16 w-16 object-cover rounded-lg border border-blue-200"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setChatImageAttachment(prev => prev.filter((_, j) => j !== i))}
+                            className="absolute -top-1.5 -right-1.5 bg-white border border-neutral-200 rounded-full p-0.5 shadow-sm opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50"
+                          >
+                            <X className="w-3 h-3 text-neutral-500 hover:text-red-500" />
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   )}
                   <div className="relative flex items-center gap-1">
@@ -3498,6 +3600,7 @@ ${baseMsg}` : ''}`
                       ref={chatImageRef}
                       type="file"
                       accept="image/*"
+                      multiple
                       className="hidden"
                       onChange={handleChatImageChange}
                     />
@@ -3528,7 +3631,6 @@ ${baseMsg}` : ''}`
                           </button>
                           <button
                             type="button"
-                            disabled={Boolean(chatImageAttachment)}
                             onClick={() => { setAttachMenuOpen(false); chatImageRef.current?.click(); }}
                             className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
                           >
@@ -3538,38 +3640,15 @@ ${baseMsg}` : ''}`
                         </div>
                       )}
                     </div>
-                    <textarea
-                      value={chatMessage}
-                      onChange={(e) => setChatMessage(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleChatSubmit();
-                        }
-                      }}
-                      onPaste={handleChatPaste}
+                    <ChatInputArea
+                      ref={chatInputAreaRef}
+                      onSubmit={stableOnSubmit}
+                      onPaste={stableOnPaste}
+                      isChatting={isChatting}
                       placeholder={result?.blocks ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
-                      rows={2}
-                      className="flex-1 pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium resize-none"
+                      hasAttachment={Boolean(chatAttachment || chatImageAttachment.length)}
+                      onStop={() => abortControllerRef.current?.abort()}
                     />
-                    {isChatting ? (
-                      <button
-                        type="button"
-                        title="Detener generación"
-                        onClick={() => abortControllerRef.current?.abort()}
-                        className="absolute right-2 top-2 p-2 text-red-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all"
-                      >
-                        <Square className="w-4 h-4 fill-current" />
-                      </button>
-                    ) : (
-                      <button
-                        type="submit"
-                        disabled={(!chatMessage.trim() && !chatAttachment && !chatImageAttachment) || isChatting}
-                        className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
-                      >
-                        <Send className="w-4 h-4" />
-                      </button>
-                    )}
                   </div>
                 </form>
               </>

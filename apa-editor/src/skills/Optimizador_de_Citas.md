@@ -1,5 +1,6 @@
 ---
 name: Optimizador_de_Citas
+role: citation_optimizer
 description: Úsalo para maximizar el respaldo bibliográfico de un párrafo sacando provecho de las referencias cargadas. Transforma afirmaciones simples en oraciones sólidamente citadas.
 ---
 

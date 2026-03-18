@@ -1,4 +1,10 @@
 import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
+import { prepareHistory } from '@/lib/historyUtils';
+
+/** Máximo de turnos de usuario conservados en el historial antes de resumir. */
+const MAX_HISTORY_TURNS = 10;
+/** Presupuesto de tokens para el historial. Si se supera, se resume la mitad más antigua. */
+const HISTORY_TOKEN_BUDGET = 40_000;
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
@@ -220,7 +226,7 @@ async function* streamGemini(
     systemPrompt: string,
     userApiKey?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
-    chatImage?: { data: string, mimeType: string },
+    chatImages?: { data: string, mimeType: string }[],
     thinkingBudget?: number,
 ): AsyncGenerator<string> {
     const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
@@ -231,15 +237,13 @@ async function* streamGemini(
     for (const model of fallbackModels) {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${apiKey}&alt=sse`;
 
-        const parts: any[] = [{ text: prompt }];
-        if (chatImage) {
-            parts.push({
-                inlineData: {
-                    data: chatImage.data,
-                    mimeType: chatImage.mimeType
-                }
-            });
+        const parts: any[] = [];
+        if (chatImages?.length) {
+            for (const img of chatImages) {
+                parts.push({ inlineData: { data: img.data, mimeType: img.mimeType } });
+            }
         }
+        parts.push({ text: prompt });
 
         const res = await fetch(endpoint, {
             method: 'POST',
@@ -333,8 +337,9 @@ async function* streamClaudeCodeChat(
     systemPrompt: string,
     claudeCodePath?: string,
     claudeCodeModel?: string,
+    images?: { data: string; mimeType: string }[],
 ): AsyncGenerator<string> {
-    yield* streamClaudeCode({ systemPrompt, prompt, claudeCodePath, modelId: claudeCodeModel });
+    yield* streamClaudeCode({ systemPrompt, prompt, claudeCodePath, modelId: claudeCodeModel, images });
 }
 
 // ── Reparador de JSON malformado ──────────────────────────────────────────────
@@ -438,20 +443,13 @@ function buildEffectiveMessage(message: string, history: { role: string; content
     const trimmed = message.trim();
     if (!trimmed || history.length === 0) return trimmed;
 
-    // Siempre incluir contexto de la conversación anterior — el AI decide qué es relevante
-    const lastUser = [...history].reverse().find(item => item.role === 'user' && item.content.trim());
-    const lastAssistant = [...history].reverse().find(item => item.role !== 'user' && item.content.trim());
-    const contextParts = [trimmed];
+    // Incluir todo el historial de conversación para que el AI tenga contexto completo
+    const historyLines = history.map(item => {
+        const speaker = item.role === 'user' ? 'Usuario' : 'IA';
+        return `${speaker}: ${item.content.trim()}`;
+    }).join('\n');
 
-    if (lastUser?.content && lastUser.content.trim() !== trimmed) {
-        contextParts.push(`Contexto del pedido anterior: ${lastUser.content.trim()}`);
-    }
-
-    if (lastAssistant?.content) {
-        contextParts.push(`Respuesta anterior de la IA: ${lastAssistant.content.trim()}`);
-    }
-
-    return contextParts.join('\n');
+    return `${historyLines}\nUsuario: ${trimmed}`;
 }
 
 function selectRelevantReferenceBlocks(_message: string, blocks: any[]): any[] {
@@ -1568,7 +1566,7 @@ export async function POST(req: Request) {
         webSearchPrimaryModel,
         cliFallbackToApiEnabled = false,
         streaming = true,
-        chatImage,
+        chatImage: chatImages,
         claudeCodePath,
         claudeCodeModel,
         selectionContext,
@@ -1578,12 +1576,14 @@ export async function POST(req: Request) {
         compressedComments,
     } = await req.json();
 
-    if (!message) {
+    if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
         return new Response(sse({ error: 'Message is required' }), {
             status: 400,
             headers: { 'Content-Type': 'text/event-stream' },
         });
     }
+
+    console.log('[chat-edit] chatImages received:', Array.isArray(chatImages) ? `${chatImages.length} images, first data length: ${chatImages[0]?.data?.length ?? 'N/A'}` : typeof chatImages);
 
     const encoder = new TextEncoder();
     const stream = new TransformStream();
@@ -1596,13 +1596,42 @@ export async function POST(req: Request) {
     // Ejecutar en background para poder devolver el stream inmediatamente
     (async () => {
         try {
-            const recentHistory: { role: string; content: string }[] = Array.isArray(history) ? history.slice(-4) : [];
-            const userMessage = String(message);
-            const intentMessage = userMessage.trim();
-            const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory);
             const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
+
+            // Callback para que prepareHistory pueda llamar al modelo y resumir el historial antiguo
+            const callModelForSummary = (systemPrompt: string, prompt: string) =>
+                generateWithProvider({
+                    provider,
+                    prompt,
+                    systemPrompt,
+                    apiKey: bodyApiKey,
+                    githubToken,
+                    copilotModel,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
+                    claudeCodePath,
+                    claudeCodeModel,
+                });
+
+            // Preparar historial: limita por turnos, estima tokens y resume si supera el presupuesto
+            const { messages: recentHistory, hasSummary } = await prepareHistory(
+                Array.isArray(history) ? history : [],
+                MAX_HISTORY_TURNS,
+                HISTORY_TOKEN_BUDGET,
+                callModelForSummary,
+            );
+            if (hasSummary) {
+                await send({ thought: 'Historial resumido para optimizar el contexto.' });
+            }
+
+            const userMessage = String(message);
+            const imageNote = (Array.isArray(chatImages) && chatImages.length)
+                ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízala${chatImages.length > 1 ? 's' : ''} visualmente y responde en base a su contenido.]`
+                : '';
+            const intentMessage = (userMessage.trim() || imageNote.trim()) + imageNote;
+            const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
             const historyText = recentHistory.length > 0
-                ? '\n\nCONVERSACIÓN RECIENTE:\n' + recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content.slice(0, 300)}`).join('\n')
+                ? '\n\nCONVERSACIÓN PREVIA:\n' + recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content.slice(0, 500)}`).join('\n')
                 : '';
 
             const hasDocument = Array.isArray(blocks) && blocks.length > 0;
@@ -1985,14 +2014,15 @@ export async function POST(req: Request) {
             const thinkingBudget = THINKING_BUDGET[complexity] ?? 4096;
 
             // Streaming real: los tokens llegan conforme el modelo los genera
+            console.log('[chat-edit] calling stream with', chatImages?.length ?? 0, 'images, provider:', provider);
             const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
             const messageStream = provider === 'claude-code'
-                ? streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath as string | undefined, claudeCodeModel as string | undefined)
+                ? streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath as string | undefined, claudeCodeModel as string | undefined, chatImages)
                 : provider === 'gemini-cli'
                     ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled, thinkingBudget)
                     : provider === 'github-copilot'
                         ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
-                        : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImage, thinkingBudget);
+                        : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImages, thinkingBudget);
 
             // Separador fijo para dividir explicación y JSON.
             const SEP = '---JSON---';
