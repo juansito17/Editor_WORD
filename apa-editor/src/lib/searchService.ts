@@ -91,19 +91,21 @@ export async function generateSearchQueries(options: {
         return dedupeSearchQueries([userMessage.trim() || 'información académica']);
     }
 
-    const prompt = `Eres un asistente de búsqueda académica. Genera 2-3 queries de búsqueda web específicas y variadas para encontrar información relevante sobre el tema de este documento académico.
+    const prompt = `Eres un asistente de búsqueda académica. Genera 2-3 queries de búsqueda web específicas para encontrar la información que el usuario necesita.
 
 ${docContext}
 
-Pedido del usuario: "${userMessage}"
+Pedido del usuario (puede incluir contexto de conversación previa):
+"${userMessage}"
 
-Reglas:
-- Busca el TEMA REAL del documento (sector, fenómeno, industria, país) — NO el nombre de empresas ni entidades ficticias
-- Varía los ángulos: estadísticas/datos, estudios académicos, tendencias recientes
-- Usa español o inglés según lo que mejor devuelva resultados académicos
-- Sé específico: incluye año (ej: 2023 o 2024), país o región si es relevante
+Reglas — en orden de prioridad:
+1. Si el pedido menciona algo ESPECÍFICO (una ley, decreto, estudio, entidad, concepto concreto mencionado en la conversación), busca ESO directamente. Ejemplo: si se menciona "Ley 1480 de 2011", busca "Ley 1480 2011 Estatuto del Consumidor Colombia texto".
+2. Si el pedido es genérico ("busca información", "agrega fuentes"), usa el TEMA DEL DOCUMENTO para generar queries relevantes.
+3. Varía los ángulos: norma oficial, análisis académico, fuente institucional.
+4. Usa español o inglés según lo que mejor devuelva resultados.
+5. Sé específico: incluye año, país o región si es relevante.
 
-Responde ÚNICAMENTE con un JSON array de strings. Ejemplo: ["comercio electrónico Colombia 2024 estadísticas", "e-commerce Latin America growth trends", "ventas online Colombia DANE 2023"]`;
+Responde ÚNICAMENTE con un JSON array de strings. Ejemplo: ["Ley 1480 2011 Estatuto Consumidor Colombia", "Decreto 1413 2023 comercio electrónico Colombia normativa"]`;
 
     try {
         const model = 'gemini-2.5-flash-lite';
@@ -279,21 +281,33 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
     let entries: Array<{ query: string; result: SearchContextResult }> = [];
     let finalMode: 'google' | 'public' = mode;
 
-    try {
+    const settled = await Promise.allSettled(queries.map(async query => ({
+        query,
+        result: await executeSearch(query),
+    })));
+
+    const quotaError = settled.find(
+        s => s.status === 'rejected' && isGeminiQuotaExceededError(s.reason)
+    );
+
+    if (quotaError) {
+        // Al menos una búsqueda agotó la cuota — fallback completo a Crossref
+        console.warn('performWebSearch: Gemini quota exhausted; switching to public bibliographic fallback.');
+        finalMode = 'public';
         entries = await Promise.all(queries.map(async query => ({
             query,
-            result: await executeSearch(query),
+            result: await publicReferenceSearch(query),
         })));
-    } catch (error) {
-        if (mode === 'google' && isGeminiQuotaExceededError(error)) {
-            console.warn('performWebSearch: Gemini quota exhausted; switching to public bibliographic fallback.');
-            finalMode = 'public';
-            entries = await Promise.all(queries.map(async query => ({
-                query,
-                result: await publicReferenceSearch(query),
-            })));
-        } else {
-            throw error;
+    } else {
+        // Conservar solo las que tuvieron éxito; descartar timeouts/errores parciales
+        entries = settled
+            .filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled')
+            .map(s => s.value);
+
+        if (entries.length === 0) {
+            // Todas fallaron (timeouts u otros errores) — tirar el último error
+            const firstRejected = settled.find(s => s.status === 'rejected') as PromiseRejectedResult | undefined;
+            throw firstRejected?.reason ?? new Error('Todas las búsquedas web fallaron.');
         }
     }
 

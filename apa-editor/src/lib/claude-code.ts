@@ -119,6 +119,9 @@ async function* runClaudeProcess(options: {
                             if (block.type === 'text' && block.text) {
                                 yield block.text as string;
                             }
+                            if (block.type === 'thinking' && block.thinking) {
+                                yield `\x00THOUGHT\x00${block.thinking}`;
+                            }
                         }
                     }
                 } catch { /* skip malformed lines */ }

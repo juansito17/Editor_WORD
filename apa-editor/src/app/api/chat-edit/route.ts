@@ -1,4 +1,4 @@
-import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
+import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery, isGeminiSearchCooldownActive } from '@/lib/referenceTools';
 import { prepareHistory } from '@/lib/historyUtils';
 
 /** Máximo de turnos de usuario conservados en el historial antes de resumir. */
@@ -45,6 +45,7 @@ import {
     finalizeStep,
     buildTaskPlanPayload,
 } from '@/lib/thinkingChain';
+import type { ThinkingChain, ReasoningStep } from '@/lib/thinkingChain';
 import {
     classifyTaskType,
     classifyTaskComplexity,
@@ -461,28 +462,45 @@ async function buildPublicReferenceLookupContext(message: string, blocks: any[])
     const references = selectRelevantReferenceBlocks(message, blocks);
     if (references.length === 0) return '';
 
-    const lookupResults = await Promise.all(references.map(async referenceBlock => {
-        const query = String(referenceBlock.text ?? '').trim();
-        if (!query) return null;
-        try {
-            const match = await searchCrossRefByBibliographicQuery(query);
-            if (!match) return null;
-            const apa = match.raw ? buildApaFromCrossRef(match.raw) : '';
-            return [
-                `Referencia consultada: ${query}`,
-                `Coincidencia encontrada: ${match.title}`,
-                `Autores: ${match.authors}`,
-                `Año: ${match.year}`,
-                `Fuente: ${match.source || 'N/A'}`,
-                `DOI: ${match.doi ?? 'N/A'}`,
-                `URL verificada: ${match.url ?? 'N/A'}`,
-                apa ? `Referencia APA sugerida: ${apa}` : '',
-            ].filter(Boolean).join('\n');
-        } catch (error) {
-            console.warn('public reference lookup failed:', error);
-            return null;
+    // Limit concurrency to 2 to avoid CrossRef 429 rate-limit errors
+    const CROSSREF_CONCURRENCY = 2;
+    const semaphore = { running: 0 };
+    const runWithConcurrencyLimit = async <T>(fn: () => Promise<T>): Promise<T> => {
+        while (semaphore.running >= CROSSREF_CONCURRENCY) {
+            await new Promise(resolve => setTimeout(resolve, 50));
         }
-    }));
+        semaphore.running++;
+        try {
+            return await fn();
+        } finally {
+            semaphore.running--;
+        }
+    };
+
+    const lookupResults = await Promise.all(references.map(referenceBlock =>
+        runWithConcurrencyLimit(async () => {
+            const query = String(referenceBlock.text ?? '').trim();
+            if (!query) return null;
+            try {
+                const match = await searchCrossRefByBibliographicQuery(query);
+                if (!match) return null;
+                const apa = match.raw ? buildApaFromCrossRef(match.raw) : '';
+                return [
+                    `Referencia consultada: ${query}`,
+                    `Coincidencia encontrada: ${match.title}`,
+                    `Autores: ${match.authors}`,
+                    `Año: ${match.year}`,
+                    `Fuente: ${match.source || 'N/A'}`,
+                    `DOI: ${match.doi ?? 'N/A'}`,
+                    `URL verificada: ${match.url ?? 'N/A'}`,
+                    apa ? `Referencia APA sugerida: ${apa}` : '',
+                ].filter(Boolean).join('\n');
+            } catch (error) {
+                console.warn('public reference lookup failed:', error);
+                return null;
+            }
+        })
+    ));
 
     const entries = lookupResults.filter((entry): entry is string => Boolean(entry));
     if (entries.length === 0) return '';
@@ -496,7 +514,7 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
     const references = selectRelevantReferenceBlocks(message, blocks);
     if (references.length === 0) return '';
 
-    if (apiKey?.trim()) {
+    if (apiKey?.trim() && !isGeminiSearchCooldownActive()) {
         const referenceQueries = references
             .map(referenceBlock => String(referenceBlock.text ?? '').trim())
             .filter(Boolean)
@@ -1019,8 +1037,6 @@ interface ToolCall {
 
 type ToolPlannerProvider = 'gemini-api' | 'gemini-cli' | string | undefined;
 
-type ToolName = string;
-
 type ToolDeclaration = {
     name: string;
     description: string;
@@ -1073,7 +1089,31 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
         parameters: { type: 'object', properties: {} },
     };
 
-    return [...baseTools, ...skillTools, commentTool];
+    const searchDocumentTool: ToolDeclaration = {
+        name: 'search_document',
+        description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo específico. Úsala para localizar secciones, citas, referencias o párrafos antes de editarlos. Equivale al Grep de un editor de código.',
+        parameters: {
+            type: 'object',
+            properties: {
+                query: { type: 'string', description: 'Texto a buscar (case-insensitive). Puede estar vacío si solo filtrás por tipo.' },
+                type: { type: 'string', description: 'Filtrar por tipo de bloque: Paragraph, Reference, Heading1, Heading2, Heading3, Abstract, BlockQuote, Table, Figure, ListItem (opcional).' },
+            },
+        },
+    };
+
+    const readBlocksTool: ToolDeclaration = {
+        name: 'read_blocks',
+        description: 'Lee un rango específico de bloques del documento por índice. Equivale a leer líneas X a Y en un editor de código. Útil para inspeccionar el contenido exacto de una sección antes de editarla.',
+        parameters: {
+            type: 'object',
+            properties: {
+                from: { type: 'number', description: 'Índice del bloque inicial (inclusivo, empieza en 0).' },
+                to: { type: 'number', description: 'Índice del bloque final (inclusivo).' },
+            },
+        },
+    };
+
+    return [...baseTools, ...skillTools, commentTool, searchDocumentTool, readBlocksTool];
 }
 
 
@@ -1255,8 +1295,11 @@ async function planToolCallsWithClaudeCode(
         .join('\n');
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
-        `Responde ÚNICAMENTE con un array JSON de herramientas a invocar. Formato: [{"name":"tool_name","args":{}}]. Si no se necesita ninguna herramienta, responde []. No incluyas explicaciones ni markdown.`;
-    const systemPrompt = 'Eres un planificador de herramientas. Analiza el mensaje del usuario y devuelve SOLO un array JSON con las herramientas necesarias. Sin texto adicional.';
+        `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown, sin bloques de código, sin comillas envolventes, sin comentarios.\n` +
+        `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
+        `Si no se necesita ninguna herramienta: []\n` +
+        `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada más.`;
+    const systemPrompt = 'Eres un planificador de herramientas. Tu única función es devolver un array JSON válido. No escribas nada antes ni después del array. No uses markdown. No expliques. Solo el JSON.';
     try {
         const raw = await invokeClaudeCode({
             systemPrompt,
@@ -1386,12 +1429,23 @@ async function executeTool(
     send: (data: object) => Promise<void>,
     userMessage: string = '',
     docTitle: string = '',
+    chain?: ThinkingChain,
 ): Promise<string> {
     if (call.name === 'web_search') {
         await send({ status: 'searching' });
         try {
             // Ignorar la query del planner — generar queries inteligentes con el LLM
             const queries = await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
+            if (chain) {
+                const searchStep = addStep(chain, {
+                    phase: 'execute',
+                    label: 'Búsqueda web',
+                    detail: queries.slice(0, 2).map(q => `"${q}"`).join(', '),
+                    toolName: 'web_search',
+                    status: 'running',
+                });
+                await send({ reasoning_step: searchStep });
+            }
             const { result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel);
             await send({ status: 'thinking' });
             return buildWebSearchContext(result, mode);
@@ -1410,6 +1464,17 @@ async function executeTool(
             if (urlsToCheck.length === 0) {
                 await send({ status: 'thinking' });
                 return 'No se encontraron URLs en los bloques de Referencia del documento actual.';
+            }
+            if (chain) {
+                const hostnames = urlsToCheck.slice(0, 3).map(u => { try { return new URL(u).hostname; } catch { return u; } });
+                const verifyStep = addStep(chain, {
+                    phase: 'execute',
+                    label: `Verificando ${urlsToCheck.length} URL${urlsToCheck.length > 1 ? 's' : ''}`,
+                    detail: hostnames.join(', '),
+                    toolName: 'verify_links',
+                    status: 'running',
+                });
+                await send({ reasoning_step: verifyStep });
             }
             const results = await verifyUrls(urlsToCheck);
             const lines = results.map(r =>
@@ -1433,6 +1498,16 @@ async function executeTool(
     if (call.name === 'resolve_doi') {
         try {
             const doi = String(call.args.doi ?? '');
+            if (chain && doi) {
+                const doiStep = addStep(chain, {
+                    phase: 'execute',
+                    label: 'Resolviendo DOI',
+                    detail: doi,
+                    toolName: 'resolve_doi',
+                    status: 'running',
+                });
+                await send({ reasoning_step: doiStep });
+            }
             const resolved = await resolveDoi(doi);
             const apa = resolved.raw ? buildApaFromCrossRef(resolved.raw) : '';
             return [
@@ -1478,6 +1553,41 @@ async function executeTool(
             return `CONOCIMIENTO/INSTRUCCIONES ADICIONALES PARA LA HABILIDAD "${skillName}":\n${skill.body}`;
         }
         return `Error: La habilidad "${skillName}" no está instalada.`;
+    }
+
+    if (call.name === 'search_document') {
+        const query = String(call.args.query ?? '').toLowerCase().trim();
+        const typeFilter = call.args.type ? String(call.args.type).trim() : null;
+        if (!query && !typeFilter) return 'Parámetros insuficientes: proporciona query o type.';
+        if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
+
+        const matches = blocks
+            .map((b: any, i: number) => ({ ...b, _index: i }))
+            .filter((b: any) => {
+                const matchesType = !typeFilter || b.type === typeFilter;
+                const text = String(b.text ?? '') + JSON.stringify(b.metadata ?? '');
+                const matchesQuery = !query || text.toLowerCase().includes(query);
+                return matchesType && matchesQuery;
+            });
+
+        if (matches.length === 0) {
+            return `No se encontraron bloques que coincidan con "${query}"${typeFilter ? ` (tipo: ${typeFilter})` : ''}.`;
+        }
+
+        const lines = matches.map((b: any) =>
+            `[${b._index}] ${b.type} | ${String(b.text ?? '').slice(0, 200)}`
+        );
+        return `RESULTADOS search_document (${matches.length} bloques encontrados):\n${lines.join('\n')}`;
+    }
+
+    if (call.name === 'read_blocks') {
+        if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
+        const from = Math.max(0, Number(call.args.from ?? 0));
+        const to = Math.min(blocks.length - 1, Number(call.args.to ?? from + 9));
+        if (from > to) return `Rango inválido: from=${from} > to=${to}.`;
+
+        const slice = blocks.slice(from, to + 1).map((b: any, i: number) => ({ ...b, _index: from + i }));
+        return `BLOQUES [${from}–${to}] (${slice.length} bloques):\n${JSON.stringify(slice, null, 2)}`;
     }
 
     console.warn(`executeTool: herramienta desconocida "${call.name}"`);
@@ -1574,6 +1684,7 @@ export async function POST(req: Request) {
         solvingComment,
         relatedComments,
         compressedComments,
+        disableEnrichment = false,
     } = await req.json();
 
     if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
@@ -1657,7 +1768,7 @@ export async function POST(req: Request) {
                 phase: 'plan',
                 label: 'Analizando petición',
                 detail: hasDocument
-                    ? editScope !== 'full' ? `Enfocado en: ${editScope}` : undefined
+                    ? editScope !== 'full' ? `Enfocado en: ${editScope}` : ''
                     : 'Sin documento — modo consulta',
             });
             await send({ reasoning_step: planStep });
@@ -1755,24 +1866,43 @@ export async function POST(req: Request) {
                 }
 
                 if (callsToRun.length === 0) {
-                    const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', outcome: 'ok' });
+                    const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                     await send({ reasoning_step: doneStep });
                     break;
                 }
 
-                const toolLabels = callsToRun.map(c => {
-                    if (c.name === 'web_search') return 'Búsqueda web';
-                    if (c.name === 'verify_links') return 'Verificar enlaces';
-                    if (c.name === 'resolve_doi') return 'Resolver DOI';
-                    if (c.name.startsWith('skill_')) return c.name.replace('skill_', '');
-                    return c.name;
-                });
-                const iterStep = addStep(chain, { phase: 'plan', label: toolLabels.join(' + ') });
-                await send({ reasoning_step: iterStep });
+                // Emitir cada herramienta planificada como step pendiente antes de ejecutar
+                const toolStepLabel = (name: string): string => {
+                    if (name === 'web_search') return 'Búsqueda web';
+                    if (name === 'verify_links') return 'Verificar enlaces';
+                    if (name === 'resolve_doi') return 'Resolver DOI';
+                    if (name === 'correct_in_text_citations') return 'Corregir citas';
+                    if (name === 'enforce_parenthetical_citations') return 'Formato parentético';
+                    if (name === 'audit_in_text_citations') return 'Auditar citas';
+                    if (name === 'correct_references') return 'Corregir referencias';
+                    if (name === 'plan_long_form_writing') return 'Planificar escritura';
+                    if (name === 'search_document') return 'Buscar en documento';
+                    if (name === 'read_blocks') return 'Leer bloques';
+                    if (name.startsWith('skill_')) return name.replace('skill_', '');
+                    return name;
+                };
+                const plannedSteps: Map<string, ReasoningStep> = new Map();
+                for (const call of callsToRun) {
+                    const ps = addStep(chain, { phase: 'execute', label: toolStepLabel(call.name), toolName: call.name, status: 'pending', detail: '' });
+                    await send({ reasoning_step: ps });
+                    plannedSteps.set(call.name, ps);
+                }
                 let executedAny = false;
+
+                // Helper para transicionar el step pre-emitido de pending → running → done
+                const markStep = async (toolName: string, status: 'running' | 'done') => {
+                    const ps = plannedSteps.get(toolName);
+                    if (ps) await send({ reasoning_step: { ...ps, status, outcome: status === 'done' ? 'ok' as const : undefined } });
+                };
 
                 for (const call of callsToRun) {
                     if (call.name === 'correct_in_text_citations') {
+                        await markStep(call.name, 'running');
                         const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas intratextuales', detail: 'Revisando formato APA 7 de citas in-text', toolName: call.name });
                         await send({ status: 'reviewing_citations', reasoning_step: citStep });
                         const t0cit = Date.now();
@@ -1791,9 +1921,11 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0);
                         executedToolNames.push(call.name);
                         executedAny = true;
+                        await markStep(call.name, 'done');
                         continue;
                     }
                     if (call.name === 'enforce_parenthetical_citations') {
+                        await markStep(call.name, 'running');
                         const parStep = addStep(chain, { phase: 'execute', label: 'Convirtiendo citas a formato parentético', detail: '(Autor, Año) según APA 7', toolName: call.name });
                         await send({ status: 'reviewing_citations', thought: 'Convirtiendo citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
                         const t0par = Date.now();
@@ -1801,9 +1933,11 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0);
                         executedToolNames.push(call.name);
                         executedAny = true;
+                        await markStep(call.name, 'done');
                         continue;
                     }
                     if (call.name === 'audit_in_text_citations') {
+                        await markStep(call.name, 'running');
                         const auditStep = addStep(chain, { phase: 'execute', label: 'Auditando consistencia de citas', detail: 'Revisando coherencia de todas las citas intratextuales', toolName: call.name });
                         await send({ status: 'auditing_citations', reasoning_step: auditStep });
                         const t0audit = Date.now();
@@ -1822,9 +1956,11 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0audit, 0);
                         executedToolNames.push(call.name);
                         executedAny = true;
+                        await markStep(call.name, 'done');
                         continue;
                     }
                     if (call.name === 'correct_references') {
+                        await markStep(call.name, 'running');
                         const refSearchStep = addStep(chain, { phase: 'execute', label: 'Buscando contexto para referencias', detail: 'Consultando Crossref y fuentes web para enriquecer la lista de referencias', toolName: call.name });
                         await send({ thought: 'Iniciando búsqueda de contexto para referenciación...', reasoning_step: refSearchStep });
                         await send({ status: 'searching' });
@@ -1848,9 +1984,11 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0);
                         executedToolNames.push(call.name);
                         executedAny = true;
+                        await markStep(call.name, 'done');
                         continue;
                     }
                     if (call.name === 'resolve_comments') {
+                        await markStep(call.name, 'running');
                         // En flujo SOLUCIONAR ya existe commentContext específico — no duplicar con todos los comentarios
                         if (!solvingComment) {
                             const compressed: { id: string; t: string; b: number[] }[] = Array.isArray(compressedComments) ? compressedComments : [];
@@ -1865,10 +2003,32 @@ export async function POST(req: Request) {
                         executedAny = true;
                         continue;
                     }
-                    const toolExecStep = addStep(chain, { phase: 'execute', label: `Ejecutando: ${call.name}`, detail: `Herramienta: ${call.name}`, toolName: call.name });
+                    let toolExecStep: ReasoningStep;
+                    if (call.name === 'search_document') {
+                        await markStep(call.name, 'running');
+                        const sqQuery = String(call.args.query ?? '');
+                        toolExecStep = addStep(chain, {
+                            phase: 'execute',
+                            label: 'Buscando en documento',
+                            detail: `"${sqQuery}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`,
+                            toolName: call.name,
+                            status: 'running',
+                        });
+                    } else if (call.name === 'read_blocks') {
+                        await markStep(call.name, 'running');
+                        toolExecStep = addStep(chain, {
+                            phase: 'execute',
+                            label: 'Leyendo bloques',
+                            detail: `[${call.args.from ?? 0}–${call.args.to ?? '?'}]`,
+                            toolName: call.name,
+                            status: 'running',
+                        });
+                    } else {
+                        toolExecStep = addStep(chain, { phase: 'execute', label: `Ejecutando: ${call.name}`, detail: `Herramienta: ${call.name}`, toolName: call.name });
+                    }
                     await send({ reasoning_step: toolExecStep });
                     const toolStartMs = Date.now();
-                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle);
+                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle, chain);
                     if (!rawResult) {
                         logToolCall(call.name, Date.now() - toolStartMs, 0, 'resultado vacío');
                         finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
@@ -1911,7 +2071,7 @@ export async function POST(req: Request) {
                 loopCount++;
             }
 
-            if (!webContext && hasDocument && toolContextStr.includes('correct_references')) {
+            if (!disableEnrichment && !webContext && hasDocument && toolContextStr.includes('correct_references')) {
                 try {
                     const publicLookupContext = await buildPublicReferenceLookupContext(intentMessage || effectiveMessage, blocks ?? []);
                     if (publicLookupContext) {
@@ -2128,6 +2288,7 @@ export async function POST(req: Request) {
                     label: aiSelectedSkill
                         ? aiSelectedSkill.replace(/_/g, ' ')
                         : 'Editor general',
+                    detail: '',
                     toolName: aiSelectedSkill,
                     outcome: 'ok',
                 });

@@ -214,33 +214,54 @@ async function fetchCrossRefBibliographicMatches(
   const trimmedQuery = query.trim();
   if (!trimmedQuery) return [];
 
+  if (isCrossRefCooldownActive()) {
+    throw new Error('CrossRef en cooldown por límite de tasa (429). Intenta más tarde.');
+  }
+
   const rows = Math.min(Math.max(options.rows ?? 8, 1), 20);
   const url = `https://api.crossref.org/works?rows=${rows}&query.bibliographic=${encodeURIComponent(trimmedQuery)}`;
   if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
 
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'APA-Editor/1.0 (mailto:editor@apa-tool.dev)' },
-    signal: AbortSignal.timeout(10_000),
-  });
+  const MAX_RETRIES = 2;
+  let delay = 1_000;
 
-  if (!res.ok) throw new Error(`CrossRef devolvió ${res.status} para la búsqueda bibliográfica.`);
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'APA-Editor/1.0 (mailto:editor@apa-tool.dev)' },
+      signal: AbortSignal.timeout(10_000),
+    });
 
-  const json: { message?: { items?: CrossRefWork[] } } = await res.json();
-  const items = json.message?.items ?? [];
+    if (res.status === 429) {
+      activateCrossRefCooldown();
+      if (attempt < MAX_RETRIES) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        delay *= 2;
+        continue;
+      }
+      throw new Error(`CrossRef devolvió 429 (límite de tasa) tras ${MAX_RETRIES + 1} intentos.`);
+    }
 
-  return [...items]
-    .map(item => ({ item, score: scoreCrossRefWork(item, trimmedQuery) }))
-    .sort((a, b) => b.score - a.score)
-    .filter(({ score, item }) => score > 0 || Boolean(item.DOI || item.URL))
-    .map(({ item }) => ({
-      title: item.title?.[0] ?? 'Sin título',
-      authors: formatAuthorList(item.author ?? []),
-      year: item.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
-      source: item['container-title']?.[0] ?? item.publisher ?? '',
-      doi: item.DOI,
-      url: getAccessUrl(item),
-      raw: item,
-    }));
+    if (!res.ok) throw new Error(`CrossRef devolvió ${res.status} para la búsqueda bibliográfica.`);
+
+    const json: { message?: { items?: CrossRefWork[] } } = await res.json();
+    const items = json.message?.items ?? [];
+
+    return [...items]
+      .map(item => ({ item, score: scoreCrossRefWork(item, trimmedQuery) }))
+      .sort((a, b) => b.score - a.score)
+      .filter(({ score, item }) => score > 0 || Boolean(item.DOI || item.URL))
+      .map(({ item }) => ({
+        title: item.title?.[0] ?? 'Sin título',
+        authors: formatAuthorList(item.author ?? []),
+        year: item.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
+        source: item['container-title']?.[0] ?? item.publisher ?? '',
+        doi: item.DOI,
+        url: getAccessUrl(item),
+        raw: item,
+      }));
+  }
+
+  return [];
 }
 
 export async function searchCrossRefByBibliographicQuery(query: string): Promise<CrossRefSearchHit | null> {
@@ -377,6 +398,18 @@ function activateGeminiQuotaCooldown(now = Date.now()): void {
 
 export function resetGeminiSearchCooldownForTests(): void {
   geminiQuotaCooldownUntil = 0;
+}
+
+// ── CrossRef rate-limit cooldown ──────────────────────────────────────────────
+const CROSSREF_COOLDOWN_MS = 60_000;
+let crossRefCooldownUntil = 0;
+
+function isCrossRefCooldownActive(now = Date.now()): boolean {
+  return crossRefCooldownUntil > now;
+}
+
+function activateCrossRefCooldown(now = Date.now()): void {
+  crossRefCooldownUntil = now + CROSSREF_COOLDOWN_MS;
 }
 
 function buildGeminiQuotaError(message?: string): Error {

@@ -184,6 +184,7 @@ interface ChatSession {
   canvasHistory?: CanvasRevision[];
   canvasHistoryIndex?: number;
   comments?: Comment[];
+  checkpoints?: Checkpoint[];
 }
 
 interface CanvasRevision {
@@ -1283,6 +1284,7 @@ export default function Home() {
       canvasHistory,
       canvasHistoryIndex,
       comments,
+      checkpoints,
     };
     setSessions(prev => {
       const idx = prev.findIndex(s => s.id === currentSessionId);
@@ -1322,6 +1324,7 @@ export default function Home() {
     setChatThread(session.chatThread);
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
+    setCheckpoints(session.checkpoints ?? []);
     setChatView('chat');
     setIsChatOpen(true);
   };
@@ -3410,11 +3413,19 @@ ${baseMsg}` : ''}`
                                       verify: step.outcome === 'partial' ? 'text-amber-500' : 'text-emerald-500',
                                       reflect: 'text-indigo-500',
                                     };
+                                    const isPending = step.status === 'pending';
+                                    const isRunning = step.status === 'running';
+                                    const stepIcon = isPending ? '○' : isRunning ? '⟳' : (phaseIcon[step.phase] ?? '·');
+                                    const stepColor = isPending
+                                      ? 'text-neutral-300'
+                                      : isRunning
+                                        ? 'text-blue-400'
+                                        : (phaseColor[step.phase] ?? 'text-neutral-400');
                                     return (
                                       <div key={idx} className="flex items-start gap-1.5">
-                                        <span className={`shrink-0 mt-0.5 ${phaseColor[step.phase] ?? 'text-neutral-400'}`}>{phaseIcon[step.phase] ?? '·'}</span>
+                                        <span className={`shrink-0 mt-0.5 ${stepColor}${isRunning ? ' animate-pulse' : ''}`}>{stepIcon}</span>
                                         <div className="min-w-0">
-                                          <span className="font-medium">{step.label}</span>
+                                          <span className={`font-medium${isPending ? ' text-neutral-400' : ''}`}>{step.label}</span>
                                           {step.confidence !== undefined && (
                                             <span className="ml-1.5 inline-block rounded-full bg-blue-100 px-1.5 py-0 text-[10px] text-blue-700 font-semibold">
                                               {Math.round(step.confidence * 100)}%
@@ -3439,7 +3450,7 @@ ${baseMsg}` : ''}`
                                     <div className="pt-1 border-t border-neutral-100 mt-1">
                                       {msg.thoughts.map((t: string, tidx: number) => (
                                         <p key={tidx} className="flex items-start gap-1.5 leading-relaxed mb-1 last:mb-0 text-neutral-500">
-                                          <span className="inline-block w-1.5 h-1.5 bg-neutral-300 rounded-full mt-1 shrink-0" />
+                                          <span className="shrink-0 text-[10px] mt-0.5 opacity-60">💭</span>
                                           <span>{t}</span>
                                         </p>
                                       ))}

@@ -196,7 +196,10 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
         `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
         `- Nunca llames más de una skill a la vez.\n` +
-        `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.`
+        `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n\n` +
+        `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +
+        `- search_document(query, type?): busca bloques por palabra clave o tipo. Úsala cuando necesites localizar algo específico antes de editar (ej: "todos los párrafos con García", "las referencias con DOI").\n` +
+        `- read_blocks(from, to): lee un rango de bloques por índice (como leer líneas de un archivo). Úsala cuando el documento es extenso y solo necesitás inspeccionar una sección.`
     );
 }
 

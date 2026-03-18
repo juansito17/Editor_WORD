@@ -6,15 +6,17 @@
 
 export type ReasoningPhase = 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect';
 export type StepOutcome = 'ok' | 'partial' | 'skipped' | 'failed';
+export type StepStatus = 'pending' | 'running' | 'done' | 'skipped';
 
 export interface ReasoningStep {
     phase: ReasoningPhase;
     stepIndex: number;
     label: string;
     detail: string;
-    confidence?: number;   // 0-1, usado en skill_route
-    toolName?: string;     // herramienta o skill involucrada
-    outcome?: StepOutcome; // se rellena tras la ejecución
+    confidence?: number;    // 0-1, usado en skill_route
+    toolName?: string;      // herramienta o skill involucrada
+    outcome?: StepOutcome;  // se rellena tras la ejecución
+    status?: StepStatus;    // ciclo de vida del paso: pending → running → done
 }
 
 export interface TaskPlan {
