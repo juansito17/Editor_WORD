@@ -1452,16 +1452,31 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, er
 }
 
 /** Trunca el resultado de una herramienta si supera el límite de caracteres (context guard inspirado en openclaw). */
-const MAX_TOOL_RESULT_CHARS = 6000;
-// web_search ya aplica su propio límite interno en buildWebSearchContext (~6000 chars de resultados
-// más metadatos de fuentes), así que necesita un techo más alto para no cortar las URLs/fuentes.
-const MAX_TOOL_RESULT_CHARS_WEB = 12_000;
+// Límites por herramienta: read_blocks necesita más espacio (JSON denso), web_search necesita preservar URLs/fuentes.
+const TOOL_RESULT_LIMITS: Record<string, number> = {
+    web_search:      12_000,
+    read_blocks:     20_000,
+    search_document:  8_000,
+    resolve_doi:      6_000,
+    verify_links:     6_000,
+};
+const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
+
 function guardToolResult(result: string, toolName: string): string {
-    const limit = toolName === 'web_search' ? MAX_TOOL_RESULT_CHARS_WEB : MAX_TOOL_RESULT_CHARS;
+    const limit = TOOL_RESULT_LIMITS[toolName] ?? DEFAULT_TOOL_RESULT_LIMIT;
     if (result.length <= limit) return result;
-    const truncated = result.slice(0, limit);
+
+    // Estrategia head+tail (inspirada en openclaw): 70% inicio + 30% final.
+    // Preserva tanto el comienzo como el fin del resultado (importante para JSON arrays).
+    const headChars = Math.floor(limit * 0.70);
+    const tailChars = limit - headChars;
+    const omitted = result.length - limit;
+
+    const head = result.slice(0, headChars);
+    const tail = result.slice(result.length - tailChars);
+
     console.warn(`guardToolResult: resultado de "${toolName}" truncado (${result.length} → ${limit} chars)`);
-    return truncated + `\n\n[...resultado truncado: ${result.length - limit} caracteres omitidos para preservar el contexto]`;
+    return `${head}\n\n[...${omitted} caracteres omitidos...]\n\n${tail}`;
 }
 
 /** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
@@ -1655,11 +1670,14 @@ async function executeTool(
     if (call.name === 'read_blocks') {
         if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
         const from = Math.max(0, Number(call.args.from ?? 0));
-        const to = Math.min(blocks.length - 1, Number(call.args.to ?? from + 9));
+        // Limitar a máx 15 bloques por llamada para evitar resultados excesivamente grandes.
+        const MAX_BLOCKS_PER_READ = 15;
+        const to = Math.min(blocks.length - 1, Number(call.args.to ?? from + 9), from + MAX_BLOCKS_PER_READ - 1);
         if (from > to) return `Rango inválido: from=${from} > to=${to}.`;
 
         const slice = blocks.slice(from, to + 1).map((b: any, i: number) => ({ ...b, _index: from + i }));
-        return `BLOQUES [${from}–${to}] (${slice.length} bloques):\n${JSON.stringify(slice, null, 2)}`;
+        // JSON compacto (sin pretty-print) para ahorrar ~35% de espacio.
+        return `BLOQUES [${from}–${to}] (${slice.length} bloques):\n${JSON.stringify(slice)}`;
     }
 
     console.warn(`executeTool: herramienta desconocida "${call.name}"`);

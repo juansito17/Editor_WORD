@@ -126,14 +126,26 @@ export function requiresCitationReview(blocks: any[]): boolean {
     return matches.some(m => badPatternRe.test(m[0]));
 }
 
+export function requiresCitationAudit(blocks: any[]): boolean {
+    const { textBlocks, references } = buildCitationContext(blocks);
+    if (textBlocks.length === 0 || references.length === 0) return false;
+    const allText = textBlocks.map((b: any) => b.text).join('\n');
+    return PARENTHETICAL_CITATION_RE_LOCAL.test(allText);
+}
+
+const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table']);
+
 function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[]; references: CitationReferenceBlock[] } {
     const textBlocks = blocks
         .map((block, index) => ({ block, index }))
-        .filter(({ block }) => TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string')
+        .filter(({ block }) =>
+            (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') ||
+            (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string')
+        )
         .map(({ block, index }) => ({
             blockIndex: index,
             type: String(block.type),
-            text: String(block.text),
+            text: TEXT_BLOCK_TYPES.has(block?.type) ? String(block.text) : String(block.metadata.note),
         }));
 
     const references = blocks

@@ -151,6 +151,13 @@ function normalizeCitationKey(value: string): string {
 function getCorporateCitationAliases(corporate: string): string[] {
     const aliases = new Set<string>();
     const cleanedCorporate = corporate.trim().replace(/\.$/, '');
+
+    // Extraer sigla explícita entre corchetes: [CCCE], [FAO], [OMS]
+    const bracketedAbbrev = cleanedCorporate.match(/\[([A-Za-zÁ-ÚÑá-úñ]+)\]/)?.[1];
+    if (bracketedAbbrev) {
+        aliases.add(bracketedAbbrev);
+    }
+
     const words = cleanedCorporate
         .split(/\s+/)
         .map(word => word.replace(/[^A-Za-zÁ-ÚÑá-úñ]/g, ''))
@@ -160,7 +167,12 @@ function getCorporateCitationAliases(corporate: string): string[] {
     aliases.add(cleanedCorporate);
 
     if (significantWords.length >= 2) {
-        aliases.add(significantWords.map(word => word[0].toUpperCase()).join(''));
+        const acronymWords = bracketedAbbrev
+            ? significantWords.filter(word => word.toUpperCase() !== bracketedAbbrev.toUpperCase())
+            : significantWords;
+        if (acronymWords.length >= 2) {
+            aliases.add(acronymWords.map(word => word[0].toUpperCase()).join(''));
+        }
     }
 
     if (significantWords.length >= 2 && significantWords[0].length >= 3) {
@@ -589,13 +601,21 @@ function parseCitationRuns(
         return [...candidates].filter(Boolean);
     }
 
-    function resolveCitationTag(authorCue: string, year: string): string | null {
+    function resolveCitationTag(authorCue: string, year: string, secondYear?: string): string | null {
         for (const candidate of getAuthorCueCandidates(authorCue)) {
             const withYear = tagMap.get(`${candidate}_${year}`);
             if (withYear) return withYear;
 
             const withoutYear = tagMap.get(candidate);
             if (withoutYear) return withoutYear;
+        }
+
+        // Fallback para citas multi-año (ej. "CCCE (2024, 2025)"): intentar con el segundo año
+        if (secondYear) {
+            for (const candidate of getAuthorCueCandidates(authorCue)) {
+                const withSecond = tagMap.get(`${candidate}_${secondYear}`);
+                if (withSecond) return withSecond;
+            }
         }
 
         // Prefix-match fallback for corporate/institutional names and compound surnames:
@@ -654,12 +674,15 @@ function parseCitationRuns(
     // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
     const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
     // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words
-    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ‘’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ‘’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ‘’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:n\.d\.|\d{4}[a-z]?)(?:,\s*p{1,2}\.\s*\d[\d\u2013-]*)?\))/g;
+    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:n\.d\.|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
         if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
-        const year = m[2].match(/n\.d\.|\d{4}[a-z]?/)?.[0] ?? '';
-        const tag = resolveCitationTag(m[1], year);
+        const ym = m[2].match(/n\.d\.|\d{4}[a-z]?/);
+        const year = ym ? ym[0] : "";
+        const sy = year ? m[2].slice(m[2].indexOf(year) + year.length).match(/\d{4}[a-z]?/) : null;
+        const secondYear = sy ? sy[0] : undefined;
+        const tag = resolveCitationTag(m[1], year, secondYear);
         if (tag) {
             allMatches.push({
                 start: m.index,

@@ -226,6 +226,108 @@ describe('auditInTextCitations', () => {
     });
 });
 
+describe('multi-year narrative citation "CCCE (2024, 2025)" — diagnóstico', () => {
+    const NOTE_TEXT =
+        'Nota. Cifras expresadas en billones de pesos colombianos corrientes. ' +
+        'Las variaciones anuales fueron: 12,58% (2022\u20132023), 26,7% (2023\u20132024) y 11,1% (2024\u20132025). ' +
+        'Fuentes: CCCE (2024, 2025).';
+
+    const REF_2024 = { type: 'Reference', metadata: { author: 'CCCE', year: '2024' } };
+    const REF_2025 = { type: 'Reference', metadata: { author: 'CCCE', year: '2025' } };
+
+    // ── Nivel 1: Paragraph con CCCE 2025 ─────────────────────────────────────
+    it('L1-a: audit detecta CCCE (2024,2025) en Paragraph cuando solo existe ref 2025', () => {
+        const blocks = [{ type: 'Paragraph', text: NOTE_TEXT }, REF_2025];
+        const result = auditInTextCitations(blocks);
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+
+    it('L1-b: audit detecta CCCE (2024,2025) en Paragraph cuando solo existe ref 2024', () => {
+        const blocks = [{ type: 'Paragraph', text: NOTE_TEXT }, REF_2024];
+        const result = auditInTextCitations(blocks);
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+
+    it('L1-c: audit detecta CCCE (2024,2025) en Paragraph cuando existen ambas refs', () => {
+        const blocks = [{ type: 'Paragraph', text: NOTE_TEXT }, REF_2024, REF_2025];
+        const result = auditInTextCitations(blocks);
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+
+    // ── Nivel 2: Figure.metadata.note con CCCE 2025 ──────────────────────────
+    it('L2-a: audit detecta CCCE (2024,2025) en Figure.metadata.note cuando solo existe ref 2025', () => {
+        const blocks = [
+            { type: 'Figure', metadata: { src: null, title: 'Figura 1', note: NOTE_TEXT } },
+            REF_2025,
+        ];
+        const result = auditInTextCitations(blocks);
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+
+    it('L2-b: audit detecta CCCE (2024,2025) en Figure.metadata.note cuando solo existe ref 2024', () => {
+        const blocks = [
+            { type: 'Figure', metadata: { src: null, title: 'Figura 1', note: NOTE_TEXT } },
+            REF_2024,
+        ];
+        const result = auditInTextCitations(blocks);
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+
+    it('L2-c: audit detecta CCCE (2024,2025) en Figure.metadata.note cuando existen ambas refs', () => {
+        const blocks = [
+            { type: 'Figure', metadata: { src: null, title: 'Figura 1', note: NOTE_TEXT } },
+            REF_2024,
+            REF_2025,
+        ];
+        const result = auditInTextCitations(blocks);
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+
+    // ── Nivel 3: correctInTextCitations no altera la nota ────────────────────
+    it('L3: correctInTextCitations no altera el texto de la nota de figura', () => {
+        const blocks = [
+            { type: 'Figure', metadata: { src: null, title: 'Figura 1', note: NOTE_TEXT } },
+            REF_2024,
+            REF_2025,
+        ];
+        const result = correctInTextCitations(blocks);
+        expect(result.blocks[0].metadata.note).toBe(NOTE_TEXT);
+    });
+
+    // ── Nivel 4: cita narrativa simple en nota figura (baseline) ─────────────
+    it('L4: audit detecta DANE (2025) en Figure.metadata.note (baseline)', () => {
+        const noteText = 'Nota. Proyecciones. Fuente: DANE (2025).';
+        const blocks = [
+            { type: 'Figure', metadata: { src: null, title: 'Figura 1', note: noteText } },
+            { type: 'Reference', metadata: { author: 'DANE', year: '2025' } },
+        ];
+        const result = auditInTextCitations(blocks);
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+
+    // ── Nivel 5: los rangos de año (2022–2023) no se cuentan como citas ──────
+    it('L5: los rangos (2022–2023) del texto de porcentajes no se cuentan como citas', () => {
+        const blocks = [{ type: 'Paragraph', text: NOTE_TEXT }, REF_2024, REF_2025];
+        const result = auditInTextCitations(blocks);
+        // Solo CCCE (2024,2025) debe contar — los rangos con guion largo no son citas
+        expect(result.totalCitations).toBe(1);
+    });
+});
+
 describe('enforceParentheticalInTextCitations', () => {
     it('should convert narrative citations to parenthetical format', () => {
         const blocks = [

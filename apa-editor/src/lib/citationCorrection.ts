@@ -30,6 +30,7 @@ export type CitationAuditResult = {
 };
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5']);
+const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table']);
 const PARENTHETICAL_CITATION_RE = /\(([^()]*?(?:n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
 const CITATION_YEAR_RE = /^(n\.d\.|\d{4}[a-z]?)(.*)$/i;
 
@@ -43,6 +44,7 @@ type NarrativeCitationCandidate = {
     authorCue: string;
     year: string;
     locator: string;
+    secondYear?: string;
 };
 
 function isNarrativeBoundaryChar(char: string): boolean {
@@ -58,9 +60,21 @@ function findNarrativeAuthorCueStart(text: string, parenStart: number): number {
     return cursor + 1;
 }
 
-function parseNarrativeCandidateInner(inner: string): { year: string; locator: string } | null {
+function parseNarrativeCandidateInner(inner: string): { year: string; locator: string; secondYear?: string } | null {
     const trimmed = inner.trim();
     if (!trimmed) return null;
+
+    // Detectar "2024, 2025" o "2024a, 2025b" — cita narrativa con dos años
+    const multiYearMatch = trimmed.match(/^(\d{4}[a-z]?),\s*(\d{4}[a-z]?)(.*)$/i);
+    if (multiYearMatch) {
+        const rest = multiYearMatch[3] ?? '';
+        return {
+            year: multiYearMatch[1],
+            locator: rest ? `, ${multiYearMatch[2]}${rest}` : `, ${multiYearMatch[2]}`,
+            secondYear: multiYearMatch[2],
+        };
+    }
+
     const match = trimmed.match(CITATION_YEAR_RE);
     if (!match) return null;
     return {
@@ -100,12 +114,18 @@ function findNarrativeCitationCandidates(text: string): NarrativeCitationCandida
             continue;
         }
 
+        // Avanzar cueStart hasta el primer carácter no-espacio del cue para no
+        // incluir el espacio separador (ej. ": CCCE") y evitar borrarlo al corregir.
+        let trimmedCueStart = cueStart;
+        while (trimmedCueStart < parenStart && /\s/.test(text[trimmedCueStart])) trimmedCueStart++;
+
         candidates.push({
-            start: cueStart,
+            start: trimmedCueStart,
             end: parenEnd + 1,
             authorCue: rawCue,
             year: parsedInner.year,
             locator: parsedInner.locator,
+            secondYear: parsedInner.secondYear,
         });
 
         cursor = parenEnd + 1;
@@ -129,6 +149,13 @@ function normalizeCitationKey(value: string): string {
 function getCorporateCitationAliases(corporate: string): string[] {
     const aliases = new Set<string>();
     const cleanedCorporate = corporate.trim().replace(/\.$/, '');
+
+    // Extract explicit bracketed abbreviation like [CCCE], [FAO], [OMS]
+    const bracketedAbbrev = cleanedCorporate.match(/\[([A-Za-zÁ-ÚÑá-úñ]+)\]/)?.[1];
+    if (bracketedAbbrev) {
+        aliases.add(bracketedAbbrev);
+    }
+
     const words = cleanedCorporate
         .split(/\s+/)
         .map(word => word.replace(/[^A-Za-zÁ-ÚÑá-úñ]/g, ''))
@@ -137,7 +164,13 @@ function getCorporateCitationAliases(corporate: string): string[] {
 
     aliases.add(cleanedCorporate);
     if (significantWords.length >= 2) {
-        aliases.add(significantWords.map(word => word[0].toUpperCase()).join(''));
+        // Build acronym excluding words that are already the bracketed abbreviation
+        const acronymWords = bracketedAbbrev
+            ? significantWords.filter(word => word.toUpperCase() !== bracketedAbbrev.toUpperCase())
+            : significantWords;
+        if (acronymWords.length >= 2) {
+            aliases.add(acronymWords.map(word => word[0].toUpperCase()).join(''));
+        }
     }
 
     return [...aliases];
@@ -228,13 +261,21 @@ function getAuthorCueCandidates(authorCue: string): string[] {
     return [...candidates].filter(Boolean);
 }
 
-function resolveReference(index: Map<string, CitationReference>, authorCue: string, year: string): CitationReference | null {
+function resolveReference(index: Map<string, CitationReference>, authorCue: string, year: string, secondYear?: string): CitationReference | null {
     for (const candidate of getAuthorCueCandidates(authorCue)) {
         const withYear = index.get(`${candidate}_${year}`);
         if (withYear) return withYear;
 
         const withoutYear = index.get(candidate);
         if (withoutYear) return withoutYear;
+    }
+
+    // Fallback para citas multi-año (e.g. "CCCE (2024, 2025)"): intentar con el segundo año
+    if (secondYear) {
+        for (const candidate of getAuthorCueCandidates(authorCue)) {
+            const withSecond = index.get(`${candidate}_${secondYear}`);
+            if (withSecond) return withSecond;
+        }
     }
 
     return null;
@@ -330,7 +371,7 @@ function correctNarrativeCitations(text: string, index: Map<string, CitationRefe
 
     for (let i = candidates.length - 1; i >= 0; i--) {
         const candidate = candidates[i];
-        const ref = resolveReference(index, candidate.authorCue, candidate.year);
+        const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (!ref) continue;
 
         const correctedMatch = `${formatNarrativeAuthor(ref, candidate.authorCue)} (${candidate.year}${candidate.locator.trim()})`
@@ -375,7 +416,7 @@ function enforceParentheticalCitations(text: string, index: Map<string, Citation
 
     for (let i = candidates.length - 1; i >= 0; i--) {
         const candidate = candidates[i];
-        const ref = resolveReference(index, candidate.authorCue, candidate.year);
+        const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (!ref) continue;
 
         const convertedMatch = `(${formatParentheticalAuthor(ref, candidate.authorCue)}, ${candidate.year}${formatLocator(candidate.locator)})`;
@@ -428,9 +469,12 @@ function auditParentheticalCitations(
             const yearMatch = part.match(/(n\.d\.|\d{4}[a-z]?)/i);
             if (!yearMatch) continue;
 
-            total += 1;
             const year = yearMatch[1];
             const authorCue = part.slice(0, yearMatch.index).replace(/,\s*$/, '').trim();
+            // Paréntesis sin autor (ej. rangos de año "2022–2023") no son citas
+            if (!authorCue) continue;
+
+            total += 1;
             const ref = resolveReference(index, authorCue, year);
 
             if (ref) {
@@ -465,7 +509,7 @@ function auditNarrativeCitations(
     for (const candidate of candidates) {
         total += 1;
 
-        const ref = resolveReference(index, candidate.authorCue, candidate.year);
+        const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (ref) {
             matched += 1;
             continue;
@@ -493,18 +537,23 @@ export function correctInTextCitations(blocks: any[]): CitationCorrectionResult 
     let modifiedCitations = 0;
 
     const updatedBlocks = blocks.map(block => {
-        if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') {
-            return block;
+        if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') {
+            const corrected = correctBlockText(block.text, index);
+            if (corrected.text === block.text) return block;
+            modifiedBlocks += 1;
+            modifiedCitations += corrected.changes;
+            return { ...block, text: corrected.text };
         }
 
-        const corrected = correctBlockText(block.text, index);
-        if (corrected.text === block.text) {
-            return block;
+        if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string') {
+            const corrected = correctBlockText(block.metadata.note, index);
+            if (corrected.text === block.metadata.note) return block;
+            modifiedBlocks += 1;
+            modifiedCitations += corrected.changes;
+            return { ...block, metadata: { ...block.metadata, note: corrected.text } };
         }
 
-        modifiedBlocks += 1;
-        modifiedCitations += corrected.changes;
-        return { ...block, text: corrected.text };
+        return block;
     });
 
     return { blocks: updatedBlocks, modifiedBlocks, modifiedCitations };
@@ -516,18 +565,21 @@ export function auditInTextCitations(blocks: any[]): CitationAuditResult {
     let totalCitations = 0;
     let matchedCitations = 0;
 
-    blocks.forEach((block, blockIndex) => {
-        if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') {
-            return;
-        }
-
-        const narrativeRanges = getNarrativeCitationRanges(block.text);
-        const parenthetical = auditParentheticalCitations(block.text, index, blockIndex, String(block.type), narrativeRanges);
-        const narrative = auditNarrativeCitations(block.text, index, blockIndex, String(block.type));
-
+    function auditText(text: string, blockIndex: number, blockType: string) {
+        const narrativeRanges = getNarrativeCitationRanges(text);
+        const parenthetical = auditParentheticalCitations(text, index, blockIndex, blockType, narrativeRanges);
+        const narrative = auditNarrativeCitations(text, index, blockIndex, blockType);
         issues.push(...parenthetical.issues, ...narrative.issues);
         totalCitations += parenthetical.total + narrative.total;
         matchedCitations += parenthetical.matched + narrative.matched;
+    }
+
+    blocks.forEach((block, blockIndex) => {
+        if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') {
+            auditText(block.text, blockIndex, String(block.type));
+        } else if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string') {
+            auditText(block.metadata.note, blockIndex, String(block.type));
+        }
     });
 
     return {
@@ -547,22 +599,30 @@ export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorr
     let modifiedBlocks = 0;
     let modifiedCitations = 0;
 
-    const updatedBlocks = blocks.map(block => {
-        if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') {
-            return block;
-        }
-
-        // First normalize existing parenthetical forms, then force narrative -> parenthetical.
-        const correctedParenthetical = correctParentheticalCitations(block.text, index);
+    function enforceText(text: string): { text: string; changes: number } {
+        const correctedParenthetical = correctParentheticalCitations(text, index);
         const enforced = enforceParentheticalCitations(correctedParenthetical.text, index);
+        return { text: enforced.text, changes: correctedParenthetical.changes + enforced.changes };
+    }
 
-        if (enforced.text === block.text) {
-            return block;
+    const updatedBlocks = blocks.map(block => {
+        if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') {
+            const result = enforceText(block.text);
+            if (result.text === block.text) return block;
+            modifiedBlocks += 1;
+            modifiedCitations += result.changes;
+            return { ...block, text: result.text };
         }
 
-        modifiedBlocks += 1;
-        modifiedCitations += correctedParenthetical.changes + enforced.changes;
-        return { ...block, text: enforced.text };
+        if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string') {
+            const result = enforceText(block.metadata.note);
+            if (result.text === block.metadata.note) return block;
+            modifiedBlocks += 1;
+            modifiedCitations += result.changes;
+            return { ...block, metadata: { ...block.metadata, note: result.text } };
+        }
+
+        return block;
     });
 
     return { blocks: updatedBlocks, modifiedBlocks, modifiedCitations };
