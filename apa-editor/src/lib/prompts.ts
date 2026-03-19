@@ -7,6 +7,9 @@ const TOTAL_PROMPT_CHAR_BUDGET = 200_000;
 // Mínimo garantizado al documento aunque el resto del contexto sea grande
 const DOCUMENT_CHAR_BUDGET_MIN = 30_000;
 const FOCAL_RADIUS = 15;
+// Umbral de bloques para modo lazy (TOC en lugar de documento completo)
+// Docs > este umbral sin selección del usuario → TOC + resultados de herramientas
+const LAZY_DOC_THRESHOLD = 40;
 
 // ── Tipos compartidos ────────────────────────────────────────────────────────
 
@@ -100,6 +103,33 @@ export function buildDocumentPromptContext(params: {
         if (sectionInfo) {
             return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`;
         }
+        // Modo lazy: doc grande sin selección del usuario → solo TOC
+        // El contenido real llega vía resultados de search_document/read_blocks (CONTEXTO DE LECTURA)
+        if (blocks && blocks.length > LAZY_DOC_THRESHOLD && !focalIndices?.size) {
+            const toc = blocks.map((b: any, i: number) => {
+                const preview = String(b.text ?? b?.metadata?.title ?? b?.metadata?.author ?? '').slice(0, 60);
+                return `[${i}] ${b.type} | ${preview}`;
+            }).join('\n');
+            const lastIdx = blocks.length - 1;
+            return [
+                `DOCUMENTO (${blocks.length} bloques — modo compacto. El editor principal recibe solo el índice.)`,
+                `Para editar un bloque: usa el CONTEXTO DE LECTURA abajo (bloques ya leídos por el planner).`,
+                ``,
+                `OPERACIONES SEGÚN TAREA:`,
+                `  INSERTAR contenido nuevo:`,
+                `    - Usa op "insert" con "after": <índice del bloque destino>`,
+                `    - Para insertar AL FINAL del documento: {"op":"insert","after":${lastIdx},"block":{...}}`,
+                `    - El índice lo encuentras en el ÍNDICE DEL DOCUMENTO abajo o en el CONTEXTO DE LECTURA`,
+                `  REEMPLAZAR contenido existente:`,
+                `    - Usa op "replace_text" con una frase única del bloque original (≥10 palabras)`,
+                `    - O usa op "modify" con el índice exacto del bloque confirmado en el CONTEXTO DE LECTURA`,
+                ``,
+                `ÍNDICE DEL DOCUMENTO:`,
+                toc,
+                ``,
+                `NOTA: Si CONTEXTO DE LECTURA está vacío, para insertar al final usa op "insert" con "after":${lastIdx}. Para modificar usa replace_text con texto visible en el preview del ÍNDICE.`,
+            ].join('\n');
+        }
         if (blocks && blocks.length > 0) {
             return buildCompressedDocumentContext(blocks, focalIndices ?? new Set(), charBudget);
         }
@@ -148,17 +178,23 @@ TAREAS PRINCIPALES:
       → Responde en el chat con la respuesta. Devuelve "blocks": null (no toques el documento).
 
    B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
-      Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "mejora el tono", "corrige la norma APA".
+      Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "mejora el tono", "corrige la norma APA", "busca la URL de esa referencia", "actualiza ese dato", "agrega la fuente".
       ${sectionInfo
         ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones.`
         : `→ Ejecuta la modificación usando OPERACIONES QUIRÚRGICAS. Devuelve solo las ops necesarias en el campo "ops".
          El servidor aplicará estas ops sobre el documento original — el resto de bloques se conserva automáticamente.
          OPERACIONES DISPONIBLES (aplícalas en el orden en que deben ejecutarse):
-           - {"op":"modify","index":N,"block":{...bloque completo...}}  → reemplaza el bloque N
+           - {"op":"modify","index":N,"expect_type":"Tipo","block":{...bloque completo...}}  → reemplaza el bloque N (expect_type es opcional pero recomendado como guarda de seguridad)
+           - {"op":"replace_text","search":"frase única del bloque original (≥10 palabras)","block":{...bloque completo...}}  → encuentra el bloque que contiene esa frase y lo reemplaza. MÁS SEGURO que modify cuando no confirmaste el índice exacto.
            - {"op":"delete","index":N}                                  → elimina el bloque N
            - {"op":"insert","after":N,"block":{...bloque completo...}}  → inserta después del bloque N (-1 = al inicio)
            - {"op":"move","from":N,"to":N}                              → mueve el bloque de posición a posición
          IMPORTANTE: Los índices corresponden al estado del array DESPUÉS de aplicar las ops anteriores (aplica secuencialmente).
+         FLUJO RECOMENDADO ANTES DE EDITAR:
+           1. Usa search_document(query="frase clave", full_json=true) para localizar el bloque exacto.
+           2. Si el documento estaba comprimido (ves "[N] Tipo | preview"), usa read_blocks(from=N, to=N+2) para leer el contenido real antes de construir la op.
+           3. Usa replace_text si no confirmaste el índice; usa modify con expect_type si sí lo confirmaste.
+           NUNCA construyas una op modify basándote solo en el índice de una vista comprimida sin haber leído el bloque real.
          REGLA DE REFERENCIAS: Todo bloque nuevo con type="Reference" debe insertarse SIEMPRE después del último bloque existente con type="Reference" (al final de la sección de Referencias). NUNCA insertes bloques Reference en el cuerpo del texto.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}
 
@@ -177,10 +213,10 @@ TAREAS PRINCIPALES:
 2.2 Formato de citas intratextuales por defecto: usa estilo parentético (Autor, Año). Evita formato narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
 2.3 Para tres o más autores intratextuales usa "et al." desde la primera cita.
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
-4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web. Si no tienes URL, omítela en la referencia.`;
+4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = []): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const headingsCtx = docHeadings.length > 0
         ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
@@ -189,17 +225,29 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
     const executedNote = executedTools.length > 0
         ? `HERRAMIENTAS YA EJECUTADAS EN ESTA SESIÓN (no volver a invocar): ${executedTools.join(', ')}.\n\n`
         : '';
+    // Instrucción explícita para docs grandes: el editor solo verá el TOC, debe leer antes de editar
+    const lazyNote = blockCount && blockCount > LAZY_DOC_THRESHOLD
+        ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. Puedes llamar estas herramientas MÚLTIPLES VECES con distintos rangos — por ejemplo read_blocks(0,20), read_blocks(20,40), etc. — hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
+        : '';
     return (
-        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${executedNote}` +
+        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${lazyNote}${executedNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora.\n\n` +
+        `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
+        `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.\n` +
+        `- Si la tarea requiere ver el contenido exacto de algún bloque: llama read_blocks o search_document.\n\n` +
         `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
         `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
         `- Nunca llames más de una skill a la vez.\n` +
-        `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n\n` +
+        `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n` +
+        `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +
-        `- search_document(query, type?): busca bloques por palabra clave o tipo. Úsala cuando necesites localizar algo específico antes de editar (ej: "todos los párrafos con García", "las referencias con DOI").\n` +
-        `- read_blocks(from, to): lee un rango de bloques por índice (como leer líneas de un archivo). Úsala cuando el documento es extenso y solo necesitás inspeccionar una sección.`
+        `- search_document(query, type?, context_radius?, full_json?): busca bloques por palabra clave o tipo. Retorna bloques vecinos para contexto (context_radius, default 2). Usa full_json=true para obtener el JSON completo del bloque antes de editarlo.\n` +
+        `- read_blocks(from, to): lee un rango de bloques por índice (como leer líneas de un archivo). Úsala cuando el documento es extenso y solo necesitás inspeccionar una sección.\n\n` +
+        `ESTRATEGIA DE LECTURA (seguir en orden):\n` +
+        `1. Primero usa search_document para localizar los bloques relevantes por contenido o tipo.\n` +
+        `2. Solo si necesitás el JSON completo de un bloque para editarlo con precisión, usa read_blocks con ese rango específico.\n` +
+        `3. Para tareas que requieren leer TODO el documento, planificá múltiples llamadas read_blocks consecutivas (ej: 0-25, 25-50, etc.) hasta cubrir todos los bloques.`
     );
 }
 
@@ -242,12 +290,13 @@ export function buildMainEditorPrompt(params: {
     selectionContext?: { blockIndices: number[]; selectedText: string };
     commentContext?: string;
     focalIndices?: Set<number>;
+    documentToolContext?: string;
 }): string {
     const {
         historyText, webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
-        selectionContext, commentContext, focalIndices,
+        selectionContext, commentContext, focalIndices, documentToolContext,
     } = params;
 
     const selectionCtx = selectionContext
@@ -269,16 +318,13 @@ PRIORIDAD OPERATIVA:
 - Redacta las citas intratextuales en formato parentético APA 7: (Autor, Año).
 - Usa "et al." desde la primera cita cuando haya tres o más autores.
 
-${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}
+${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}${documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : ''}
 
 ${buildTaskInstructions(agentRole, sectionInfo, editScope)}
 
-RESPONDE EN DOS PARTES:
-1. Primero escribe tu respuesta en español de forma natural y conversacional.
-   - Para tipo B (modificaste el documento): OBLIGATORIO detallar qué cambiaste. Indica qué operaciones aplicaste, sobre qué bloques, y cualquier observación relevante. Mínimo 3 oraciones. NO escribas solo "Hecho." ni respuestas de una sola palabra.
-   - Para tipo A/C (no modificaste el documento): Responde directamente la consulta o pide aclaración. Puede ser tan larga como sea necesario.
-2. Luego escribe exactamente en su propia línea, sin nada más: ---JSON---
-3. Luego el JSON puro sin texto extra ni markdown ni bloques de código.
+FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
+1. Escribe exactamente en su propia línea, sin nada antes: ---JSON---
+2. Escribe el JSON puro sin texto extra ni markdown ni bloques de código.
    - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
    - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
    - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
@@ -286,6 +332,10 @@ RESPONDE EN DOS PARTES:
    - "memory_set" (opcional): array de preferencias explícitas que el usuario declaró en este mensaje y que deben recordarse entre sesiones. Formato: [{"key":"nombre corto","value":"descripción concisa"}]. Solo incluye si el usuario expresó una preferencia clara (ej: "prefiero citas narrativas", "mi institución es X"). Deja el array vacío si no hay nada que recordar.
    - "resolved_comment_ids" (opcional): array de strings con los IDs de los comentarios relacionados (recibidos en CONTEXTO DE RESOLUCIÓN DE COMENTARIOS) que también quedan completamente resueltos por tus cambios. Omite o deja vacío si no aplica.
    - IMPORTANTE: Si un bloque tiene el campo "commentIds", cópialo exactamente en el bloque de salida. Nunca elimines ese campo.
+3. Luego escribe exactamente en su propia línea: ---EXPLICACIÓN---
+4. Escribe tu respuesta en español de forma natural y conversacional.
+   - Para tipo B (modificaste el documento): detalla brevemente qué cambiaste y cualquier observación relevante.
+   - Para tipo A/C (no modificaste el documento): Responde directamente la consulta. Puede ser tan larga como sea necesario.
 
 Reglas de bloques APA 7:
 - Heading1: centrado, negrita.

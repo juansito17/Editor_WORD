@@ -38,16 +38,33 @@ export function limitHistoryTurns(
 ): HistoryMessage[] {
     if (!maxTurns || maxTurns <= 0 || messages.length === 0) return messages;
 
+    // Preservar el primer par usuario-asistente (establece el contexto inicial de la sesión)
+    // Inspirado en Cline's ContextManager que siempre mantiene rangeStartIndex=2
+    let firstPair: HistoryMessage[] = [];
+    if (messages.length >= 2 && messages[0].role === 'user' && messages[1].role === 'assistant') {
+        firstPair = messages.slice(0, 2);
+    }
+
+    // Contar turnos desde el final para determinar el punto de corte
     let userCount = 0;
+    let sliceStart = 0; // si no se supera maxTurns, mantener todo
     for (let i = messages.length - 1; i >= 0; i--) {
         if (messages[i].role === 'user') {
             userCount++;
             if (userCount > maxTurns) {
-                return messages.slice(i + 1);
+                sliceStart = i + 1;
+                break;
             }
         }
     }
-    return messages;
+
+    const recent = messages.slice(sliceStart);
+
+    // Si no hubo corte o el corte incluye el primer par, devolver directamente
+    if (sliceStart <= 2 || firstPair.length === 0) return recent;
+
+    // Combinar: primer par + recent (el primer par ya no está en recent)
+    return [...firstPair, ...recent];
 }
 
 // ── Resumación del historial antiguo ─────────────────────────────────────────

@@ -1291,7 +1291,22 @@ export default function Home() {
       const updated = idx >= 0
         ? prev.map(s => s.id === currentSessionId ? session : s)
         : [session, ...prev].slice(0, 30);
-      localStorage.setItem('apa-sessions', JSON.stringify(updated));
+      // Guardar con manejo de cuota: si falla, eliminar sesiones antiguas hasta que quepan
+      const trySave = (sessions: typeof updated) => {
+        try {
+          localStorage.setItem('apa-sessions', JSON.stringify(sessions));
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (!trySave(updated)) {
+        // Reducir progresivamente hasta que quepan (mantener al menos la sesión actual)
+        for (let limit = updated.length - 1; limit >= 1; limit--) {
+          const trimmed = updated.slice(0, limit);
+          if (trySave(trimmed)) break;
+        }
+      }
       return updated;
     });
   }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments]);
@@ -1843,6 +1858,18 @@ ${baseMsg}` : ''}`
                 const next = [...prev];
                 const last = next[next.length - 1];
                 next[next.length - 1] = { ...last, role: 'assistant', content: '__searching__' };
+                return next;
+              });
+            }
+
+            // Volver a "pensando" cuando termina la búsqueda
+            if (payload.status === 'thinking') {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last?.role === 'assistant' && last.content === '__searching__') {
+                  next[next.length - 1] = { ...last, content: '__thinking__' };
+                }
                 return next;
               });
             }
@@ -3445,16 +3472,23 @@ ${baseMsg}` : ''}`
                                       ))}
                                     </div>
                                   )}
-                                  {/* Pensamientos */}
+                                  {/* Pensamientos — colapsables */}
                                   {msg.thoughts && msg.thoughts.length > 0 && (
-                                    <div className="pt-1 border-t border-neutral-100 mt-1">
-                                      {msg.thoughts.map((t: string, tidx: number) => (
-                                        <p key={tidx} className="flex items-start gap-1.5 leading-relaxed mb-1 last:mb-0 text-neutral-500">
-                                          <span className="shrink-0 text-[10px] mt-0.5 opacity-60">💭</span>
-                                          <span>{t}</span>
-                                        </p>
-                                      ))}
-                                    </div>
+                                    <details className="pt-1 border-t border-neutral-100 mt-1 group">
+                                      <summary className="flex items-center gap-1 text-xs text-neutral-400 cursor-pointer select-none list-none hover:text-neutral-600 transition-colors">
+                                        <span className="text-[10px]">💭</span>
+                                        <span>{msg.thoughts.length} pensamiento{msg.thoughts.length !== 1 ? 's' : ''} del modelo</span>
+                                        <span className="ml-auto text-[10px] group-open:rotate-180 transition-transform">▼</span>
+                                      </summary>
+                                      <div className="mt-1.5 space-y-1">
+                                        {msg.thoughts.map((t: string, tidx: number) => (
+                                          <p key={tidx} className="flex items-start gap-1.5 leading-relaxed text-neutral-500 text-xs">
+                                            <span className="shrink-0 text-[10px] mt-0.5 opacity-60">💭</span>
+                                            <span>{t}</span>
+                                          </p>
+                                        ))}
+                                      </div>
+                                    </details>
                                   )}
                                 </div>
                               )}
@@ -3491,7 +3525,7 @@ ${baseMsg}` : ''}`
                                 ))}
                               </div>
                             )}
-                            {msg.content && <p>{msg.content}</p>}
+                            {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
                             {msg.selectionPreview && (
                               <details className="mt-2 rounded-lg border border-blue-400/40 bg-blue-700/20 text-xs open:bg-blue-700/10">
                                 <summary className="cursor-pointer select-none px-2.5 py-1.5 font-semibold text-blue-100 list-none flex items-center gap-1.5">

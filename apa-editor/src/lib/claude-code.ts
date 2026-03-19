@@ -3,6 +3,7 @@ export { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL } from './claudeCo
 export type { ClaudeCodeModelId } from './claudeCodeModels';
 import { DEFAULT_CLAUDE_CODE_MODEL } from './claudeCodeModels';
 
+
 async function* runClaudeProcess(options: {
     systemPrompt: string;
     prompt: string;
@@ -10,8 +11,11 @@ async function* runClaudeProcess(options: {
     modelId: string;
     signal?: AbortSignal;
     images?: { data: string; mimeType: string }[];
+    /** When true, pass --tools "" to block all native claude-code tools, forcing plain-text output */
+    blockNativeTools?: boolean;
 }): AsyncGenerator<string> {
     const { systemPrompt, prompt, claudeCodePath, modelId, signal, images } = options;
+    const blockNativeTools = options.blockNativeTools ?? false;
 
     // On Windows, very long args can hit the CreateProcess limit (~32767 chars).
     // When the system prompt would push us over the safe threshold, embed it inside
@@ -23,6 +27,12 @@ async function* runClaudeProcess(options: {
 
     if (!embedSystemPrompt) {
         args.push('--system-prompt', systemPrompt);
+    }
+
+    if (blockNativeTools) {
+        // --tools "" disables ALL built-in tools, forcing the model to produce plain-text output
+        // instead of trying to call native tools (which would require extra turns and cause error_max_turns)
+        args.push('--tools', '');
     }
 
     args.push(
@@ -102,6 +112,7 @@ async function* runClaudeProcess(options: {
 
     try {
         let buffer = '';
+        let yieldedAnyText = false;
 
         for await (const chunk of proc.stdout) {
             buffer += chunk.toString();
@@ -117,12 +128,17 @@ async function* runClaudeProcess(options: {
                         const content: any[] = msg.message?.content ?? [];
                         for (const block of content) {
                             if (block.type === 'text' && block.text) {
+                                yieldedAnyText = true;
                                 yield block.text as string;
                             }
                             if (block.type === 'thinking' && block.thinking) {
                                 yield `\x00THOUGHT\x00${block.thinking}`;
                             }
                         }
+                    } else if (msg.type === 'result' && !yieldedAnyText && msg.subtype === 'success' && msg.result) {
+                        // Fallback: some response modes put the final text in result.result instead of assistant content
+                        yieldedAnyText = true;
+                        yield String(msg.result);
                     }
                 } catch { /* skip malformed lines */ }
             }
@@ -156,6 +172,7 @@ export async function* streamClaudeCode(options: {
     modelId?: string;
     signal?: AbortSignal;
     images?: { data: string; mimeType: string }[];
+    blockNativeTools?: boolean;
 }): AsyncGenerator<string> {
     yield* runClaudeProcess({
         systemPrompt: options.systemPrompt,
@@ -164,6 +181,7 @@ export async function* streamClaudeCode(options: {
         modelId: options.modelId?.trim() || DEFAULT_CLAUDE_CODE_MODEL,
         signal: options.signal,
         images: options.images,
+        blockNativeTools: options.blockNativeTools ?? true, // default: always block native tools
     });
 }
 
@@ -173,6 +191,7 @@ export async function invokeClaudeCode(options: {
     claudeCodePath?: string;
     modelId?: string;
     signal?: AbortSignal;
+    blockNativeTools?: boolean;
 }): Promise<string> {
     let result = '';
     for await (const chunk of streamClaudeCode(options)) {

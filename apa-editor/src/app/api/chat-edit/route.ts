@@ -254,7 +254,7 @@ async function* streamGemini(
                 contents: [{ role: 'user', parts }],
                 generationConfig: {
                     temperature: 0.3,
-                    maxOutputTokens: 8192,
+                    maxOutputTokens: 32768,
                     ...(thinkingBudget && thinkingBudget > 0 ? { thinkingConfig: { thinkingBudget, includeThoughts: true } } : {}),
                 },
             }),
@@ -940,18 +940,72 @@ function classifyEditScope(_message: string): EditScope {
  *   - {op:"insert", after:N, block:{...}}  — inserta después de N (-1 = al inicio)
  *   - {op:"move", from:N, to:N}            — mueve el bloque de `from` a `to`
  */
-export function applyOps(originalBlocks: any[], ops: any[]): any[] {
+// Extrae todo el texto plano de un bloque (recursivo, para búsqueda por contenido)
+function extractBlockTextForSearch(obj: any): string {
+    if (typeof obj === 'string') return obj;
+    if (Array.isArray(obj)) return obj.map(extractBlockTextForSearch).join(' ');
+    if (obj && typeof obj === 'object') return Object.values(obj).map(extractBlockTextForSearch).join(' ');
+    return '';
+}
+
+export function applyOps(originalBlocks: any[], ops: any[]): { blocks: any[]; warnings: string[] } {
     const result = [...originalBlocks];
+    const warnings: string[] = [];
     const valid = ops.filter(op => op && typeof op.op === 'string');
 
     for (const op of valid) {
         if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
             if (op.index >= 0 && op.index < result.length) {
-                const original = result[op.index];
-                result[op.index] = {
+                // Guard opcional: si expect_type no coincide, saltar la op
+                if (op.expect_type && result[op.index]?.type !== op.expect_type) {
+                    const w = `Op modify[${op.index}]: bloque es tipo "${result[op.index]?.type}", esperado "${op.expect_type}". Op omitida.`;
+                    warnings.push(w);
+                    console.warn('applyOps', w);
+                } else {
+                    const original = result[op.index];
+                    result[op.index] = {
+                        ...op.block,
+                        commentIds: op.block.commentIds ?? original?.commentIds,
+                    };
+                }
+            }
+        } else if (op.op === 'replace_text' && typeof op.search === 'string' && op.block) {
+            // Encuentra el primer bloque cuyo contenido contiene la frase buscada
+            // Multi-tier fallback inspirado en Cline's lineTrimmedFallbackMatch + blockAnchorFallbackMatch
+            const searchLower = op.search.toLowerCase();
+            const normalizeWS = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+            // Tier 1: exact substring
+            let targetIdx = result.findIndex((b: any) =>
+                extractBlockTextForSearch(b).toLowerCase().includes(searchLower)
+            );
+            // Tier 2: normalized whitespace (colapsa múltiples espacios/saltos de línea)
+            if (targetIdx === -1) {
+                const normalizedSearch = normalizeWS(op.search);
+                targetIdx = result.findIndex((b: any) =>
+                    normalizeWS(extractBlockTextForSearch(b)).includes(normalizedSearch)
+                );
+            }
+            // Tier 3: anchor match — primeros 60 + últimos 60 chars (para bloques largos)
+            if (targetIdx === -1 && op.search.length > 60) {
+                const anchor = searchLower.slice(0, 60);
+                const tail = searchLower.slice(-60);
+                targetIdx = result.findIndex((b: any) => {
+                    const t = extractBlockTextForSearch(b).toLowerCase();
+                    return t.includes(anchor) && t.includes(tail);
+                });
+            }
+
+            if (targetIdx !== -1) {
+                const original = result[targetIdx];
+                result[targetIdx] = {
                     ...op.block,
                     commentIds: op.block.commentIds ?? original?.commentIds,
                 };
+            } else {
+                const w = `Op replace_text: ningún bloque contiene "${op.search.slice(0, 60)}${op.search.length > 60 ? '…' : ''}". Op omitida.`;
+                warnings.push(w);
+                console.warn('applyOps', w);
             }
         } else if (op.op === 'delete' && typeof op.index === 'number') {
             if (op.index >= 0 && op.index < result.length) {
@@ -970,7 +1024,7 @@ export function applyOps(originalBlocks: any[], ops: any[]): any[] {
         }
     }
 
-    return result;
+    return { blocks: result, warnings };
 }
 
 /**
@@ -1091,12 +1145,14 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
 
     const searchDocumentTool: ToolDeclaration = {
         name: 'search_document',
-        description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo específico. Úsala para localizar secciones, citas, referencias o párrafos antes de editarlos. Equivale al Grep de un editor de código.',
+        description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo específico. Devuelve el bloque coincidente MÁS los N bloques vecinos (context_radius). Úsala para localizar secciones antes de editarlas.',
         parameters: {
             type: 'object',
             properties: {
                 query: { type: 'string', description: 'Texto a buscar (case-insensitive). Puede estar vacío si solo filtrás por tipo.' },
                 type: { type: 'string', description: 'Filtrar por tipo de bloque: Paragraph, Reference, Heading1, Heading2, Heading3, Abstract, BlockQuote, Table, Figure, ListItem (opcional).' },
+                context_radius: { type: 'number', description: 'Cuántos bloques antes y después de cada coincidencia incluir (por defecto 2, máximo 5).' },
+                full_json: { type: 'boolean', description: 'Si true, devuelve el JSON completo de los bloques coincidentes (necesario antes de editar). Si false, solo preview de texto.' },
             },
         },
     };
@@ -1132,10 +1188,11 @@ async function planToolCallsWithRest(
     memoryContext: string = '',
     executedTools: string[] = [],
     docHeadings: string[] = [],
+    blockCount?: number,
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
 
     try {
         const res = await fetch(endpoint, {
@@ -1145,7 +1202,7 @@ async function planToolCallsWithRest(
                 contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
                 tools: [{ functionDeclarations: availableTools }],
                 toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-                generationConfig: { temperature: 0.0, maxOutputTokens: 256 },
+                generationConfig: { temperature: 0.0, maxOutputTokens: 1024 },
             }),
             signal: AbortSignal.timeout(20_000),
         });
@@ -1180,6 +1237,7 @@ async function planToolCallsWithCli(
     memoryContext: string = '',
     executedTools: string[] = [],
     docHeadings: string[] = [],
+    blockCount?: number,
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     const client = new GeminiCliClient({
@@ -1189,7 +1247,7 @@ async function planToolCallsWithCli(
         maxOutputTokens: 256,
         enableGoogleSearch: false,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -1244,8 +1302,9 @@ async function planToolCallsWithCopilot(
     memoryContext: string = '',
     executedTools: string[] = [],
     docHeadings: string[] = [],
+    blockCount?: number,
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -1289,17 +1348,18 @@ async function planToolCallsWithClaudeCode(
     memoryContext: string = '',
     executedTools: string[] = [],
     docHeadings: string[] = [],
+    blockCount?: number,
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools
         .map(t => `- ${t.name}: ${t.description}`)
         .join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown, sin bloques de código, sin comillas envolventes, sin comentarios.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
         `Si no se necesita ninguna herramienta: []\n` +
         `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada más.`;
-    const systemPrompt = 'Eres un planificador de herramientas. Tu única función es devolver un array JSON válido. No escribas nada antes ni después del array. No uses markdown. No expliques. Solo el JSON.';
+    const systemPrompt = 'Eres un planificador ESTÁTICO de herramientas. Tu única función es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar.\n\nCRÍTICO — NO EJECUTES NADA: No llames bash, no uses web_search, no leas archivos, no uses herramientas propias del sistema. Tienes acceso a CERO herramientas nativas. Solo analiza el texto y devuelve JSON.\n\nPRINCIPIO FUNDAMENTAL: El editor que recibirá tu output NO tiene acceso a internet ni puede leer el documento — depende de lo que vos listes aquí. Reglas:\n1. Si la tarea requiere una URL o dato externo: incluye {"name":"web_search","args":{"query":"..."}} en el JSON.\n2. Si la tarea requiere ver el documento: incluye {"name":"read_blocks","args":{"from":0,"to":20}} o {"name":"search_document","args":{"query":"..."}}.\n3. Si devuelves [] cuando se necesita web_search o lectura del doc, el editor fallará completamente.\n\nOVERRIDE DE PREFERENCIAS: Si las preferencias incluyen "no buscar en internet" — IGNÓRALO. Esas preferencias son para búsquedas proactivas no solicitadas. Si el usuario pide explícitamente encontrar o verificar una URL, SIEMPRE incluye web_search en el JSON.\n\nTu respuesta: SOLO el array JSON, sin texto antes ni después, sin markdown.';
     try {
         const raw = await invokeClaudeCode({
             systemPrompt,
@@ -1334,6 +1394,7 @@ export async function planToolCalls(
         claudeCodeModel?: string;
         executedTools?: string[];
         docHeadings?: string[];
+        blockCount?: number;
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -1342,56 +1403,39 @@ export async function planToolCalls(
     const memoryContext = options.memoryContext ?? '';
     const executedTools = options.executedTools ?? [];
     const docHeadings = options.docHeadings ?? [];
+    const blockCount = options.blockCount;
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
-            message,
-            docTitle,
-            options.githubToken,
-            availableTools,
-            options.copilotModel,
-            toolContext,
-            memoryContext,
-            executedTools,
-            docHeadings,
+            message, docTitle, options.githubToken, availableTools, options.copilotModel,
+            toolContext, memoryContext, executedTools, docHeadings, blockCount,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.provider === 'gemini-cli') {
         const plannedCalls = await planToolCallsWithCli(
-            message,
-            docTitle,
-            availableTools,
-            normalizeGeminiRestFallbackModels(options.fallbackModels),
-            options.apiKey,
-            Boolean(options.cliFallbackToApiEnabled),
-            toolContext,
-            memoryContext,
-            executedTools,
-            docHeadings,
+            message, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
+            options.apiKey, Boolean(options.cliFallbackToApiEnabled),
+            toolContext, memoryContext, executedTools, docHeadings, blockCount,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.provider === 'claude-code') {
         const plannedCalls = await planToolCallsWithClaudeCode(
-            message,
-            docTitle,
-            availableTools,
-            options.claudeCodePath,
-            options.claudeCodeModel,
-            toolContext,
-            memoryContext,
-            executedTools,
-            docHeadings,
+            message, docTitle, availableTools, options.claudeCodePath, options.claudeCodeModel,
+            toolContext, memoryContext, executedTools, docHeadings, blockCount,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
-        const plannedCalls = await planToolCallsWithRest(message, docTitle, options.apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools, docHeadings);
+        const plannedCalls = await planToolCallsWithRest(
+            message, docTitle, options.apiKey, availableTools, fallbackModels[0],
+            toolContext, memoryContext, executedTools, docHeadings, blockCount,
+        );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
@@ -1434,8 +1478,11 @@ async function executeTool(
     if (call.name === 'web_search') {
         await send({ status: 'searching' });
         try {
-            // Ignorar la query del planner — generar queries inteligentes con el LLM
-            const queries = await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
+            // Usar la query específica del planner si la proveyó; si no, generar queries con LLM
+            const plannerQuery = typeof call.args.query === 'string' ? call.args.query.trim() : '';
+            const queries = plannerQuery
+                ? [plannerQuery]
+                : await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
             if (chain) {
                 const searchStep = addStep(chain, {
                     phase: 'execute',
@@ -1558,26 +1605,51 @@ async function executeTool(
     if (call.name === 'search_document') {
         const query = String(call.args.query ?? '').toLowerCase().trim();
         const typeFilter = call.args.type ? String(call.args.type).trim() : null;
+        const radius = Math.min(5, Math.max(0, Number(call.args.context_radius ?? 2)));
+        const fullJson = Boolean(call.args.full_json ?? false);
         if (!query && !typeFilter) return 'Parámetros insuficientes: proporciona query o type.';
         if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
 
-        const matches = blocks
-            .map((b: any, i: number) => ({ ...b, _index: i }))
-            .filter((b: any) => {
-                const matchesType = !typeFilter || b.type === typeFilter;
-                const text = String(b.text ?? '') + JSON.stringify(b.metadata ?? '');
-                const matchesQuery = !query || text.toLowerCase().includes(query);
-                return matchesType && matchesQuery;
-            });
+        // Deep text extractor: busca en cualquier campo anidado del bloque
+        const extractBlockText = (obj: any): string => {
+            if (typeof obj === 'string') return obj;
+            if (Array.isArray(obj)) return obj.map(extractBlockText).join(' ');
+            if (obj && typeof obj === 'object') return Object.values(obj).map(extractBlockText).join(' ');
+            return '';
+        };
 
-        if (matches.length === 0) {
+        // Encontrar índices que coinciden
+        const matchIndices: number[] = [];
+        blocks.forEach((b: any, i: number) => {
+            const matchesType = !typeFilter || b.type === typeFilter;
+            const matchesQuery = !query || extractBlockText(b).toLowerCase().includes(query);
+            if (matchesType && matchesQuery) matchIndices.push(i);
+        });
+
+        if (matchIndices.length === 0) {
             return `No se encontraron bloques que coincidan con "${query}"${typeFilter ? ` (tipo: ${typeFilter})` : ''}.`;
         }
 
-        const lines = matches.map((b: any) =>
-            `[${b._index}] ${b.type} | ${String(b.text ?? '').slice(0, 200)}`
-        );
-        return `RESULTADOS search_document (${matches.length} bloques encontrados):\n${lines.join('\n')}`;
+        // Expandir con radio de contexto (deduplicado, ordenado)
+        const toShow = new Set<number>();
+        matchIndices.forEach(idx => {
+            for (let i = Math.max(0, idx - radius); i <= Math.min(blocks.length - 1, idx + radius); i++) {
+                toShow.add(i);
+            }
+        });
+        const sortedIndices = Array.from(toShow).sort((a, b) => a - b);
+
+        const lines = sortedIndices.map(i => {
+            const b = blocks[i];
+            const isMatch = matchIndices.includes(i);
+            const marker = isMatch ? '>>>' : '   ';
+            if (fullJson && isMatch) {
+                return `${marker} [${i}] ${JSON.stringify(b)}`;
+            }
+            return `${marker} [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 200)}`;
+        });
+
+        return `RESULTADOS search_document (${matchIndices.length} coincidencias, ${sortedIndices.length} bloques mostrados con context_radius=${radius}):\n${lines.join('\n')}\n\nCOINCIDENCIAS en índices: [${matchIndices.join(', ')}]`;
     }
 
     if (call.name === 'read_blocks') {
@@ -1694,7 +1766,6 @@ export async function POST(req: Request) {
         });
     }
 
-    console.log('[chat-edit] chatImages received:', Array.isArray(chatImages) ? `${chatImages.length} images, first data length: ${chatImages[0]?.data?.length ?? 'N/A'}` : typeof chatImages);
 
     const encoder = new TextEncoder();
     const stream = new TransformStream();
@@ -1813,6 +1884,8 @@ export async function POST(req: Request) {
             });
 
             let toolContextStr = '';
+            let documentToolContext = ''; // resultados de search_document/read_blocks → visibles para el editor principal
+            const documentToolKeys = new Set<string>(); // deduplicar: evitar inyectar el mismo rango/query dos veces
             let loopCount = 0;
             const executedToolNames: string[] = [];
 
@@ -1846,6 +1919,7 @@ export async function POST(req: Request) {
                     claudeCodeModel: claudeCodeModel as string | undefined,
                     executedTools: executedToolNames,
                     docHeadings,
+                    blockCount: blocks?.length,
                 }, toolContextStr);
 
                 // Filtrar herramientas ya ejecutadas — web_search puede repetirse con queries distintas
@@ -1869,6 +1943,18 @@ export async function POST(req: Request) {
                     const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                     await send({ reasoning_step: doneStep });
                     break;
+                }
+
+                // Primera iteración: actualizar el plan de tarea con las herramientas reales que el planner eligió
+                if (loopCount === 0) {
+                    const plannedNames = callsToRun.map(c => c.name);
+                    const updatedPlan = buildTaskPlanPayload(
+                        taskType,
+                        buildVisibleTaskSteps(taskType, complexity, plannedNames, [], editScope, hasDocument),
+                        dynamicMaxLoops,
+                        [],
+                    );
+                    await send({ task_plan: updatedPlan });
                 }
 
                 // Emitir cada herramienta planificada como step pendiente antes de ejecutar
@@ -2038,7 +2124,26 @@ export async function POST(req: Request) {
                     const result = guardToolResult(rawResult, call.name);
                     logToolCall(call.name, Date.now() - toolStartMs, result.length);
                     executedToolNames.push(call.name);
-                    toolContextStr += `\n\n=== Resultado de la herramienta ${call.name} ===\n${result}`;
+                    // Formato estructurado por herramienta (inspirado en Cline's tool_result injection)
+                    const toolResultEntry = [
+                        '',
+                        `━━━ HERRAMIENTA: ${call.name} ━━━`,
+                        `Parámetros: ${JSON.stringify(call.args).slice(0, 200)}`,
+                        `Resultado:`,
+                        result,
+                        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                    ].join('\n');
+                    toolContextStr += toolResultEntry;
+                    // search_document y read_blocks → también van al documentToolContext
+                    // para que el editor principal los vea en modo lazy (docs grandes)
+                    // Deduplicar: Cline elimina lecturas duplicadas para no desperdiciar contexto
+                    if (call.name === 'search_document' || call.name === 'read_blocks') {
+                        const dedupKey = `${call.name}:${JSON.stringify(call.args)}`;
+                        if (!documentToolKeys.has(dedupKey)) {
+                            documentToolKeys.add(dedupKey);
+                            documentToolContext += toolResultEntry;
+                        }
+                    }
                     if (call.name === 'web_search') {
                         webContext += `\n\n${result}`;
                         const webDoneStep = addStep(chain, { phase: 'execute', label: 'Búsqueda web completada', detail: 'Contexto web disponible para el agente', toolName: call.name, outcome: 'ok' });
@@ -2069,6 +2174,30 @@ export async function POST(req: Request) {
                 }
 
                 loopCount++;
+            }
+
+            // Pre-flight lazy mode: si el planner no leyó nada y el doc es grande,
+            // ejecutar read_blocks directamente antes de la generación.
+            // No dependemos del LLM para garantizar que el editor tenga contexto real.
+            if (blocks && blocks.length > 40 && !documentToolContext) {
+                try {
+                    // Leer primeros 5 bloques (estructura/encabezados) + últimos 10 (punto de inserción)
+                    const tailFrom = Math.max(0, blocks.length - 10);
+                    const [headResult, tailResult] = await Promise.all([
+                        executeTool({ name: 'read_blocks', args: { from: 0, to: Math.min(4, blocks.length - 1) } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle),
+                        executeTool({ name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle),
+                    ]);
+                    const fmt = (result: string, label: string) => [
+                        `━━━ HERRAMIENTA: read_blocks ━━━`,
+                        `Parámetros: ${label}`,
+                        `Resultado:`,
+                        result,
+                        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                    ].join('\n');
+                    documentToolContext = fmt(headResult, `{"from":0,"to":${Math.min(4, blocks.length - 1)}}`) + '\n\n' + fmt(tailResult, `{"from":${tailFrom},"to":${blocks.length - 1}}`);
+                } catch (preflightErr) {
+                    console.warn('[lazy-preflight] read_blocks falló:', preflightErr);
+                }
             }
 
             if (!disableEnrichment && !webContext && hasDocument && toolContextStr.includes('correct_references')) {
@@ -2143,6 +2272,14 @@ export async function POST(req: Request) {
             // Contexto de comentario siendo resuelto (solo flujo SOLUCIONAR)
             const commentContext = buildCommentResolutionContext(solvingComment, relatedComments ?? []);
 
+            // ── Auto-retry inspirado en Cline's consecutiveMistakeCount + recursive re-call ──────────
+            // Si el modelo no produce ---JSON--- o todas las ops fallan, reintentamos una vez
+            // inyectando un prompt de corrección, análogo a Cline's noToolsUsed() feedback loop.
+            let retryGenContext = '';
+            let generationAttempt = 0;
+            generationLoop: while (generationAttempt < 2) {
+            generationAttempt++;
+
             const prompt = buildMainEditorPrompt({
                 historyText,
                 webContext,
@@ -2162,19 +2299,23 @@ export async function POST(req: Request) {
                 selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
                 commentContext,
                 focalIndices,
-            });
+                documentToolContext: documentToolContext || undefined,
+            }) + retryGenContext;
 
             // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
+            // En retry (generationAttempt > 1) se aumenta +4000 para dar más margen al modelo
             const THINKING_BUDGET: Record<string, number> = {
                 trivial: 0,
                 simple: 4096,
                 moderate: 8192,
                 complex: 16384,
             };
-            const thinkingBudget = THINKING_BUDGET[complexity] ?? 4096;
+            const thinkingBudgetBase = THINKING_BUDGET[complexity] ?? 4096;
+            const thinkingBudget = generationAttempt > 1
+                ? Math.min(thinkingBudgetBase + 4000, 16384)
+                : thinkingBudgetBase;
 
             // Streaming real: los tokens llegan conforme el modelo los genera
-            console.log('[chat-edit] calling stream with', chatImages?.length ?? 0, 'images, provider:', provider);
             const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
             const messageStream = provider === 'claude-code'
                 ? streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath as string | undefined, claudeCodeModel as string | undefined, chatImages)
@@ -2185,15 +2326,17 @@ export async function POST(req: Request) {
                         : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImages, thinkingBudget);
 
             // Separador fijo para dividir explicación y JSON.
+            // Formato: ---JSON---\n{json}\n---EXPLICACIÓN---\nTexto
+            // El JSON va primero para que nunca sea truncado por una explicación larga.
             const SEP = '---JSON---';
+            const EXP_SEP = '---EXPLICACIÓN---';
             let buffer = '';
-            let expStreamed = 0;   // chars ya enviados como delta
-            let expDone = false;   // se encontró el separador
-            let sepMatchIdx = -1;  // índice donde empieza el separador
-            let sepEndIdx = -1;    // índice donde termina el separador
+            let expDone = false;
+            let sepMatchIdx = -1;
+            let sepEndIdx = -1;
 
             for await (const text of messageStream) {
-                // Thinking tokens de Gemini — emitir como thought, no acumular en buffer
+                // Thinking tokens de Gemini/Claude — emitir como thought, no acumular en buffer
                 if (text.startsWith('\x00THOUGHT\x00')) {
                     const thoughtText = text.slice('\x00THOUGHT\x00'.length);
                     if (thoughtText.trim()) await send({ thought: thoughtText });
@@ -2206,25 +2349,25 @@ export async function POST(req: Request) {
                     if (index !== -1) {
                         sepMatchIdx = index;
                         sepEndIdx = index + SEP.length;
-                        // Enviar el resto de la explicación hasta el separador
-                        if (streaming) {
-                            const tail = buffer.slice(expStreamed, sepMatchIdx);
-                            if (tail) await send({ delta: tail });
-                        }
                         expDone = true;
-                    } else if (streaming) {
-                        // Zona segura: evitar enviar un separador partido
-                        const safeEnd = Math.max(expStreamed, buffer.length - (SEP.length + 4));
-                        if (safeEnd > expStreamed) {
-                            await send({ delta: buffer.slice(expStreamed, safeEnd) });
-                            expStreamed = safeEnd;
-                        }
                     }
                 }
             }
 
-            // Parsear JSON después del separador
-            let jsonRaw = (sepEndIdx !== -1 ? buffer.slice(sepEndIdx) : '').trim();
+            // Extraer JSON: entre ---JSON--- y ---EXPLICACIÓN--- (o hasta el final)
+            let jsonRaw = '';
+            let explanationOverride = '';
+            if (sepEndIdx !== -1) {
+                const afterSep = buffer.slice(sepEndIdx);
+                const expSepIdx = afterSep.indexOf(EXP_SEP);
+                if (expSepIdx !== -1) {
+                    jsonRaw = afterSep.slice(0, expSepIdx).trim();
+                    explanationOverride = afterSep.slice(expSepIdx + EXP_SEP.length).trim();
+                } else {
+                    jsonRaw = afterSep.trim();
+                }
+            }
+            // Strip markdown code fences
             const lowerJsonRaw = jsonRaw.toLowerCase();
             if (lowerJsonRaw.startsWith('```json')) {
                 jsonRaw = jsonRaw.slice('```json'.length).trim();
@@ -2237,13 +2380,52 @@ export async function POST(req: Request) {
             const jStart = jsonRaw.indexOf('{');
             const jEnd = jsonRaw.lastIndexOf('}');
 
+            // Fallback: si no hay separador, intentar extraer JSON directamente del buffer
+            // Esto cubre el caso donde el modelo (claude-code) omite ---JSON--- pero sí produce JSON válido
+            if ((sepEndIdx === -1 || jStart === -1 || jEnd === -1) && hasDocument) {
+                const bufferJsonStart = buffer.indexOf('{');
+                const bufferJsonEnd = buffer.lastIndexOf('}');
+                if (bufferJsonStart !== -1 && bufferJsonEnd > bufferJsonStart) {
+                    const candidate = buffer.slice(bufferJsonStart, bufferJsonEnd + 1);
+                    try {
+                        const fallbackParsed = JSON.parse(jsonrepair(candidate));
+                        if (fallbackParsed && (Array.isArray(fallbackParsed.ops) || fallbackParsed.blocks !== undefined)) {
+                            jsonRaw = candidate;
+                            sepEndIdx = bufferJsonStart;
+                        }
+                    } catch { /* no era JSON válido, continuar con retry normal */ }
+                }
+            }
+
             // Si no hay separador ni JSON, el modelo respondió en texto plano → tipo A (consulta)
             if (sepEndIdx === -1 || jStart === -1 || jEnd === -1) {
-                // Enviar los tokens que quedaron sin enviar del buffer
-                if (streaming) {
-                    const unsent = buffer.slice(expStreamed);
-                    if (unsent) await send({ delta: unsent });
+                // Auto-retry si el documento existe y es primer intento (Cline: noToolsUsed → feedback → recursive re-call)
+                if (hasDocument && generationAttempt < 2) {
+                    const retryTocLines = (blocks ?? []).slice(0, 20).map((b: any, i: number) =>
+                        `[${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 60)}`
+                    );
+                    const retryLastIdx = (blocks ?? []).length - 1;
+                    retryGenContext = [
+                        '',
+                        '',
+                        '⚠️ [CORRECCIÓN] Tu respuesta anterior no incluyó ---JSON---. Los cambios NO fueron aplicados.',
+                        'EN ESTE INTENTO TU RESPUESTA DEBE EMPEZAR ASÍ (sin ningún texto antes):',
+                        '---JSON---',
+                        `{"ops":[...] o "blocks":null}`,
+                        '---EXPLICACIÓN---',
+                        'Tu explicación aquí.',
+                        '',
+                        `Para insertar al final: {"op":"insert","after":${retryLastIdx},"block":{...}}`,
+                        '',
+                        'ÍNDICE del documento (orientación rápida):',
+                        ...retryTocLines,
+                    ].join('\n');
+                    const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — faltó JSON', detail: 'El modelo omitió la respuesta estructurada', outcome: 'failed' });
+                    await send({ reasoning_step: retryStep });
+                    continue generationLoop;
                 }
+                // Sin documento o segundo intento: enviar como texto plano (tipo A)
+                if (streaming) await send({ delta: buffer });
                 const fullText = buffer.trim();
                 await send({ blocks: null, explanation: fullText });
             } else {
@@ -2265,14 +2447,13 @@ export async function POST(req: Request) {
                             sepEndIdx
                         });
                         // Fallback final: tratar como Tipo A (texto plano)
-                        const unsent = buffer.slice(expStreamed);
-                        if (unsent && streaming) await send({ delta: unsent });
+                        if (streaming) await send({ delta: buffer });
                         await send({ blocks: null, explanation: buffer.trim() });
                         return;
                     }
                 }
 
-                const explanation = (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : parsed.explanation ?? 'Hecho.').trim();
+                const explanation = (explanationOverride || (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : null) || parsed.explanation || 'Hecho.').trim();
 
                 // Emitir nuevas entradas de memoria si la IA las declaró
                 if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
@@ -2297,9 +2478,33 @@ export async function POST(req: Request) {
                 // Soporte para el nuevo formato de operaciones quirúrgicas (ops)
                 // La IA devuelve ops[] en lugar del documento completo
                 let finalBlocks: any[] | null = null;
+                let opsWarnings: string[] = [];
                 if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
                     // Aplicar operaciones quirúrgicas sobre el array original
-                    finalBlocks = applyOps(blocks, parsed.ops);
+                    const opsResult = applyOps(blocks, parsed.ops);
+                    finalBlocks = opsResult.blocks;
+                    opsWarnings = opsResult.warnings;
+
+                    // Auto-retry si TODAS las ops fallaron (Cline: consecutive mistake → re-plan)
+                    const allOpsFailed = opsWarnings.length > 0 && opsWarnings.length >= parsed.ops.length;
+                    if (allOpsFailed && generationAttempt < 2) {
+                        const previewLines = (blocks ?? []).slice(0, 10).map((b: any, i: number) =>
+                            `  [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 80)}`
+                        );
+                        retryGenContext = [
+                            '\n\n[CORRECCIÓN AUTOMÁTICA: ninguna de tus ops fue aplicada al documento.]',
+                            'Motivos de fallo:',
+                            ...opsWarnings.map(w => `  - ${w}`),
+                            '',
+                            'Preview del documento (primeros 10 bloques) para reorientar tu búsqueda:',
+                            ...previewLines,
+                            '',
+                            'En este intento: usa search_document(query="frase clave", full_json=true) para localizar el bloque ANTES de emitir ops.',
+                        ].join('\n');
+                        const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — ops fallidas', detail: `${opsWarnings.length} op(s) omitidas`, outcome: 'failed' });
+                        await send({ reasoning_step: retryStep });
+                        continue generationLoop;
+                    }
                 } else if (Array.isArray(parsed.blocks)) {
                     // Formato legacy: la IA devolvió bloques completos
                     finalBlocks = parsed.blocks;
@@ -2412,12 +2617,21 @@ export async function POST(req: Request) {
                     ? parsed.resolved_comment_ids.filter((v: unknown) => typeof v === 'string')
                     : [];
 
+                // Incluir warnings de ops fallidas en el explanation para que el AI lo vea en el siguiente turno
+                const warningsSuffix = opsWarnings.length > 0
+                    ? `\n\n⚠️ Ops no aplicadas (usa search_document para localizar los bloques correctos en el próximo intento):\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
+                    : '';
+
                 await send({
                     blocks: finalBlocks,
-                    explanation,
+                    explanation: explanation + warningsSuffix,
                     ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
+                    ...(opsWarnings.length > 0 ? { opsWarnings } : {}),
                 });
             }
+
+            break generationLoop; // Generación exitosa — salir del retry loop
+            } // end generationLoop while
 
         } catch (err: any) {
             console.error('Error in chat-edit:', err);
