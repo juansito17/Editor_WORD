@@ -1,6 +1,7 @@
 ---
 name: Analizador_y_Resumidor
 role: document_analyzer
+maxLoops: 1
 description: Úsalo cuando el usuario pida analizar el documento completo, hacer un resumen, obtener un diagnóstico general, saber de qué trata el documento, o pedir una síntesis del contenido.
 ---
 

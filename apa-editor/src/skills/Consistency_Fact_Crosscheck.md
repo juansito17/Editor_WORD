@@ -1,6 +1,7 @@
 ---
 name: Consistency_Fact_Crosscheck
 role: internal_consistency_checker
+maxLoops: 2
 description: Usalo para detectar contradicciones entre secciones, tablas, figuras y conclusiones, y para verificar consistencia factual global del documento.
 ---
 

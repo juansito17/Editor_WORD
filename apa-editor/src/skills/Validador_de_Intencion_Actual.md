@@ -1,6 +1,7 @@
 ---
 name: Validador_de_Intencion_Actual
 role: internal_intent_validator
+maxLoops: 1
 description: Usalo para resolver instrucciones ambiguas o de seguimiento (por ejemplo, "quita eso") priorizando la intencion del mensaje actual sin contaminarse por contexto historico.
 ---
 

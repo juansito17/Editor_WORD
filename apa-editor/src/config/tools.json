@@ -101,5 +101,46 @@
             "type": "object",
             "properties": {}
         }
+    },
+    {
+        "name": "web_fetch",
+        "description": "Recupera el contenido textual de una URL específica para extraer información de una fuente concreta. Úsala cuando el usuario proporcione una URL específica que quiera consultar, cuando necesites el contenido real de un sitio mencionado en el documento, o cuando quieras verificar o extraer texto de una fuente específica ya conocida.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "URL HTTP/HTTPS de la página a recuperar."
+                }
+            },
+            "required": ["url"]
+        }
+    },
+    {
+        "name": "ask_clarification",
+        "description": "Solicita una aclaración al usuario antes de proceder. Úsala cuando la instrucción sea ambigua y no puedas inferir la intención con alta confianza, cuando haya dos o más interpretaciones igualmente válidas, o cuando proceder sin aclaración pueda producir cambios difíciles de revertir. NO la uses para dudas menores: si puedes hacer una suposición razonable, hazla.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "Pregunta específica y concisa para el usuario. Debe ser una sola pregunta cerrada o de opción limitada."
+                },
+                "options": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Opciones de respuesta sugeridas (opcional, máx 4). Ej: ['Sí, reemplazar todo', 'No, solo agregar al final']"
+                }
+            },
+            "required": ["question"]
+        }
+    },
+    {
+        "name": "get_document_stats",
+        "description": "Calcula estadísticas estructurales del documento: conteo de bloques por tipo, palabras estimadas, secciones y estado de referencias. Úsala cuando el usuario pida saber cuántas páginas tiene el documento, cuántas referencias hay, qué secciones contiene, o cuando necesites evaluar la extensión del documento antes de planificar una tarea.",
+        "parameters": {
+            "type": "object",
+            "properties": {}
+        }
     }
 ]

@@ -1794,6 +1794,100 @@ async function executeTool(
         return `BLOQUES [${from}–${to}] (${slice.length} bloques):\n${JSON.stringify(slice)}`;
     }
 
+    if (call.name === 'web_fetch') {
+        const rawUrl = String(call.args.url ?? '').trim();
+        if (!rawUrl) return 'Parámetro url requerido.';
+        // SSRF: solo http/https y bloquear IPs privadas / loopback
+        let parsedUrl: URL;
+        try {
+            parsedUrl = new URL(rawUrl);
+        } catch {
+            return `URL inválida: ${rawUrl}`;
+        }
+        if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+            return `Protocolo no permitido: ${parsedUrl.protocol}. Solo http y https.`;
+        }
+        const hostname = parsedUrl.hostname.toLowerCase();
+        const isPrivate = /^(localhost|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|::1|0\.0\.0\.0)/.test(hostname);
+        if (isPrivate) return `Acceso a host privado bloqueado: ${hostname}`;
+
+        await send({ status: 'searching' });
+        try {
+            const { fetchUrlText } = await import('@/lib/referenceTools');
+            const fetched = await fetchUrlText(rawUrl);
+            await send({ status: 'thinking' });
+            if (!fetched.text.trim()) return `No se pudo extraer texto de ${rawUrl}.`;
+            const excerpt = fetched.text.replace(/\s+/g, ' ').trim().slice(0, 6000);
+            return [
+                `CONTENIDO DE ${rawUrl}:`,
+                fetched.title ? `Título: ${fetched.title}` : '',
+                '',
+                excerpt,
+                excerpt.length >= 6000 ? '\n[...contenido truncado a 6000 caracteres]' : '',
+            ].filter(s => s !== null && s !== undefined).join('\n');
+        } catch (e) {
+            await send({ status: 'thinking' });
+            console.warn('web_fetch tool failed:', e);
+            return `No se pudo recuperar el contenido de ${rawUrl}.`;
+        }
+    }
+
+    if (call.name === 'ask_clarification') {
+        const question = String(call.args.question ?? '').trim();
+        if (!question) return '';
+        const options: string[] = Array.isArray(call.args.options) ? call.args.options.map(String) : [];
+        const optionsStr = options.length > 0
+            ? '\nOpciones sugeridas:\n' + options.map((o, i) => `${i + 1}. ${o}`).join('\n')
+            : '';
+        // This pseudo-tool injects the question into the prompt so the main editor surfaces it as a clarification
+        return [
+            'ACLARACIÓN NECESARIA ANTES DE CONTINUAR:',
+            question,
+            optionsStr,
+            '',
+            'INSTRUCCIÓN: Presenta esta pregunta al usuario de forma clara y directa. No intentes responder ni editar el documento hasta recibir su respuesta. Devuelve ops: [] en tu respuesta JSON.',
+        ].filter(Boolean).join('\n');
+    }
+
+    if (call.name === 'get_document_stats') {
+        if (!Array.isArray(blocks) || blocks.length === 0) {
+            return 'El documento está vacío (sin bloques).';
+        }
+        // Conteo por tipo
+        const typeCounts = new Map<string, number>();
+        let estimatedWords = 0;
+        const headings: string[] = [];
+        for (const b of blocks) {
+            const type = String(b.type ?? 'unknown');
+            typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
+            // Contar palabras aproximadas en campos de texto
+            const text = String(b.text ?? b?.metadata?.title ?? '');
+            if (text) estimatedWords += text.split(/\s+/).filter(Boolean).length;
+            if (['Heading1', 'Heading2', 'Heading3'].includes(type) && text) {
+                headings.push(`${type}: ${text.slice(0, 80)}`);
+            }
+        }
+        const referenceCount = typeCounts.get('Reference') ?? 0;
+        const paragraphCount = typeCounts.get('Paragraph') ?? 0;
+        // Estimación de páginas: ~250 palabras/página académica
+        const estimatedPages = Math.max(1, Math.round(estimatedWords / 250));
+        const typeBreakdown = [...typeCounts.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .map(([type, count]) => `  ${type}: ${count}`)
+            .join('\n');
+        return [
+            `ESTADÍSTICAS DEL DOCUMENTO:`,
+            `Total de bloques: ${blocks.length}`,
+            `Palabras estimadas: ~${estimatedWords}`,
+            `Páginas estimadas: ~${estimatedPages}`,
+            `Párrafos: ${paragraphCount}`,
+            `Referencias: ${referenceCount}`,
+            ``,
+            `Distribución por tipo:\n${typeBreakdown}`,
+            headings.length > 0 ? `\nSecciones (headings):\n${headings.map(h => `  ${h}`).join('\n')}` : '',
+        ].filter(Boolean).join('\n');
+    }
+
     console.warn(`executeTool: herramienta desconocida "${call.name}"`);
     return '';
 }

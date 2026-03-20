@@ -1,6 +1,7 @@
 ---
 name: Editor_de_Estilo
 role: writer
+maxLoops: 1
 description: Úsalo para mejorar la fluidez, el tono académico, la coherencia y la elocuencia de los párrafos existentes, asegurando una narrativa profesional sin alterar el significado técnico.
 ---
 

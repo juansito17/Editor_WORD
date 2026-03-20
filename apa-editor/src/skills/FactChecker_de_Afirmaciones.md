@@ -1,6 +1,7 @@
 ---
 name: FactChecker_de_Afirmaciones
 role: internal_fact_checker
+maxLoops: 2
 description: Usalo para auditar afirmaciones factuales y verificar su respaldo en fuentes disponibles, separando hechos, inferencias y vacios de evidencia.
 ---
 
