@@ -34,10 +34,15 @@ export function classifyTaskComplexity(
     _editScope: EditScope,
     hasLongFormPlan: boolean,
     skillMaxLoops?: number,
+    blockCount?: number,
 ): { complexity: TaskComplexity; maxLoops: number } {
     if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 4 };
-    const maxLoops = skillMaxLoops ?? 3;
-    return { complexity: 'moderate', maxLoops };
+    // Documentos grandes necesitan más rondas de lectura antes de poder editar
+    const baseLoops = skillMaxLoops ?? 3;
+    const extraForLargeDoc = blockCount && blockCount > 40 ? 2 : 0;
+    const maxLoops = Math.min(6, baseLoops + extraForLargeDoc);
+    const complexity: TaskComplexity = maxLoops >= 5 ? 'complex' : 'moderate';
+    return { complexity, maxLoops };
 }
 
 /** Genera los pasos visibles del plan de ejecución para el usuario */

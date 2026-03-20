@@ -30,6 +30,11 @@ import {
 import { streamClaudeCode, invokeClaudeCode } from '@/lib/claude-code';
 import { loadSkills, findSkill } from '@/lib/skills';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
+import {
+    createLoopDetectionState,
+    detectLoopBeforeExecution,
+    recordToolCallResults,
+} from '@/lib/loopDetection';
 import type { MemoryEntry } from '@/lib/userMemory';
 import {
     buildLongFormToolContext,
@@ -1029,6 +1034,29 @@ export function applyOps(originalBlocks: any[], ops: any[]): { blocks: any[]; wa
                     return t.includes(anchor) && t.includes(tail);
                 });
             }
+            // Tier 4: similitud Jaccard — para frases con variaciones menores
+            // Inspirado en Cline lineTrimmedFallbackMatch + OpenClaw seekSequence
+            if (targetIdx === -1) {
+                const tokenize = (s: string) => s.toLowerCase().replace(/[^\w\s]/g, ' ').split(/\s+/).filter(Boolean);
+                const searchTokens = new Set(tokenize(op.search));
+                if (searchTokens.size >= 8) { // mínimo 8 tokens para evitar falsos positivos
+                    let bestScore = 0;
+                    let bestIdx = -1;
+                    let secondScore = 0;
+                    result.forEach((b: any, i: number) => {
+                        const blockTokens = new Set(tokenize(extractBlockTextForSearch(b)));
+                        const intersection = [...searchTokens].filter(t => blockTokens.has(t)).length;
+                        const union = new Set([...searchTokens, ...blockTokens]).size;
+                        const jaccard = union > 0 ? intersection / union : 0;
+                        if (jaccard > bestScore) { secondScore = bestScore; bestScore = jaccard; bestIdx = i; }
+                        else if (jaccard > secondScore) { secondScore = jaccard; }
+                    });
+                    // Usar solo si hay un claro ganador (> 0.82) y no hay ambigüedad (segundo < 0.65)
+                    if (bestScore >= 0.82 && secondScore < 0.65) {
+                        targetIdx = bestIdx;
+                    }
+                }
+            }
 
             if (targetIdx !== -1) {
                 const original = result[targetIdx];
@@ -1038,6 +1066,46 @@ export function applyOps(originalBlocks: any[], ops: any[]): { blocks: any[]; wa
                 };
             } else {
                 const w = `Op replace_text: ningún bloque contiene "${op.search.slice(0, 60)}${op.search.length > 60 ? '…' : ''}". Op omitida.`;
+                warnings.push(w);
+                console.warn('applyOps', w);
+            }
+        } else if (op.op === 'patch_text' && typeof op.search === 'string' && typeof op.replace === 'string') {
+            // Cirugía sub-bloque: reemplaza una frase dentro de block.text sin reescribir todo el bloque
+            // Inspirado en OpenClaw seekSequence para ediciones quirúrgicas internas
+            const ptSearch = op.search;
+            const ptReplace = op.replace;
+            let ptIdx = typeof op.index === 'number' ? op.index : -1;
+            // Si no se provee index, buscarlo por contenido (misma lógica 3-tier de replace_text)
+            if (ptIdx === -1 || ptIdx >= result.length) {
+                const searchLow = ptSearch.toLowerCase();
+                const normalizeWS = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+                ptIdx = result.findIndex((b: any) => extractBlockTextForSearch(b).toLowerCase().includes(searchLow));
+                if (ptIdx === -1) {
+                    ptIdx = result.findIndex((b: any) => normalizeWS(extractBlockTextForSearch(b)).includes(normalizeWS(ptSearch)));
+                }
+            }
+            if (ptIdx !== -1 && ptIdx < result.length) {
+                const blk = result[ptIdx];
+                const applyPatch = (val: unknown): unknown => {
+                    if (typeof val === 'string') return val.includes(ptSearch) ? val.split(ptSearch).join(ptReplace) : val;
+                    if (Array.isArray(val)) return val.map(applyPatch);
+                    if (val && typeof val === 'object') {
+                        const out: Record<string, unknown> = {};
+                        for (const [k, v] of Object.entries(val as Record<string, unknown>)) out[k] = applyPatch(v);
+                        return out;
+                    }
+                    return val;
+                };
+                const patched = applyPatch(blk) as typeof blk;
+                if (JSON.stringify(patched) === JSON.stringify(blk)) {
+                    const w = `Op patch_text[${ptIdx}]: frase "${ptSearch.slice(0, 60)}" no encontrada en el bloque. Op omitida.`;
+                    warnings.push(w);
+                    console.warn('applyOps', w);
+                } else {
+                    result[ptIdx] = patched;
+                }
+            } else {
+                const w = `Op patch_text: no se encontró bloque que contenga "${ptSearch.slice(0, 60)}". Op omitida.`;
                 warnings.push(w);
                 console.warn('applyOps', w);
             }
@@ -1940,13 +2008,17 @@ export async function POST(req: Request) {
             const documentToolKeys = new Set<string>(); // deduplicar: evitar inyectar el mismo rango/query dos veces
             let loopCount = 0;
             const executedToolNames: string[] = [];
+            const loopDetectionState = createLoopDetectionState();
 
             // Clasificar complejidad y determinar maxLoops dinámico
+            // blockCount se pasa para aumentar loops en documentos grandes (necesitan más rondas de lectura)
             const { complexity, maxLoops: dynamicMaxLoops } = classifyTaskComplexity(
                 intentMessage || effectiveMessage,
                 hasDocument,
                 editScope,
                 !!aiLongFormPlan,
+                undefined,
+                blocks?.length,
             );
 
             // Emitir el plan de tarea al frontend (pasos visibles antes del bucle)
@@ -1959,6 +2031,11 @@ export async function POST(req: Request) {
             await send({ task_plan: initialTaskPlan });
 
             while (loopCount < dynamicMaxLoops) {
+                // Señal de progreso del loop: inyectar estado acumulado en el contexto del planner
+                // Inspirado en Cline's noToolsUsed() feedback loop — el LLM siempre sabe en qué ronda está
+                const loopProgressNote = loopCount > 0
+                    ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}. Si ya tienes toda la información necesaria, NO llames más herramientas — el planner devolverá lista vacía y pasará a generación.]`
+                    : '';
                 const currentToolCalls = await planToolCalls(intentMessage || effectiveMessage, docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
@@ -1972,7 +2049,7 @@ export async function POST(req: Request) {
                     executedTools: executedToolNames,
                     docHeadings,
                     blockCount: blocks?.length,
-                }, toolContextStr);
+                }, toolContextStr + loopProgressNote);
 
                 // Filtrar herramientas ya ejecutadas — web_search puede repetirse con queries distintas
                 const repeatable = new Set(['web_search']);
@@ -1995,6 +2072,20 @@ export async function POST(req: Request) {
                     const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                     await send({ reasoning_step: doneStep });
                     break;
+                }
+
+                // Detección de bucles: inspeccionar callsToRun antes de ejecutar
+                {
+                    const loopCheck = detectLoopBeforeExecution(loopDetectionState, callsToRun);
+                    if (loopCheck.level === 'critical') {
+                        const loopWarnStep = addStep(chain, { phase: 'plan', label: 'Bucle detectado — generando respuesta', detail: loopCheck.message ?? '', outcome: 'partial' });
+                        await send({ thought: loopCheck.message ?? 'Bucle detectado.', reasoning_step: loopWarnStep });
+                        toolContextStr += `\n\n${loopCheck.message}`;
+                        break;
+                    }
+                    if (loopCheck.level === 'warning') {
+                        toolContextStr += `\n\n${loopCheck.message}`;
+                    }
                 }
 
                 // Primera iteración: actualizar el plan de tarea con las herramientas reales que el planner eligió
@@ -2188,10 +2279,25 @@ export async function POST(req: Request) {
                     toolContextStr += toolResultEntry;
                     // search_document y read_blocks → también van al documentToolContext
                     // para que el editor principal los vea en modo lazy (docs grandes)
-                    // Deduplicar: Cline elimina lecturas duplicadas para no desperdiciar contexto
+                    // Deduplicar: evitar lecturas duplicadas (patrón Cline + dedup de rango solapante)
                     if (call.name === 'search_document' || call.name === 'read_blocks') {
                         const dedupKey = `${call.name}:${JSON.stringify(call.args)}`;
-                        if (!documentToolKeys.has(dedupKey)) {
+                        // Para read_blocks: si el rango nuevo está contenido en uno ya leído, no agregar
+                        let alreadyCovered = documentToolKeys.has(dedupKey);
+                        if (!alreadyCovered && call.name === 'read_blocks') {
+                            const newFrom = Number(call.args?.from ?? 0);
+                            const newTo = Number(call.args?.to ?? 0);
+                            for (const existingKey of documentToolKeys) {
+                                if (!existingKey.startsWith('read_blocks:')) continue;
+                                try {
+                                    const existingArgs = JSON.parse(existingKey.replace('read_blocks:', ''));
+                                    const exFrom = Number(existingArgs.from ?? 0);
+                                    const exTo = Number(existingArgs.to ?? 0);
+                                    if (newFrom >= exFrom && newTo <= exTo) { alreadyCovered = true; break; }
+                                } catch { /* ignorar */ }
+                            }
+                        }
+                        if (!alreadyCovered) {
                             documentToolKeys.add(dedupKey);
                             documentToolContext += toolResultEntry;
                         }
@@ -2214,6 +2320,8 @@ export async function POST(req: Request) {
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
                     }
+                    // Registrar resultado para detección de bucles
+                    recordToolCallResults(loopDetectionState, [call], [result]);
                     executedAny = true;
                 }
 
@@ -2225,13 +2333,24 @@ export async function POST(req: Request) {
                     break;
                 }
 
+                // Si la ronda solo usó herramientas de inspección (lectura), no es el paso final —
+                // continuar siempre para dar al LLM la oportunidad de actuar con el contexto recopilado
+                // Patrón Cline: las inspection-only rounds nunca cuentan como "done"
+                const inspectionOnly = callsToRun.every(c =>
+                    c.name === 'read_blocks' || c.name === 'search_document'
+                );
+                if (inspectionOnly && loopCount < dynamicMaxLoops - 1) {
+                    loopCount++;
+                    continue;
+                }
+
                 loopCount++;
             }
 
             // Pre-flight lazy mode: si el planner no leyó nada y el doc es grande,
             // ejecutar read_blocks directamente antes de la generación.
             // No dependemos del LLM para garantizar que el editor tenga contexto real.
-            if (blocks && blocks.length > 40 && !documentToolContext) {
+            if (blocks && blocks.length > 60 && !documentToolContext) {
                 try {
                     // Leer primeros 5 bloques (estructura/encabezados) + últimos 10 (punto de inserción)
                     const tailFrom = Math.max(0, blocks.length - 10);

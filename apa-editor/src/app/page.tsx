@@ -185,6 +185,7 @@ interface ChatSession {
   canvasHistoryIndex?: number;
   comments?: Comment[];
   checkpoints?: Checkpoint[];
+  rawContent?: string;
 }
 
 interface CanvasRevision {
@@ -685,6 +686,25 @@ const ChatInputArea = React.memo(React.forwardRef<ChatInputAreaHandle, ChatInput
   );
 }));
 // ─────────────────────────────────────────────────────────────────────────────
+
+function extractTextFromBlocks(blocks: any[]): string {
+  return blocks
+    .map((b: any) => {
+      if (!b.text) return '';
+      switch (b.type) {
+        case 'ListItem': return `- ${b.text}`;
+        case 'PageBreak':
+        case 'HeaderImage':
+        case 'Figure':
+        case 'TitlePage':
+        case 'Table':
+        case 'chart-request': return '';
+        default: return b.text;
+      }
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
 
 export default function Home() {
   const [content, setContent] = useState('');
@@ -1318,6 +1338,7 @@ export default function Home() {
       canvasHistoryIndex,
       comments,
       checkpoints,
+      rawContent: content,
     };
     setSessions(prev => {
       const idx = prev.findIndex(s => s.id === currentSessionId);
@@ -1330,7 +1351,7 @@ export default function Home() {
       }, 1500);
       return updated;
     });
-  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content]);
 
   const createNewSession = (keepBlocks: boolean) => {
     setCurrentSessionId(generateId());
@@ -1361,6 +1382,7 @@ export default function Home() {
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
     setCheckpoints(session.checkpoints ?? []);
+    setContent(session.rawContent ?? '');
     setChatView('chat');
     setIsChatOpen(true);
   };
@@ -1475,7 +1497,11 @@ export default function Home() {
   };
 
   const handleApplyAPA = async () => {
-    if (!content.trim()) return;
+    const currentBlocks = result?.blocks ?? [];
+    const textToProcess = currentBlocks.length > 0
+      ? extractTextFromBlocks(currentBlocks)
+      : content.trim();
+    if (!textToProcess) return;
     setIsProcessing(true);
     setResult(null);
     setProgressStatus('Iniciando agentes...');
@@ -1485,7 +1511,7 @@ export default function Home() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: content,
+          text: textToProcess,
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
@@ -2981,7 +3007,7 @@ ${baseMsg}` : ''}`
 
             <button
               onClick={handleApplyAPA}
-              disabled={isProcessing || !content.trim()}
+              disabled={isProcessing || (!content.trim() && !(result?.blocks?.length))}
               className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg font-medium shadow-sm transition-all flex items-center space-x-2"
             >
               {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}

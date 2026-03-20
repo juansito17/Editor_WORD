@@ -1,0 +1,151 @@
+/**
+ * webSearchProviders.ts
+ * Sistema de proveedores de búsqueda web multi-proveedor con failover automático.
+ * Inspirado en OpenClaw web-search/runtime.ts y Cline WebFetchToolHandler.
+ *
+ * Proveedores soportados (en orden de prioridad):
+ *  1. GeminiSearchProvider  — Gemini Search grounding (GEMINI_API_KEY)
+ *  2. SerperProvider        — Google via Serper.dev (SERPER_API_KEY)
+ *  3. BraveProvider         — Brave Search API (BRAVE_SEARCH_API_KEY)
+ *  4. CrossRefProvider      — Fallback bibliográfico público (sin clave)
+ */
+
+export interface WebSearchNormalizedResult {
+    text: string;
+    sources: { title: string; uri: string }[];
+    provider: string;
+}
+
+export interface SearchProvider {
+    name: string;
+    /** Retorna true si la clave de API está configurada en el entorno */
+    isAvailable(userApiKey?: string): boolean;
+    search(query: string, userApiKey?: string): Promise<WebSearchNormalizedResult>;
+}
+
+// ── Serper Provider ───────────────────────────────────────────────────────────
+
+const SerperProvider: SearchProvider = {
+    name: 'serper',
+
+    isAvailable(userApiKey?: string): boolean {
+        return !!(userApiKey?.trim() || process.env.SERPER_API_KEY?.trim());
+    },
+
+    async search(query: string, _userApiKey?: string): Promise<WebSearchNormalizedResult> {
+        const apiKey = process.env.SERPER_API_KEY?.trim();
+        if (!apiKey) throw new Error('SERPER_API_KEY no configurada.');
+
+        const res = await fetch('https://google.serper.dev/search', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-API-KEY': apiKey,
+            },
+            body: JSON.stringify({ q: query, num: 8, gl: 'us', hl: 'es' }),
+            signal: AbortSignal.timeout(10_000),
+        });
+
+        if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
+        const data = await res.json();
+
+        const organic: Array<{ title: string; link: string; snippet?: string }> = data.organic ?? [];
+        const answerBox: string = data.answerBox?.answer ?? data.answerBox?.snippet ?? '';
+        const knowledgeGraph: string = data.knowledgeGraph?.description ?? '';
+
+        const textParts = [
+            answerBox ? `Respuesta directa: ${answerBox}` : '',
+            knowledgeGraph ? `Contexto: ${knowledgeGraph}` : '',
+            ...organic.slice(0, 5).map(r => `${r.title}: ${r.snippet ?? ''}`),
+        ].filter(Boolean);
+
+        return {
+            text: textParts.join('\n\n').slice(0, 8000),
+            sources: organic.slice(0, 8).map(r => ({ title: r.title, uri: r.link })),
+            provider: 'serper',
+        };
+    },
+};
+
+// ── Brave Provider ────────────────────────────────────────────────────────────
+
+const BraveProvider: SearchProvider = {
+    name: 'brave',
+
+    isAvailable(_userApiKey?: string): boolean {
+        return !!process.env.BRAVE_SEARCH_API_KEY?.trim();
+    },
+
+    async search(query: string, _userApiKey?: string): Promise<WebSearchNormalizedResult> {
+        const apiKey = process.env.BRAVE_SEARCH_API_KEY?.trim();
+        if (!apiKey) throw new Error('BRAVE_SEARCH_API_KEY no configurada.');
+
+        const url = new URL('https://api.search.brave.com/res/v1/web/search');
+        url.searchParams.set('q', query);
+        url.searchParams.set('count', '8');
+        url.searchParams.set('search_lang', 'es');
+
+        const res = await fetch(url.toString(), {
+            headers: {
+                Accept: 'application/json',
+                'Accept-Encoding': 'gzip',
+                'X-Subscription-Token': apiKey,
+            },
+            signal: AbortSignal.timeout(10_000),
+        });
+
+        if (!res.ok) throw new Error(`Brave HTTP ${res.status}`);
+        const data = await res.json();
+
+        const webResults: Array<{ title: string; url: string; description?: string }> =
+            data.web?.results ?? [];
+
+        const mixedAnswer: string = data.mixed?.main?.map((m: any) => m.description ?? '').join(' ') ?? '';
+
+        const textParts = [
+            mixedAnswer ? `Contexto: ${mixedAnswer}` : '',
+            ...webResults.slice(0, 5).map(r => `${r.title}: ${r.description ?? ''}`),
+        ].filter(Boolean);
+
+        return {
+            text: textParts.join('\n\n').slice(0, 8000),
+            sources: webResults.slice(0, 8).map(r => ({ title: r.title, uri: r.url })),
+            provider: 'brave',
+        };
+    },
+};
+
+// ── Provider Registry & Router ────────────────────────────────────────────────
+
+/**
+ * Lista de proveedores alternativos (sin Gemini, sin CrossRef).
+ * Se intentan en orden: primero Serper, luego Brave.
+ * Gemini y CrossRef siguen manejándose en performWebSearch (searchService.ts).
+ */
+export const ALTERNATIVE_SEARCH_PROVIDERS: SearchProvider[] = [
+    SerperProvider,
+    BraveProvider,
+];
+
+/**
+ * Busca el primer proveedor alternativo disponible (con clave configurada).
+ * Retorna null si ninguno está disponible.
+ */
+export function getAvailableAlternativeProvider(userApiKey?: string): SearchProvider | null {
+    return ALTERNATIVE_SEARCH_PROVIDERS.find(p => p.isAvailable(userApiKey)) ?? null;
+}
+
+/**
+ * Ejecuta una búsqueda usando el primer proveedor alternativo disponible.
+ * Lanza error si ningún proveedor alternativo está disponible.
+ */
+export async function searchWithAlternativeProvider(
+    query: string,
+    userApiKey?: string,
+): Promise<WebSearchNormalizedResult> {
+    const provider = getAvailableAlternativeProvider(userApiKey);
+    if (!provider) {
+        throw new Error('No hay proveedores de búsqueda alternativos configurados (SERPER_API_KEY o BRAVE_SEARCH_API_KEY).');
+    }
+    return provider.search(query, userApiKey);
+}

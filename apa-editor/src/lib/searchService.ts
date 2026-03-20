@@ -6,6 +6,11 @@ import {
     webSearch,
     type WebSearchModelId,
 } from '@/lib/referenceTools';
+import {
+    getAvailableAlternativeProvider,
+    searchWithAlternativeProvider,
+    type WebSearchNormalizedResult,
+} from '@/lib/webSearchProviders';
 
 
 export type SourceExcerpt = {
@@ -266,54 +271,88 @@ async function enrichWebSearchResult(result: Awaited<ReturnType<typeof webSearch
     };
 }
 
+/**
+ * Convierte un resultado normalizado de proveedor alternativo al formato WebSearchResult
+ * que espera mergeWebSearchResults.
+ */
+function normalizedToSearchContextResult(normalized: WebSearchNormalizedResult): SearchContextResult {
+    return {
+        text: normalized.text,
+        sources: normalized.sources,
+    };
+}
+
 export async function performWebSearch(queryOrQueries: string | string[], apiKey?: string, preferredModel?: WebSearchModelId): Promise<{ result: SearchContextResult; mode: 'google' | 'public' }> {
     const queries = dedupeSearchQueries(Array.isArray(queryOrQueries) ? queryOrQueries : [queryOrQueries]);
     if (queries.length === 0) {
         throw new Error('La consulta de búsqueda no puede estar vacía.');
     }
 
-    const mode = apiKey?.trim() ? 'google' : 'public';
-    console.info(`performWebSearch: mode=${mode} queries=${queries.length}`);
-    const executeSearch = (query: string) => mode === 'google'
-        ? webSearch(query, apiKey, preferredModel)
-        : publicReferenceSearch(query);
+    const hasGeminiKey = !!(apiKey?.trim() || process.env.GEMINI_API_KEY?.trim());
+    const alternativeProvider = getAvailableAlternativeProvider();
 
-    let entries: Array<{ query: string; result: SearchContextResult }> = [];
-    let finalMode: 'google' | 'public' = mode;
-
-    const settled = await Promise.allSettled(queries.map(async query => ({
-        query,
-        result: await executeSearch(query),
-    })));
-
-    const quotaError = settled.find(
-        s => s.status === 'rejected' && isGeminiQuotaExceededError(s.reason)
-    );
-
-    if (quotaError) {
-        // Al menos una búsqueda agotó la cuota — fallback completo a Crossref
-        console.warn('performWebSearch: Gemini quota exhausted; switching to public bibliographic fallback.');
-        finalMode = 'public';
-        entries = await Promise.all(queries.map(async query => ({
+    // Prioridad: Gemini → Serper/Brave → CrossRef
+    if (hasGeminiKey) {
+        console.info(`performWebSearch: mode=google queries=${queries.length}`);
+        const settled = await Promise.allSettled(queries.map(async query => ({
             query,
-            result: await publicReferenceSearch(query),
+            result: await webSearch(query, apiKey, preferredModel),
         })));
-    } else {
-        // Conservar solo las que tuvieron éxito; descartar timeouts/errores parciales
-        entries = settled
-            .filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled')
-            .map(s => s.value);
 
-        if (entries.length === 0) {
-            // Todas fallaron (timeouts u otros errores) — tirar el último error
-            const firstRejected = settled.find(s => s.status === 'rejected') as PromiseRejectedResult | undefined;
-            throw firstRejected?.reason ?? new Error('Todas las búsquedas web fallaron.');
+        const quotaError = settled.find(
+            s => s.status === 'rejected' && isGeminiQuotaExceededError(s.reason)
+        );
+
+        if (!quotaError) {
+            const entries: Array<{ query: string; result: SearchContextResult }> = settled
+                .filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled')
+                .map(s => s.value);
+
+            if (entries.length > 0) {
+                return {
+                    result: await enrichWebSearchResult(mergeWebSearchResults(entries)),
+                    mode: 'google',
+                };
+            }
+        } else {
+            console.warn('performWebSearch: Gemini quota exhausted; trying alternative providers.');
         }
     }
 
+    // Fallback: proveedor alternativo (Serper o Brave)
+    if (alternativeProvider) {
+        console.info(`performWebSearch: fallback provider=${alternativeProvider.name} queries=${queries.length}`);
+        try {
+            const altSettled = await Promise.allSettled(
+                queries.map(async query => ({
+                    query,
+                    result: normalizedToSearchContextResult(await searchWithAlternativeProvider(query)),
+                }))
+            );
+            const altEntries: Array<{ query: string; result: SearchContextResult }> = altSettled
+                .filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled')
+                .map(s => s.value);
+            if (altEntries.length > 0) {
+                return {
+                    result: await enrichWebSearchResult(mergeWebSearchResults(altEntries)),
+                    mode: 'google',
+                };
+            }
+        } catch (err) {
+            console.warn(`performWebSearch: alternative provider ${alternativeProvider.name} failed:`, err);
+        }
+    }
+
+    // Fallback final: CrossRef bibliográfico público
+    console.info('performWebSearch: mode=public (CrossRef fallback)');
+    const publicEntries = await Promise.all(queries.map(async query => ({
+        query,
+        result: await publicReferenceSearch(query),
+    })));
+
     return {
-        result: await enrichWebSearchResult(mergeWebSearchResults(entries)),
-        mode: finalMode,
+        result: await enrichWebSearchResult(mergeWebSearchResults(publicEntries)),
+        mode: 'public',
     };
 }
 

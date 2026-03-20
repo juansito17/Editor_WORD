@@ -269,7 +269,12 @@ export async function searchCrossRefByBibliographicQuery(query: string): Promise
   return matches[0] ?? null;
 }
 
-/** Fetch de URL y extracción de texto legible (sin dependencia de readability) */
+/**
+ * Fetch de URL con extracción de texto de alta calidad.
+ * Tier A: Mozilla Readability (algoritmo Firefox Reader Mode) — extrae artículo limpio.
+ * Tier B: fallback regex clásico si Readability no extrae suficiente contenido.
+ * Inspirado en Cline UrlContentFetcher + OpenClaw fetchFirecrawlContent.
+ */
 export async function fetchUrlText(url: string): Promise<{ text: string; title: string }> {
   if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
 
@@ -284,11 +289,26 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
 
   const html = await res.text();
 
-  // Extraer título
+  // Tier A: Mozilla Readability — extrae el artículo principal como Reader Mode
+  try {
+    const { JSDOM } = await import('jsdom');
+    const { Readability } = await import('@mozilla/readability');
+    const dom = new JSDOM(html, { url });
+    const reader = new Readability(dom.window.document);
+    const article = reader.parse();
+    if (article && article.textContent && article.textContent.trim().length > 200) {
+      const text = normalizeWhitespace(article.textContent);
+      const title = article.title?.trim() || url;
+      return { text: text.slice(0, 10000), title };
+    }
+  } catch {
+    // Readability no disponible o falló — continuar con fallback
+  }
+
+  // Tier B: fallback regex clásico
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? decodeHtmlEntities(stripTags(titleMatch[1])).trim() : url;
 
-  // Extraer texto legible eliminando scripts, styles y tags
   let text = html
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')

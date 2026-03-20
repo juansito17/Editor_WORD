@@ -9,7 +9,8 @@ const DOCUMENT_CHAR_BUDGET_MIN = 30_000;
 const FOCAL_RADIUS = 15;
 // Umbral de bloques para modo lazy (TOC en lugar de documento completo)
 // Docs > este umbral sin selección del usuario → TOC + resultados de herramientas
-const LAZY_DOC_THRESHOLD = 40;
+// Elevado de 40 a 60: documentos medianos (40-60 bloques) son directamente editables sin TOC
+const LAZY_DOC_THRESHOLD = 60;
 
 // ── Tipos compartidos ────────────────────────────────────────────────────────
 
@@ -186,6 +187,7 @@ TAREAS PRINCIPALES:
          OPERACIONES DISPONIBLES (aplícalas en el orden en que deben ejecutarse):
            - {"op":"modify","index":N,"expect_type":"Tipo","block":{...bloque completo...}}  → reemplaza el bloque N (expect_type es opcional pero recomendado como guarda de seguridad)
            - {"op":"replace_text","search":"frase única del bloque original (≥10 palabras)","block":{...bloque completo...}}  → encuentra el bloque que contiene esa frase y lo reemplaza. MÁS SEGURO que modify cuando no confirmaste el índice exacto.
+           - {"op":"patch_text","index":N,"search":"frase exacta a reemplazar","replace":"nueva frase"}  → CIRUGÍA SUB-BLOQUE: reemplaza solo una frase dentro de un bloque sin reescribirlo completo. Úsalo para corregir una palabra, dato o URL dentro de un párrafo largo. Si omites "index" o es incorrecto, el servidor busca el bloque por contenido automáticamente.
            - {"op":"delete","index":N}                                  → elimina el bloque N
            - {"op":"insert","after":N,"block":{...bloque completo...}}  → inserta después del bloque N (-1 = al inicio)
            - {"op":"move","from":N,"to":N}                              → mueve el bloque de posición a posición
