@@ -212,6 +212,7 @@ TAREAS PRINCIPALES:
 2.1 Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
 2.2 Formato de citas intratextuales por defecto: usa estilo parentético (Autor, Año). Evita formato narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
 2.3 Para tres o más autores intratextuales usa "et al." desde la primera cita.
+2.4 Cuando un paréntesis agrupa múltiples fuentes, ordénalas alfabéticamente por apellido del primer autor y sepáralas con punto y coma: (Clearomni, 2024; Laudon & Traver, 2021; Webkul, 2024). Nunca uses un orden distinto al alfabético.
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
 }
@@ -317,6 +318,7 @@ PRIORIDAD OPERATIVA:
 - No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
 - Redacta las citas intratextuales en formato parentético APA 7: (Autor, Año).
 - Usa "et al." desde la primera cita cuando haya tres o más autores.
+- Cuando un paréntesis agrupa múltiples fuentes, ordénalas alfabéticamente por apellido del primer autor separadas por punto y coma: (Autor A, año; Autor B, año; Autor C, año).
 
 ${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}${documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : ''}
 

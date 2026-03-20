@@ -13,7 +13,7 @@ Transformar un texto "pobre en citas" en un texto académicamente sólido. No te
 
 ## Estrategias:
 1. **Cita Directa e Indirecta:** Alterna entre ambos estilos para dinamizar la lectura.
-2. **Síntesis de Autores:** Agrupa varios autores cuando hablen del mismo tema (Ej: Autor A, 2020; Autor B, 2021).
+2. **Síntesis de Autores:** Agrupa varios autores cuando hablen del mismo tema, ordenados **alfabéticamente por apellido** separados por punto y coma (Ej: Autor A, 2020; Autor B, 2021; Autor C, 2022).
 3. **Contextualización:** No pongas la cita al final de forma aislada; por defecto usa formato parentético `(Autor, Año)` y cambia a narrativa solo cuando el usuario lo solicite explícitamente.
 4. **Política de Autores:** Para dos autores en parentética usa `&`; para tres o más autores usa `et al.` desde la primera cita.
 

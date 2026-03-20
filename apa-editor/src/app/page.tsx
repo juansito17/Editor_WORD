@@ -1195,6 +1195,7 @@ export default function Home() {
 
     setIsGeneratingChart(true);
     setChartGenerationError(null);
+    setChatThread(prev => [...prev, { role: 'assistant', content: '__generating_chart__' }]);
 
     const resolve = async () => {
       const newBlocks = [...result.blocks];
@@ -1244,6 +1245,14 @@ export default function Home() {
 
       replaceCurrentRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`);
       setIsGeneratingChart(false);
+      setChatThread(prev => {
+        const next = [...prev];
+        const last = next[next.length - 1];
+        if (last?.role === 'assistant' && last.content === '__generating_chart__') {
+          next[next.length - 1] = { ...last, content: `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con Python/matplotlib.` };
+        }
+        return next;
+      });
       if (errors.length > 0) setChartGenerationError(errors.join('; '));
     };
 
@@ -1253,10 +1262,14 @@ export default function Home() {
 
   // Cargar sesiones guardadas al iniciar
   useEffect(() => {
-    const stored = localStorage.getItem('apa-sessions');
-    if (stored) {
-      try { setSessions(JSON.parse(stored)); } catch { /* ignore */ }
-    }
+    fetch('/api/sessions')
+      .then(r => r.json())
+      .then(data => { if (Array.isArray(data) && data.length > 0) setSessions(data); })
+      .catch(() => {
+        // Fallback a localStorage si la API falla
+        const stored = localStorage.getItem('apa-sessions');
+        if (stored) { try { setSessions(JSON.parse(stored)); } catch { /* ignore */ } }
+      });
   }, []);
 
   // Cerrar menú de adjuntos al hacer clic fuera
@@ -1271,7 +1284,8 @@ export default function Home() {
     return () => document.removeEventListener('mousedown', handler);
   }, [attachMenuOpen]);
 
-  // Auto-guardar sesión cuando cambia el hilo de chat
+  // Auto-guardar sesión cuando cambia el hilo de chat (debounced 1.5s para no saturar disco)
+  const saveSessionsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!currentSessionId || chatThread.length === 0) return;
     const session: ChatSession = {
@@ -1290,23 +1304,11 @@ export default function Home() {
       const idx = prev.findIndex(s => s.id === currentSessionId);
       const updated = idx >= 0
         ? prev.map(s => s.id === currentSessionId ? session : s)
-        : [session, ...prev].slice(0, 30);
-      // Guardar con manejo de cuota: si falla, eliminar sesiones antiguas hasta que quepan
-      const trySave = (sessions: typeof updated) => {
-        try {
-          localStorage.setItem('apa-sessions', JSON.stringify(sessions));
-          return true;
-        } catch {
-          return false;
-        }
-      };
-      if (!trySave(updated)) {
-        // Reducir progresivamente hasta que quepan (mantener al menos la sesión actual)
-        for (let limit = updated.length - 1; limit >= 1; limit--) {
-          const trimmed = updated.slice(0, limit);
-          if (trySave(trimmed)) break;
-        }
-      }
+        : [session, ...prev].slice(0, 50);
+      if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
+      saveSessionsTimerRef.current = setTimeout(() => {
+        fetch('/api/sessions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updated) }).catch(() => {});
+      }, 1500);
       return updated;
     });
   }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments]);
@@ -1346,11 +1348,8 @@ export default function Home() {
 
   const deleteSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setSessions(prev => {
-      const updated = prev.filter(s => s.id !== id);
-      localStorage.setItem('apa-sessions', JSON.stringify(updated));
-      return updated;
-    });
+    setSessions(prev => prev.filter(s => s.id !== id));
+    fetch(`/api/sessions?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
   };
 
   const scrollToBottom = () => {
@@ -3063,22 +3062,6 @@ ${baseMsg}` : ''}`
             </div>
           )}
 
-          {/* Overlay: generando gráfica con Python/matplotlib */}
-          {isGeneratingChart && (
-            <div
-              className="fixed top-16 left-0 right-0 bottom-0 z-50 flex items-center justify-center"
-              style={{ backgroundColor: 'rgba(40,40,40,0.55)', backdropFilter: 'blur(3px)' }}
-            >
-              <div className="bg-white p-8 rounded-2xl shadow-2xl border border-neutral-100 flex flex-col items-center">
-                <Loader2 className="w-12 h-12 text-emerald-600 animate-spin mb-6" />
-                <p className="text-neutral-700 font-bold text-lg text-center mb-2">Generando gráfica…</p>
-                <p className="text-xs text-emerald-600 text-center font-mono bg-emerald-50 border border-emerald-100 px-4 py-2 rounded-full">
-                  Python · matplotlib · estilo APA 7
-                </p>
-              </div>
-            </div>
-          )}
-
           {/* Error al generar gráfica */}
           {chartGenerationError && !isGeneratingChart && (
             <div className="fixed bottom-6 right-6 z-50 max-w-sm bg-red-50 border border-red-200 rounded-xl px-4 py-3 shadow-lg flex items-start gap-3">
@@ -3509,6 +3492,11 @@ ${baseMsg}` : ''}`
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">
                             <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
                             Verificando links...
+                          </p>
+                        ) : msg.content === '__generating_chart__' ? (
+                          <p className="leading-relaxed flex items-center gap-1.5 text-xs">
+                            <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
+                            Generando gráfica con Python/matplotlib…
                           </p>
                         ) : msg.role === 'user' ? (
                           <div className="leading-relaxed">
