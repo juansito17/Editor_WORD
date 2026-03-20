@@ -885,28 +885,55 @@ function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, s
             'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif',
             'image/bmp': 'bmp', 'image/svg+xml': 'svg', 'image/webp': 'png',
         };
-        const imgType = typeMap[mime] ?? 'png';
+        const imgType = (typeMap[mime] ?? 'png') as 'png' | 'jpg' | 'gif' | 'bmp';
         const base64Data = srcStr.includes(',') ? srcStr.split(',')[1] : srcStr;
         try {
             const buffer = Buffer.from(base64Data, 'base64');
-            // Max width 468pt (6.5in — ancho máximo APA en página carta con márgenes 1in)
-            const MAX_W = 468;
+            const MAX_W = 468; // 6.5in — ancho máximo APA en página carta con márgenes 1in
             const dims = getImageDimensions(buffer);
             let w = MAX_W;
             let h = dims
                 ? Math.round(MAX_W * (dims.height / dims.width))
-                : Math.round(MAX_W * 0.6); // fallback 3:5 si no se pudo leer
-            // Si el alto calculado supera la página (approx 620pt), escalar por alto
+                : Math.round(MAX_W * 0.6);
             if (h > 620) { w = Math.round(620 * (dims!.width / dims!.height)); h = 620; }
+
+            // Escala custom si el usuario especificó ancho (en pt)
+            if (m.width && typeof m.width === 'number') {
+                const scale = m.width / w;
+                w = m.width;
+                h = Math.round(h * scale);
+            }
+
+            // Posición flotante opcional: m.float = { h: 'left'|'right'|'center', v: 'top'|'bottom'|'center', offsetX?: pt, offsetY?: pt }
+            const floatOpt = m.float as { h?: string; v?: string; offsetX?: number; offsetY?: number } | undefined;
+
+            const horizAlignMap: Record<string, string> = { left: 'left', right: 'right', center: 'center' };
+            const vertAlignMap: Record<string, string> = { top: 'top', bottom: 'bottom', center: 'center' };
+
+            const imageRunOpts: any = {
+                data: buffer,
+                transformation: { width: w, height: h },
+                type: imgType,
+            };
+
+            if (floatOpt) {
+                imageRunOpts.floating = {
+                    horizontalPosition: floatOpt.offsetX !== undefined
+                        ? { relative: 'page', offset: floatOpt.offsetX * 914400 / 72 }
+                        : { relative: 'margin', align: horizAlignMap[floatOpt.h ?? 'left'] ?? 'left' },
+                    verticalPosition: floatOpt.offsetY !== undefined
+                        ? { relative: 'page', offset: floatOpt.offsetY * 914400 / 72 }
+                        : { relative: 'margin', align: vertAlignMap[floatOpt.v ?? 'top'] ?? 'top' },
+                    wrap: { type: 'square', side: 'bothSides' },
+                    margins: { top: 91440, bottom: 91440, left: 114300, right: 114300 },
+                    allowOverlap: false,
+                    lockAnchor: false,
+                };
+            }
+
             docxContent.push(new Paragraph({
-                children: [
-                    new ImageRun({
-                        data: buffer,
-                        transformation: { width: w, height: h },
-                        type: imgType,
-                    })
-                ],
-                alignment: AlignmentType.CENTER,
+                children: [new ImageRun(imageRunOpts)],
+                alignment: floatOpt ? AlignmentType.LEFT : AlignmentType.CENTER,
                 spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
             }));
         } catch (e) {
@@ -993,16 +1020,21 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     }));
 
     const hasReferences = sortedReferenceBlocks.length > 0;
+
+    // Extraer bloque HeaderImage (no va al cuerpo del documento)
+    const headerImageBlock = blocks.find((b: any) => b.type === 'HeaderImage');
+
     const contentBlocks = hasReferences
         ? blocks.filter((block: any, index: number) => {
             if (block.type === 'Reference') return false;
+            if (block.type === 'HeaderImage') return false;
             if (index === referenceSectionStartIndex && isReferenceHeadingBlock(block)) return false;
             if (referenceSectionStartIndex !== -1 && index > referenceSectionStartIndex && index < firstReferenceIndex && isEmptyParagraphBlock(block)) {
                 return false;
             }
             return true;
         })
-        : blocks;
+        : blocks.filter((b: any) => b.type !== 'HeaderImage');
 
     const documentBlocks = hasReferences
         ? [
@@ -1010,7 +1042,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
             { type: 'Heading1', text: 'Referencias', __generatedReferenceHeading: true },
             ...sortedReferenceBlocks,
         ]
-        : blocks;
+        : contentBlocks;
 
     console.log(`[docxGenerator] References for XML injection: ${references.length}`);
     if (normalizedReferences.length > 0) {
@@ -1094,23 +1126,69 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
             ],
         },
         sections: [{
-            headers: {
-                default: new Header({
-                    children: [
-                        new Paragraph({
-                            alignment: AlignmentType.RIGHT,
-                            children: [
-                                new TextRun({
-                                    children: [PageNumber.CURRENT],
-                                    font: 'Times New Roman',
-                                    size: 24, // 12pt
-                                })
-                            ]
-                        })
-                    ]
-                })
-            },
+            headers: (() => {
+                const excludeFirstPage = headerImageBlock?.metadata?.excludeFirstPage === true;
+
+                // Single paragraph: logo (inline, left) + tab → page number (right).
+                // position on the page number TextRun raises it to vertically center it
+                // relative to the image height (58px ≈ 43pt; text 12pt → raise (43-12)/2 ≈ 16pt = 32 half-pts).
+                const buildHeaderParagraph = (includeImage: boolean): Paragraph => {
+                    const children: any[] = [];
+                    let imgHeightPt = 0;
+
+                    if (includeImage && headerImageBlock?.metadata?.src) {
+                        try {
+                            const srcStr: string = headerImageBlock.metadata.src;
+                            const mimeMatch = srcStr.match(/^data:(image\/[^;]+);base64,/);
+                            const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+                            const typeMap: Record<string, 'png' | 'jpg' | 'gif' | 'bmp'> = {
+                                'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif',
+                                'image/bmp': 'bmp', 'image/webp': 'png',
+                            };
+                            const imgType = typeMap[mime] ?? 'png';
+                            const base64Data = srcStr.includes(',') ? srcStr.split(',')[1] : srcStr;
+                            const imgBuffer = Buffer.from(base64Data, 'base64');
+                            const dims = getImageDimensions(imgBuffer);
+                            const targetH = 46; // 46px ≈ 0.48in at 96 DPI
+                            const imgH = targetH;
+                            const imgW = dims ? Math.round(targetH * (dims.width / dims.height)) : Math.round(targetH * 2);
+                            imgHeightPt = Math.round(targetH * 72 / 96); // px → pt for position calc
+                            children.push(new ImageRun({ data: imgBuffer, transformation: { width: imgW, height: imgH }, type: imgType }));
+                        } catch (e) {
+                            console.error('[docxGenerator] Failed to build header image:', e);
+                        }
+                    }
+
+                    // Raise page number to vertically center it relative to image.
+                    // position is in half-points. raise = (imgH - textH) / 2, textH ≈ 12pt.
+                    const raisePt = imgHeightPt > 12 ? Math.round((imgHeightPt - 12) / 2) : 0;
+                    children.push(new TextRun({ text: '\t', font: 'Times New Roman', size: 24 }));
+                    children.push(new TextRun({
+                        children: [PageNumber.CURRENT],
+                        font: 'Times New Roman',
+                        size: 24,
+                        position: `${raisePt}pt` as any,
+                    }));
+
+                    return new Paragraph({
+                        tabStops: [{ type: 'right' as any, position: 9360 }],
+                        spacing: { before: 0, after: 0 },
+                        children,
+                    });
+                };
+
+                const headers: Record<string, Header> = {
+                    default: new Header({ children: [buildHeaderParagraph(true)] }),
+                };
+
+                if (excludeFirstPage) {
+                    headers.first = new Header({ children: [buildHeaderParagraph(false)] });
+                }
+
+                return headers;
+            })(),
             properties: {
+                titlePage: headerImageBlock?.metadata?.excludeFirstPage === true,
                 page: {
                     margin: {
                         top: '1in',

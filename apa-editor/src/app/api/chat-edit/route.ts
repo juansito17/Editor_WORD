@@ -426,6 +426,40 @@ function normalizeTextForMatching(value: string): string {
     return compact.join('').trim();
 }
 
+function resolveImageTokens(blocks: any[], chatImages: any[]): any[] {
+    // First pass: resolve tokens using chatImages from current request
+    const afterFirst = (!Array.isArray(chatImages) || !chatImages.length) ? blocks : blocks.map((block: any) => {
+        if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
+            const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+            if (match) {
+                const img = chatImages[parseInt(match[1], 10)];
+                if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
+            }
+        }
+        return block;
+    });
+
+    // Second pass: resolve remaining tokens using already-resolved images found in other blocks
+    // (handles case where image was uploaded in a previous message and is already stored as base64)
+    const resolvedSrcs = afterFirst
+        .filter((b: any) => (b.type === 'Figure' || b.type === 'HeaderImage') &&
+            typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
+        .map((b: any) => b.metadata.src as string);
+
+    if (!resolvedSrcs.length) return afterFirst;
+
+    return afterFirst.map((block: any) => {
+        if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
+            const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+            if (match) {
+                const src = resolvedSrcs[parseInt(match[1], 10)] ?? resolvedSrcs[0];
+                if (src) return { ...block, metadata: { ...block.metadata, src } };
+            }
+        }
+        return block;
+    });
+}
+
 function countWords(text: string): number {
     const trimmed = normalizeTextForMatching(text);
     if (!trimmed) return 0;
@@ -1150,7 +1184,7 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
             type: 'object',
             properties: {
                 query: { type: 'string', description: 'Texto a buscar (case-insensitive). Puede estar vacío si solo filtrás por tipo.' },
-                type: { type: 'string', description: 'Filtrar por tipo de bloque: Paragraph, Reference, Heading1, Heading2, Heading3, Abstract, BlockQuote, Table, Figure, ListItem (opcional).' },
+                type: { type: 'string', description: 'Filtrar por tipo de bloque: Paragraph, Reference, Heading1, Heading2, Heading3, Abstract, BlockQuote, Table, Figure, HeaderImage, ListItem (opcional).' },
                 context_radius: { type: 'number', description: 'Cuántos bloques antes y después de cada coincidencia incluir (por defecto 2, máximo 5).' },
                 full_json: { type: 'boolean', description: 'Si true, devuelve el JSON completo de los bloques coincidentes (necesario antes de editar). Si false, solo preview de texto.' },
             },
@@ -1826,7 +1860,7 @@ export async function POST(req: Request) {
 
             const userMessage = String(message);
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
-                ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Si el usuario pide insertar o añadir la imagen al documento, crea un bloque Figure usando como src el token __ATTACHED_IMAGE_0__ (para la primera imagen), __ATTACHED_IMAGE_1__ (para la segunda), etc. El servidor reemplazará automáticamente ese token por el base64 real. NO uses Generador_de_Graficas para esto — usa directamente el bloque Figure con el token. Ejemplo: {"type":"Figure","metadata":{"title":"Título descriptivo","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}}]`
+                ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las páginas (si el usuario pide logo en encabezado, header, membrete o en todas las páginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automáticamente ese token por el base64 real. NO uses Generador_de_Graficas para insertar imágenes adjuntas. Ejemplos: Figure→{"type":"Figure","metadata":{"title":"Título","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage→{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`
                 : '';
             const intentMessage = (userMessage.trim() || imageNote.trim()) + imageNote;
             const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
@@ -2543,21 +2577,7 @@ export async function POST(req: Request) {
                     // finalBlocks = enforcedParenthetical.blocks;
 
                     // Reemplazar tokens __ATTACHED_IMAGE_N__ con base64 real de la imagen adjunta
-                    if (Array.isArray(chatImages) && chatImages.length) {
-                        finalBlocks = finalBlocks.map((block: any) => {
-                            if (block.type === 'Figure' && typeof block.metadata?.src === 'string') {
-                                const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
-                                if (match) {
-                                    const idx = parseInt(match[1], 10);
-                                    const img = chatImages[idx];
-                                    if (img) {
-                                        return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
-                                    }
-                                }
-                            }
-                            return block;
-                        });
-                    }
+                    finalBlocks = resolveImageTokens(finalBlocks, chatImages);
                 }
 
                 // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.
@@ -2605,7 +2625,7 @@ export async function POST(req: Request) {
                             if (expandedBlocks) {
                                 const expandedWordCount = countWordsInBlocks(expandedBlocks);
                                 if (expandedWordCount > currentWords) {
-                                    finalBlocks = expandedBlocks;
+                                    finalBlocks = resolveImageTokens(expandedBlocks, chatImages);
                                     await send({ thought: `Expansión aplicada: ${expandedWordCount} palabras aproximadas.` });
                                 }
                             }

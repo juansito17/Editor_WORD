@@ -403,6 +403,8 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
   while (qi < queue.length) {
     const { block, originalIdx } = queue[qi++];
 
+    if (block?.type === 'HeaderImage') continue; // va al header, no al cuerpo
+
     if (block?.type === 'PageBreak') {
       const cp = pages[pages.length - 1];
       const hasMeaningful = cp.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
@@ -619,12 +621,12 @@ function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], s
 // ─── ChatInputArea: componente aislado para evitar re-renders al escribir ─────
 interface ChatInputAreaHandle {
   setValue: (v: string) => void;
-  getValue: () => string;
 }
 
 interface ChatInputAreaProps {
   onSubmit: (message: string) => void;
   onPaste: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
+  onValueChange: (v: string) => void;
   isChatting: boolean;
   placeholder: string;
   hasAttachment: boolean;
@@ -632,13 +634,11 @@ interface ChatInputAreaProps {
 }
 
 const ChatInputArea = React.memo(React.forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(function ChatInputArea({
-  onSubmit, onPaste, isChatting, placeholder, hasAttachment, onStop,
+  onSubmit, onPaste, onValueChange, isChatting, placeholder, hasAttachment, onStop,
 }, ref) {
   const [value, setValue] = React.useState('');
 
-  const valueRef = React.useRef(value);
-  valueRef.current = value;
-  React.useImperativeHandle(ref, () => ({ setValue, getValue: () => valueRef.current }), [setValue]);
+  React.useImperativeHandle(ref, () => ({ setValue }), []);
 
   const submit = () => {
     if (!value.trim() && !hasAttachment) return;
@@ -650,7 +650,7 @@ const ChatInputArea = React.memo(React.forwardRef<ChatInputAreaHandle, ChatInput
     <>
       <textarea
         value={value}
-        onChange={(e) => setValue(e.target.value)}
+        onChange={(e) => { setValue(e.target.value); onValueChange(e.target.value); }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -693,7 +693,7 @@ export default function Home() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressStatus, setProgressStatus] = useState('');
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
-  const [isEditorOpen, setIsEditorOpen] = useState(true);
+  const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatWidth, setChatWidth] = useState(384);
   const chatDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -701,6 +701,7 @@ export default function Home() {
   const [chatThread, setChatThread] = useState<ChatMessage[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const lastSentImagesRef = useRef<{ data: string; mimeType: string }[] | null>(null);
   const solvingCommentRef = useRef<Comment | null>(null);
   // ── Medición real de alturas para paginación fiel ──────────────────────────
   const [blockHeights, setBlockHeights] = useState<number[]>([]);
@@ -716,6 +717,7 @@ export default function Home() {
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string } | null>(null);
+  const [pendingRestoreInput, setPendingRestoreInput] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -736,8 +738,10 @@ export default function Home() {
   const chatInputAreaRef = useRef<ChatInputAreaHandle>(null);
   const handleSubmitRef = useRef<(msg: string) => void>(() => {});
   const handlePasteRef = useRef<(e: React.ClipboardEvent<HTMLTextAreaElement>) => void>(() => {});
+  const chatInputValueRef = useRef('');
   const stableOnSubmit = useCallback((msg: string) => handleSubmitRef.current(msg), []);
   const stableOnPaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => handlePasteRef.current(e), []);
+  const stableOnValueChange = useCallback((v: string) => { chatInputValueRef.current = v; }, []);
 
   // Se eliminó el listener global que limpiaba el resaltado para evitar conflictos con el sidebar.
   // El resaltado ahora es persistente hasta que se selecciona otro comentario o se cierra el documento.
@@ -958,10 +962,7 @@ export default function Home() {
       setComments(cp.comments);
     }
     setRestoreDialog(null);
-    if (pendingInput) {
-      // Pequeño delay para que el componente procese el nuevo estado antes de restaurar el input
-      setTimeout(() => chatInputAreaRef.current?.setValue(pendingInput), 0);
-    }
+    if (pendingInput) setPendingRestoreInput(pendingInput);
   };
 
   const saveSettings = () => {
@@ -1170,6 +1171,13 @@ export default function Home() {
       githubCopilotPollAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (pendingRestoreInput !== null) {
+      chatInputAreaRef.current?.setValue(pendingRestoreInput);
+      setPendingRestoreInput(null);
+    }
+  }, [pendingRestoreInput]);
 
   useEffect(() => {
     canvasHistoryRef.current = canvasHistory;
@@ -1683,6 +1691,7 @@ ${baseMsg}` : ''}`
 
     // Captured reference to pass onto fetch before setting to null
     const imageToUpload = chatImageAttachment.length > 0 ? chatImageAttachment.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
+    if (imageToUpload) lastSentImagesRef.current = imageToUpload; // guardar para resolución de tokens en el cliente
 
     setChatAttachment(null);
     setChatImageAttachment([]);
@@ -1896,14 +1905,27 @@ ${baseMsg}` : ''}`
 
             // Bloques finales → actualizar el documento (solo si blocks no es null)
             if (payload.blocks && Array.isArray(payload.blocks)) {
-              const newBlocks: any[] = payload.blocks;
+              // Resolver tokens de imagen que el servidor no haya podido resolver
+              const savedImgs = lastSentImagesRef.current;
+              const newBlocks: any[] = savedImgs?.length
+                ? payload.blocks.map((block: any) => {
+                    if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
+                      const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+                      if (match) {
+                        const img = savedImgs[parseInt(match[1], 10)];
+                        if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
+                      }
+                    }
+                    return block;
+                  })
+                : payload.blocks;
               const changed = new Set<number>();
               for (let idx = 0; idx < newBlocks.length; idx++) {
                 const prev = idx < previousBlocks.length ? JSON.stringify(previousBlocks[idx]) : null;
                 if (prev !== JSON.stringify(newBlocks[idx])) changed.add(idx);
               }
               if (changed.size > 0) setHighlightedBlocks(changed);
-              pushCanvasRevision(payload.blocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
+              pushCanvasRevision(newBlocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
               // Remappe blockIndices a los nuevos bloques y actualiza estados en una sola operación
               const resolvedSet = new Set<string>(
@@ -2050,6 +2072,8 @@ ${baseMsg}` : ''}`
     };
 
     switch (block.type) {
+      case 'HeaderImage':
+        return null; // Se muestra en el encabezado de cada página, no en el cuerpo
       case 'PageBreak':
         return <div key={index} style={{ height: '0px' }} />;
       case 'TitlePage': {
@@ -3126,6 +3150,27 @@ ${baseMsg}` : ''}`
                   className="w-204 min-h-264 bg-white shadow-[0_4px_32px_rgba(0,0,0,0.15)] border border-neutral-200 relative shrink-0"
                   style={{ padding: '1in' }}
                 >
+                  {/* Logo en encabezado (HeaderImage) */}
+                  {(() => {
+                    const headerBlock = result.blocks.find((b: any) => b.type === 'HeaderImage');
+                    const src = headerBlock?.metadata?.src;
+                    if (!src || src.startsWith('__')) return null; // token sin resolver → no mostrar ícono roto
+                    if (pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) return null;
+                    return (
+                      <img
+                        src={src}
+                        alt="Logo encabezado"
+                        style={{
+                          position: 'absolute',
+                          top: '0.35in',
+                          left: '1in',
+                          height: '0.48in',
+                          width: 'auto',
+                          objectFit: 'contain',
+                        }}
+                      />
+                    );
+                  })()}
                   {/* Número de página */}
                   <div style={{
                     position: 'absolute',
@@ -3416,7 +3461,7 @@ ${baseMsg}` : ''}`
                     return (<div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} items-end gap-1`}>
                       {msg.role === 'user' && prevCheckpoint && (
                         <button
-                          onClick={() => setRestoreDialog({ id: prevCheckpoint.id, label: prevCheckpoint.label, pendingInput: chatInputAreaRef.current?.getValue() ?? '' })}
+                          onClick={() => setRestoreDialog({ id: prevCheckpoint.id, label: prevCheckpoint.label, pendingInput: typeof msg.content === 'string' ? msg.content : '' })}
                           className="shrink-0 w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center hover:bg-neutral-200 transition-colors mb-0.5"
                           title="Restaurar a este punto"
                         >
@@ -3745,6 +3790,7 @@ ${baseMsg}` : ''}`
                       ref={chatInputAreaRef}
                       onSubmit={stableOnSubmit}
                       onPaste={stableOnPaste}
+                      onValueChange={stableOnValueChange}
                       isChatting={isChatting}
                       placeholder={result?.blocks ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
                       hasAttachment={Boolean(chatAttachment || chatImageAttachment.length)}
