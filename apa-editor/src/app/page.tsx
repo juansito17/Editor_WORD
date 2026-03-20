@@ -619,6 +619,7 @@ function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], s
 // ─── ChatInputArea: componente aislado para evitar re-renders al escribir ─────
 interface ChatInputAreaHandle {
   setValue: (v: string) => void;
+  getValue: () => string;
 }
 
 interface ChatInputAreaProps {
@@ -635,7 +636,9 @@ const ChatInputArea = React.memo(React.forwardRef<ChatInputAreaHandle, ChatInput
 }, ref) {
   const [value, setValue] = React.useState('');
 
-  React.useImperativeHandle(ref, () => ({ setValue }), []);
+  const valueRef = React.useRef(value);
+  valueRef.current = value;
+  React.useImperativeHandle(ref, () => ({ setValue, getValue: () => valueRef.current }), [setValue]);
 
   const submit = () => {
     if (!value.trim() && !hasAttachment) return;
@@ -692,6 +695,9 @@ export default function Home() {
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatWidth, setChatWidth] = useState(384);
+  const chatDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const [chatDropActive, setChatDropActive] = useState(false);
   const [chatThread, setChatThread] = useState<ChatMessage[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -709,7 +715,7 @@ export default function Home() {
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
-  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string } | null>(null);
+  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -944,6 +950,7 @@ export default function Home() {
   const restoreCheckpoint = (checkpointId: string, withChanges: boolean) => {
     const cp = checkpoints.find(c => c.id === checkpointId);
     if (!cp) return;
+    const pendingInput = restoreDialog?.pendingInput ?? '';
     // cp.chatThread already ends with the __checkpoint__ message — restore as-is
     setChatThread([...cp.chatThread]);
     if (!withChanges) {
@@ -951,6 +958,10 @@ export default function Home() {
       setComments(cp.comments);
     }
     setRestoreDialog(null);
+    if (pendingInput) {
+      // Pequeño delay para que el componente procese el nuevo estado antes de restaurar el input
+      setTimeout(() => chatInputAreaRef.current?.setValue(pendingInput), 0);
+    }
   };
 
   const saveSettings = () => {
@@ -2241,7 +2252,7 @@ ${baseMsg}` : ''}`
             }
             {fm.note && !isErrorFigure && (
               <p style={{ ...base }}>
-                <em>Nota.</em>{' '}{renderInline(String(fm.note))}
+                <em>Nota.</em>{' '}{renderInline(String(fm.note).replace(/^Nota\.\s*/i, ''))}
               </p>
             )}
           </div>
@@ -3268,7 +3279,57 @@ ${baseMsg}` : ''}`
 
         {/* Right Sidebar: Assistant Chat */}
         {isChatOpen && (
-          <aside className="w-96 border-l border-neutral-200 bg-white flex flex-col animate-in slide-in-from-right duration-300 shadow-xl z-20">
+          <aside
+            className={`border-l border-neutral-200 bg-white flex flex-col animate-in slide-in-from-right duration-300 shadow-xl z-20 relative transition-colors ${chatDropActive ? 'bg-blue-50' : ''}`}
+            style={{ width: chatWidth, minWidth: 280, maxWidth: 900, flexShrink: 0 }}
+            onDragOver={e => { e.preventDefault(); e.stopPropagation(); if (e.dataTransfer.types.includes('Files')) setChatDropActive(true); }}
+            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setChatDropActive(false); }}
+            onDrop={e => {
+              e.preventDefault();
+              e.stopPropagation();
+              setChatDropActive(false);
+              const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'));
+              files.forEach(file => {
+                const reader = new FileReader();
+                reader.onload = ev => {
+                  const result = ev.target?.result as string;
+                  if (result) {
+                    const [meta, data] = result.split(',');
+                    const mimeType = meta.split(':')[1].split(';')[0];
+                    setChatImageAttachment(prev => [...prev, { name: file.name, data, mimeType }]);
+                  }
+                };
+                reader.readAsDataURL(file);
+              });
+            }}
+          >
+            {/* Drop overlay */}
+            {chatDropActive && (
+              <div className="absolute inset-0 z-40 flex items-center justify-center pointer-events-none rounded-sm border-2 border-dashed border-blue-400 bg-blue-50/70">
+                <p className="text-blue-600 font-semibold text-sm">Soltar imagen</p>
+              </div>
+            )}
+            {/* Drag handle */}
+            <div
+              className="absolute left-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-blue-400 transition-colors z-30 group"
+              onMouseDown={e => {
+                e.preventDefault();
+                chatDragRef.current = { startX: e.clientX, startWidth: chatWidth };
+                const onMove = (ev: MouseEvent) => {
+                  if (!chatDragRef.current) return;
+                  const delta = chatDragRef.current.startX - ev.clientX;
+                  const next = Math.min(900, Math.max(280, chatDragRef.current.startWidth + delta));
+                  setChatWidth(next);
+                };
+                const onUp = () => {
+                  chatDragRef.current = null;
+                  window.removeEventListener('mousemove', onMove);
+                  window.removeEventListener('mouseup', onUp);
+                };
+                window.addEventListener('mousemove', onMove);
+                window.addEventListener('mouseup', onUp);
+              }}
+            />
             {/* Header con pestañas */}
             <div className="border-b border-neutral-200 bg-neutral-50">
               <div className="px-4 pt-3 pb-0 flex items-center justify-between">
@@ -3355,7 +3416,7 @@ ${baseMsg}` : ''}`
                     return (<div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} items-end gap-1`}>
                       {msg.role === 'user' && prevCheckpoint && (
                         <button
-                          onClick={() => setRestoreDialog({ id: prevCheckpoint.id, label: prevCheckpoint.label })}
+                          onClick={() => setRestoreDialog({ id: prevCheckpoint.id, label: prevCheckpoint.label, pendingInput: chatInputAreaRef.current?.getValue() ?? '' })}
                           className="shrink-0 w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center hover:bg-neutral-200 transition-colors mb-0.5"
                           title="Restaurar a este punto"
                         >
@@ -3479,10 +3540,17 @@ ${baseMsg}` : ''}`
                           );
                         })()}
                         {msg.content === '__checkpoint__' ? null : msg.content === '__thinking__' ? (
-                          <p className="leading-relaxed flex items-center gap-1.5 text-xs">
-                            <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
-                            Pensando...
-                          </p>
+                          <div className="leading-relaxed flex flex-col gap-1 text-xs">
+                            <span className="flex items-center gap-1.5">
+                              <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full shrink-0" />
+                              Pensando...
+                            </span>
+                            {msg.thoughts && msg.thoughts.length > 0 && (
+                              <p className="text-neutral-400 text-[11px] leading-snug mt-0.5 line-clamp-3">
+                                💭 {msg.thoughts[msg.thoughts.length - 1]}
+                              </p>
+                            )}
+                          </div>
                         ) : msg.content === '__searching__' ? (
                           <p className="leading-relaxed flex items-center gap-1.5 text-xs">
                             <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />

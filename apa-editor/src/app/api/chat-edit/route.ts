@@ -1826,7 +1826,7 @@ export async function POST(req: Request) {
 
             const userMessage = String(message);
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
-                ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízala${chatImages.length > 1 ? 's' : ''} visualmente y responde en base a su contenido.]`
+                ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Si el usuario pide insertar o añadir la imagen al documento, crea un bloque Figure usando como src el token __ATTACHED_IMAGE_0__ (para la primera imagen), __ATTACHED_IMAGE_1__ (para la segunda), etc. El servidor reemplazará automáticamente ese token por el base64 real. NO uses Generador_de_Graficas para esto — usa directamente el bloque Figure con el token. Ejemplo: {"type":"Figure","metadata":{"title":"Título descriptivo","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}}]`
                 : '';
             const intentMessage = (userMessage.trim() || imageNote.trim()) + imageNote;
             const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
@@ -2541,6 +2541,23 @@ export async function POST(req: Request) {
                     // Ahora solo se aplicará si el usuario usa la herramienta explícita.
                     // const enforcedParenthetical = enforceParentheticalInTextCitations(finalBlocks);
                     // finalBlocks = enforcedParenthetical.blocks;
+
+                    // Reemplazar tokens __ATTACHED_IMAGE_N__ con base64 real de la imagen adjunta
+                    if (Array.isArray(chatImages) && chatImages.length) {
+                        finalBlocks = finalBlocks.map((block: any) => {
+                            if (block.type === 'Figure' && typeof block.metadata?.src === 'string') {
+                                const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+                                if (match) {
+                                    const idx = parseInt(match[1], 10);
+                                    const img = chatImages[idx];
+                                    if (img) {
+                                        return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
+                                    }
+                                }
+                            }
+                            return block;
+                        });
+                    }
                 }
 
                 // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.

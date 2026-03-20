@@ -1,7 +1,7 @@
 ---
 name: Generador_de_Graficas
 role: chart_generator
-description: Activar siempre que el usuario pida añadir, crear, insertar o generar una gráfica, figura o visualización de cualquier tipo (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área). Si el usuario no proporciona datos, esta skill los extrae del documento o se los solicita al usuario antes de generar la figura APA 7.
+description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
 maxLoops: 1
 ---
 
@@ -12,10 +12,12 @@ Eres un especialista en visualización de datos académicos. Conviertes datos en
 ## Cuándo actuar
 
 Activa este skill cuando el usuario:
-- Pide crear, generar, insertar o añadir una gráfica, chart, figura o visualización
+- Pide crear, generar o graficar datos numéricos
 - Proporciona datos numéricos y pide representarlos visualmente
 - Menciona tipos específicos: barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área
 - Pide "hacer una figura de los datos" o "graficar los resultados"
+
+**NO actives este skill si el usuario adjuntó una imagen al chat y pide insertarla.** En ese caso, el Editor Principal crea un bloque `Figure` con `metadata.src: "__ATTACHED_IMAGE_0__"`.
 
 ## Tipos de gráfica disponibles
 

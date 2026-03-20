@@ -1,4 +1,28 @@
 import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink } from 'docx';
+
+/** Lee ancho y alto en píxeles de un buffer PNG o JPEG sin dependencias externas. */
+function getImageDimensions(buf: Buffer): { width: number; height: number } | null {
+    try {
+        // PNG: firma 8 bytes, luego chunk IHDR con width@16 height@20
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+            return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+        }
+        // JPEG: buscar marcador SOF (0xFF 0xC0/C1/C2) que contiene height y width
+        if (buf[0] === 0xff && buf[1] === 0xd8) {
+            let i = 2;
+            while (i < buf.length - 8) {
+                if (buf[i] !== 0xff) break;
+                const marker = buf[i + 1];
+                const len = buf.readUInt16BE(i + 2);
+                if ((marker >= 0xc0 && marker <= 0xc3) || marker === 0xc9 || marker === 0xca) {
+                    return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+                }
+                i += 2 + len;
+            }
+        }
+    } catch { /* ignorar */ }
+    return null;
+}
 import JSZip from 'jszip';
 import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
@@ -822,8 +846,8 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
 
     const docxContent = [];
     if (m.title) {
-        // Table Number (Bold)
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Tabla ${tableIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        // Table Number (Bold) — estilo Caption para que Word lo detecte en tabla de tablas
+        docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `Tabla ${tableIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
         // Table Title (Italicized) below the number
         docxContent.push(new Paragraph({ children: [new TextRun({ text: m.title.replace(/^Tabla\s+\d+[\.:]?\s*/i, ''), font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
     }
@@ -846,22 +870,40 @@ function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, s
     const docxContent = [];
 
     if (m.title) {
-        // Figure Number (Bold)
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: `Figura ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        // Figure Number (Bold) — estilo Caption para que Word lo detecte en tabla de figuras
+        docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `Figura ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
         // Figure Title (Italicized) below the number
         docxContent.push(new Paragraph({ children: [new TextRun({ text: m.title.replace(/^Figura\s+\d+[\.:]?\s*/i, ''), font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
     }
 
     if (m.src) {
-        const base64Data = m.src.split(',').pop() || m.src;
+        const srcStr: string = m.src;
+        // Detect MIME from data URI prefix, fallback to png
+        const mimeMatch = srcStr.match(/^data:(image\/[^;]+);base64,/);
+        const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+        const typeMap: Record<string, 'png' | 'jpg' | 'gif' | 'bmp' | 'svg'> = {
+            'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif',
+            'image/bmp': 'bmp', 'image/svg+xml': 'svg', 'image/webp': 'png',
+        };
+        const imgType = typeMap[mime] ?? 'png';
+        const base64Data = srcStr.includes(',') ? srcStr.split(',')[1] : srcStr;
         try {
             const buffer = Buffer.from(base64Data, 'base64');
+            // Max width 468pt (6.5in — ancho máximo APA en página carta con márgenes 1in)
+            const MAX_W = 468;
+            const dims = getImageDimensions(buffer);
+            let w = MAX_W;
+            let h = dims
+                ? Math.round(MAX_W * (dims.height / dims.width))
+                : Math.round(MAX_W * 0.6); // fallback 3:5 si no se pudo leer
+            // Si el alto calculado supera la página (approx 620pt), escalar por alto
+            if (h > 620) { w = Math.round(620 * (dims!.width / dims!.height)); h = 620; }
             docxContent.push(new Paragraph({
                 children: [
                     new ImageRun({
                         data: buffer,
-                        transformation: { width: 500, height: 300 }, // Scaled down to fit Word doc safely
-                        type: 'png',
+                        transformation: { width: w, height: h },
+                        type: imgType,
                     })
                 ],
                 alignment: AlignmentType.CENTER,
@@ -1034,6 +1076,19 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     paragraph: {
                         spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
                         indent: { left: 720, hanging: 720 },
+                    },
+                },
+                // Estilo "Caption" requerido por Word para generar tabla de figuras/tablas.
+                // El ID debe ser exactamente "Caption" (caso sensible).
+                {
+                    id: 'Caption',
+                    name: 'Caption',
+                    basedOn: 'Normal',
+                    quickFormat: true,
+                    run: { font: 'Times New Roman', size: 24 },
+                    paragraph: {
+                        spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
+                        alignment: AlignmentType.LEFT,
                     },
                 },
             ],
