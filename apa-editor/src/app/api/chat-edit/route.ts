@@ -1892,6 +1892,9 @@ async function executeTool(
     return '';
 }
 
+/** Re-export de executeTool para tests unitarios. No usar en producción. */
+export { executeTool as executeToolForTest };
+
 // ── Verificación sincrónica de bloques generados ──────────────────────────────
 
 const VALID_APA_BLOCK_TYPES = new Set([

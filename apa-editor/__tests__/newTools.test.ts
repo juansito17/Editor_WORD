@@ -1,0 +1,314 @@
+/**
+ * newTools.test.ts
+ * Tests para las 3 herramientas nuevas implementadas en executeTool:
+ *   - web_fetch (con protección SSRF)
+ *   - ask_clarification
+ *   - get_document_stats
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// ── Mocks necesarios para importar route.ts ───────────────────────────────────
+
+vi.mock('@/lib/gemini-cli', () => ({
+    GeminiCliClient: class {
+        createMessage = vi.fn();
+    },
+}));
+
+vi.mock('@/lib/referenceTools', () => ({
+    webSearch: vi.fn(),
+    publicReferenceSearch: vi.fn(),
+    fetchUrlText: vi.fn(),
+    verifyUrls: vi.fn(),
+    resolveDoi: vi.fn(),
+    buildApaFromCrossRef: vi.fn(),
+    searchCrossRefByBibliographicQuery: vi.fn(),
+    isGeminiQuotaExceededError: vi.fn().mockReturnValue(false),
+    isGeminiSearchCooldownActive: vi.fn().mockReturnValue(false),
+}));
+
+vi.mock('@/lib/citationAiTools', () => ({
+    runCitationAuditWithAi: vi.fn(),
+    runCitationCorrectionWithAi: vi.fn(),
+}));
+
+vi.mock('@/lib/referenceAiTools', () => ({
+    runReferenceCorrectionWithAi: vi.fn(),
+}));
+
+vi.mock('@/lib/githubCopilot', () => ({
+    createCopilotChatCompletion: vi.fn(),
+    extractCopilotToolCalls: vi.fn(),
+    streamCopilotTextCompletion: vi.fn(),
+}));
+
+vi.mock('@/lib/claude-code', () => ({
+    streamClaudeCode: vi.fn(),
+    invokeClaudeCode: vi.fn(),
+}));
+
+vi.mock('@/lib/documentVersionStore', () => ({
+    snapshotVersion: vi.fn().mockReturnValue(null),
+}));
+
+// ── Helper ────────────────────────────────────────────────────────────────────
+
+const noopSend = async () => {};
+
+// ── Tests: web_fetch ──────────────────────────────────────────────────────────
+
+describe('executeTool — web_fetch', () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('rechaza protocolo no http/https', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'web_fetch', args: { url: 'ftp://example.com/file.txt' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Protocolo no permitido');
+    });
+
+    it('bloquea IPs de loopback (127.0.0.1)', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'web_fetch', args: { url: 'http://127.0.0.1/admin' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('bloqueado');
+    });
+
+    it('bloquea acceso a localhost', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'web_fetch', args: { url: 'http://localhost:3000/secret' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('bloqueado');
+    });
+
+    it('bloquea IPs de red privada (192.168.x.x)', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'web_fetch', args: { url: 'http://192.168.1.100/internal' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('bloqueado');
+    });
+
+    it('retorna error para URL malformada', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'web_fetch', args: { url: 'not-a-url-at-all' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('inválida');
+    });
+
+    it('retorna error cuando url está vacío', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'web_fetch', args: { url: '' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('requerido');
+    });
+
+    it('devuelve el contenido de una URL válida usando fetchUrlText', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValueOnce({
+            title: 'Página de prueba',
+            text: 'Este es el contenido recuperado de la página web.',
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'web_fetch', args: { url: 'https://example.com/articulo' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('https://example.com/articulo');
+        expect(result).toContain('Este es el contenido recuperado');
+        expect(result).toContain('Página de prueba');
+    });
+});
+
+// ── Tests: ask_clarification ──────────────────────────────────────────────────
+
+describe('executeTool — ask_clarification', () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('incluye la pregunta en el resultado', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'ask_clarification', args: { question: '¿Quieres reemplazar todo el documento o solo esa sección?' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('¿Quieres reemplazar todo el documento o solo esa sección?');
+        expect(result).toContain('ACLARACIÓN NECESARIA');
+    });
+
+    it('incluye las opciones cuando se proveen', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            {
+                name: 'ask_clarification',
+                args: {
+                    question: '¿Cómo quieres las citas?',
+                    options: ['Parentéticas (Autor, Año)', 'Narrativas (Autor (Año))'],
+                },
+            },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Parentéticas');
+        expect(result).toContain('Narrativas');
+    });
+
+    it('instruye al editor a no editar el documento antes de la respuesta', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'ask_clarification', args: { question: '¿Confirmas?' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('ops: []');
+    });
+
+    it('devuelve cadena vacía si la pregunta está vacía', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'ask_clarification', args: { question: '' } },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toBe('');
+    });
+});
+
+// ── Tests: get_document_stats ─────────────────────────────────────────────────
+
+describe('executeTool — get_document_stats', () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('informa que el documento está vacío cuando no hay bloques', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            { name: 'get_document_stats', args: {} },
+            [], undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('vacío');
+    });
+
+    it('calcula el conteo de bloques correctamente', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const blocks = [
+            { type: 'TitlePage', text: 'Mi documento' },
+            { type: 'Paragraph', text: 'Primer párrafo con algo de contenido académico.' },
+            { type: 'Paragraph', text: 'Segundo párrafo con más información relevante.' },
+            { type: 'Reference', text: 'Autor, A. (2020). Título. Revista.' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'get_document_stats', args: {} },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Total de bloques: 4');
+        expect(result).toContain('Referencias: 1');
+        expect(result).toContain('Párrafos: 2');
+    });
+
+    it('incluye la distribución por tipo de bloque', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const blocks = [
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Heading2', text: 'Marco teórico' },
+            { type: 'Paragraph', text: 'Contenido de ejemplo.' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'get_document_stats', args: {} },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Heading1');
+        expect(result).toContain('Heading2');
+        expect(result).toContain('Paragraph');
+    });
+
+    it('lista los headings detectados en el documento', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const blocks = [
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Paragraph', text: 'Texto.' },
+            { type: 'Heading2', text: 'Marco Teórico' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'get_document_stats', args: {} },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Introducción');
+        expect(result).toContain('Marco Teórico');
+    });
+
+    it('estima páginas basado en conteo de palabras (~250 palabras/página)', async () => {
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        // ~500 palabras = ~2 páginas
+        const text500palabras = Array(50).fill('palabra texto académico relevante importante').join(' ');
+        const blocks = [{ type: 'Paragraph', text: text500palabras }];
+
+        const result = await executeToolForTest(
+            { name: 'get_document_stats', args: {} },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Páginas estimadas');
+        // Al menos 1 página
+        expect(result).toMatch(/Páginas estimadas: ~\d+/);
+    });
+});
