@@ -57,8 +57,34 @@ function dedupeSearchQueries(queries: string[]): string[] {
     return deduped.slice(0, 3);
 }
 
-export function buildSearchQueries(message: string, _blocks: any[]): string[] {
-    return dedupeSearchQueries([message.trim()]);
+/**
+ * Genera 1-3 queries de búsqueda sin LLM extrayendo entidades del mensaje.
+ * Inspirado en OpenClaw query expansion con regex de entidades académicas.
+ * Fallback garantizado cuando no hay API key de Gemini.
+ */
+export function buildSearchQueries(message: string, blocks: any[]): string[] {
+    const queries: string[] = [message.trim()];
+
+    const yearMatch = message.match(/\b(19|20)\d{2}\b/);
+    const doiMatch = message.match(/10\.\d{4,}\/\S+/);
+    // Nombre propio: una o más palabras capitalizadas (apellido de autor)
+    const authorMatch = message.match(/\b([A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]+)*)\b/);
+    const docTitle = blocks.find((b: any) => b.type === 'TitlePage' || b.type === 'Title')?.text ?? '';
+
+    // Si hay DOI, añadir búsqueda directa
+    if (doiMatch) {
+        queries.push(`DOI ${doiMatch[0]}`);
+    }
+
+    // Si hay autor + año (patrón de cita bibliográfica)
+    if (authorMatch && yearMatch && !doiMatch) {
+        const combined = `${authorMatch[0]} ${yearMatch[0]}${docTitle ? ' ' + docTitle.slice(0, 60) : ''}`.trim();
+        if (combined !== message.trim()) {
+            queries.push(combined.slice(0, 200));
+        }
+    }
+
+    return dedupeSearchQueries(queries);
 }
 
 /**

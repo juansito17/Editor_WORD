@@ -29,19 +29,35 @@ export function classifyTaskType(
 
 /** Determina el número máximo de loops del agente */
 export function classifyTaskComplexity(
-    _message: string,
-    _hasDocument: boolean,
+    message: string,
+    hasDocument: boolean,
     _editScope: EditScope,
     hasLongFormPlan: boolean,
     skillMaxLoops?: number,
     blockCount?: number,
 ): { complexity: TaskComplexity; maxLoops: number } {
     if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 4 };
-    // Documentos grandes necesitan más rondas de lectura antes de poder editar
+
+    const msg = message.toLowerCase();
+
+    // Detectar intención que requiere herramientas externas o revisión completa
+    const needsResearch = /busca|fuente|url|internet|verifica|doi|referencia|cita|bibliograf/i.test(msg);
+    const needsFullReview = /tod[ao]s?|completo|todo el documento|lista completa|revisa todo|documento entero/i.test(msg);
+    const isSimpleEdit = hasDocument &&
+        /^(agrega|añade|cambia|corrige esta|modifica este|reemplaza|elimina)\b/i.test(msg.trim()) &&
+        !needsResearch && !needsFullReview;
+
     const baseLoops = skillMaxLoops ?? 3;
     const extraForLargeDoc = blockCount && blockCount > 40 ? 2 : 0;
-    const maxLoops = Math.min(6, baseLoops + extraForLargeDoc);
-    const complexity: TaskComplexity = maxLoops >= 5 ? 'complex' : 'moderate';
+    const extraForResearch = needsResearch ? 2 : 0;
+    const extraForFullReview = needsFullReview ? 2 : 0;
+    const reductionForSimple = isSimpleEdit ? 1 : 0;
+
+    const maxLoops = Math.min(8, Math.max(2,
+        baseLoops + extraForLargeDoc + extraForResearch + extraForFullReview - reductionForSimple,
+    ));
+
+    const complexity: TaskComplexity = maxLoops >= 6 ? 'complex' : maxLoops >= 4 ? 'moderate' : 'simple';
     return { complexity, maxLoops };
 }
 

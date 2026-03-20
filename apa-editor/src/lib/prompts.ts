@@ -11,12 +11,26 @@ const FOCAL_RADIUS = 15;
 // Docs > este umbral sin selección del usuario → TOC + resultados de herramientas
 // Elevado de 40 a 60: documentos medianos (40-60 bloques) son directamente editables sin TOC
 const LAZY_DOC_THRESHOLD = 60;
+// Umbral intermedio: docs entre SEMI_LAZY y LAZY reciben contexto comprimido con budget reducido
+const SEMI_LAZY_DOC_THRESHOLD = 35;
+// Budget máximo del documento en modo semi-lazy para forzar compresión en docs medianos
+const SEMI_LAZY_CHAR_BUDGET = 40_000;
 
 // ── Tipos compartidos ────────────────────────────────────────────────────────
 
 export type EditScope = 'full' | 'references' | 'abstract' | 'introduction' | 'conclusion';
 export interface SectionInfo { section: any[]; start: number; end: number; }
 export type AgentRole = 'researcher' | 'writer' | 'formatter' | string | null | undefined;
+
+/** Variante de prompt según el provider/modelo — inspirado en Cline PromptRegistry */
+export type PromptVariant = 'gemini' | 'claude' | 'copilot' | 'generic';
+
+export function selectPromptVariant(provider?: string): PromptVariant {
+    if (!provider) return 'gemini';
+    if (provider === 'claude-code') return 'claude';
+    if (provider === 'github-copilot') return 'copilot';
+    return 'gemini';
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -132,7 +146,11 @@ export function buildDocumentPromptContext(params: {
             ].join('\n');
         }
         if (blocks && blocks.length > 0) {
-            return buildCompressedDocumentContext(blocks, focalIndices ?? new Set(), charBudget);
+            // Docs medianos sin selección focal: limitar budget para forzar compresión
+            const effectiveBudget = (!focalIndices?.size && blocks.length > SEMI_LAZY_DOC_THRESHOLD)
+                ? Math.min(charBudget ?? TOTAL_PROMPT_CHAR_BUDGET, SEMI_LAZY_CHAR_BUDGET)
+                : charBudget;
+            return buildCompressedDocumentContext(blocks, focalIndices ?? new Set(), effectiveBudget);
         }
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
@@ -219,7 +237,7 @@ TAREAS PRINCIPALES:
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, readRanges?: string[]): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const headingsCtx = docHeadings.length > 0
         ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
@@ -228,12 +246,15 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
     const executedNote = executedTools.length > 0
         ? `HERRAMIENTAS YA EJECUTADAS EN ESTA SESIÓN (no volver a invocar): ${executedTools.join(', ')}.\n\n`
         : '';
-    // Instrucción explícita para docs grandes: el editor solo verá el TOC, debe leer antes de editar
+    const readRangesNote = readRanges && readRanges.length > 0
+        ? `RANGOS DE BLOQUES YA LEÍDOS (no releer): ${readRanges.join(', ')}. Para leer más bloques, usa rangos distintos.\n\n`
+        : '';
+    // Instrucción explícita para docs grandes/medianos: el editor verá contexto comprimido, debe leer antes de editar
     const lazyNote = blockCount && blockCount > LAZY_DOC_THRESHOLD
         ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. Puedes llamar estas herramientas MÚLTIPLES VECES con distintos rangos — por ejemplo read_blocks(0,20), read_blocks(20,40), etc. — hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
         : '';
     return (
-        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${lazyNote}${executedNote}` +
+        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${lazyNote}${executedNote}${readRangesNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora.\n\n` +
         `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
         `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.\n` +
@@ -294,12 +315,14 @@ export function buildMainEditorPrompt(params: {
     commentContext?: string;
     focalIndices?: Set<number>;
     documentToolContext?: string;
+    promptVariant?: PromptVariant;
 }): string {
     const {
         historyText, webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
         selectionContext, commentContext, focalIndices, documentToolContext,
+        promptVariant = 'gemini',
     } = params;
 
     const selectionCtx = selectionContext
@@ -310,7 +333,7 @@ export function buildMainEditorPrompt(params: {
     const otherContextChars = [historyText, webContext, verifyContext, doiContext, skillContext, longFormContext, longFormDraftContext, selectionCtx, commentContext ?? ''].reduce((s, c) => s + c.length, 0);
     const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, TOTAL_PROMPT_CHAR_BUDGET - otherContextChars);
 
-    return `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
+    const basePrompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
 
 INSTRUCCIÓN DEL USUARIO:
 "${intentMessage || effectiveMessage}"
@@ -358,4 +381,38 @@ Reglas de bloques APA 7:
     Web: Autor u organización. (Año). Título de la página. Sitio web. URL
     Incluir SIEMPRE el campo "metadata" con: {"type":"Book"|"JournalArticle"|"WebSite"|"Report", "author":"Apellido, A.", "year":"2023", "title":"Título sin cursiva", "publisher":"Editorial", "journal":"Revista o sitio", "volume":"12", "issue":"3", "pages":"45-67", "doi":"10.1234/abcd", "city":"Ciudad", "url":"https://..."}
 - ListItem: solo el texto del ítem, sin viñeta.`;
+
+    // Aplicar variante según modelo — inspirado en Cline PromptRegistry
+    if (promptVariant === 'copilot') {
+        // GitHub Copilot tiene límite de ~4k chars en system prompt; truncar preservando las instrucciones críticas
+        const MAX_COPILOT_CHARS = 4000;
+        return basePrompt.length > MAX_COPILOT_CHARS
+            ? basePrompt.slice(0, MAX_COPILOT_CHARS) + '\n[Contexto truncado por límite de modelo]'
+            : basePrompt;
+    }
+
+    if (promptVariant === 'claude') {
+        // Claude sigue mejor instrucciones en XML estructural; envolver el bloque de formato de respuesta
+        return basePrompt
+            .replace('FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:', '<output_format>\nFORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:')
+            .replace('- ListItem: solo el texto del ítem, sin viñeta.', '- ListItem: solo el texto del ítem, sin viñeta.\n</output_format>');
+    }
+
+    return basePrompt;
+}
+
+/**
+ * Genera un hint para inyectar cuando el planner no seleccionó herramientas en la primera iteración
+ * pero el mensaje del usuario claramente las necesita.
+ * Inspirado en Cline formatResponse.noToolsUsed().
+ */
+export function buildNoToolsUsedHint(message: string, hasDocument: boolean): string | null {
+    const msg = message.toLowerCase();
+    if (/busca|fuente|url|internet|verifica|doi|cita.*externa|referencia.*busca/i.test(msg)) {
+        return '\n\n[HINT PLANNER: El mensaje parece requerir búsqueda web (web_search). Si hay información externa necesaria para completar la tarea, inclúyela en el array de herramientas.]';
+    }
+    if (hasDocument && /lee|analiza|muestra|listá?|enumera|revisa|extrae/i.test(msg)) {
+        return '\n\n[HINT PLANNER: El mensaje parece requerir lectura del documento (read_blocks o search_document). Inclúyelos si necesitas ver el contenido exacto de algún bloque.]';
+    }
+    return null;
 }

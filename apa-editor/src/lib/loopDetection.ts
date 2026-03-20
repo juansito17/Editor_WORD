@@ -27,9 +27,17 @@ export interface LoopDetectionState {
     repeatWarning: number;
     /** Umbral de repetición para critical (romper loop) */
     repeatCritical: number;
+    /** Total absoluto de llamadas antes de advertencia previa al circuit breaker */
+    circuitBreakerWarning: number;
     /** Total absoluto de llamadas antes de circuit breaker */
     circuitBreakerMax: number;
     totalCalls: number;
+    /** Hashes de resultados vistos recientemente (para detectar no-progreso real) */
+    recentResultHashes: Set<string>;
+    /** Rondas consecutivas sin resultado nuevo */
+    noProgressRounds: number;
+    /** Umbral de rondas sin progreso para emitir warning */
+    noProgressWarningThreshold: number;
 }
 
 export interface LoopDetectionResult {
@@ -68,8 +76,12 @@ export function createLoopDetectionState(overrides?: Partial<LoopDetectionState>
         windowSize: 30,
         repeatWarning: 2,
         repeatCritical: 3,
-        circuitBreakerMax: 12,
+        circuitBreakerWarning: 20,
+        circuitBreakerMax: 30,
         totalCalls: 0,
+        recentResultHashes: new Set<string>(),
+        noProgressRounds: 0,
+        noProgressWarningThreshold: 2,
         ...overrides,
     };
 }
@@ -88,6 +100,14 @@ export function detectLoopBeforeExecution(
         return {
             level: 'critical',
             message: `[LOOP DETECTOR] Circuit breaker: se han ejecutado ${state.totalCalls} llamadas de herramientas en este request (máximo ${state.circuitBreakerMax}). Procede directamente a generar la respuesta final sin usar más herramientas.`,
+            detector: 'global_circuit_breaker',
+            count: state.totalCalls + incoming,
+        };
+    }
+    if (state.totalCalls + incoming > state.circuitBreakerWarning) {
+        return {
+            level: 'warning',
+            message: `[LOOP DETECTOR] Advertencia: ${state.totalCalls + incoming} llamadas de herramientas en este request (umbral de alerta: ${state.circuitBreakerWarning}). Considera generar la respuesta final pronto.`,
             detector: 'global_circuit_breaker',
             count: state.totalCalls + incoming,
         };
@@ -162,18 +182,42 @@ export function recordToolCallResults(
     calls: Array<{ name: string; args: unknown }>,
     results: string[],
 ): void {
+    let roundHasNewResult = false;
     for (let i = 0; i < calls.length; i++) {
         const call = calls[i];
         const result = results[i] ?? '';
+        const rHash = hashResult(result);
         const record: ToolCallRecord = {
             toolName: call.name,
             argsHash: hashValue(call.args),
-            resultHash: hashResult(result),
+            resultHash: rHash,
         };
         state.window.push(record);
         if (state.window.length > state.windowSize) {
             state.window.shift();
         }
+        if (!state.recentResultHashes.has(rHash)) {
+            state.recentResultHashes.add(rHash);
+            roundHasNewResult = true;
+        }
     }
     state.totalCalls += calls.length;
+    if (calls.length > 0) {
+        if (roundHasNewResult) {
+            state.noProgressRounds = 0;
+        } else {
+            state.noProgressRounds++;
+        }
+    }
+}
+
+/**
+ * Verifica si el agente lleva N rondas sin obtener resultados nuevos.
+ * Retorna un mensaje de warning o null si no hay problema.
+ */
+export function checkNoProgressWarning(state: LoopDetectionState): string | null {
+    if (state.noProgressRounds >= state.noProgressWarningThreshold) {
+        return `[LOOP DETECTOR] Las últimas ${state.noProgressRounds} rondas de herramientas no han aportado información nueva. Considera cambiar de estrategia o proceder a generar la respuesta final con el contexto ya disponible.`;
+    }
+    return null;
 }

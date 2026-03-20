@@ -22,6 +22,7 @@ import {
     markLongFormSectionFailed,
     markLongFormSectionStarted,
 } from '@/lib/subagentRuntime';
+import { snapshotVersion } from '@/lib/documentVersionStore';
 import {
     createCopilotChatCompletion,
     extractCopilotToolCalls,
@@ -34,6 +35,7 @@ import {
     createLoopDetectionState,
     detectLoopBeforeExecution,
     recordToolCallResults,
+    checkNoProgressWarning,
 } from '@/lib/loopDetection';
 import type { MemoryEntry } from '@/lib/userMemory';
 import {
@@ -41,7 +43,9 @@ import {
     buildPlanningPrompt,
     buildSectionPrompt,
     buildMainEditorPrompt,
+    buildNoToolsUsedHint,
     clampPageCount,
+    selectPromptVariant,
 } from '@/lib/prompts';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
 import {
@@ -184,11 +188,15 @@ function buildCommentResolutionContext(
     return lines.join('\n');
 }
 
-function classifyError(err: any): 'rate_limit' | 'auth' | 'timeout' | 'unknown' {
+function classifyError(err: any): 'rate_limit' | 'auth' | 'auth_permanent' | 'billing' | 'context_overflow' | 'timeout' | 'unknown' {
     const msg = String(err?.message ?? '').toLowerCase();
     const status = err?.status ?? 0;
     if (status === 429 || msg.includes('429') || ['quota', 'rate limit', 'resource_exhausted'].some(k => msg.includes(k))) return 'rate_limit';
+    if (status === 402 || ['billing', 'payment required', 'insufficient quota'].some(k => msg.includes(k))) return 'billing';
+    if ((status === 403 && ['api_key_invalid', 'permission_denied', 'invalid api key'].some(k => msg.includes(k.toLowerCase()))) ||
+        msg.includes('api_key_invalid')) return 'auth_permanent';
     if (status === 401 || status === 403 || ['invalid api key', 'permission'].some(k => msg.includes(k))) return 'auth';
+    if (['context length', 'token limit', 'too many tokens', 'context window', 'maximum context'].some(k => msg.includes(k))) return 'context_overflow';
     if (status === 408 || ['timeout', 'aborted'].some(k => msg.includes(k))) return 'timeout';
     return 'unknown';
 }
@@ -239,6 +247,7 @@ async function* streamGemini(
     if (!apiKey) throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
 
     let lastErr: any;
+    let retryCount = 0;
 
     for (const model of fallbackModels) {
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${apiKey}&alt=sse`;
@@ -278,7 +287,10 @@ async function* streamGemini(
             // Only retry on overload errors; propagate auth/quota errors immediately
             if (res.status === 503 || res.status === 429) {
                 lastErr = err;
-                console.warn(`Model ${model} returned ${res.status}, trying next fallback...`);
+                const backoffMs = Math.min(1000 * Math.pow(2, retryCount), 8000);
+                retryCount++;
+                console.warn(`Model ${model} returned ${res.status}, waiting ${backoffMs}ms before next fallback...`);
+                await new Promise(r => setTimeout(r, backoffMs));
                 continue;
             }
             throw err;
@@ -1877,6 +1889,7 @@ export async function POST(req: Request) {
         relatedComments,
         compressedComments,
         disableEnrichment = false,
+        sessionId,
     } = await req.json();
 
     if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
@@ -2007,6 +2020,9 @@ export async function POST(req: Request) {
             let documentToolContext = ''; // resultados de search_document/read_blocks → visibles para el editor principal
             const documentToolKeys = new Set<string>(); // deduplicar: evitar inyectar el mismo rango/query dos veces
             let loopCount = 0;
+            let consecutiveEmptyRounds = 0; // AR-3: rondas sin herramientas o sin resultados útiles
+            const MAX_CONSECUTIVE_EMPTY_ROUNDS = 2;
+            const documentReadRanges = new Set<string>(); // AR-4: rangos de bloques ya leídos
             const executedToolNames: string[] = [];
             const loopDetectionState = createLoopDetectionState();
 
@@ -2033,8 +2049,11 @@ export async function POST(req: Request) {
             while (loopCount < dynamicMaxLoops) {
                 // Señal de progreso del loop: inyectar estado acumulado en el contexto del planner
                 // Inspirado en Cline's noToolsUsed() feedback loop — el LLM siempre sabe en qué ronda está
+                const readRangesNote = documentReadRanges.size > 0
+                    ? ` Rangos ya leídos: ${Array.from(documentReadRanges).join(', ')}.`
+                    : '';
                 const loopProgressNote = loopCount > 0
-                    ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}. Si ya tienes toda la información necesaria, NO llames más herramientas — el planner devolverá lista vacía y pasará a generación.]`
+                    ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote} Si ya tienes toda la información necesaria, NO llames más herramientas — el planner devolverá lista vacía y pasará a generación.]`
                     : '';
                 const currentToolCalls = await planToolCalls(intentMessage || effectiveMessage, docTitle, {
                     provider,
@@ -2069,9 +2088,43 @@ export async function POST(req: Request) {
                 }
 
                 if (callsToRun.length === 0) {
-                    const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
-                    await send({ reasoning_step: doneStep });
-                    break;
+                    // FN-3: en la primera iteración, verificar si el planner omitió herramientas necesarias
+                    if (loopCount === 0) {
+                        const hint = buildNoToolsUsedHint(intentMessage || effectiveMessage, hasDocument);
+                        if (hint) {
+                            const retriedCalls = await planToolCalls(intentMessage || effectiveMessage, docTitle, {
+                                provider,
+                                apiKey: effectiveApiKey,
+                                githubToken: githubToken as string | undefined,
+                                copilotModel: copilotModel as string | undefined,
+                                fallbackModels,
+                                cliFallbackToApiEnabled,
+                                memoryContext,
+                                claudeCodePath: claudeCodePath as string | undefined,
+                                claudeCodeModel: claudeCodeModel as string | undefined,
+                                executedTools: executedToolNames,
+                                docHeadings,
+                                blockCount: blocks?.length,
+                            }, toolContextStr + hint);
+                            const filteredRetry = (retriedCalls ?? []).filter(c => !executedToolNames.includes(c.name));
+                            if (filteredRetry.length > 0) {
+                                callsToRun = filteredRetry;
+                                // continuar con las herramientas del retry
+                            } else {
+                                const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
+                                await send({ reasoning_step: doneStep });
+                                break;
+                            }
+                        } else {
+                            const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
+                            await send({ reasoning_step: doneStep });
+                            break;
+                        }
+                    } else {
+                        const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
+                        await send({ reasoning_step: doneStep });
+                        break;
+                    }
                 }
 
                 // Detección de bucles: inspeccionar callsToRun antes de ejecutar
@@ -2300,6 +2353,10 @@ export async function POST(req: Request) {
                         if (!alreadyCovered) {
                             documentToolKeys.add(dedupKey);
                             documentToolContext += toolResultEntry;
+                            // AR-4: registrar rango leído para que el planner no lo repita
+                            if (call.name === 'read_blocks') {
+                                documentReadRanges.add(`${call.args?.from ?? 0}-${call.args?.to ?? 0}`);
+                            }
                         }
                     }
                     if (call.name === 'web_search') {
@@ -2320,9 +2377,23 @@ export async function POST(req: Request) {
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
                     }
-                    // Registrar resultado para detección de bucles
+                    // Registrar resultado para detección de bucles (QW-4: progress tracking por hash)
                     recordToolCallResults(loopDetectionState, [call], [result]);
                     executedAny = true;
+                }
+
+                // AR-3: detectar rondas sin progreso real (checkNoProgressWarning analiza hashes)
+                const noProgressMsg = checkNoProgressWarning(loopDetectionState);
+                if (noProgressMsg) {
+                    consecutiveEmptyRounds++;
+                    if (consecutiveEmptyRounds >= MAX_CONSECUTIVE_EMPTY_ROUNDS) {
+                        await send({ thought: noProgressMsg });
+                        toolContextStr += `\n\n${noProgressMsg}`;
+                        break;
+                    }
+                    toolContextStr += `\n\n${noProgressMsg}`;
+                } else {
+                    consecutiveEmptyRounds = 0;
                 }
 
                 if (citationCorrectionResult || citationAuditResult || referenceCorrectionResult || parentheticalCitationResult) {
@@ -2471,6 +2542,7 @@ export async function POST(req: Request) {
                 commentContext,
                 focalIndices,
                 documentToolContext: documentToolContext || undefined,
+                promptVariant: selectPromptVariant(provider),
             }) + retryGenContext;
 
             // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
@@ -2651,6 +2723,10 @@ export async function POST(req: Request) {
                 let finalBlocks: any[] | null = null;
                 let opsWarnings: string[] = [];
                 if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
+                    // FN-1: snapshot antes de aplicar ops (historial de versiones)
+                    if (sessionId && Array.isArray(blocks) && blocks.length > 0) {
+                        snapshotVersion(sessionId, blocks, effectiveMessage || message || '');
+                    }
                     // Aplicar operaciones quirúrgicas sobre el array original
                     const opsResult = applyOps(blocks, parsed.ops);
                     finalBlocks = opsResult.blocks;

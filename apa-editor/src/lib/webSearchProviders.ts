@@ -127,16 +127,39 @@ export const ALTERNATIVE_SEARCH_PROVIDERS: SearchProvider[] = [
     BraveProvider,
 ];
 
+// ── Provider Cooldown System (inspirado en OpenClaw auth-profile-cooldown) ───
+
+/** Map de nombre de provider → timestamp hasta el cual está en cooldown */
+const providerCooldowns = new Map<string, number>();
+
 /**
- * Busca el primer proveedor alternativo disponible (con clave configurada).
+ * Marca un provider en cooldown durante `durationMs` milisegundos.
+ * Evita reintentos innecesarios cuando un provider falla por rate limit/quota.
+ */
+export function markProviderCooldown(providerName: string, durationMs = 120_000): void {
+    providerCooldowns.set(providerName, Date.now() + durationMs);
+    console.info(`[searchCooldown] Provider "${providerName}" en cooldown por ${durationMs / 1000}s`);
+}
+
+/** Retorna true si el provider está actualmente en cooldown */
+export function isProviderInCooldown(providerName: string): boolean {
+    const until = providerCooldowns.get(providerName) ?? 0;
+    return Date.now() < until;
+}
+
+/**
+ * Busca el primer proveedor alternativo disponible (con clave configurada y sin cooldown).
  * Retorna null si ninguno está disponible.
  */
 export function getAvailableAlternativeProvider(userApiKey?: string): SearchProvider | null {
-    return ALTERNATIVE_SEARCH_PROVIDERS.find(p => p.isAvailable(userApiKey)) ?? null;
+    return ALTERNATIVE_SEARCH_PROVIDERS.find(
+        p => p.isAvailable(userApiKey) && !isProviderInCooldown(p.name)
+    ) ?? null;
 }
 
 /**
  * Ejecuta una búsqueda usando el primer proveedor alternativo disponible.
+ * Si el provider falla por rate limit, lo marca en cooldown automáticamente.
  * Lanza error si ningún proveedor alternativo está disponible.
  */
 export async function searchWithAlternativeProvider(
@@ -147,5 +170,14 @@ export async function searchWithAlternativeProvider(
     if (!provider) {
         throw new Error('No hay proveedores de búsqueda alternativos configurados (SERPER_API_KEY o BRAVE_SEARCH_API_KEY).');
     }
-    return provider.search(query, userApiKey);
+    try {
+        return await provider.search(query, userApiKey);
+    } catch (err: any) {
+        const status = err?.status ?? 0;
+        const msg = String(err?.message ?? '').toLowerCase();
+        if (status === 429 || status === 402 || msg.includes('rate limit') || msg.includes('quota')) {
+            markProviderCooldown(provider.name, 120_000);
+        }
+        throw err;
+    }
 }
