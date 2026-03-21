@@ -443,8 +443,23 @@ function normalizeTextForMatching(value: string): string {
     return compact.join('').trim();
 }
 
-function resolveImageTokens(blocks: any[], chatImages: any[]): any[] {
-    // First pass: resolve tokens using chatImages from current request
+/**
+ * Reemplaza srcs base64 de Figure/HeaderImage con tokens __EXISTING_IMG_N__ para reducir tamaño.
+ * Usado en resultados de herramientas (search_document, read_blocks) antes de enviarse al AI.
+ */
+function sanitizeBlockSrcsForAI(blocks: any[]): any[] {
+    let count = 0;
+    return blocks.map(b => {
+        if ((b?.type === 'Figure' || b?.type === 'HeaderImage') &&
+            typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:')) {
+            return { ...b, metadata: { ...b.metadata, src: `__EXISTING_IMG_${count++}__` } };
+        }
+        return b;
+    });
+}
+
+function resolveImageTokens(blocks: any[], chatImages: any[], originalBlocks?: any[]): any[] {
+    // First pass: resolve __ATTACHED_IMAGE_N__ tokens using chatImages from current request
     const afterFirst = (!Array.isArray(chatImages) || !chatImages.length) ? blocks : blocks.map((block: any) => {
         if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
             const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
@@ -456,20 +471,33 @@ function resolveImageTokens(blocks: any[], chatImages: any[]): any[] {
         return block;
     });
 
-    // Second pass: resolve remaining tokens using already-resolved images found in other blocks
-    // (handles case where image was uploaded in a previous message and is already stored as base64)
-    const resolvedSrcs = afterFirst
+    // Collect resolved srcs (data: URLs) from processed blocks
+    const collectDataSrcs = (arr: any[]) => arr
         .filter((b: any) => (b.type === 'Figure' || b.type === 'HeaderImage') &&
             typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
         .map((b: any) => b.metadata.src as string);
 
-    if (!resolvedSrcs.length) return afterFirst;
+    // Second pass: resolve remaining tokens using data: srcs found in processed blocks
+    // or in originalBlocks (pre-op document state, preserves srcs that AI replaced with tokens)
+    const resolvedSrcs = collectDataSrcs(afterFirst);
+    const originalSrcs = originalBlocks ? collectDataSrcs(originalBlocks) : [];
+
+    if (!resolvedSrcs.length && !originalSrcs.length) return afterFirst;
 
     return afterFirst.map((block: any) => {
         if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
-            const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
-            if (match) {
-                const src = resolvedSrcs[parseInt(match[1], 10)] ?? resolvedSrcs[0];
+            // Resolve __ATTACHED_IMAGE_N__ (new image attached in chat, cross-ref fallback)
+            const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+            if (attachedMatch) {
+                const idx = parseInt(attachedMatch[1], 10);
+                const src = resolvedSrcs[idx] ?? resolvedSrcs[0] ?? originalSrcs[idx] ?? originalSrcs[0];
+                if (src) return { ...block, metadata: { ...block.metadata, src } };
+            }
+            // Resolve __EXISTING_IMG_N__ (base64 stripped from prompt context, restored from original blocks)
+            const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
+            if (existingMatch) {
+                const idx = parseInt(existingMatch[1], 10);
+                const src = originalSrcs[idx] ?? originalSrcs[0] ?? resolvedSrcs[idx] ?? resolvedSrcs[0];
                 if (src) return { ...block, metadata: { ...block.metadata, src } };
             }
         }
@@ -1773,7 +1801,7 @@ async function executeTool(
             const isMatch = matchIndices.includes(i);
             const marker = isMatch ? '>>>' : '   ';
             if (fullJson && isMatch) {
-                return `${marker} [${i}] ${JSON.stringify(b)}`;
+                return `${marker} [${i}] ${JSON.stringify(sanitizeBlockSrcsForAI([b])[0])}`;
             }
             return `${marker} [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 200)}`;
         });
@@ -1784,12 +1812,14 @@ async function executeTool(
     if (call.name === 'read_blocks') {
         if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
         const from = Math.max(0, Number(call.args.from ?? 0));
-        // Limitar a máx 15 bloques por llamada para evitar resultados excesivamente grandes.
-        const MAX_BLOCKS_PER_READ = 15;
+        // Limitar a máx 10 bloques por llamada para evitar resultados excesivamente grandes.
+        const MAX_BLOCKS_PER_READ = 10;
         const to = Math.min(blocks.length - 1, Number(call.args.to ?? from + 9), from + MAX_BLOCKS_PER_READ - 1);
         if (from > to) return `Rango inválido: from=${from} > to=${to}.`;
 
-        const slice = blocks.slice(from, to + 1).map((b: any, i: number) => ({ ...b, _index: from + i }));
+        const slice = sanitizeBlockSrcsForAI(
+            blocks.slice(from, to + 1).map((b: any, i: number) => ({ ...b, _index: from + i }))
+        );
         // JSON compacto (sin pretty-print) para ahorrar ~35% de espacio.
         return `BLOQUES [${from}–${to}] (${slice.length} bloques):\n${JSON.stringify(slice)}`;
     }
@@ -2868,8 +2898,9 @@ export async function POST(req: Request) {
                     // const enforcedParenthetical = enforceParentheticalInTextCitations(finalBlocks);
                     // finalBlocks = enforcedParenthetical.blocks;
 
-                    // Reemplazar tokens __ATTACHED_IMAGE_N__ con base64 real de la imagen adjunta
-                    finalBlocks = resolveImageTokens(finalBlocks, chatImages);
+                    // Reemplazar tokens __ATTACHED_IMAGE_N__ / __EXISTING_IMG_N__ con base64 real
+                    // Pasa los bloques originales (pre-op) para recuperar srcs de imágenes existentes
+                    finalBlocks = resolveImageTokens(finalBlocks, chatImages, Array.isArray(blocks) ? blocks : undefined);
                 }
 
                 // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.
@@ -2917,7 +2948,7 @@ export async function POST(req: Request) {
                             if (expandedBlocks) {
                                 const expandedWordCount = countWordsInBlocks(expandedBlocks);
                                 if (expandedWordCount > currentWords) {
-                                    finalBlocks = resolveImageTokens(expandedBlocks, chatImages);
+                                    finalBlocks = resolveImageTokens(expandedBlocks, chatImages, Array.isArray(blocks) ? blocks : undefined);
                                     await send({ thought: `Expansión aplicada: ${expandedWordCount} palabras aproximadas.` });
                                 }
                             }

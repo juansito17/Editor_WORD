@@ -1933,18 +1933,26 @@ ${baseMsg}` : ''}`
             if (payload.blocks && Array.isArray(payload.blocks)) {
               // Resolver tokens de imagen que el servidor no haya podido resolver
               const savedImgs = lastSentImagesRef.current;
-              const newBlocks: any[] = savedImgs?.length
-                ? payload.blocks.map((block: any) => {
+              // Srcs base64 del documento anterior (para resolver __EXISTING_IMG_N__ tokens)
+              const existingSrcs = previousBlocks
+                .filter((b: any) => (b.type === 'Figure' || b.type === 'HeaderImage') &&
+                  typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
+                .map((b: any) => b.metadata.src as string);
+              const newBlocks: any[] = payload.blocks.map((block: any) => {
                     if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
-                      const match = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
-                      if (match) {
-                        const img = savedImgs[parseInt(match[1], 10)];
+                      const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+                      if (attachedMatch && savedImgs?.length) {
+                        const img = savedImgs[parseInt(attachedMatch[1], 10)];
                         if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
+                      }
+                      const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
+                      if (existingMatch && existingSrcs.length) {
+                        const src = existingSrcs[parseInt(existingMatch[1], 10)] ?? existingSrcs[0];
+                        if (src) return { ...block, metadata: { ...block.metadata, src } };
                       }
                     }
                     return block;
-                  })
-                : payload.blocks;
+                  });
               const changed = new Set<number>();
               for (let idx = 0; idx < newBlocks.length; idx++) {
                 const prev = idx < previousBlocks.length ? JSON.stringify(previousBlocks[idx]) : null;

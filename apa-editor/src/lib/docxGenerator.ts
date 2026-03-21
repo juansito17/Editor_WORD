@@ -1419,6 +1419,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
             'xmlns': 'http://schemas.openxmlformats.org/officeDocument/2006/bibliography',
             'SelectedStyle': '\\APASeventhEdition.xsl',
             'StyleName': 'APA',
+            'Version': '7',
         });
 
     references.forEach((ref, index) => {
@@ -1426,7 +1427,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         const source = root.ele('b:Source');
         source.ele('b:Tag').txt(tag).up()
             .ele('b:SourceType').txt(normalizeSourceType(ref.type)).up()
-            .ele('b:LCID').txt(WORD_CITATION_LCID).up();
+            .ele('b:LCID').txt(WORD_CITATION_LCID).up()
+            .ele('b:RefOrder').txt(String(index + 1)).up();
 
         if (ref.author) {
             const authorNode = source.ele('b:Author').ele('b:Author');

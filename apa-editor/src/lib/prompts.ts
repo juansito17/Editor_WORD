@@ -70,12 +70,29 @@ export function buildLongFormToolContext(params: {
     ].join('\n');
 }
 
+/**
+ * Reemplaza srcs base64 de bloques Figure/HeaderImage con tokens numerados __EXISTING_IMG_N__
+ * para reducir el tamaño del prompt. resolveImageTokens los restaura usando los bloques originales.
+ */
+function stripBase64SrcsForPrompt(blocks: any[]): any[] {
+    let imgCount = 0;
+    return blocks.map(block => {
+        if ((block?.type === 'Figure' || block?.type === 'HeaderImage') &&
+            typeof block.metadata?.src === 'string' &&
+            block.metadata.src.startsWith('data:')) {
+            return { ...block, metadata: { ...block.metadata, src: `__EXISTING_IMG_${imgCount++}__` } };
+        }
+        return block;
+    });
+}
+
 export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<number>, charBudget?: number): string {
     const budget = charBudget ?? TOTAL_PROMPT_CHAR_BUDGET;
-    const totalChars = blocks.reduce((s, b) => s + JSON.stringify(b).length, 0);
+    const sanitized = stripBase64SrcsForPrompt(blocks);
+    const totalChars = sanitized.reduce((s, b) => s + JSON.stringify(b).length, 0);
 
     if (totalChars <= budget) {
-        const lines = blocks.map((b, i) => `[${i}] ${JSON.stringify(b)}`);
+        const lines = sanitized.map((b, i) => `[${i}] ${JSON.stringify(b)}`);
         return `DOCUMENTO COMPLETO (bloques numerados por índice — usa estos índices en las operaciones):\n${lines.join('\n')}`;
     }
 
@@ -91,7 +108,7 @@ export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<
         for (let i = Math.max(0, blocks.length - 15); i < blocks.length; i++) focal.add(i);
     }
 
-    const lines = blocks.map((block, i) => {
+    const lines = sanitized.map((block, i) => {
         if (focal.has(i)) return `[${i}] ${JSON.stringify(block)}`;
         const text = String(block?.text ?? block?.metadata?.title ?? '').slice(0, 120);
         if (block?.type === 'Reference') {
@@ -155,7 +172,7 @@ export function buildDocumentPromptContext(params: {
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
 
-    return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.';
+    return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.\nCUANDO CREES UN DOCUMENTO DESDE CERO: usa la estructura APA 7 completa — primero un bloque TitlePage (portada en página separada), luego Abstract si aplica, luego el cuerpo con Heading1/Heading2/Paragraph, y al final los bloques Reference. NUNCA uses Paragraph o Heading1 para representar la portada.';
 }
 
 export function buildTaskInstructions(
@@ -365,6 +382,8 @@ FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
    - Para tipo A/C (no modificaste el documento): Responde directamente la consulta. Puede ser tan larga como sea necesario.
 
 Reglas de bloques APA 7:
+- TitlePage: OBLIGATORIO para la portada de cualquier documento nuevo. Ocupa una página completa; el siguiente bloque empieza automáticamente en página nueva. Usa SIEMPRE este tipo para la portada — NUNCA uses Heading1 o Paragraph para datos de portada. Formato: {"type":"TitlePage","metadata":{"title":"Título del trabajo","author":"Apellido, N.","affiliation":"Universidad / Facultad","course":"Nombre de la asignatura","instructor":"Nombre del Docente","date":"Mes Año"}}. Los campos opcionales que no apliquen pueden omitirse. Cuando el documento esté en blanco y el usuario pida crear un documento, SIEMPRE inicia con un bloque TitlePage.
+- Abstract: bloque para el resumen/abstract. No lleva sangría de primera línea. El sistema renderiza automáticamente el encabezado "Resumen" centrado en negrita; NO lo incluyas en el texto. Debe aparecer después del TitlePage y antes del cuerpo del documento. Formato: {"type":"Abstract","text":"Texto del resumen..."}.
 - Heading1: centrado, negrita.
 - Heading2: izquierda, negrita.
 - Heading3: izquierda, negrita cursiva.
