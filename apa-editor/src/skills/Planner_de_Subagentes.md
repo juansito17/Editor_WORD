@@ -15,5 +15,6 @@ Reglas:
 - No asumas tareas de referencias/citas salvo que el mensaje actual lo pida explícitamente.
 - targetWords debe sumar una extensión coherente con pages.
 - Responde SOLO JSON sin markdown.
+- CRÍTICO: Los valores de "heading" deben ser exactamente los nombres que especificó el usuario. No reinterpretes, mejores ni cambies los nombres de secciones. Si el usuario dijo "Características físicas", el heading debe ser "Características físicas", no "Naturaleza del Producto" ni ninguna variante.
 Formato JSON:
 {"enabled":true|false,"pages":5,"rationale":"...","subagents":[{"id":"...","agentName":"...","role":"writer","heading":"...","task":"...","targetWords":500}]}

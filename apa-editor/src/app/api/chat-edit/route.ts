@@ -1301,7 +1301,7 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
 
     const readBlocksTool: ToolDeclaration = {
         name: 'read_blocks',
-        description: 'Lee un rango específico de bloques del documento por índice. Equivale a leer líneas X a Y en un editor de código. Útil para inspeccionar el contenido exacto de una sección antes de editarla.',
+        description: 'Lee un rango específico de bloques del documento por índice (MÁXIMO 30 bloques por llamada, si pides un rango mayor se truncará silenciosamente). Equivale a leer líneas X a Y en un editor de código. Útil para inspeccionar el contenido exacto de una sección antes de editarla.',
         parameters: {
             type: 'object',
             properties: {
@@ -1812,9 +1812,9 @@ async function executeTool(
     if (call.name === 'read_blocks') {
         if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
         const from = Math.max(0, Number(call.args.from ?? 0));
-        // Limitar a máx 10 bloques por llamada para evitar resultados excesivamente grandes.
-        const MAX_BLOCKS_PER_READ = 10;
-        const to = Math.min(blocks.length - 1, Number(call.args.to ?? from + 9), from + MAX_BLOCKS_PER_READ - 1);
+        // Limitar a máx 30 bloques por llamada para evitar resultados excesivamente grandes.
+        const MAX_BLOCKS_PER_READ = 30;
+        const to = Math.min(blocks.length - 1, Number(call.args.to ?? from + 29), from + MAX_BLOCKS_PER_READ - 1);
         if (from > to) return `Rango inválido: from=${from} > to=${to}.`;
 
         const slice = sanitizeBlockSrcsForAI(
@@ -2070,11 +2070,26 @@ export async function POST(req: Request) {
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
                 ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las páginas (si el usuario pide logo en encabezado, header, membrete o en todas las páginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automáticamente ese token por el base64 real. NO uses Generador_de_Graficas para insertar imágenes adjuntas. Ejemplos: Figure→{"type":"Figure","metadata":{"title":"Título","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage→{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`
                 : '';
+            
             const intentMessage = (userMessage.trim() || imageNote.trim()) + imageNote;
             const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
-            const historyText = recentHistory.length > 0
-                ? '\n\nCONVERSACIÓN PREVIA:\n' + recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content.slice(0, 500)}`).join('\n')
-                : '';
+            // Construye historyText eliminando mensajes completos del frente (más viejos)
+            // si el total excede el presupuesto. Nunca mutila mensajes individuales.
+            // Equivalente al enfoque de Cline/OpenClaw de descartar pares completos.
+            const HISTORY_TEXT_CHAR_BUDGET = 40_000;
+            const historyText = (() => {
+                if (recentHistory.length === 0) return '';
+                const lines = recentHistory.map(m =>
+                    `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content}`
+                );
+                let start = 0;
+                let total = lines.reduce((s, l) => s + l.length, 0);
+                while (total > HISTORY_TEXT_CHAR_BUDGET && start < lines.length - 1) {
+                    total -= lines[start].length;
+                    start++;
+                }
+                return '\n\nCONVERSACIÓN PREVIA:\n' + lines.slice(start).join('\n');
+            })();
 
             const hasDocument = Array.isArray(blocks) && blocks.length > 0;
             const focalIndices = new Set<number>([
@@ -2083,7 +2098,7 @@ export async function POST(req: Request) {
             ]);
 
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
-            const editScope = hasDocument ? classifyEditScope(intentMessage || effectiveMessage) : 'full';
+            const editScope = hasDocument ? classifyEditScope(effectiveMessage) : 'full';
             const sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
 
@@ -2094,7 +2109,7 @@ export async function POST(req: Request) {
             const chain = createThinkingChain();
 
             // Paso 1: clasificar la tarea
-            const taskType = classifyTaskType(intentMessage || effectiveMessage, editScope, false, hasDocument);
+            const taskType = classifyTaskType(effectiveMessage, editScope, false, hasDocument);
             const planStep = addStep(chain, {
                 phase: 'plan',
                 label: 'Analizando petición',
@@ -2131,7 +2146,7 @@ export async function POST(req: Request) {
                     .slice(0, 3)
                 : [];
             const aiLongFormPlan = await inferLongFormSubagentPlanWithAi({
-                userMessage: intentMessage || effectiveMessage,
+                userMessage: effectiveMessage,
                 docTitle,
                 provider,
                 apiKey: bodyApiKey as string | undefined,
@@ -2156,7 +2171,7 @@ export async function POST(req: Request) {
             // Clasificar complejidad y determinar maxLoops dinámico
             // blockCount se pasa para aumentar loops en documentos grandes (necesitan más rondas de lectura)
             const { complexity, maxLoops: dynamicMaxLoops } = classifyTaskComplexity(
-                intentMessage || effectiveMessage,
+                effectiveMessage,
                 hasDocument,
                 editScope,
                 !!aiLongFormPlan,
@@ -2182,7 +2197,7 @@ export async function POST(req: Request) {
                 const loopProgressNote = loopCount > 0
                     ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote} Si ya tienes toda la información necesaria, NO llames más herramientas — el planner devolverá lista vacía y pasará a generación.]`
                     : '';
-                const currentToolCalls = await planToolCalls(intentMessage || effectiveMessage, docTitle, {
+                const currentToolCalls = await planToolCalls(effectiveMessage, docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
                     githubToken: githubToken as string | undefined,
@@ -2208,7 +2223,7 @@ export async function POST(req: Request) {
                             name: 'plan_long_form_writing',
                             args: {
                                 pages: aiLongFormPlan.pages,
-                                topic: docTitle || intentMessage || effectiveMessage,
+                                topic: docTitle || effectiveMessage,
                             },
                         },
                     ];
@@ -2217,9 +2232,9 @@ export async function POST(req: Request) {
                 if (callsToRun.length === 0) {
                     // FN-3: en la primera iteración, verificar si el planner omitió herramientas necesarias
                     if (loopCount === 0) {
-                        const hint = buildNoToolsUsedHint(intentMessage || effectiveMessage, hasDocument);
+                        const hint = buildNoToolsUsedHint(effectiveMessage, hasDocument);
                         if (hint) {
-                            const retriedCalls = await planToolCalls(intentMessage || effectiveMessage, docTitle, {
+                            const retriedCalls = await planToolCalls(effectiveMessage, docTitle, {
                                 provider,
                                 apiKey: effectiveApiKey,
                                 githubToken: githubToken as string | undefined,
@@ -2325,7 +2340,7 @@ export async function POST(req: Request) {
                             cliFallbackToApiEnabled,
                             claudeCodePath: claudeCodePath as string | undefined,
                             claudeCodeModel: claudeCodeModel as string | undefined,
-                            userMessage: intentMessage || effectiveMessage,
+                            userMessage: effectiveMessage,
                         });
                         logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0);
                         executedToolNames.push(call.name);
@@ -2360,7 +2375,7 @@ export async function POST(req: Request) {
                             cliFallbackToApiEnabled,
                             claudeCodePath: claudeCodePath as string | undefined,
                             claudeCodeModel: claudeCodeModel as string | undefined,
-                            userMessage: intentMessage || effectiveMessage,
+                            userMessage: effectiveMessage,
                         });
                         logToolCall(call.name, Date.now() - t0audit, 0);
                         executedToolNames.push(call.name);
@@ -2374,7 +2389,7 @@ export async function POST(req: Request) {
                         await send({ thought: 'Iniciando búsqueda de contexto para referenciación...', reasoning_step: refSearchStep });
                         await send({ status: 'searching' });
                         const t0ref = Date.now();
-                        const lookupContext = await buildReferenceLookupContext(intentMessage || effectiveMessage, blocks ?? [], effectiveApiKey);
+                        const lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
                         await send({ status: 'reviewing_references' });
                         await send({ thought: 'Evaluando y corrigiendo lista de referencias...', status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
@@ -2387,7 +2402,7 @@ export async function POST(req: Request) {
                             cliFallbackToApiEnabled,
                             claudeCodePath: claudeCodePath as string | undefined,
                             claudeCodeModel: claudeCodeModel as string | undefined,
-                            userMessage: intentMessage || effectiveMessage,
+                            userMessage: effectiveMessage,
                             lookupContext,
                         });
                         logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0);
@@ -2437,7 +2452,7 @@ export async function POST(req: Request) {
                     }
                     await send({ reasoning_step: toolExecStep });
                     const toolStartMs = Date.now();
-                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle, chain);
+                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle, chain);
                     if (!rawResult) {
                         logToolCall(call.name, Date.now() - toolStartMs, 0, 'resultado vacío');
                         finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
@@ -2553,8 +2568,8 @@ export async function POST(req: Request) {
                     // Leer primeros 5 bloques (estructura/encabezados) + últimos 10 (punto de inserción)
                     const tailFrom = Math.max(0, blocks.length - 10);
                     const [headResult, tailResult] = await Promise.all([
-                        executeTool({ name: 'read_blocks', args: { from: 0, to: Math.min(4, blocks.length - 1) } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle),
-                        executeTool({ name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, intentMessage || effectiveMessage, docTitle),
+                        executeTool({ name: 'read_blocks', args: { from: 0, to: Math.min(4, blocks.length - 1) } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle),
+                        executeTool({ name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle),
                     ]);
                     const fmt = (result: string, label: string) => [
                         `━━━ HERRAMIENTA: read_blocks ━━━`,
@@ -2571,7 +2586,7 @@ export async function POST(req: Request) {
 
             if (!disableEnrichment && !webContext && hasDocument && toolContextStr.includes('correct_references')) {
                 try {
-                    const publicLookupContext = await buildPublicReferenceLookupContext(intentMessage || effectiveMessage, blocks ?? []);
+                    const publicLookupContext = await buildPublicReferenceLookupContext(effectiveMessage, blocks ?? []);
                     if (publicLookupContext) {
                         webContext = publicLookupContext;
                     }
@@ -2583,7 +2598,7 @@ export async function POST(req: Request) {
             if (aiLongFormPlan) {
                 const longFormSubagentResult = await runLongFormSubagents({
                     plan: aiLongFormPlan,
-                    userMessage: intentMessage || effectiveMessage,
+                    userMessage: effectiveMessage,
                     docTitle,
                     provider,
                     apiKey: bodyApiKey as string | undefined,

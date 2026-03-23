@@ -20,8 +20,8 @@ import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
-type WebSearchModelId = 'gemini-2.5-flash' | 'gemini-2.5-flash-lite';
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
+type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-3-flash-preview',
@@ -29,6 +29,7 @@ const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-pro',
   'gemini-3.1-pro-preview',
   'gemini-3.1-flash-lite-preview',
+  'gemini-2.5-flash',
 ];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
@@ -40,8 +41,10 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
 ];
 
 const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
-  'gemini-2.5-flash',
+  'gemini-3-flash-preview',
   'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-2.5-flash',
 ];
 
 const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
@@ -119,7 +122,7 @@ function parsePipeTableRows(text: string): string[][] | null {
 }
 
 function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
-  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite' || model === 'gemini-3.1-flash-lite-preview';
+  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite' || model === 'gemini-3.1-flash-lite-preview' || model === 'gemini-2.5-flash';
 }
 
 interface ReasoningStep {
@@ -127,6 +130,7 @@ interface ReasoningStep {
   stepIndex: number;
   label: string;
   detail: string;
+  status?: 'pending' | 'running' | 'completed' | 'failed';
   confidence?: number;
   toolName?: string;
   outcome?: 'ok' | 'partial' | 'skipped' | 'failed';
@@ -721,6 +725,7 @@ export default function Home() {
   const [chatThread, setChatThread] = useState<ChatMessage[]>([]);
   const [isChatting, setIsChatting] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const applyApaAbortControllerRef = useRef<AbortController | null>(null);
   const lastSentImagesRef = useRef<{ data: string; mimeType: string }[] | null>(null);
   const solvingCommentRef = useRef<Comment | null>(null);
   // ── Medición real de alturas para paginación fiel ──────────────────────────
@@ -1428,7 +1433,8 @@ export default function Home() {
   const handleSolveComment = (comment: Comment) => {
     solvingCommentRef.current = comment;
     relatedCommentsCacheRef.current = findRelatedComments(comment, comments) as Comment[];
-    chatInputAreaRef.current?.setValue(`Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`);
+    const promptMsg = `Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`;
+    chatInputAreaRef.current?.setValue(promptMsg);
     setCanvasSelection({
       blockIndices: comment.blockIndices,
       selectedText: comment.selection,
@@ -1436,7 +1442,7 @@ export default function Home() {
     setIsChatOpen(true);
     setChatView('chat');
     setTimeout(() => {
-      handleChatSubmit();
+      handleChatSubmit(promptMsg);
     }, 100);
   };
 
@@ -1506,10 +1512,14 @@ export default function Home() {
     setResult(null);
     setProgressStatus('Iniciando agentes...');
 
+    const abortController = new AbortController();
+    applyApaAbortControllerRef.current = abortController;
+
     try {
       const response = await fetch('/api/format-apa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
         body: JSON.stringify({
           text: textToProcess,
           provider: aiProvider,
@@ -1577,12 +1587,17 @@ export default function Home() {
           }
         }
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
-      alert('Hubo un error al procesar el documento.');
+      if (error.name === 'AbortError') {
+        setProgressStatus('Estructuración cancelada.');
+      } else {
+        alert('Hubo un error al procesar el documento.');
+      }
     } finally {
       setIsProcessing(false);
       setProgressStatus('');
+      applyApaAbortControllerRef.current = null;
     }
   };
 
@@ -1954,9 +1969,18 @@ ${baseMsg}` : ''}`
                     return block;
                   });
               const changed = new Set<number>();
-              for (let idx = 0; idx < newBlocks.length; idx++) {
-                const prev = idx < previousBlocks.length ? JSON.stringify(previousBlocks[idx]) : null;
-                if (prev !== JSON.stringify(newBlocks[idx])) changed.add(idx);
+              if (newBlocks.length === previousBlocks.length) {
+                // Sin inserción/eliminación: comparar por índice directamente
+                for (let idx = 0; idx < newBlocks.length; idx++) {
+                  if (JSON.stringify(previousBlocks[idx]) !== JSON.stringify(newBlocks[idx])) changed.add(idx);
+                }
+              } else {
+                // Hay bloques insertados/eliminados: usar LCS para encontrar solo los genuinamente nuevos o modificados
+                const prevKeys = previousBlocks.map((b: any) => JSON.stringify(b));
+                const prevSet = new Set(prevKeys);
+                for (let idx = 0; idx < newBlocks.length; idx++) {
+                  if (!prevSet.has(JSON.stringify(newBlocks[idx]))) changed.add(idx);
+                }
               }
               if (changed.size > 0) setHighlightedBlocks(changed);
               pushCanvasRevision(newBlocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
@@ -3013,14 +3037,29 @@ ${baseMsg}` : ''}`
               <span>Subir Archivo</span>
             </button>
 
-            <button
-              onClick={handleApplyAPA}
-              disabled={isProcessing || (!content.trim() && !(result?.blocks?.length))}
-              className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg font-medium shadow-sm transition-all flex items-center space-x-2"
-            >
-              {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
-              <span>Auto-Estructurar</span>
-            </button>
+            {isProcessing && applyApaAbortControllerRef.current ? (
+              <button
+                onClick={() => {
+                  applyApaAbortControllerRef.current?.abort();
+                  applyApaAbortControllerRef.current = null;
+                  setIsProcessing(false);
+                  setProgressStatus('Cancelado.');
+                }}
+                className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg font-medium shadow-sm transition-all flex items-center space-x-2"
+              >
+                <X className="w-4 h-4" />
+                <span>Cancelar</span>
+              </button>
+            ) : (
+              <button
+                onClick={handleApplyAPA}
+                disabled={isProcessing || (!content.trim() && !(result?.blocks?.length))}
+                className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg font-medium shadow-sm transition-all flex items-center space-x-2"
+              >
+                {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
+                <span>Auto-Estructurar</span>
+              </button>
+            )}
 
             <div className="h-8 w-px bg-neutral-200 mx-2" />
 
