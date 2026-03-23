@@ -756,6 +756,7 @@ export default function Home() {
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const [canvasSelection, setCanvasSelection] = useState<{ blockIndices: number[]; selectedText: string } | null>(null);
   const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
+  const [changedBlockTexts, setChangedBlockTexts] = useState<Map<number, string>>(new Map());
   const [isGeneratingChart, setIsGeneratingChart] = useState(false);
   const [chartGenerationError, setChartGenerationError] = useState<string | null>(null);
 
@@ -1969,20 +1970,34 @@ ${baseMsg}` : ''}`
                     return block;
                   });
               const changed = new Set<number>();
+              const prevTexts = new Map<number, string>();
               if (newBlocks.length === previousBlocks.length) {
                 // Sin inserción/eliminación: comparar por índice directamente
                 for (let idx = 0; idx < newBlocks.length; idx++) {
-                  if (JSON.stringify(previousBlocks[idx]) !== JSON.stringify(newBlocks[idx])) changed.add(idx);
+                  if (JSON.stringify(previousBlocks[idx]) !== JSON.stringify(newBlocks[idx])) {
+                    changed.add(idx);
+                    prevTexts.set(idx, previousBlocks[idx]?.text ?? '');
+                  }
                 }
               } else {
-                // Hay bloques insertados/eliminados: usar LCS para encontrar solo los genuinamente nuevos o modificados
-                const prevKeys = previousBlocks.map((b: any) => JSON.stringify(b));
-                const prevSet = new Set(prevKeys);
+                // Hay bloques insertados/eliminados: usar set para encontrar solo los genuinamente nuevos o modificados
+                const prevKeyMap = new Map<string, string>(); // serialized → text
+                for (const b of previousBlocks) prevKeyMap.set(JSON.stringify(b), b?.text ?? '');
                 for (let idx = 0; idx < newBlocks.length; idx++) {
-                  if (!prevSet.has(JSON.stringify(newBlocks[idx]))) changed.add(idx);
+                  const key = JSON.stringify(newBlocks[idx]);
+                  if (!prevKeyMap.has(key)) {
+                    changed.add(idx);
+                    // Intentar encontrar el bloque previo con texto más similar (mismo type)
+                    const newType = newBlocks[idx]?.type;
+                    const sameTypeEntries = previousBlocks.filter((b: any) => b?.type === newType);
+                    prevTexts.set(idx, sameTypeEntries.length > 0 ? (sameTypeEntries[0]?.text ?? '') : '');
+                  }
                 }
               }
-              if (changed.size > 0) setHighlightedBlocks(changed);
+              if (changed.size > 0) {
+                setHighlightedBlocks(changed);
+                setChangedBlockTexts(prevTexts);
+              }
               pushCanvasRevision(newBlocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
               // Remappe blockIndices a los nuevos bloques y actualiza estados en una sola operación
@@ -2093,6 +2108,39 @@ ${baseMsg}` : ''}`
     }
   };
 
+  /** Diff a nivel de palabras: resalta en azul oscuro las palabras nuevas o modificadas. */
+  const renderInlineWithDiff = (newText: string, oldText: string): React.ReactNode => {
+    if (!oldText) return renderInline(newText);
+    const tokenize = (t: string) => t.split(/(\s+)/);
+    const oldTokens = tokenize(oldText);
+    const newTokens = tokenize(newText);
+    const oldWords = oldTokens.filter(t => t.trim());
+    const newWords = newTokens.filter(t => t.trim());
+    // LCS para encontrar palabras en común
+    const m = oldWords.length, n = newWords.length;
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 1; i <= m; i++)
+      for (let j = 1; j <= n; j++)
+        dp[i][j] = oldWords[i - 1] === newWords[j - 1] ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1]);
+    const commonIdx = new Set<number>(); // índices en newWords que están en la LCS
+    let i = m, j = n;
+    while (i > 0 && j > 0) {
+      if (oldWords[i - 1] === newWords[j - 1]) { commonIdx.add(j - 1); i--; j--; }
+      else if (dp[i - 1][j] > dp[i][j - 1]) i--;
+      else j--;
+    }
+    // Reconstruir tokens con highlight en palabras nuevas/modificadas
+    let wordIdx = 0;
+    const nodes: React.ReactNode[] = newTokens.map((token, ti) => {
+      if (!token.trim()) return token;
+      const isNew = !commonIdx.has(wordIdx++);
+      if (isNew) return <mark key={ti} style={{ background: 'rgba(79,70,229,0.2)', color: 'inherit', borderRadius: '2px', padding: '0 1px', textDecoration: 'none' }}>{token}</mark>;
+      return token;
+    });
+    // Aplicar también el formato markdown inline a los nodos no marcados
+    return nodes;
+  };
+
   /** Convierte Markdown inline (*italic*, **bold**, ***bold-italic***) a elementos React. */
   const renderInline = (text: string): React.ReactNode => {
     if (!text) return text;
@@ -2112,8 +2160,9 @@ ${baseMsg}` : ''}`
     });
   };
 
-  const renderBlock = (block: any, index: number, tableNum?: number, figureNum?: number, autoRefHeading?: boolean) => {
+  const renderBlock = (block: any, index: number, tableNum?: number, figureNum?: number, autoRefHeading?: boolean, diffPrevText?: string) => {
     // APA 7: Times New Roman 12pt, doble espacio, sin espacio extra entre párrafos
+    const ri = (text: string) => diffPrevText !== undefined ? renderInlineWithDiff(text, diffPrevText) : renderInline(text);
     const base: React.CSSProperties = {
       fontFamily: "'Times New Roman', 'Times', serif",
       fontSize: '12pt',
@@ -2151,23 +2200,23 @@ ${baseMsg}` : ''}`
       }
       case 'Title':
       case 'Heading1':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{ri(block.text)}</p>;
       case 'Heading2':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>{ri(block.text)}</p>;
       case 'Heading3':
-        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}>{ri(block.text)}</p>;
       case 'Heading4': {
         // APA 7: inline con el párrafo — "Nombre del Título. Texto continúa..."
         const dot4 = block.text?.indexOf('. ');
         if (dot4 > -1) {
           return (
             <p key={index} style={{ ...base, textIndent: '0.5in' }}>
-              <span style={{ fontWeight: 'bold' }}>{renderInline(block.text.slice(0, dot4 + 1))}</span>
-              {renderInline(block.text.slice(dot4 + 1))}
+              <span style={{ fontWeight: 'bold' }}>{ri(block.text.slice(0, dot4 + 1))}</span>
+              {ri(block.text.slice(dot4 + 1))}
             </p>
           );
         }
-        return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>{ri(block.text)}</p>;
       }
       case 'Heading5': {
         // APA 7: inline, bold+italic, con sangría
@@ -2175,12 +2224,12 @@ ${baseMsg}` : ''}`
         if (dot5 > -1) {
           return (
             <p key={index} style={{ ...base, textIndent: '0.5in' }}>
-              <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>{renderInline(block.text.slice(0, dot5 + 1))}</span>
-              {renderInline(block.text.slice(dot5 + 1))}
+              <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>{ri(block.text.slice(0, dot5 + 1))}</span>
+              {ri(block.text.slice(dot5 + 1))}
             </p>
           );
         }
-        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}>{ri(block.text)}</p>;
       }
       case 'Abstract': {
         // APA 7: título "Abstract" centrado+negrita, párrafo SIN sangría de primera línea
@@ -2191,7 +2240,7 @@ ${baseMsg}` : ''}`
             {!block._isContinuation && (
               <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{block.metadata?.label || 'Resumen'}</p>
             )}
-            <p style={{ ...base }}>{renderInline(block.text)}</p>
+            <p style={{ ...base }}>{ri(block.text)}</p>
             {!block._isContinuation && kwStr && (
               <p style={{ ...base }}>
                 <em><strong>Palabras clave:</strong></em>{' '}{kwStr}
@@ -2201,7 +2250,7 @@ ${baseMsg}` : ''}`
         );
       }
       case 'BlockQuote':
-        return <p key={index} style={{ ...base, paddingLeft: '0.5in', paddingRight: '0.5in' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in', paddingRight: '0.5in' }}>{ri(block.text)}</p>;
       case 'Reference': {
         const referenceWarnings = block.metadata ? getReferenceCanvasWarnings(block.metadata) : [];
         return (
@@ -2209,7 +2258,7 @@ ${baseMsg}` : ''}`
             {autoRefHeading && (
               <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', marginBottom: 0 }}>Referencias</p>
             )}
-            <p style={{ ...base, paddingLeft: '0.5in', textIndent: block._isContinuation ? 0 : '-0.5in' }}>{renderInline(block.text)}</p>
+            <p style={{ ...base, paddingLeft: '0.5in', textIndent: block._isContinuation ? 0 : '-0.5in' }}>{ri(block.text)}</p>
             {referenceWarnings.map((warning, warningIndex) => (
               <p key={warningIndex} style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
                 {warning}
@@ -2222,13 +2271,13 @@ ${baseMsg}` : ''}`
         return (
           <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start', paddingLeft: '0.5in', textIndent: '-0.25in' }}>
             <span style={{ marginRight: '0.25in', width: '0.1in', flexShrink: 0 }}>&bull;</span>
-            <span>{renderInline(block.text.replace(/^[•\-]\s*/, ''))}</span>
+            <span>{ri(block.text.replace(/^[•\-]\s*/, ''))}</span>
           </div>
         );
       case 'Table': {
         const rows = parsePipeTableRows(String(block.text ?? ''));
         if (!rows || rows.length === 0) {
-          return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{renderInline(block.text)}</p>;
+          return <p key={index} style={{ ...base, textIndent: '0.5in' }}>{ri(block.text)}</p>;
         }
         // APA 7 §7.14: doble espacio en todo el contenido de la tabla (igual que el DOCX).
         const cellStyle: React.CSSProperties = {
@@ -2361,7 +2410,7 @@ ${baseMsg}` : ''}`
             </div>
           );
         }
-        return <p key={index} style={{ ...base, textIndent: block._isContinuation ? 0 : '0.5in' }}>{renderInline(block.text)}</p>;
+        return <p key={index} style={{ ...base, textIndent: block._isContinuation ? 0 : '0.5in' }}>{ri(block.text)}</p>;
       }
     }
   };
@@ -3110,7 +3159,7 @@ ${baseMsg}` : ''}`
         )}
 
         {/* Main Content: The Canvas */}
-        <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4" onMouseUp={handleCanvasMouseUp} onClick={() => { if (highlightedBlocks.size > 0) setHighlightedBlocks(new Set()); }}>
+        <section className="flex-1 overflow-y-auto flex flex-col items-center bg-neutral-200 py-8 px-4" onMouseUp={handleCanvasMouseUp} onClick={() => { if (highlightedBlocks.size > 0) { setHighlightedBlocks(new Set()); setChangedBlockTexts(new Map()); } }}>
 
           {/* Barra superior con título y botón de exportar */}
           <div className="w-full max-w-204 flex items-center justify-between mb-6">
@@ -3335,7 +3384,7 @@ ${baseMsg}` : ''}`
                                 data-block-index={globalIdx}
                                 style={blockStyle}
                               >
-                                {renderBlock(block, i, tableNumByIdx.get(globalIdx), figureNumByIdx.get(globalIdx), globalIdx === firstRefGlobalIdx && !block._isContinuation)}
+                                {renderBlock(block, i, tableNumByIdx.get(globalIdx), figureNumByIdx.get(globalIdx), globalIdx === firstRefGlobalIdx && !block._isContinuation, isHighlighted ? changedBlockTexts.get(globalIdx) : undefined)}
                               </div>
                             </div>
                           );
