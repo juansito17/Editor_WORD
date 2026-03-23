@@ -1356,7 +1356,8 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
     read_blocks:     20_000,
     search_document:  8_000,
     resolve_doi:      6_000,
-    verify_links:     6_000,
+    verify_links:              6_000,
+    fetch_reference_content:  30_000,
 };
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
 
@@ -1453,6 +1454,98 @@ async function executeTool(
             console.warn('verify_links tool failed:', e);
             return 'No se pudieron verificar los links en este momento.';
         }
+    }
+
+    if (call.name === 'fetch_reference_content') {
+        await send({ status: 'searching' });
+        const query = String(call.args.query ?? '').trim();
+        const urlsArg = Array.isArray(call.args.urls) ? (call.args.urls as string[]) : [];
+        const urlsToFetch = urlsArg.length > 0 ? urlsArg : extractRefUrls(blocks);
+
+        if (urlsToFetch.length === 0) {
+            await send({ status: 'thinking' });
+            return 'No se encontraron URLs en los bloques de Referencia del documento actual.';
+        }
+        if (!query) {
+            await send({ status: 'thinking' });
+            return 'Parámetro query requerido: indicá qué buscar en el contenido de las URLs.';
+        }
+
+        if (chain) {
+            const hostnames = urlsToFetch.slice(0, 3).map(u => { try { return new URL(u).hostname; } catch { return u; } });
+            const fetchStep = addStep(chain, {
+                phase: 'execute',
+                label: `Leyendo contenido de ${urlsToFetch.length} URL${urlsToFetch.length > 1 ? 's' : ''}`,
+                detail: hostnames.join(', '),
+                toolName: 'fetch_reference_content',
+                status: 'running',
+            });
+            await send({ reasoning_step: fetchStep });
+        }
+
+        const { fetchUrlText } = await import('@/lib/referenceTools');
+
+        // Extrae párrafos/oraciones que contienen al menos una keyword de la query
+        const extractRelevantPassages = (text: string, q: string): string => {
+            const keywords = q.toLowerCase().split(/\s+/).filter(w => w.length > 3);
+            const sentences = text.split(/(?<=[.!?])\s+|\n+/).filter(s => s.trim().length > 30);
+            const scored = sentences.map(s => {
+                const sl = s.toLowerCase();
+                const hits = keywords.filter(k => sl.includes(k)).length;
+                return { s, hits };
+            });
+            const relevant = scored.filter(r => r.hits > 0).sort((a, b) => b.hits - a.hits);
+            if (relevant.length === 0) return text.slice(0, 1500) + (text.length > 1500 ? '\n[...sin coincidencias directas, mostrando inicio]' : '');
+            // Devuelve hasta 2000 chars de los pasajes más relevantes
+            let out = '';
+            for (const { s } of relevant) {
+                if (out.length + s.length > 2000) break;
+                out += s.trim() + '\n';
+            }
+            return out.trim();
+        };
+
+        const results = await Promise.allSettled(
+            urlsToFetch.map(async (url) => {
+                // Validar URL
+                let parsedUrl: URL;
+                try { parsedUrl = new URL(url); } catch { return { url, error: 'URL inválida' }; }
+                if (!['http:', 'https:'].includes(parsedUrl.protocol)) return { url, error: 'Protocolo no permitido' };
+                const hostname = parsedUrl.hostname.toLowerCase();
+                if (/^(localhost|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|::1|0\.0\.0\.0)/.test(hostname)) {
+                    return { url, error: 'Host privado bloqueado' };
+                }
+                try {
+                    const fetched = await fetchUrlText(url);
+                    const passages = extractRelevantPassages(fetched.text, query);
+                    return { url, title: fetched.title, passages };
+                } catch (e: any) {
+                    return { url, error: e?.message ?? 'Error al acceder' };
+                }
+            })
+        );
+
+        await send({ status: 'thinking' });
+
+        const lines: string[] = [
+            `CONTENIDO DE REFERENCIAS — búsqueda: "${query}"`,
+            `URLs consultadas: ${urlsToFetch.length}`,
+            '',
+        ];
+
+        for (const r of results) {
+            const data = r.status === 'fulfilled' ? r.value : { url: '?', error: String((r as PromiseRejectedResult).reason) };
+            if ('error' in data) {
+                lines.push(`❌ ${data.url}\n   Error: ${data.error}`);
+            } else {
+                lines.push(`✅ ${data.url}`);
+                if (data.title && data.title !== data.url) lines.push(`   Título: ${data.title}`);
+                lines.push(`   Pasajes relevantes:\n${data.passages}`);
+            }
+            lines.push('');
+        }
+
+        return lines.join('\n');
     }
 
     if (call.name === 'resolve_doi') {
@@ -2041,6 +2134,8 @@ export async function POST(req: Request) {
                 const toolStepLabel = (name: string): string => {
                     if (name === 'web_search') return 'Búsqueda web';
                     if (name === 'verify_links') return 'Verificar enlaces';
+                    if (name === 'fetch_reference_content') return 'Leer fuentes';
+
                     if (name === 'resolve_doi') return 'Resolver DOI';
                     if (name === 'correct_in_text_citations') return 'Corregir citas';
                     if (name === 'enforce_parenthetical_citations') return 'Formato parentético';

@@ -32,6 +32,21 @@ export async function PUT(req: Request) {
   }
 }
 
+export async function PATCH(req: Request) {
+  try {
+    const session = await req.json();
+    if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
+    const sessions = readSessions() as any[];
+    const idx = sessions.findIndex((s: any) => s.id === session.id);
+    if (idx >= 0) sessions[idx] = session;
+    else sessions.unshift(session);
+    writeSessions(sessions.slice(0, 50));
+    return Response.json({ ok: true });
+  } catch (err) {
+    return Response.json({ error: String(err) }, { status: 500 });
+  }
+}
+
 export async function DELETE(req: Request) {
   try {
     const { searchParams } = new URL(req.url);

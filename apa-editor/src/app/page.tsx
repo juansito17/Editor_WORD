@@ -13,7 +13,7 @@ function generateId(): string {
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus, Plus } from 'lucide-react';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus, Plus, Star } from 'lucide-react';
 import { motion } from 'framer-motion';
 import CommentSidebar, { CommentCard } from './CommentSidebar';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
@@ -190,6 +190,7 @@ interface ChatSession {
   comments?: Comment[];
   checkpoints?: Checkpoint[];
   rawContent?: string;
+  favorite?: boolean;
 }
 
 interface CanvasRevision {
@@ -709,6 +710,7 @@ function extractTextFromBlocks(blocks: any[]): string {
     .filter(Boolean)
     .join('\n\n');
 }
+
 
 export default function Home() {
   const [content, setContent] = useState('');
@@ -1354,7 +1356,7 @@ export default function Home() {
         : [session, ...prev].slice(0, 50);
       if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
       saveSessionsTimerRef.current = setTimeout(() => {
-        fetch('/api/sessions', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updated) }).catch(() => {});
+        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => {});
       }, 1500);
       return updated;
     });
@@ -1398,6 +1400,11 @@ export default function Home() {
     e.stopPropagation();
     setSessions(prev => prev.filter(s => s.id !== id));
     fetch(`/api/sessions?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+  };
+
+  const toggleFavorite = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSessions(prev => prev.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s));
   };
 
   const scrollToBottom = () => {
@@ -3981,6 +3988,12 @@ ${baseMsg}` : ''}`
                     return sortedGroups.map(([docTitle, groupSessions]) => {
                       const isExpanded = !collapsedGroups.has(docTitle);
                       const hasActive = groupSessions.some(s => s.id === currentSessionId);
+                      // Favoritos primero, luego por fecha
+                      const sortedSessions = [...groupSessions].sort((a, b) => {
+                        if (a.favorite && !b.favorite) return -1;
+                        if (!a.favorite && b.favorite) return 1;
+                        return b.createdAt - a.createdAt;
+                      });
                       return (
                         <div key={docTitle}>
                           {/* Cabecera del grupo */}
@@ -3999,7 +4012,7 @@ ${baseMsg}` : ''}`
                             <span className="text-[10px] text-neutral-400 shrink-0 bg-neutral-200 rounded-full px-1.5 py-px">{groupSessions.length}</span>
                           </button>
                           {/* Sesiones del grupo */}
-                          {isExpanded && groupSessions.map(session => (
+                          {isExpanded && sortedSessions.map(session => (
                             <div
                               key={session.id}
                               onClick={() => restoreSession(session)}
@@ -4022,13 +4035,22 @@ ${baseMsg}` : ''}`
                                   )}
                                 </div>
                               </div>
-                              <button
-                                onClick={(e) => deleteSession(session.id, e)}
-                                className="opacity-0 group-hover:opacity-100 text-neutral-300 hover:text-red-500 transition-all shrink-0 mt-0.5"
-                                title="Eliminar sesión"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center gap-1 shrink-0 mt-0.5">
+                                <button
+                                  onClick={(e) => toggleFavorite(session.id, e)}
+                                  className={`transition-all ${session.favorite ? 'text-amber-400 opacity-100' : 'opacity-0 group-hover:opacity-100 text-neutral-300 hover:text-amber-400'}`}
+                                  title={session.favorite ? 'Quitar de favoritos' : 'Marcar como favorito'}
+                                >
+                                  <Star className="w-3.5 h-3.5" fill={session.favorite ? 'currentColor' : 'none'} />
+                                </button>
+                                <button
+                                  onClick={(e) => deleteSession(session.id, e)}
+                                  className="opacity-0 group-hover:opacity-100 text-neutral-300 hover:text-red-500 transition-all"
+                                  title="Eliminar sesión"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                           ))}
                         </div>

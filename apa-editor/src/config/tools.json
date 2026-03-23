@@ -136,6 +136,25 @@
         }
     },
     {
+        "name": "fetch_reference_content",
+        "description": "Accede a las URLs de las referencias del documento y extrae el contenido específico que el usuario quiere encontrar en cada fuente. Úsala cuando el usuario pida leer, consultar o verificar el contenido de las URLs de las referencias, o cuando quiera saber si una fuente contiene información específica.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Qué buscar o verificar en el contenido de cada URL (ej: 'definición de aprendizaje colaborativo', 'estadísticas de pobreza 2023', 'metodología del estudio')."
+                },
+                "urls": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "URLs específicas a consultar. Si está vacío, se extraen automáticamente todas las URLs de los bloques Reference del documento."
+                }
+            },
+            "required": ["query"]
+        }
+    },
+    {
         "name": "get_document_stats",
         "description": "Calcula estadísticas estructurales del documento: conteo de bloques por tipo, palabras estimadas, secciones y estado de referencias. Úsala cuando el usuario pida saber cuántas páginas tiene el documento, cuántas referencias hay, qué secciones contiene, o cuando necesites evaluar la extensión del documento antes de planificar una tarea.",
         "parameters": {
