@@ -381,12 +381,12 @@ FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
    - Para tipo A/C (no modificaste el documento): Responde directamente la consulta. Puede ser tan larga como sea necesario.
 
 Reglas de bloques APA 7:
-- TitlePage: OBLIGATORIO para la portada de cualquier documento nuevo. Ocupa una página completa; el siguiente bloque empieza automáticamente en página nueva. Usa SIEMPRE este tipo para la portada — NUNCA uses Heading1 o Paragraph para datos de portada. Formato: {"type":"TitlePage","metadata":{"title":"Título del trabajo","author":"Apellido, N.","affiliation":"Universidad / Facultad","course":"Nombre de la asignatura","instructor":"Nombre del Docente","date":"Mes Año"}}. Los campos opcionales que no apliquen pueden omitirse. Cuando el documento esté en blanco y el usuario pida crear un documento, SIEMPRE inicia con un bloque TitlePage.
-- Abstract: bloque para el resumen/abstract. No lleva sangría de primera línea. El sistema renderiza automáticamente el encabezado "Resumen" centrado en negrita; NO lo incluyas en el texto. Debe aparecer después del TitlePage y antes del cuerpo del documento. Formato: {"type":"Abstract","text":"Texto del resumen..."}.
-- Heading1: centrado, negrita.
-- Heading2: izquierda, negrita.
-- Heading3: izquierda, negrita cursiva.
-- Heading4/5: inline con el párrafo, empieza con "Nombre del Título. Texto continúa..."
+- TitlePage: OBLIGATORIO para la portada de cualquier documento nuevo. Ocupa una página completa; el siguiente bloque empieza automáticamente en página nueva. Usa SIEMPRE este tipo para la portada — NUNCA uses Heading1 o Paragraph para datos de portada. Usa EXACTAMENTE estos nombres de campo (no aliases): "author" (no "authors"), "affiliation" (no "institution"/"university"/"organization"), "course" (no "subject"/"class"), "instructor" (no "teacher"/"professor"/"tutor"), "date" (no "fecha"). Formato: {"type":"TitlePage","metadata":{"lang":"es","title":"Título del trabajo","author":"Apellido, N.","affiliation":"Universidad / Facultad","course":"Nombre de la asignatura","instructor":"Nombre del Docente","date":"Mes Año"}}. El campo "lang" es OBLIGATORIO: usa "es" para documentos en español, "en" para documentos en inglés — controla automáticamente las etiquetas "Tabla/Table", "Figura/Figure", "Nota./Note.", "Palabras clave:/Keywords:", "s.f./n.d." y el encabezado de referencias. Los campos opcionales que no apliquen pueden omitirse. Para papers PROFESIONALES (no estudiantiles), agrega "paperType":"professional" y "runningHead":"TÍTULO ABREVIADO EN MAYÚSCULAS" (máx. 50 caracteres) — el sistema lo coloca automáticamente en el encabezado de cada página (APA 7 §2.8). Cuando el documento esté en blanco y el usuario pida crear un documento, SIEMPRE inicia con un bloque TitlePage.
+- Abstract: bloque para el resumen/abstract. No lleva sangría de primera línea. El sistema usa "metadata.label" como encabezado centrado en negrita (por defecto "Resumen"; usa "Abstract" si el documento es en inglés). Si hay palabras clave, inclúyelas en "metadata.keywords" como array en MINÚSCULAS (excepto nombres propios, APA 7 §2.9), y opcionalmente "metadata.keywordsLabel" ("Palabras clave:" en español, "Keywords:" en inglés — el sistema lo detecta automáticamente si no se especifica). NO incluyas el encabezado ni las palabras clave en el campo "text". Formato: {"type":"Abstract","text":"Texto del resumen...","metadata":{"label":"Resumen","keywords":["aprendizaje","educación superior","motivación"]}}.
+- Heading1: centrado, negrita. Solo campo "text", sin "metadata".
+- Heading2: izquierda, negrita. Solo campo "text", sin "metadata".
+- Heading3: izquierda, negrita cursiva. Solo campo "text", sin "metadata".
+- Heading4/5: inline con el párrafo, empieza con "Nombre del Título. Texto continúa..." Solo campo "text", sin "metadata".
 - Paragraph: sangría primera línea 0.5in.
 - BlockQuote: citas ≥40 palabras, sangría izquierda 0.5in, sin comillas.
 - Table: datos tabulares en Markdown puro bajo 'text', metadatos en 'metadata.title' y opcionalmente 'metadata.note'. NUNCA incluyas "Tabla 1" en el título.
@@ -397,7 +397,15 @@ Reglas de bloques APA 7:
     Libro: Apellido, A. (Año). *Título*. Editorial.
     Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45-67. https://doi.org/...
     Web: Autor u organización. (Año). Título de la página. Sitio web. URL
-    Incluir SIEMPRE el campo "metadata" con: {"type":"Book"|"JournalArticle"|"WebSite"|"Report", "author":"Apellido, A.", "year":"2023", "title":"Título sin cursiva", "publisher":"Editorial", "journal":"Revista o sitio", "volume":"12", "issue":"3", "pages":"45-67", "doi":"10.1234/abcd", "city":"Ciudad", "url":"https://..."}
+    Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
+    - Campos comunes: "type", "author", "year", "title", "url"
+    - Libro/capítulo: "publisher", "edition", "editionFormatted" (string pre-formateado p.ej. "(3.ª ed.)" — usar en vez de "edition" cuando el formato es irregular), "city"
+    - Capítulo en libro editado: "editor" (string), "editorPlural":true/false (true si hay ≥2 editores — evita parsear la coma del apellido), "bookTitle", "pages"
+    - Artículo: "journal", "volume", "issue", "pages", "doi"
+    - Web: "siteName" (nombre del sitio, p.ej. "OMS", "CDC")
+    - Autores estructurados (opcional pero preferido): "authors":[{"last":"Apellido","first":"N."},{"corporate":"OMS"}] — si se provee, el sistema lo usa directamente sin parsear el string "author"
+    Para referencias sin fecha usa "year":"s.f." en español o "year":"n.d." en inglés.
+    Tipos válidos: "Book" | "JournalArticle" | "InternetSite" | "DocumentFromInternetSite" | "BookSection" | "Report"
 - ListItem: solo el texto del ítem, sin viñeta.`;
 
     // Aplicar variante según modelo — inspirado en Cline PromptRegistry
