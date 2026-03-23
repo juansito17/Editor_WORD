@@ -805,6 +805,7 @@ export default function Home() {
       ? stored as GitHubCopilotModelId
       : DEFAULT_GITHUB_COPILOT_MODEL;
   });
+  const [claudeCodeSessionId, setClaudeCodeSessionId] = useState<string | undefined>(undefined);
   const [claudeCodePath, setClaudeCodePath] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-claude-code-path') ?? '';
     return '';
@@ -1773,6 +1774,7 @@ ${baseMsg}` : ''}`
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
+          claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload ?? [],
           selectionContext: capturedSelection ?? undefined,
@@ -1949,12 +1951,13 @@ ${baseMsg}` : ''}`
             if (payload.blocks && Array.isArray(payload.blocks)) {
               // Resolver tokens de imagen que el servidor no haya podido resolver
               const savedImgs = lastSentImagesRef.current;
-              // Srcs base64 del documento anterior (para resolver __EXISTING_IMG_N__ tokens)
+              // Srcs base64 del documento anterior indexadas por posición global del bloque.
+              // El token __EXISTING_IMG_N__ usa N = índice global del bloque en el documento.
               const existingSrcs = previousBlocks
                 .filter((b: any) => (b.type === 'Figure' || b.type === 'HeaderImage') &&
                   typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
                 .map((b: any) => b.metadata.src as string);
-              const newBlocks: any[] = payload.blocks.map((block: any) => {
+              const newBlocks: any[] = payload.blocks.map((block: any, blockPos: number) => {
                     if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
                       const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
                       if (attachedMatch && savedImgs?.length) {
@@ -1962,8 +1965,18 @@ ${baseMsg}` : ''}`
                         if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
                       }
                       const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
-                      if (existingMatch && existingSrcs.length) {
-                        const src = existingSrcs[parseInt(existingMatch[1], 10)] ?? existingSrcs[0];
+                      if (existingMatch) {
+                        const idx = parseInt(existingMatch[1], 10);
+                        // Intento 1: índice global del documento (nuevo comportamiento)
+                        const byDocIdx = previousBlocks[idx];
+                        if (byDocIdx &&
+                          (byDocIdx.type === 'Figure' || byDocIdx.type === 'HeaderImage') &&
+                          typeof byDocIdx.metadata?.src === 'string' &&
+                          byDocIdx.metadata.src.startsWith('data:')) {
+                          return { ...block, metadata: { ...block.metadata, src: byDocIdx.metadata.src } };
+                        }
+                        // Fallback: resolución secuencial legacy
+                        const src = existingSrcs[idx] ?? existingSrcs[0];
                         if (src) return { ...block, metadata: { ...block.metadata, src } };
                       }
                     }
@@ -2035,6 +2048,10 @@ ${baseMsg}` : ''}`
                 return next;
               });
               streamedText = payload.explanation;
+            }
+
+            if (payload.claude_session_id) {
+              setClaudeCodeSessionId(payload.claude_session_id);
             }
           } catch { /* ignorar líneas malformadas */ }
         }
@@ -2108,37 +2125,53 @@ ${baseMsg}` : ''}`
     }
   };
 
-  /** Diff a nivel de palabras: resalta en azul oscuro las palabras nuevas o modificadas. */
+  /** Diff a nivel de palabras: resalta en azul oscuro las palabras nuevas o modificadas.
+   *  Usa rangos de caracteres para que renderInline() procese el markdown correctamente. */
   const renderInlineWithDiff = (newText: string, oldText: string): React.ReactNode => {
     if (!oldText) return renderInline(newText);
-    const tokenize = (t: string) => t.split(/(\s+)/);
-    const oldTokens = tokenize(oldText);
-    const newTokens = tokenize(newText);
-    const oldWords = oldTokens.filter(t => t.trim());
-    const newWords = newTokens.filter(t => t.trim());
+    // Encontrar todas las palabras (no-whitespace) y sus posiciones en el texto
+    const wordRegex = /\S+/g;
+    const newWordMatches: { word: string; start: number; end: number }[] = [];
+    let wm: RegExpExecArray | null;
+    while ((wm = wordRegex.exec(newText)) !== null)
+      newWordMatches.push({ word: wm[0], start: wm.index, end: wm.index + wm[0].length });
+    const oldWords = (oldText.match(/\S+/g) || []);
+    const newWords = newWordMatches.map(w => w.word);
     // LCS para encontrar palabras en común
     const m = oldWords.length, n = newWords.length;
     const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-    for (let i = 1; i <= m; i++)
-      for (let j = 1; j <= n; j++)
-        dp[i][j] = oldWords[i - 1] === newWords[j - 1] ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1]);
-    const commonIdx = new Set<number>(); // índices en newWords que están en la LCS
-    let i = m, j = n;
-    while (i > 0 && j > 0) {
-      if (oldWords[i - 1] === newWords[j - 1]) { commonIdx.add(j - 1); i--; j--; }
-      else if (dp[i - 1][j] > dp[i][j - 1]) i--;
-      else j--;
+    for (let ii = 1; ii <= m; ii++)
+      for (let jj = 1; jj <= n; jj++)
+        dp[ii][jj] = oldWords[ii - 1] === newWords[jj - 1] ? dp[ii - 1][jj - 1] + 1 : Math.max(dp[ii - 1][jj], dp[ii][jj - 1]);
+    const commonWordIdx = new Set<number>();
+    let ci = m, cj = n;
+    while (ci > 0 && cj > 0) {
+      if (oldWords[ci - 1] === newWords[cj - 1]) { commonWordIdx.add(cj - 1); ci--; cj--; }
+      else if (dp[ci - 1][cj] > dp[ci][cj - 1]) ci--;
+      else cj--;
     }
-    // Reconstruir tokens con highlight en palabras nuevas/modificadas
-    let wordIdx = 0;
-    const nodes: React.ReactNode[] = newTokens.map((token, ti) => {
-      if (!token.trim()) return token;
-      const isNew = !commonIdx.has(wordIdx++);
-      if (isNew) return <mark key={ti} style={{ background: 'rgba(79,70,229,0.2)', color: 'inherit', borderRadius: '2px', padding: '0 1px', textDecoration: 'none' }}>{token}</mark>;
-      return token;
-    });
-    // Aplicar también el formato markdown inline a los nodos no marcados
-    return nodes;
+    // Construir segmentos de texto con su flag isNew, luego renderizar con renderInline
+    const segments: { text: string; isNew: boolean }[] = [];
+    let cursor = 0;
+    const push = (text: string, isNew: boolean) => {
+      if (!text) return;
+      const last = segments[segments.length - 1];
+      if (last && last.isNew === isNew) last.text += text;
+      else segments.push({ text, isNew });
+    };
+    for (let wi = 0; wi < newWordMatches.length; wi++) {
+      const { start, end } = newWordMatches[wi];
+      if (start > cursor) push(newText.slice(cursor, start), false); // espacio previo
+      push(newText.slice(start, end), !commonWordIdx.has(wi));
+      cursor = end;
+    }
+    if (cursor < newText.length) push(newText.slice(cursor), false);
+    // Renderizar cada segmento: renderInline respeta markdown en cada tramo
+    return segments.map((seg, si) =>
+      seg.isNew
+        ? <mark key={si} style={{ background: 'rgba(79,70,229,0.2)', color: 'inherit', borderRadius: '2px', padding: '0 1px', textDecoration: 'none', fontStyle: 'inherit', fontWeight: 'inherit' }}>{renderInline(seg.text)}</mark>
+        : <React.Fragment key={si}>{renderInline(seg.text)}</React.Fragment>
+    );
   };
 
   /** Convierte Markdown inline (*italic*, **bold**, ***bold-italic***) a elementos React. */

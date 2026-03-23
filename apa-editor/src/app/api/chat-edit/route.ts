@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildSearchQueries, buildWebSearchContext, generateSearchQueries, performWebSearch } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
+import { stripCodeFences, extractJsonObject, rescueTruncatedJson, sanitizeJsonControlChars } from '@/lib/jsonUtils';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { enforceParentheticalInTextCitations } from '@/lib/citationCorrection';
@@ -26,9 +27,16 @@ import { snapshotVersion } from '@/lib/documentVersionStore';
 import {
     createCopilotChatCompletion,
     extractCopilotToolCalls,
-    streamCopilotTextCompletion,
 } from '@/lib/githubCopilot';
-import { streamClaudeCode, invokeClaudeCode } from '@/lib/claude-code';
+import { invokeClaudeCode } from '@/lib/claude-code';
+import {
+    createProvider,
+    normalizeGeminiRestFallbackModels,
+    buildGeminiCliOptions,
+    canFallbackFromCliToApi,
+    DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+} from '@/lib/llm';
+import type { LLMMessage, GeminiRestModelId } from '@/lib/llm';
 import { loadSkills, findSkill } from '@/lib/skills';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import {
@@ -63,106 +71,10 @@ import {
 
 export { buildSearchQueries, performWebSearch };
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
-
-const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-    'gemini-3.1-pro-preview',
-    'gemini-3.1-flash-lite-preview',
-];
-
-function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
-    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
-    const filtered = input
-        .map(value => String(value).trim())
-        .filter((value): value is GeminiRestModelId => allowed.has(value));
-    const deduped = Array.from(new Set(filtered));
-    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-}
-
-function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
-    apiModelId: GeminiCliModelId;
-    fallbackModelIds: GeminiCliModelId[];
-} {
-    // Filter only models that are supported by the CLI library
-    const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter((m): m is GeminiCliModelId =>
-        m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview'
-    );
-
-    // If no models remain after filtering, use the first two from the default CLI list as a safe fallback
-    const normalized: GeminiCliModelId[] = cliSupported.length > 0 ? cliSupported : ['gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
-
-    return {
-        apiModelId: normalized[0],
-        fallbackModelIds: normalized.slice(1),
-    };
-}
-
-function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
-    if (!enabled) return false;
-    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
-
-    const status = (error as any)?.status ?? (error as any)?.response?.status;
-    const message = String((error as any)?.message ?? '').toLowerCase();
-    const keywords = ['rate limit', 'resource_exhausted', 'unavailable', 'cooling down', 'enfriamiento'];
-    return status === 429 || status === 503 || keywords.some(keyword => message.includes(keyword));
-}
-
 // ── Utilidades ────────────────────────────────────────────────────────────────
 
-function stripCodeFences(value: string): string {
-    return value
-        .trim()
-        .replace(/^```json\s*/i, '')
-        .replace(/^```\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-}
-
-function extractJsonObject(raw: string): string {
-    const cleaned = stripCodeFences(raw);
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start === -1 || end === -1 || end < start) {
-        throw new Error('La respuesta del modelo no contiene un objeto JSON completo.');
-    }
-    return cleaned.slice(start, end + 1);
-}
-
-/**
- * Intenta rescatar un JSON truncado (ej: cortado a mitad de una URL por un 429).
- * Cierra strings abiertas y balances los brackets { [ que no se cerraron.
- */
-function rescueTruncatedJson(raw: string): string {
-    const stack: string[] = [];
-    let inString = false;
-    let escape = false;
-
-    for (let i = 0; i < raw.length; i++) {
-        const ch = raw[i];
-        if (escape) {
-            escape = false;
-            continue;
-        }
-        if (ch === '\\' && inString) { escape = true; continue; }
-        if (ch === '"') { inString = !inString; continue; }
-        if (!inString) {
-            if (ch === '{') stack.push('}');
-            else if (ch === '[') stack.push(']');
-            else if ((ch === '}' || ch === ']') && stack.length > 0) stack.pop();
-        }
-    }
-
-    let result = raw;
-    // Cerrar string abierta
-    if (inString) result += '"';
-    // Cerrar el último valor incompleto con null para que jsonrepair lo maneje
-    result += stack.reverse().join('');
-    return result;
-}
+// stripCodeFences, extractJsonObject, rescueTruncatedJson, sanitizeJsonControlChars
+// importados desde @/lib/jsonUtils
 
 function sse(data: object): string {
     return `data: ${JSON.stringify(data)}\n\n`;
@@ -201,168 +113,10 @@ function classifyError(err: any): 'rate_limit' | 'auth' | 'auth_permanent' | 'bi
     return 'unknown';
 }
 
-// ── Streaming via Gemini CLI (OAuth) ────────────────────────────────────────
-
-async function* streamGeminiCli(
-    prompt: string,
-    systemPrompt: string,
-    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
-    apiKey?: string,
-    cliFallbackToApiEnabled = false,
-    thinkingBudget?: number,
-): AsyncGenerator<string> {
-    const cliModels = buildGeminiCliOptions(fallbackModels);
-    const client = new GeminiCliClient({
-        apiModelId: cliModels.apiModelId,
-        fallbackModelIds: cliModels.fallbackModelIds,
-        thinkingBudget,
-    });
-    const messages = [{ role: 'user' as const, content: prompt }];
-    try {
-        for await (const chunk of client.createMessage(systemPrompt, messages)) {
-            if (chunk.type === 'text' && chunk.text) yield chunk.text;
-        }
-    } catch (error) {
-        if (!canFallbackFromCliToApi(error, cliFallbackToApiEnabled, apiKey)) {
-            throw error;
-        }
-
-        console.warn('Gemini CLI exhausted during chat stream. Falling back to Gemini API.');
-        yield* streamGemini(prompt, systemPrompt, apiKey, fallbackModels, undefined, thinkingBudget);
-    }
-}
-
-// ── Streaming directo a Gemini REST API ───────────────────────────────────────
-
-// Ordered fallback list: preview first, stable models as backup
-async function* streamGemini(
-    prompt: string,
-    systemPrompt: string,
-    userApiKey?: string,
-    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
-    chatImages?: { data: string, mimeType: string }[],
-    thinkingBudget?: number,
-): AsyncGenerator<string> {
-    const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
-
-    let lastErr: any;
-    let retryCount = 0;
-
-    for (const model of fallbackModels) {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${apiKey}&alt=sse`;
-
-        const parts: any[] = [];
-        if (chatImages?.length) {
-            for (const img of chatImages) {
-                parts.push({ inlineData: { data: img.data, mimeType: img.mimeType } });
-            }
-        }
-        parts.push({ text: prompt });
-
-        const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                systemInstruction: { parts: [{ text: systemPrompt }] },
-                contents: [{ role: 'user', parts }],
-                generationConfig: {
-                    temperature: 0.3,
-                    maxOutputTokens: 32768,
-                    ...(thinkingBudget && thinkingBudget > 0 ? { thinkingConfig: { thinkingBudget, includeThoughts: true } } : {}),
-                },
-            }),
-            signal: AbortSignal.timeout(120_000),
-        });
-
-        if (!res.ok || !res.body) {
-            const detail = await res.text().catch(() => '');
-            let errMsg = `Gemini API error ${res.status} (${model})`;
-            try {
-                const errJson = JSON.parse(detail);
-                errMsg = errJson?.error?.message ?? errMsg;
-            } catch { /* usar el mensaje genérico */ }
-            const err: any = new Error(errMsg);
-            err.status = res.status;
-            // Only retry on overload errors; propagate auth/quota errors immediately
-            if (res.status === 503 || res.status === 429) {
-                lastErr = err;
-                const backoffMs = Math.min(1000 * Math.pow(2, retryCount), 8000);
-                retryCount++;
-                console.warn(`Model ${model} returned ${res.status}, waiting ${backoffMs}ms before next fallback...`);
-                await new Promise(r => setTimeout(r, backoffMs));
-                continue;
-            }
-            throw err;
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = '';
-
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buf += decoder.decode(value, { stream: true });
-                const lines = buf.split('\n');
-                buf = lines.pop() ?? '';
-
-                for (const line of lines) {
-                    if (!line.startsWith('data: ')) continue;
-                    const json = line.slice(6).trim();
-                    if (json === '[DONE]') return;
-                    try {
-                        const chunk = JSON.parse(json);
-                        const parts: any[] = chunk.candidates?.[0]?.content?.parts ?? [];
-                        for (const p of parts) {
-                            if (!p.text) continue;
-                            // Thinking tokens vienen con thought:true — los marcamos para separarlos del delta
-                            yield p.thought ? `\x00THOUGHT\x00${p.text}` : p.text;
-                        }
-                    } catch { /* skip malformed chunk */ }
-                }
-            }
-        } finally {
-            reader.releaseLock();
-        }
-        return; // success — stop trying fallback models
-    }
-
-    // All models failed
-    throw lastErr ?? new Error('Todos los modelos de Gemini están no disponibles ahora mismo.');
-}
-
-async function* streamGitHubCopilot(
-    prompt: string,
-    systemPrompt: string,
-    githubToken?: string,
-    copilotModel?: string,
-): AsyncGenerator<string> {
-    yield* streamCopilotTextCompletion({
-        githubToken: githubToken ?? '',
-        model: copilotModel,
-        systemPrompt,
-        prompt,
-        temperature: 0.3,
-        maxTokens: 8192,
-        signal: AbortSignal.timeout(120_000),
-    });
-}
-
-async function* streamClaudeCodeChat(
-    prompt: string,
-    systemPrompt: string,
-    claudeCodePath?: string,
-    claudeCodeModel?: string,
-    images?: { data: string; mimeType: string }[],
-): AsyncGenerator<string> {
-    yield* streamClaudeCode({ systemPrompt, prompt, claudeCodePath, modelId: claudeCodeModel, images });
-}
 
 // ── Reparador de JSON malformado ──────────────────────────────────────────────
-// Usa jsonrepair para manejar todos los casos: control chars, comas finales,
-// comillas no escapadas, JSON truncado, texto extra después del JSON, etc.
+// stripCodeFences, extractJsonObject, rescueTruncatedJson, sanitizeJsonControlChars
+// importados desde @/lib/jsonUtils
 
 
 /** Extrae todas las URLs http(s) de un array de bloques Reference */
@@ -452,7 +206,11 @@ function sanitizeBlockSrcsForAI(blocks: any[]): any[] {
     return blocks.map(b => {
         if ((b?.type === 'Figure' || b?.type === 'HeaderImage') &&
             typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:')) {
-            return { ...b, metadata: { ...b.metadata, src: `__EXISTING_IMG_${count++}__` } };
+            // Usar el índice global del documento (_index) como token para que
+            // resolveImageTokens pueda resolver por posición exacta en originalBlocks.
+            // Si no hay _index (ej: búsqueda puntual), caer al contador local.
+            const tokenIdx = b._index ?? count++;
+            return { ...b, metadata: { ...b.metadata, src: `__EXISTING_IMG_${tokenIdx}__` } };
         }
         return b;
     });
@@ -494,9 +252,19 @@ function resolveImageTokens(blocks: any[], chatImages: any[], originalBlocks?: a
                 if (src) return { ...block, metadata: { ...block.metadata, src } };
             }
             // Resolve __EXISTING_IMG_N__ (base64 stripped from prompt context, restored from original blocks)
+            // N es el índice global del bloque en el documento (b._index), NO un índice secuencial.
             const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
             if (existingMatch) {
                 const idx = parseInt(existingMatch[1], 10);
+                // Intento 1: resolver por posición exacta en el documento original (índice global)
+                const byDocIdx = originalBlocks && originalBlocks[idx];
+                if (byDocIdx &&
+                    (byDocIdx.type === 'Figure' || byDocIdx.type === 'HeaderImage') &&
+                    typeof byDocIdx.metadata?.src === 'string' &&
+                    byDocIdx.metadata.src.startsWith('data:')) {
+                    return { ...block, metadata: { ...block.metadata, src: byDocIdx.metadata.src } };
+                }
+                // Fallback: resolución secuencial legacy (para tokens sin _index)
                 const src = originalSrcs[idx] ?? originalSrcs[0] ?? resolvedSrcs[idx] ?? resolvedSrcs[0];
                 if (src) return { ...block, metadata: { ...block.metadata, src } };
             }
@@ -812,7 +580,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
 async function collectGeneratedText(stream: AsyncGenerator<string>): Promise<string> {
     let output = '';
     for await (const chunk of stream) {
-        output += chunk;
+        if (!chunk.startsWith('\x00THOUGHT\x00')) output += chunk;
     }
     return output.trim();
 }
@@ -829,29 +597,17 @@ async function generateWithProvider(params: {
     claudeCodePath?: string;
     claudeCodeModel?: string;
 }): Promise<string> {
-    const {
-        provider,
-        prompt,
-        systemPrompt,
-        apiKey,
-        githubToken,
-        copilotModel,
-        fallbackModels,
-        cliFallbackToApiEnabled,
-        claudeCodePath,
-        claudeCodeModel,
-    } = params;
-
-    if (provider === 'claude-code') {
-        return collectGeneratedText(streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath, claudeCodeModel));
-    }
-    if (provider === 'gemini-cli') {
-        return collectGeneratedText(streamGeminiCli(prompt, systemPrompt, fallbackModels, apiKey, cliFallbackToApiEnabled));
-    }
-    if (provider === 'github-copilot') {
-        return collectGeneratedText(streamGitHubCopilot(prompt, systemPrompt, githubToken, copilotModel));
-    }
-    return collectGeneratedText(streamGemini(prompt, systemPrompt, apiKey, fallbackModels));
+    const llm = createProvider({
+        type: params.provider,
+        apiKey: params.apiKey,
+        githubToken: params.githubToken,
+        copilotModel: params.copilotModel,
+        fallbackModels: params.fallbackModels,
+        cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
+        claudeCodePath: params.claudeCodePath,
+        claudeCodeModel: params.claudeCodeModel,
+    });
+    return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
 }
 
 export async function runLongFormSubagents(params: {
@@ -1801,7 +1557,7 @@ async function executeTool(
             const isMatch = matchIndices.includes(i);
             const marker = isMatch ? '>>>' : '   ';
             if (fullJson && isMatch) {
-                return `${marker} [${i}] ${JSON.stringify(sanitizeBlockSrcsForAI([b])[0])}`;
+                return `${marker} [${i}] ${JSON.stringify(sanitizeBlockSrcsForAI([{ ...b, _index: i }])[0])}`;
             }
             return `${marker} [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 200)}`;
         });
@@ -2017,6 +1773,7 @@ export async function POST(req: Request) {
         compressedComments,
         disableEnrichment = false,
         sessionId,
+        claudeCodeSessionId,
     } = await req.json();
 
     if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
@@ -2073,23 +1830,7 @@ export async function POST(req: Request) {
             
             const intentMessage = (userMessage.trim() || imageNote.trim()) + imageNote;
             const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
-            // Construye historyText eliminando mensajes completos del frente (más viejos)
-            // si el total excede el presupuesto. Nunca mutila mensajes individuales.
-            // Equivalente al enfoque de Cline/OpenClaw de descartar pares completos.
-            const HISTORY_TEXT_CHAR_BUDGET = 40_000;
-            const historyText = (() => {
-                if (recentHistory.length === 0) return '';
-                const lines = recentHistory.map(m =>
-                    `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content}`
-                );
-                let start = 0;
-                let total = lines.reduce((s, l) => s + l.length, 0);
-                while (total > HISTORY_TEXT_CHAR_BUDGET && start < lines.length - 1) {
-                    total -= lines[start].length;
-                    start++;
-                }
-                return '\n\nCONVERSACIÓN PREVIA:\n' + lines.slice(start).join('\n');
-            })();
+
 
             const hasDocument = Array.isArray(blocks) && blocks.length > 0;
             const focalIndices = new Set<number>([
@@ -2665,7 +2406,6 @@ export async function POST(req: Request) {
             generationAttempt++;
 
             const prompt = buildMainEditorPrompt({
-                historyText,
                 webContext,
                 verifyContext,
                 doiContext,
@@ -2702,13 +2442,40 @@ export async function POST(req: Request) {
 
             // Streaming real: los tokens llegan conforme el modelo los genera
             const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
-            const messageStream = provider === 'claude-code'
-                ? streamClaudeCodeChat(prompt, systemPrompt, claudeCodePath as string | undefined, claudeCodeModel as string | undefined, chatImages)
-                : provider === 'gemini-cli'
-                    ? streamGeminiCli(prompt, systemPrompt, fallbackModels, bodyApiKey as string | undefined, cliFallbackToApiEnabled, thinkingBudget)
-                    : provider === 'github-copilot'
-                        ? streamGitHubCopilot(prompt, systemPrompt, githubToken as string | undefined, copilotModel as string | undefined)
-                        : streamGemini(prompt, systemPrompt, bodyApiKey, fallbackModels, chatImages, thinkingBudget);
+            const llmProvider = createProvider({
+                type: provider,
+                apiKey: bodyApiKey as string | undefined,
+                githubToken: githubToken as string | undefined,
+                copilotModel: copilotModel as string | undefined,
+                fallbackModels,
+                cliFallbackToApiEnabled,
+                claudeCodePath: claudeCodePath as string | undefined,
+                claudeCodeModel: claudeCodeModel as string | undefined,
+            });
+            // Pasar historial como array nativo + prompt actual como último mensaje
+            const editorMessages: LLMMessage[] = [
+                ...recentHistory
+                    .filter((_, i, arr) => {
+                        // Si el primer mensaje es 'assistant' (resumen), descartarlo si hay solo ese
+                        if (i === 0 && arr[0].role === 'assistant' && arr.length === 1) return false;
+                        return true;
+                    })
+                    .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+                { role: 'user' as const, content: prompt },
+            ];
+            // Session management para Claude Code (patrón OpenClaw: --session-id / --resume)
+            let capturedClaudeSessionId: string | undefined;
+            const claudeSessionOptions = provider === 'claude-code' ? {
+                resumeSessionId: claudeCodeSessionId as string | undefined,
+                sessionId: claudeCodeSessionId ? undefined : crypto.randomUUID(),
+                onSessionId: (id: string) => { capturedClaudeSessionId = id; },
+            } : {};
+
+            const messageStream = llmProvider.stream(
+                systemPrompt,
+                editorMessages,
+                { images: chatImages, thinkingBudget, ...claudeSessionOptions },
+            );
 
             // Separador fijo para dividir explicación y JSON.
             // Formato: ---JSON---\n{json}\n---EXPLICACIÓN---\nTexto
@@ -2773,7 +2540,7 @@ export async function POST(req: Request) {
                 if (bufferJsonStart !== -1 && bufferJsonEnd > bufferJsonStart) {
                     const candidate = buffer.slice(bufferJsonStart, bufferJsonEnd + 1);
                     try {
-                        const fallbackParsed = JSON.parse(jsonrepair(candidate));
+                        const fallbackParsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(candidate)));
                         if (fallbackParsed && (Array.isArray(fallbackParsed.ops) || fallbackParsed.blocks !== undefined)) {
                             jsonRaw = candidate;
                             sepEndIdx = bufferJsonStart;
@@ -2817,12 +2584,12 @@ export async function POST(req: Request) {
                 let parsed: any;
                 try {
                     const jsonToParse = extractJsonObject(jsonRaw);
-                    parsed = JSON.parse(jsonrepair(jsonToParse));
+                    parsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(jsonToParse)));
                 } catch (parseError: any) {
                     // Segundo intento: rescatar JSON truncado (común cuando un 429 corta la respuesta)
                     try {
                         const rescued = rescueTruncatedJson(jsonRaw.slice(jsonRaw.indexOf('{')));
-                        parsed = JSON.parse(jsonrepair(rescued));
+                        parsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(rescued)));
                     } catch {
                         console.error('Failed to parse AI JSON response:', {
                             error: parseError.message,
@@ -2831,6 +2598,19 @@ export async function POST(req: Request) {
                             bufferLength: buffer.length,
                             sepEndIdx
                         });
+                        // Retry: pedir a la IA que corrija el JSON malformado
+                        if (hasDocument && generationAttempt < 2) {
+                            retryGenContext = [
+                                '\n\n[ERROR] Tu respuesta anterior contenía JSON malformado que no se pudo parsear.',
+                                'EN ESTE INTENTO devuelve el JSON corregido. Reglas críticas:',
+                                '- Usa \\n (escape) para saltos de línea dentro de strings, NUNCA newlines literales.',
+                                '- No uses comillas sin escapar dentro de strings.',
+                                '- Verifica que todos los { [ estén cerrados.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — JSON malformado', detail: parseError.message?.slice(0, 80) ?? 'parse error', outcome: 'failed' });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
+                        }
                         // Fallback final: tratar como Tipo A (texto plano)
                         if (streaming) await send({ delta: buffer });
                         await send({ blocks: null, explanation: buffer.trim() });
@@ -3021,6 +2801,10 @@ export async function POST(req: Request) {
                     ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
                     ...(opsWarnings.length > 0 ? { opsWarnings } : {}),
                 });
+            }
+
+            if (capturedClaudeSessionId) {
+                await send({ claude_session_id: capturedClaudeSessionId });
             }
 
             break generationLoop; // Generación exitosa — salir del retry loop

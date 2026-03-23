@@ -313,7 +313,6 @@ export function buildSectionPrompt(
 }
 
 export function buildMainEditorPrompt(params: {
-    historyText: string;
     webContext: string;
     verifyContext: string;
     doiContext: string;
@@ -335,7 +334,7 @@ export function buildMainEditorPrompt(params: {
     promptVariant?: PromptVariant;
 }): string {
     const {
-        historyText, webContext, verifyContext, doiContext, skillContext,
+        webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
         selectionContext, commentContext, focalIndices, documentToolContext,
@@ -347,10 +346,10 @@ export function buildMainEditorPrompt(params: {
         : '';
 
     // Presupuesto dinámico: documento recibe lo que sobra del presupuesto total tras restar el resto del contexto
-    const otherContextChars = [historyText, webContext, verifyContext, doiContext, skillContext, longFormContext, longFormDraftContext, selectionCtx, commentContext ?? ''].reduce((s, c) => s + c.length, 0);
+    const otherContextChars = [webContext, verifyContext, doiContext, skillContext, longFormContext, longFormDraftContext, selectionCtx, commentContext ?? ''].reduce((s, c) => s + c.length, 0);
     const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, TOTAL_PROMPT_CHAR_BUDGET - otherContextChars);
 
-    const basePrompt = `Actúa como un editor experto de documentos APA 7.${historyText}${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
+    const basePrompt = `Actúa como un editor experto de documentos APA 7.${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
 
 INSTRUCCIÓN DEL USUARIO:
 "${intentMessage || effectiveMessage}"

@@ -1,0 +1,75 @@
+import { GeminiCliClient } from '@/lib/gemini-cli';
+import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
+import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } from '../types';
+import { collectStream } from '../types';
+import { GeminiRestProvider } from './gemini-rest';
+
+export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
+    apiModelId: GeminiCliModelId;
+    fallbackModelIds: GeminiCliModelId[];
+} {
+    const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter(
+        (m): m is GeminiCliModelId =>
+            m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview',
+    );
+    const normalized: GeminiCliModelId[] =
+        cliSupported.length > 0 ? cliSupported : ['gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
+    return { apiModelId: normalized[0], fallbackModelIds: normalized.slice(1) };
+}
+
+export function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
+    if (!enabled) return false;
+    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
+    const status = (error as any)?.status ?? (error as any)?.response?.status;
+    const message = String((error as any)?.message ?? '').toLowerCase();
+    const keywords = ['rate limit', 'resource_exhausted', 'unavailable', 'cooling down', 'enfriamiento'];
+    return status === 429 || status === 503 || keywords.some(k => message.includes(k));
+}
+
+export class GeminiCliProvider implements LLMProvider {
+    private readonly restFallback: GeminiRestProvider;
+
+    constructor(
+        private readonly fallbackModels: GeminiRestModelId[],
+        private readonly apiKey?: string,
+        private readonly cliFallbackToApiEnabled = false,
+        private readonly thinkingBudgetOverride?: number,
+    ) {
+        this.restFallback = new GeminiRestProvider(apiKey, fallbackModels);
+    }
+
+    async *stream(
+        system: string,
+        messages: LLMMessage[],
+        options?: LLMStreamOptions,
+    ): AsyncGenerator<string> {
+        const thinkingBudget = options?.thinkingBudget ?? this.thinkingBudgetOverride;
+        const cliModels = buildGeminiCliOptions(this.fallbackModels);
+        const client = new GeminiCliClient({
+            apiModelId: cliModels.apiModelId,
+            fallbackModelIds: cliModels.fallbackModelIds,
+            thinkingBudget,
+        });
+
+        try {
+            // Pasar el historial completo al cliente CLI como array nativo
+            const cliMessages = messages.map(m => ({
+                role: m.role as 'user' | 'assistant',
+                content: m.content,
+            }));
+            for await (const chunk of client.createMessage(system, cliMessages)) {
+                if (chunk.type === 'text' && chunk.text) yield chunk.text;
+            }
+        } catch (error) {
+            if (!canFallbackFromCliToApi(error, this.cliFallbackToApiEnabled, this.apiKey)) {
+                throw error;
+            }
+            console.warn('Gemini CLI exhausted during chat stream. Falling back to Gemini API.');
+            yield* this.restFallback.stream(system, messages, options);
+        }
+    }
+
+    async complete(system: string, messages: LLMMessage[], options?: LLMStreamOptions): Promise<string> {
+        return collectStream(this.stream(system, messages, options));
+    }
+}

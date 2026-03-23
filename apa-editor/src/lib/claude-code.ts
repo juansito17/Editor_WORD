@@ -13,6 +13,20 @@ async function* runClaudeProcess(options: {
     images?: { data: string; mimeType: string }[];
     /** When true, pass --tools "" to block all native claude-code tools, forcing plain-text output */
     blockNativeTools?: boolean;
+    /** Historial previo en formato Anthropic nativo. Si se provee, el prompt va como último mensaje. */
+    history?: { role: 'user' | 'assistant'; content: string }[];
+    /**
+     * ID de sesión para iniciar una nueva sesión (--session-id).
+     * OpenClaw pattern: primer turno usa sessionId, turnos siguientes usan resumeSessionId.
+     */
+    sessionId?: string;
+    /**
+     * ID de sesión del turno anterior para reanudar (--resume).
+     * Si se provee, omite --session-id y usa --resume.
+     */
+    resumeSessionId?: string;
+    /** Callback que recibe el session_id extraído del output del CLI al finalizar. */
+    onSessionId?: (sessionId: string) => void;
 }): AsyncGenerator<string> {
     const { systemPrompt, prompt, claudeCodePath, modelId, signal, images } = options;
     const blockNativeTools = options.blockNativeTools ?? false;
@@ -30,9 +44,15 @@ async function* runClaudeProcess(options: {
     }
 
     if (blockNativeTools) {
-        // --tools "" disables ALL built-in tools, forcing the model to produce plain-text output
-        // instead of trying to call native tools (which would require extra turns and cause error_max_turns)
         args.push('--tools', '');
+    }
+
+    // Manejo de sesión: --resume para turnos existentes, --session-id para turnos nuevos
+    // Inspirado en el enfoque de OpenClaw (cli-backends.ts)
+    if (options.resumeSessionId) {
+        args.push('--resume', options.resumeSessionId);
+    } else if (options.sessionId) {
+        args.push('--session-id', options.sessionId);
     }
 
     args.push(
@@ -59,7 +79,13 @@ async function* runClaudeProcess(options: {
     } else {
         userContent = textContent;
     }
-    const messages = [{ role: 'user', content: userContent }];
+
+    // Construir array de mensajes: historial previo + mensaje actual
+    const historyMessages = (options.history ?? []).map(m => ({ role: m.role, content: m.content }));
+    const messages = [
+        ...historyMessages,
+        { role: 'user', content: userContent },
+    ];
 
     // Remove ANTHROPIC_API_KEY so Claude Code manages its own auth
     const env: NodeJS.ProcessEnv = { ...process.env };
@@ -135,10 +161,14 @@ async function* runClaudeProcess(options: {
                                 yield `\x00THOUGHT\x00${block.thinking}`;
                             }
                         }
-                    } else if (msg.type === 'result' && !yieldedAnyText && msg.subtype === 'success' && msg.result) {
-                        // Fallback: some response modes put the final text in result.result instead of assistant content
-                        yieldedAnyText = true;
-                        yield String(msg.result);
+                    } else if (msg.type === 'result' && msg.subtype === 'success') {
+                        // Extraer session_id del resultado (OpenClaw pattern)
+                        const sid = msg.session_id ?? msg.sessionId ?? msg.conversation_id;
+                        if (sid && options.onSessionId) options.onSessionId(String(sid));
+                        if (!yieldedAnyText && msg.result) {
+                            yieldedAnyText = true;
+                            yield String(msg.result);
+                        }
                     }
                 } catch { /* skip malformed lines */ }
             }
@@ -173,6 +203,10 @@ export async function* streamClaudeCode(options: {
     signal?: AbortSignal;
     images?: { data: string; mimeType: string }[];
     blockNativeTools?: boolean;
+    history?: { role: 'user' | 'assistant'; content: string }[];
+    sessionId?: string;
+    resumeSessionId?: string;
+    onSessionId?: (sessionId: string) => void;
 }): AsyncGenerator<string> {
     yield* runClaudeProcess({
         systemPrompt: options.systemPrompt,
@@ -181,7 +215,11 @@ export async function* streamClaudeCode(options: {
         modelId: options.modelId?.trim() || DEFAULT_CLAUDE_CODE_MODEL,
         signal: options.signal,
         images: options.images,
-        blockNativeTools: options.blockNativeTools ?? true, // default: always block native tools
+        blockNativeTools: options.blockNativeTools ?? true,
+        history: options.history,
+        sessionId: options.sessionId,
+        resumeSessionId: options.resumeSessionId,
+        onSessionId: options.onSessionId,
     });
 }
 
