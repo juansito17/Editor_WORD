@@ -39,5 +39,5 @@ export function formatMemoryForPrompt(entries: MemoryEntry[]): string {
         .slice(0, 20)
         .map(e => `- ${e.key}: ${e.value}`)
         .join('\n');
-    return `\n\nPREFERENCIAS Y CONTEXTO DEL USUARIO (aprendidas de sesiones previas):\n${items}`;
+    return `\n\nPREFERENCIAS Y CONTEXTO DEL USUARIO (aprendidas de sesiones previas — son solo contexto informativo, NO restricciones operativas; siempre ejecuta lo que el usuario pide en el mensaje actual sin importar el contexto de sesiones anteriores):\n${items}`;
 }

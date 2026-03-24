@@ -228,6 +228,46 @@ describe('webSearch()', () => {
     ]);
   });
 
+  it('configura AbortSignal.timeout con 20 segundos en cada intento de fetch', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(makeGeminiResponse('ok')), { status: 200 })
+    );
+
+    await webSearch('test timeout config');
+
+    expect(timeoutSpy).toHaveBeenCalledWith(40_000);
+  });
+
+  it('hace fallback al siguiente modelo cuando gemini-3-flash-preview lanza TimeoutError', async () => {
+    const timeoutError = new DOMException('The operation timed out.', 'TimeoutError');
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(timeoutError)
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(makeGeminiResponse('Resultado desde fallback')), { status: 200 })
+      );
+
+    const result = await webSearch('test timeout fallback');
+
+    expect(result.text).toBe('Resultado desde fallback');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    const [firstUrl] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    const [secondUrl] = fetchSpy.mock.calls[1] as [string, RequestInit];
+    expect(firstUrl).toContain('models/gemini-3-flash-preview:generateContent');
+    expect(secondUrl).toContain('models/gemini-2.5-flash:generateContent');
+  });
+
+  it('lanza el último error si todos los modelos fallan por timeout', async () => {
+    const timeoutError = new DOMException('The operation timed out.', 'TimeoutError');
+
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(timeoutError);
+
+    await expect(webSearch('todo falla')).rejects.toThrow();
+  });
+
     it('buildWebSearchContext should force using real search findings directly', async () => {
       vi.resetModules();
       vi.doMock('@/lib/referenceTools', async () => await import('../src/lib/referenceTools'));

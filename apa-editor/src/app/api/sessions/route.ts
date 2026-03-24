@@ -1,31 +1,43 @@
 import fs from 'fs';
 import path from 'path';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
-const SESSIONS_PATH = path.join(DATA_DIR, 'sessions.json');
+const DATA_DIR = path.join(process.cwd(), 'data', 'sessions');
 
-function readSessions(): unknown[] {
+function sessionPath(id: string) {
+  return path.join(DATA_DIR, `${id}.json`);
+}
+
+function readAllSessions(): unknown[] {
   try {
-    return JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8'));
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith('.json'));
+    const sessions = files.map(f => {
+      try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, f), 'utf8')); }
+      catch { return null; }
+    }).filter(Boolean);
+    return sessions.sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   } catch {
     return [];
   }
 }
 
-function writeSessions(sessions: unknown[]) {
+function writeSession(session: any) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(SESSIONS_PATH, JSON.stringify(sessions));
+  fs.writeFileSync(sessionPath(session.id), JSON.stringify(session));
 }
 
 export async function GET() {
-  return Response.json(readSessions());
+  return Response.json(readAllSessions());
 }
 
 export async function PUT(req: Request) {
   try {
     const sessions = await req.json();
     if (!Array.isArray(sessions)) return Response.json({ error: 'Expected array' }, { status: 400 });
-    writeSessions(sessions);
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    for (const session of sessions) {
+      if (session?.id) writeSession(session);
+    }
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
@@ -36,11 +48,7 @@ export async function PATCH(req: Request) {
   try {
     const session = await req.json();
     if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
-    const sessions = readSessions() as any[];
-    const idx = sessions.findIndex((s: any) => s.id === session.id);
-    if (idx >= 0) sessions[idx] = session;
-    else sessions.unshift(session);
-    writeSessions(sessions.slice(0, 50));
+    writeSession(session);
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
@@ -52,8 +60,7 @@ export async function DELETE(req: Request) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
     if (!id) return Response.json({ error: 'Missing id' }, { status: 400 });
-    const sessions = readSessions().filter((s: any) => s.id !== id);
-    writeSessions(sessions);
+    try { fs.unlinkSync(sessionPath(id)); } catch { /* already gone */ }
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });

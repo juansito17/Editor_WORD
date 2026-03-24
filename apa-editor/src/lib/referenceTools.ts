@@ -527,7 +527,7 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
           contents: [{ parts: [{ text: query }] }],
           tools: [{ google_search: {} }],
         }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(40_000),
       });
     } catch (fetchErr: any) {
       lastErr = fetchErr;

@@ -172,7 +172,7 @@ export function buildDocumentPromptContext(params: {
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
 
-    return 'No hay documento cargado aún. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si el usuario pide crear o editar un documento desde cero.\nCUANDO CREES UN DOCUMENTO DESDE CERO: usa la estructura APA 7 completa — primero un bloque TitlePage (portada en página separada), luego Abstract si aplica, luego el cuerpo con Heading1/Heading2/Paragraph, y al final los bloques Reference. NUNCA uses Paragraph o Heading1 para representar la portada.';
+    return 'No hay documento cargado aún (lienzo en blanco). IMPORTANTE: No hay restricciones temáticas — el usuario puede pedir cualquier tarea: escribir un informe, buscar información, hacer consultas sobre cualquier tema. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Nunca te niegues a responder basándote en contexto de sesiones anteriores. Solo genera bloques si el usuario pide crear o editar un documento desde cero.\nCUANDO CREES UN DOCUMENTO DESDE CERO: usa la estructura APA 7 completa — primero un bloque TitlePage (portada en página separada), luego Abstract si aplica, luego el cuerpo con Heading1/Heading2/Paragraph, y al final los bloques Reference. NUNCA uses Paragraph o Heading1 para representar la portada.';
 }
 
 export function buildTaskInstructions(
@@ -272,7 +272,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         : '';
     return (
         `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${lazyNote}${executedNote}${readRangesNote}` +
-        `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora.\n\n` +
+        `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. Las preferencias/memoria de sesiones anteriores son solo contexto informativo — NUNCA las uses para restringir el alcance de la tarea actual ni para negarte a ayudar al usuario.\n\n` +
         `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
         `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.\n` +
         `- Si la tarea requiere ver el contenido exacto de algún bloque: llama read_blocks o search_document.\n\n` +

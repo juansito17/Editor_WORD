@@ -192,6 +192,7 @@ interface ChatSession {
   checkpoints?: Checkpoint[];
   rawContent?: string;
   favorite?: boolean;
+  claudeCodeSessionId?: string;
 }
 
 interface CanvasRevision {
@@ -1353,6 +1354,7 @@ export default function Home() {
         checkpoints,
         rawContent: content,
         favorite: existing?.favorite,
+        claudeCodeSessionId: claudeCodeSessionId,
       };
       const idx = prev.findIndex(s => s.id === currentSessionId);
       const updated = idx >= 0
@@ -1369,6 +1371,7 @@ export default function Home() {
   const createNewSession = (keepBlocks: boolean) => {
     setCurrentSessionId(generateId());
     setChatThread([]);
+    setClaudeCodeSessionId(undefined);
     chatInputAreaRef.current?.setValue('');
     if (!keepBlocks) {
       syncCanvasHistoryState([], -1);
@@ -1392,6 +1395,7 @@ export default function Home() {
 
     setCurrentSessionId(session.id);
     setChatThread(session.chatThread);
+    setClaudeCodeSessionId(session.claudeCodeSessionId);
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
     setCheckpoints(session.checkpoints ?? []);
