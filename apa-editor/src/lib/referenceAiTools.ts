@@ -3,6 +3,7 @@ import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { invokeClaudeCode } from '@/lib/claude-code';
+import { warn } from '@/lib/logger';
 import { findSkill } from './skills';
 import { auditInTextCitations } from './citationCorrection';
 import { requiresReferenceReview } from './referenceReview';
@@ -331,7 +332,7 @@ async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string>
                 throw error;
             }
 
-            console.warn('Gemini CLI exhausted during reference review. Falling back to Gemini API.');
+            warn('Gemini CLI exhausted during reference review. Falling back to Gemini API.');
             return invokeGeminiRest(prompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
         }
     }

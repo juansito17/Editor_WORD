@@ -1,4 +1,5 @@
 import { generateHash, getFromCache, setToCache } from './cacheManager';
+import { warn } from './logger';
 
 type CrossRefItem = {
     type?: string;
@@ -259,7 +260,7 @@ export async function enrichReference(referenceData: any): Promise<any> {
         });
 
         if (!response.ok) {
-            console.warn(`CrossRef API returned ${response.status}`);
+            warn(`CrossRef API returned ${response.status}`);
             if (shouldUsePersistentCache()) {
                 setToCache(cacheKey, enriched);
             }
@@ -322,7 +323,7 @@ export async function enrichReference(referenceData: any): Promise<any> {
         }
 
     } catch (e) {
-        console.warn("CrossRef enrichment failed for:", enriched.title, e);
+        warn("CrossRef enrichment failed for:", enriched.title, e);
     }
 
     if (shouldUsePersistentCache()) {

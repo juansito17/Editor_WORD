@@ -10,6 +10,8 @@
  *  4. CrossRefProvider      — Fallback bibliográfico público (sin clave)
  */
 
+import { info } from './logger';
+
 export interface WebSearchNormalizedResult {
     text: string;
     sources: { title: string; uri: string }[];
@@ -138,7 +140,7 @@ const providerCooldowns = new Map<string, number>();
  */
 export function markProviderCooldown(providerName: string, durationMs = 120_000): void {
     providerCooldowns.set(providerName, Date.now() + durationMs);
-    console.info(`[searchCooldown] Provider "${providerName}" en cooldown por ${durationMs / 1000}s`);
+    info(`[searchCooldown] Provider "${providerName}" en cooldown por ${durationMs / 1000}s`);
 }
 
 /** Retorna true si el provider está actualmente en cooldown */

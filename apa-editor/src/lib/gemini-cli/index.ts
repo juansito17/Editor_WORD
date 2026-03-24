@@ -1,4 +1,5 @@
 import { Readable } from "stream"
+import { warn } from '../logger'
 import { GeminiCliModelId, ModelInfo, ClineStorageMessage, ClineTool, ApiStreamChunk } from "./types"
 import {
 	OAuthManager,
@@ -163,7 +164,7 @@ export class GeminiCliClient {
 					throw error
 				}
 
-				console.warn(
+				warn(
 					`[GeminiCLI] Model ${(error as any)?.requestedModel || modelId} exhausted or unavailable. Trying ${availableModelSequence[index + 1]}...`,
 				)
 			}
@@ -408,7 +409,7 @@ export class GeminiCliClient {
 			const flattenedParts = geminiContent.flat()
 			return await this.codeAssistClient.countTokens(model, [{ parts: flattenedParts }])
 		} catch (error) {
-			console.warn("[GeminiCLI] Token counting failed, using fallback", error)
+			warn("[GeminiCLI] Token counting failed, using fallback", error)
 			return this.estimateTokens(content)
 		}
 	}
@@ -435,7 +436,7 @@ export class GeminiCliClient {
 			const projectId = await this.projectDiscovery.discoverProjectId(this.options.geminiCliProjectId)
 			return await this.codeAssistClient.retrieveUserQuota(projectId)
 		} catch (error) {
-			console.warn("[GeminiCLI] Quota retrieval failed", error)
+			warn("[GeminiCLI] Quota retrieval failed", error)
 			return null
 		}
 	}

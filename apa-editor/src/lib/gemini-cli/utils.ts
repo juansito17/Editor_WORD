@@ -1,4 +1,5 @@
 import fs from "fs/promises"
+import { log, warn } from '../logger'
 import os from "os"
 import path from "path"
 import * as readline from "readline"
@@ -128,7 +129,7 @@ export class CodeAssistClient {
 	}
 
 	public async callEndpoint(method: string, body: any, signal?: AbortSignal): Promise<any> {
-		console.log(`[GeminiCLI] Calling endpoint: ${method}`)
+		log(`[GeminiCLI] Calling endpoint: ${method}`)
 		try {
 			const res = await this.authClient.request({
 				url: `${this.getBaseUrl()}:${method}`,
@@ -149,7 +150,7 @@ export class CodeAssistClient {
 	}
 
 	public async getOperation(operationName: string, signal?: AbortSignal): Promise<any> {
-		console.log(`[GeminiCLI] Polling operation: ${operationName}`)
+		log(`[GeminiCLI] Polling operation: ${operationName}`)
 		try {
 			const res = await this.authClient.request({
 				url: `${this.getBaseUrl()}/${operationName}`,
@@ -501,7 +502,7 @@ export async function* withRetry<T>(
 				delay = Math.min(maxDelay, baseDelay * 2 ** attempt)
 			}
 
-			console.warn(`[Retry] Attempt ${attempt + 1} failed. Retrying in ${delay}ms...`, error.message)
+			warn(`[Retry] Attempt ${attempt + 1} failed. Retrying in ${delay}ms...`, error.message)
 			await new Promise((resolve) => setTimeout(resolve, delay))
 		}
 	}

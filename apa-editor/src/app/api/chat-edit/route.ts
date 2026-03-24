@@ -1,5 +1,6 @@
 import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery, isGeminiSearchCooldownActive } from '@/lib/referenceTools';
 import { prepareHistory } from '@/lib/historyUtils';
+import { warn, info } from '@/lib/logger';
 
 /** Máximo de turnos de usuario conservados en el historial antes de resumir. */
 const MAX_HISTORY_TURNS = 10;
@@ -343,7 +344,7 @@ async function buildPublicReferenceLookupContext(message: string, blocks: any[])
                     apa ? `Referencia APA sugerida: ${apa}` : '',
                 ].filter(Boolean).join('\n');
             } catch (error) {
-                console.warn('public reference lookup failed:', error);
+                warn('public reference lookup failed:', error);
                 return null;
             }
         })
@@ -373,7 +374,7 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
                 return buildWebSearchContext(result, mode);
             } catch (error) {
                 const message = String((error as any)?.message ?? error ?? 'error');
-                console.warn(`reference web lookup failed: ${message}`);
+                warn(`reference web lookup failed: ${message}`);
                 return '';
             }
         }));
@@ -572,7 +573,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
         const parsed = parseJsonObject(raw);
         return normalizeLongFormSubagentPlan(parsed);
     } catch (error) {
-        console.warn('inferLongFormSubagentPlanWithAi failed:', error);
+        warn('inferLongFormSubagentPlanWithAi failed:', error);
         return null;
     }
 }
@@ -795,7 +796,7 @@ export function applyOps(originalBlocks: any[], ops: any[]): { blocks: any[]; wa
                 if (op.expect_type && result[op.index]?.type !== op.expect_type) {
                     const w = `Op modify[${op.index}]: bloque es tipo "${result[op.index]?.type}", esperado "${op.expect_type}". Op omitida.`;
                     warnings.push(w);
-                    console.warn('applyOps', w);
+                    warn('applyOps', w);
                 } else {
                     const original = result[op.index];
                     result[op.index] = {
@@ -863,7 +864,7 @@ export function applyOps(originalBlocks: any[], ops: any[]): { blocks: any[]; wa
             } else {
                 const w = `Op replace_text: ningún bloque contiene "${op.search.slice(0, 60)}${op.search.length > 60 ? '…' : ''}". Op omitida.`;
                 warnings.push(w);
-                console.warn('applyOps', w);
+                warn('applyOps', w);
             }
         } else if (op.op === 'patch_text' && typeof op.search === 'string' && typeof op.replace === 'string') {
             // Cirugía sub-bloque: reemplaza una frase dentro de block.text sin reescribir todo el bloque
@@ -896,14 +897,14 @@ export function applyOps(originalBlocks: any[], ops: any[]): { blocks: any[]; wa
                 if (JSON.stringify(patched) === JSON.stringify(blk)) {
                     const w = `Op patch_text[${ptIdx}]: frase "${ptSearch.slice(0, 60)}" no encontrada en el bloque. Op omitida.`;
                     warnings.push(w);
-                    console.warn('applyOps', w);
+                    warn('applyOps', w);
                 } else {
                     result[ptIdx] = patched;
                 }
             } else {
                 const w = `Op patch_text: no se encontró bloque que contenga "${ptSearch.slice(0, 60)}". Op omitida.`;
                 warnings.push(w);
-                console.warn('applyOps', w);
+                warn('applyOps', w);
             }
         } else if (op.op === 'delete' && typeof op.index === 'number') {
             if (op.index >= 0 && op.index < result.length) {
@@ -1089,6 +1090,7 @@ async function planToolCallsWithRest(
     blockCount?: number,
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
+    info(`[planner] REST model=${modelId}`);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
 
@@ -1106,7 +1108,7 @@ async function planToolCallsWithRest(
         });
 
         if (!res.ok) {
-            console.warn(`planToolCalls: HTTP ${res.status}`);
+            warn(`planToolCalls: HTTP ${res.status}`);
             return null;
         }
 
@@ -1119,7 +1121,7 @@ async function planToolCallsWithRest(
                 args: (p.functionCall.args ?? {}) as Record<string, unknown>,
             }));
     } catch (e) {
-        console.warn('planToolCallsWithRest failed, skipping planner:', e);
+        warn('planToolCallsWithRest failed, skipping planner:', e);
         return null;
     }
 }
@@ -1138,6 +1140,7 @@ async function planToolCallsWithCli(
     blockCount?: number,
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
+    info(`[planner] CLI model=${cliModels.apiModelId} fallbacks=[${(cliModels.fallbackModelIds ?? []).join(', ')}]`);
     const client = new GeminiCliClient({
         apiModelId: cliModels.apiModelId,
         fallbackModelIds: cliModels.fallbackModelIds,
@@ -1182,10 +1185,10 @@ async function planToolCallsWithCli(
         return toolCalls;
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
-            console.warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
+            warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
             return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools, docHeadings);
         }
-        console.warn('planToolCallsWithCli failed, skipping planner:', e);
+        warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
     }
 }
@@ -1231,7 +1234,7 @@ async function planToolCallsWithCopilot(
 
         return extractCopilotToolCalls(payload);
     } catch (e) {
-        console.warn('planToolCallsWithCopilot failed, skipping planner:', e);
+        warn('planToolCallsWithCopilot failed, skipping planner:', e);
         return null;
     }
 }
@@ -1272,7 +1275,7 @@ async function planToolCallsWithClaudeCode(
         if (!Array.isArray(parsed)) return null;
         return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
     } catch (e) {
-        console.warn('planToolCallsWithClaudeCode failed:', e);
+        warn('planToolCallsWithClaudeCode failed:', e);
         return null;
     }
 }
@@ -1343,9 +1346,9 @@ export async function planToolCalls(
 /** Registra métricas de ejecución de herramienta (fire-and-forget, patrón openclaw after_tool_call). */
 function logToolCall(toolName: string, durationMs: number, resultLen: number, error?: string): void {
     if (error) {
-        console.warn(`[tool] ${toolName} ERROR en ${durationMs}ms — ${error}`);
+        warn(`[tool] ${toolName} ERROR en ${durationMs}ms — ${error}`);
     } else {
-        console.info(`[tool] ${toolName} OK en ${durationMs}ms — ${resultLen} chars`);
+        info(`[tool] ${toolName} OK en ${durationMs}ms — ${resultLen} chars`);
     }
 }
 
@@ -1374,7 +1377,7 @@ function guardToolResult(result: string, toolName: string): string {
     const head = result.slice(0, headChars);
     const tail = result.slice(result.length - tailChars);
 
-    console.warn(`guardToolResult: resultado de "${toolName}" truncado (${result.length} → ${limit} chars)`);
+    warn(`guardToolResult: resultado de "${toolName}" truncado (${result.length} → ${limit} chars)`);
     return `${head}\n\n[...${omitted} caracteres omitidos...]\n\n${tail}`;
 }
 
@@ -1412,7 +1415,7 @@ async function executeTool(
             return buildWebSearchContext(result, mode);
         } catch (e) {
             await send({ status: 'thinking' });
-            console.warn('web_search tool failed:', e);
+            warn('web_search tool failed:', e);
             return 'La búsqueda web no pudo completarse. Responde con la información que tengas disponible.';
         }
     }
@@ -1451,7 +1454,7 @@ async function executeTool(
             ].join('\n');
         } catch (e) {
             await send({ status: 'thinking' });
-            console.warn('verify_links tool failed:', e);
+            warn('verify_links tool failed:', e);
             return 'No se pudieron verificar los links en este momento.';
         }
     }
@@ -1574,7 +1577,7 @@ async function executeTool(
                 apa ? `\nReferencia APA 7 generada:\n${apa}` : '',
             ].filter(Boolean).join('\n');
         } catch (e) {
-            console.warn('resolve_doi tool failed:', e);
+            warn('resolve_doi tool failed:', e);
             return `No se pudieron obtener los metadatos del DOI ${call.args.doi}.`;
         }
     }
@@ -1706,7 +1709,7 @@ async function executeTool(
             ].filter(s => s !== null && s !== undefined).join('\n');
         } catch (e) {
             await send({ status: 'thinking' });
-            console.warn('web_fetch tool failed:', e);
+            warn('web_fetch tool failed:', e);
             return `No se pudo recuperar el contenido de ${rawUrl}.`;
         }
     }
@@ -1767,7 +1770,7 @@ async function executeTool(
         ].filter(Boolean).join('\n');
     }
 
-    console.warn(`executeTool: herramienta desconocida "${call.name}"`);
+    warn(`executeTool: herramienta desconocida "${call.name}"`);
     return '';
 }
 
@@ -1916,6 +1919,7 @@ export async function POST(req: Request) {
             if (hasSummary) {
                 await send({ thought: 'Historial resumido para optimizar el contexto.' });
             }
+            info(`[history] turns=${recentHistory.length} chars≈${recentHistory.reduce((s, m) => s + m.content.length, 0)} hasSummary=${hasSummary}`);
 
             const userMessage = String(message);
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
@@ -1945,6 +1949,7 @@ export async function POST(req: Request) {
 
             // Paso 1: clasificar la tarea
             const taskType = classifyTaskType(effectiveMessage, editScope, false, hasDocument);
+            info(`[task] type=${taskType} editScope=${editScope} hasDocument=${hasDocument}`);
             const planStep = addStep(chain, {
                 phase: 'plan',
                 label: 'Analizando petición',
@@ -2013,6 +2018,7 @@ export async function POST(req: Request) {
                 undefined,
                 blocks?.length,
             );
+            info(`[task] complexity=${complexity} maxLoops=${dynamicMaxLoops} blocks=${blocks?.length ?? 0}`);
 
             // Emitir el plan de tarea al frontend (pasos visibles antes del bucle)
             const initialTaskPlan = buildTaskPlanPayload(
@@ -2050,6 +2056,7 @@ export async function POST(req: Request) {
                 // Filtrar herramientas ya ejecutadas — web_search puede repetirse con queries distintas
                 const repeatable = new Set(['web_search']);
                 let callsToRun = (currentToolCalls ?? []).filter(c => repeatable.has(c.name) || !executedToolNames.includes(c.name));
+                info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} — tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
 
                 if (!longFormToolApplied && aiLongFormPlan && !callsToRun.some(call => call.name === 'plan_long_form_writing')) {
                     callsToRun = [
@@ -2417,7 +2424,7 @@ export async function POST(req: Request) {
                     ].join('\n');
                     documentToolContext = fmt(headResult, `{"from":0,"to":${Math.min(4, blocks.length - 1)}}`) + '\n\n' + fmt(tailResult, `{"from":${tailFrom},"to":${blocks.length - 1}}`);
                 } catch (preflightErr) {
-                    console.warn('[lazy-preflight] read_blocks falló:', preflightErr);
+                    warn('[lazy-preflight] read_blocks falló:', preflightErr);
                 }
             }
 
@@ -2428,7 +2435,7 @@ export async function POST(req: Request) {
                         webContext = publicLookupContext;
                     }
                 } catch (publicLookupErr) {
-                    console.warn('public reference lookup failed, continuing without:', publicLookupErr);
+                    warn('public reference lookup failed, continuing without:', publicLookupErr);
                 }
             }
 
@@ -2535,6 +2542,7 @@ export async function POST(req: Request) {
             const thinkingBudget = generationAttempt > 1
                 ? Math.min(thinkingBudgetBase + 4000, 16384)
                 : thinkingBudgetBase;
+            info(`[gen] attempt=${generationAttempt} provider=${provider} variant=${selectPromptVariant(provider)} complexity=${complexity} thinkingBudget=${thinkingBudget}`);
 
             // Streaming real: los tokens llegan conforme el modelo los genera
             const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
@@ -2559,13 +2567,22 @@ export async function POST(req: Request) {
                     .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
                 { role: 'user' as const, content: prompt },
             ];
+            info(`[prompt] systemPrompt=${systemPrompt.length} prompt=${prompt.length} messages=${editorMessages.length} focusedBlocks=${focusedBlocks?.length ?? 0}`);
             // Session management para Claude Code (patrón OpenClaw: --session-id / --resume)
             let capturedClaudeSessionId: string | undefined;
+            const newClaudeSessionId = crypto.randomUUID();
             const claudeSessionOptions = provider === 'claude-code' ? {
                 resumeSessionId: claudeCodeSessionId as string | undefined,
-                sessionId: claudeCodeSessionId ? undefined : crypto.randomUUID(),
+                sessionId: claudeCodeSessionId ? undefined : newClaudeSessionId,
                 onSessionId: (id: string) => { capturedClaudeSessionId = id; },
             } : {};
+            if (provider === 'claude-code') {
+                if (claudeCodeSessionId) {
+                    info(`[claude-code] resuming session=${claudeCodeSessionId}`);
+                } else {
+                    info(`[claude-code] new session=${newClaudeSessionId}`);
+                }
+            }
 
             const messageStream = llmProvider.stream(
                 systemPrompt,
@@ -2649,6 +2666,7 @@ export async function POST(req: Request) {
             if (sepEndIdx === -1 || jStart === -1 || jEnd === -1) {
                 // Auto-retry si el documento existe y es primer intento (Cline: noToolsUsed → feedback → recursive re-call)
                 if (hasDocument && generationAttempt < 2) {
+                    info(`[gen] retry: no JSON separator in ${buffer.length}-char buffer`);
                     const retryTocLines = (blocks ?? []).slice(0, 20).map((b: any, i: number) =>
                         `[${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 60)}`
                     );
@@ -2844,7 +2862,7 @@ export async function POST(req: Request) {
                                 }
                             }
                         } catch (expansionError) {
-                            console.warn('long-form expansion pass failed:', expansionError);
+                            warn('long-form expansion pass failed:', expansionError);
                         }
                     }
                 }

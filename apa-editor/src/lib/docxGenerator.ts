@@ -1,4 +1,5 @@
 import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink } from 'docx';
+import { log } from './logger';
 
 /** Lee ancho y alto en píxeles de un buffer PNG o JPEG sin dependencias externas. */
 function getImageDimensions(buf: Buffer): { width: number; height: number } | null {
@@ -1017,9 +1018,9 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
 
     // Extract references: prefer metadata; fall back to parsing the text string
     const referenceBlocks = blocks.filter((b: any) => b.type === 'Reference');
-    console.log(`[docxGenerator] Total blocks: ${blocks.length}, Reference blocks: ${referenceBlocks.length}`);
+    log(`[docxGenerator] Total blocks: ${blocks.length}, Reference blocks: ${referenceBlocks.length}`);
     if (referenceBlocks.length > 0) {
-        console.log('[docxGenerator] First ref block:', JSON.stringify(referenceBlocks[0]).slice(0, 200));
+        log('[docxGenerator] First ref block:', JSON.stringify(referenceBlocks[0]).slice(0, 200));
     }
 
     const normalizedReferences = referenceBlocks
@@ -1084,12 +1085,12 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         ]
         : contentBlocks;
 
-    console.log(`[docxGenerator] References for XML injection: ${references.length}`);
+    log(`[docxGenerator] References for XML injection: ${references.length}`);
     if (normalizedReferences.length > 0) {
-        console.log('[docxGenerator] First normalized input ref:', JSON.stringify(normalizedReferences[0]).slice(0, 200));
+        log('[docxGenerator] First normalized input ref:', JSON.stringify(normalizedReferences[0]).slice(0, 200));
     }
     if (references.length > 0) {
-        console.log('[docxGenerator] First alphabetical ref:', JSON.stringify(references[0]).slice(0, 200));
+        log('[docxGenerator] First alphabetical ref:', JSON.stringify(references[0]).slice(0, 200));
     }
 
     // Build citation tag map: "LastName_Year" → "Ref1", also "LastName" → "Ref1" as fallback

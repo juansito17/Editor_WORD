@@ -3,6 +3,7 @@ import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import { enrichReference } from '@/lib/crossrefAgent';
 import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
+import { log, warn } from '@/lib/logger';
 import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
@@ -207,7 +208,7 @@ async function invokeModel(
                 throw error;
             }
 
-            console.warn('Gemini CLI exhausted during format-apa. Falling back to Gemini API.');
+            warn('Gemini CLI exhausted during format-apa. Falling back to Gemini API.');
             return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels, timeoutMs);
         }
     }
@@ -462,7 +463,7 @@ export async function POST(req: Request) {
                             verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
                         } catch (e) {
                             // Fallback to actor blocks if verification fails
-                            console.warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
+                            warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
                         }
                         } else {
                             sendEvent({ status: `Fragmento ${i + 1}/${chunks.length}: verificador omitido.` });
@@ -498,7 +499,7 @@ export async function POST(req: Request) {
                         );
                         finalBlocks = normalizeApaBlocks(finalBlocks);
                     } else {
-                        console.log('Skipping CrossRef enrichment as requested (disableEnrichment: true)');
+                        log('Skipping CrossRef enrichment as requested (disableEnrichment: true)');
                     }
 
                     if (!disableRefCorrection) {
@@ -527,7 +528,7 @@ export async function POST(req: Request) {
                                 finalBlocks = reviewedBlocks;
                             }
                         } catch (referenceError) {
-                            console.warn('Reference AI review failed during format-apa, keeping enriched blocks:', referenceError);
+                            warn('Reference AI review failed during format-apa, keeping enriched blocks:', referenceError);
                         }
                     }
 
@@ -556,7 +557,7 @@ export async function POST(req: Request) {
                                 finalBlocks = reviewedBlocks;
                             }
                         } catch (citationError) {
-                            console.warn('Citation AI review failed during format-apa, keeping enriched blocks:', citationError);
+                            warn('Citation AI review failed during format-apa, keeping enriched blocks:', citationError);
                         }
                     }
                 }
@@ -619,7 +620,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             // so comments remain pending rather than being falsely marked as completed.
                         }
                     } catch (commentError) {
-                        console.warn('Comment application pass failed, keeping structured blocks:', commentError);
+                        warn('Comment application pass failed, keeping structured blocks:', commentError);
                     }
                 }
 

@@ -3,6 +3,7 @@ import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } from '../types';
 import { collectStream } from '../types';
 import { GeminiRestProvider } from './gemini-rest';
+import { warn } from '@/lib/logger';
 
 export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
     apiModelId: GeminiCliModelId;
@@ -64,7 +65,7 @@ export class GeminiCliProvider implements LLMProvider {
             if (!canFallbackFromCliToApi(error, this.cliFallbackToApiEnabled, this.apiKey)) {
                 throw error;
             }
-            console.warn('Gemini CLI exhausted during chat stream. Falling back to Gemini API.');
+            warn('Gemini CLI exhausted during chat stream. Falling back to Gemini API.');
             yield* this.restFallback.stream(system, messages, options);
         }
     }

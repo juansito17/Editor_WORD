@@ -3,6 +3,7 @@ import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { invokeClaudeCode } from '@/lib/claude-code';
+import { warn } from '@/lib/logger';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
 
@@ -393,7 +394,7 @@ async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, c
                 throw error;
             }
 
-            console.warn('Gemini CLI exhausted during citation review. Falling back to Gemini API.');
+            warn('Gemini CLI exhausted during citation review. Falling back to Gemini API.');
             return invokeGeminiRest(prompt, apiKey ?? '', normalizeGeminiRestFallbackModels(fallbackModels), sig);
         }
     }

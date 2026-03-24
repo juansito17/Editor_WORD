@@ -1,4 +1,5 @@
 import { generateHash, getFromCache, setToCache } from './cacheManager';
+import { warn, info } from './logger';
 import {
     fetchUrlText,
     isGeminiQuotaExceededError,
@@ -209,6 +210,7 @@ function getCachedSourceExcerpt(uri: string): SourceExcerpt | null {
     const cacheKey = buildSourceExcerptCacheKey(uri);
     const memoryEntry = sourceExcerptMemoryCache.get(cacheKey);
     if (isFreshExcerptCacheEntry(memoryEntry)) {
+        info(`[search] excerpt cache HIT (memory): ${uri}`);
         return {
             title: memoryEntry.title,
             uri: memoryEntry.uri,
@@ -222,9 +224,11 @@ function getCachedSourceExcerpt(uri: string): SourceExcerpt | null {
 
     const diskEntry = getFromCache(cacheKey) as SourceExcerptCacheEntry | null;
     if (!isFreshExcerptCacheEntry(diskEntry)) {
+        info(`[search] excerpt cache MISS: ${uri}`);
         return null;
     }
 
+    info(`[search] excerpt cache HIT (disk): ${uri}`);
     sourceExcerptMemoryCache.set(cacheKey, diskEntry);
     return {
         title: diskEntry.title,
@@ -319,7 +323,7 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
 
     // Prioridad: Gemini → Serper/Brave → CrossRef
     if (hasGeminiKey) {
-        console.info(`performWebSearch: mode=google queries=${queries.length}`);
+        info(`performWebSearch: mode=google queries=${queries.length}`);
         const settled = await Promise.allSettled(queries.map(async query => ({
             query,
             result: await webSearch(query, apiKey, preferredModel),
@@ -341,13 +345,13 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
                 };
             }
         } else {
-            console.warn('performWebSearch: Gemini quota exhausted; trying alternative providers.');
+            warn('performWebSearch: Gemini quota exhausted; trying alternative providers.');
         }
     }
 
     // Fallback: proveedor alternativo (Serper o Brave)
     if (alternativeProvider) {
-        console.info(`performWebSearch: fallback provider=${alternativeProvider.name} queries=${queries.length}`);
+        info(`performWebSearch: fallback provider=${alternativeProvider.name} queries=${queries.length}`);
         try {
             const altSettled = await Promise.allSettled(
                 queries.map(async query => ({
@@ -365,12 +369,12 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
                 };
             }
         } catch (err) {
-            console.warn(`performWebSearch: alternative provider ${alternativeProvider.name} failed:`, err);
+            warn(`performWebSearch: alternative provider ${alternativeProvider.name} failed:`, err);
         }
     }
 
     // Fallback final: CrossRef bibliográfico público
-    console.info('performWebSearch: mode=public (CrossRef fallback)');
+    info('performWebSearch: mode=public (CrossRef fallback)');
     const publicEntries = await Promise.all(queries.map(async query => ({
         query,
         result: await publicReferenceSearch(query),

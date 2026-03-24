@@ -4,6 +4,8 @@
  * Adaptado de openclaw/src/media/pdf-extract.ts y openclaw/src/agents/tools/web-fetch-utils.ts
  */
 
+import { warn, info } from './logger';
+
 // ── SSRF guard (simplificado) ─────────────────────────────────────────────────
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -454,7 +456,7 @@ function buildWebSearchModelOrder(preferredModel?: WebSearchModelId): WebSearchM
 export async function publicReferenceSearch(query: string): Promise<WebSearchResult> {
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
 
-  console.info(`publicReferenceSearch: Crossref query="${query.trim().slice(0, 120)}"`);
+  info(`publicReferenceSearch: Crossref query="${query.trim().slice(0, 120)}"`);
 
   const matches = await fetchCrossRefBibliographicMatches(query, { rows: 8 });
   if (matches.length === 0) {
@@ -508,7 +510,7 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
   let lastErr: any;
 
   for (const model of searchModels) {
-    console.info(`webSearch: trying model ${model} for query="${query.trim().slice(0, 120)}"`);
+    info(`webSearch: trying model ${model} for query="${query.trim().slice(0, 120)}"`);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
     const res = await fetch(endpoint, {
@@ -535,7 +537,7 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
       (err as any).status = res.status;
       if (res.status === 429 || res.status === 503) {
         lastErr = err;
-        console.warn(`webSearch: ${model} → ${res.status}, trying next fallback...`);
+        warn(`webSearch: ${model} → ${res.status}, trying next fallback...`);
         continue;
       }
       throw err;
@@ -570,7 +572,7 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
       .filter(s => isDomainRelevant(s.uri))
       .slice(0, 8);
 
-    console.info(`webSearch: using model ${model} (${sources.length} sources)`);
+    info(`webSearch: using model ${model} (${sources.length} sources)`);
 
     return { text, sources };
   }

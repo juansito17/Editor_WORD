@@ -6,6 +6,8 @@
  * Inspirado en el enfoque de openclaw (limitHistoryTurns + compaction).
  */
 
+import { warn } from './logger';
+
 export type HistoryMessage = { role: string; content: string };
 
 /** Caracteres estimados por token (heurística estándar para modelos LLM). */
@@ -150,7 +152,7 @@ export async function prepareHistory(
             hasSummary: true,
         };
     } catch (err) {
-        console.warn('[historyUtils] summarizeHistory falló, descartando mitad antigua:', err);
+        warn('[historyUtils] summarizeHistory falló, descartando mitad antigua:', err);
         return { messages: toKeep, hasSummary: false };
     }
 }
