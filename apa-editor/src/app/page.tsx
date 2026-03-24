@@ -183,6 +183,7 @@ interface ChatSession {
   title: string;
   docTitle: string;
   createdAt: number;
+  lastMessageAt?: number;
   blocks: any[];
   chatThread: ChatMessage[];
   canvasHistory?: CanvasRevision[];
@@ -1336,20 +1337,23 @@ export default function Home() {
   const saveSessionsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!currentSessionId || chatThread.length === 0) return;
-    const session: ChatSession = {
-      id: currentSessionId,
-      title: smartSessionTitle(chatThread),
-      docTitle: getDocTitle(result?.blocks ?? []),
-      createdAt: Date.now(),
-      blocks: result?.blocks ?? [],
-      chatThread,
-      canvasHistory,
-      canvasHistoryIndex,
-      comments,
-      checkpoints,
-      rawContent: content,
-    };
     setSessions(prev => {
+      const existing = prev.find(s => s.id === currentSessionId);
+      const session: ChatSession = {
+        id: currentSessionId,
+        title: smartSessionTitle(chatThread),
+        docTitle: getDocTitle(result?.blocks ?? []),
+        createdAt: existing?.createdAt ?? Date.now(),
+        lastMessageAt: Date.now(),
+        blocks: result?.blocks ?? [],
+        chatThread,
+        canvasHistory,
+        canvasHistoryIndex,
+        comments,
+        checkpoints,
+        rawContent: content,
+        favorite: existing?.favorite,
+      };
       const idx = prev.findIndex(s => s.id === currentSessionId);
       const updated = idx >= 0
         ? prev.map(s => s.id === currentSessionId ? session : s)
@@ -1404,7 +1408,14 @@ export default function Home() {
 
   const toggleFavorite = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setSessions(prev => prev.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s));
+    setSessions(prev => {
+      const updated = prev.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s);
+      const session = updated.find(s => s.id === id);
+      if (session) {
+        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => {});
+      }
+      return updated;
+    });
   };
 
   const scrollToBottom = () => {
@@ -3983,7 +3994,7 @@ ${baseMsg}` : ''}`
                       groups.get(key)!.push(s);
                     }
                     const sortedGroups = [...groups.entries()].sort((a, b) =>
-                      Math.max(...b[1].map(s => s.createdAt)) - Math.max(...a[1].map(s => s.createdAt))
+                      Math.max(...b[1].map(s => s.lastMessageAt ?? s.createdAt)) - Math.max(...a[1].map(s => s.lastMessageAt ?? s.createdAt))
                     );
                     return sortedGroups.map(([docTitle, groupSessions]) => {
                       const isExpanded = !collapsedGroups.has(docTitle);
@@ -3992,7 +4003,7 @@ ${baseMsg}` : ''}`
                       const sortedSessions = [...groupSessions].sort((a, b) => {
                         if (a.favorite && !b.favorite) return -1;
                         if (!a.favorite && b.favorite) return 1;
-                        return b.createdAt - a.createdAt;
+                        return (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt);
                       });
                       return (
                         <div key={docTitle}>
@@ -4026,9 +4037,9 @@ ${baseMsg}` : ''}`
                                 <p className="text-xs font-medium text-neutral-800 truncate">{session.title}</p>
                                 <div className="flex items-center gap-2 mt-0.5">
                                   <span className="text-[10px] text-neutral-400">
-                                    {new Date(session.createdAt).toLocaleDateString('es', { day: '2-digit', month: 'short' })}
+                                    {new Date(session.lastMessageAt ?? session.createdAt).toLocaleDateString('es', { day: '2-digit', month: 'short' })}
                                     {' · '}
-                                    {new Date(session.createdAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}
+                                    {new Date(session.lastMessageAt ?? session.createdAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}
                                   </span>
                                   {session.chatThread.length > 0 && (
                                     <span className="text-[10px] text-neutral-400">{Math.floor(session.chatThread.length / 2)} intercambios</span>

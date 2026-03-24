@@ -378,11 +378,13 @@ export interface WebSearchResult {
   sources: { title: string; uri: string }[];
 }
 
-export type WebSearchModelId = 'gemini-2.5-flash' | 'gemini-2.5-flash-lite';
+export type WebSearchModelId = 'gemini-2.5-flash' | 'gemini-2.5-flash-lite' | 'gemini-3-flash-preview' | 'gemini-3.1-flash-lite-preview';
 
 const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [
+  'gemini-3-flash-preview',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite-preview',
 ];
 
 const DEFAULT_GEMINI_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
@@ -446,7 +448,7 @@ function buildGeminiQuotaError(message?: string): Error {
 }
 
 function buildWebSearchModelOrder(preferredModel?: WebSearchModelId): WebSearchModelId[] {
-  if (!preferredModel || !DEFAULT_WEB_SEARCH_MODELS.includes(preferredModel)) {
+  if (!preferredModel) {
     return [...DEFAULT_WEB_SEARCH_MODELS];
   }
 
@@ -513,18 +515,25 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
     info(`webSearch: trying model ${model} for query="${query.trim().slice(0, 120)}"`);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: query }] }],
-        tools: [{ google_search: {} }],
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: query }] }],
+          tools: [{ google_search: {} }],
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (fetchErr: any) {
+      lastErr = fetchErr;
+      warn(`webSearch: ${model} → fetch error (${fetchErr?.name ?? fetchErr?.message}), trying next fallback...`);
+      continue;
+    }
 
     if (!res.ok) {
       const detail = await res.text().catch(() => '');

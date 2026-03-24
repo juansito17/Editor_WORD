@@ -35,16 +35,15 @@ describe('webSearch()', () => {
     vi.restoreAllMocks();
   });
 
-  it('registra en logs el modelo usado cuando la búsqueda tiene éxito', async () => {
-    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+  it('usa gemini-3-flash-preview como modelo por defecto cuando no se especifica preferredModel', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(JSON.stringify(makeGeminiResponse('Resultado de prueba')), { status: 200 })
     );
 
     await webSearch('normas APA 7 citas');
 
-    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('webSearch: trying model gemini-3-flash-preview'));
-    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('webSearch: using model gemini-3-flash-preview'));
+    const [url] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('models/gemini-3-flash-preview:generateContent');
   });
 
   it('usa el modelo preferido como primer intento en búsquedas web', async () => {
