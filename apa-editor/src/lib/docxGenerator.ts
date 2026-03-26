@@ -1,5 +1,6 @@
 import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink } from 'docx';
 import { log } from './logger';
+import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
 
 /** Lee ancho y alto en píxeles de un buffer PNG o JPEG sin dependencias externas. */
 function getImageDimensions(buf: Buffer): { width: number; height: number } | null {
@@ -623,6 +624,30 @@ export function parseReferenceText(text: string): ReferenceMetadata {
 }
 
 /**
+ * Parsea texto con marcadores markdown inline (*italic*, **bold**) y devuelve TextRuns.
+ * Usado para ecuaciones donde las variables deben ir en cursiva y vectores en negrita.
+ */
+function parseMarkdownRuns(
+    text: string,
+    baseProps: { font: string; size: number; color?: string }
+): TextRun[] {
+    const runs: TextRun[] = [];
+    // Regex: captura **bold**, *italic*, o texto literal
+    const regex = /\*\*([^*]+)\*\*|\*([^*]+)\*|([^*]+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+        if (match[1] !== undefined) {
+            runs.push(new TextRun({ text: match[1], ...baseProps, bold: true }));
+        } else if (match[2] !== undefined) {
+            runs.push(new TextRun({ text: match[2], ...baseProps, italics: true }));
+        } else if (match[3] !== undefined) {
+            runs.push(new TextRun({ text: match[3], ...baseProps }));
+        }
+    }
+    return runs;
+}
+
+/**
  * Convierte el texto de un bloque en un array de TextRun / SimpleField.
  * Detecta citas APA en paréntesis — ej. (García, 2023) — y las convierte en
  * campos CITATION de Word que el gestor de fuentes puede reconocer.
@@ -772,6 +797,39 @@ function parseCitationRuns(
     if (last < text.length) runs.push(new TextRun({ text: text.slice(last), ...runProps }));
 
     return runs.length > 0 ? runs : [new TextRun({ text, ...runProps })];
+}
+
+/**
+ * Splits text on **bold** and *italic* markdown markers, then calls parseCitationRuns
+ * on each segment with the appropriate runProps. Handles inline variable formatting
+ * that the AI generates for paragraph text (e.g. *N*, **v**).
+ */
+function parseMarkdownAndCitationRuns(
+    text: string,
+    tagMap: Map<string, string>,
+    baseRunProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string }
+): (TextRun | SimpleField)[] {
+    const result: (TextRun | SimpleField)[] = [];
+    const regex = /\*\*([^*]+)\*\*|\*([^*\n]+)\*/g;
+    let last = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+        if (match.index > last) {
+            result.push(...parseCitationRuns(text.slice(last, match.index), tagMap, baseRunProps));
+        }
+        if (match[1] !== undefined) {
+            // **bold**
+            result.push(...parseCitationRuns(match[1], tagMap, { ...baseRunProps, bold: true }));
+        } else if (match[2] !== undefined) {
+            // *italic*
+            result.push(...parseCitationRuns(match[2], tagMap, { ...baseRunProps, italics: true }));
+        }
+        last = match.index + match[0].length;
+    }
+    if (last < text.length) {
+        result.push(...parseCitationRuns(text.slice(last), tagMap, baseRunProps));
+    }
+    return result.length > 0 ? result : [new TextRun({ text, ...baseRunProps })];
 }
 
 function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, string>, lang: 'en' | 'es' = 'es'): any[] {
@@ -994,6 +1052,34 @@ function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, s
     return docxContent;
 }
 
+/**
+ * Replaces a placeholder paragraph in document.xml with OMML XML.
+ * Uses positional search (not regex) to avoid cross-paragraph greedy matching.
+ * Finds the <w:p> that directly contains the placeholder text and replaces it.
+ */
+function replacePlaceholderParagraph(docXml: string, placeholder: string, replacement: string): string {
+    const placeholderIdx = docXml.indexOf(placeholder);
+    if (placeholderIdx === -1) return docXml;
+
+    // Walk backward from placeholder to find the opening <w:p> (or <w:p>)
+    let start = placeholderIdx;
+    while (start > 0) {
+        start--;
+        if (docXml[start] === '<') {
+            if (docXml.startsWith('w:p>', start + 1) || docXml.startsWith('w:p ', start + 1)) {
+                break;
+            }
+        }
+    }
+
+    // Walk forward from placeholder to find the closing </w:p>
+    const closeTag = '</w:p>';
+    const closeIdx = docXml.indexOf(closeTag, placeholderIdx);
+    if (closeIdx === -1) return docXml;
+
+    return docXml.slice(0, start) + replacement + docXml.slice(closeIdx + closeTag.length);
+}
+
 export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     const docLang = detectDocLang(blocks);
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
@@ -1002,6 +1088,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     let referenceSectionStartIndex = -1;
     let tableCount = 0;
     let figureCount = 0;
+    // Equation blocks: collected during block rendering for OMML post-processing
+    const equationBlocks: Array<{ index: number; latex: string; number?: number | null }> = [];
 
     if (firstReferenceIndex > 0) {
         for (let index = firstReferenceIndex - 1; index >= 0; index--) {
@@ -1312,7 +1400,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año).
                 // Usamos lista negra en lugar de lista blanca para cubrir tipos semánticos custom
                 // (Introduction, Methodology, Conclusion, etc.) generados por el LLM.
-                const NO_CITATIONS_TYPES = new Set(['Reference', 'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Figure', 'Table']);
+                const NO_CITATIONS_TYPES = new Set(['Reference', 'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Figure', 'Table', 'Equation']);
                 const hasCitations = !NO_CITATIONS_TYPES.has(effectiveBlock.type);
                 const textRun = new TextRun({ text, ...baseRunProps });
 
@@ -1320,7 +1408,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     children: effectiveBlock.type === 'Reference' && referenceMeta
                         ? buildReferenceRuns(referenceMeta, docLang)
                         : hasCitations
-                            ? parseCitationRuns(text, tagMap, baseRunProps)
+                            ? parseMarkdownAndCitationRuns(text, tagMap, baseRunProps)
                             : [textRun],
                     spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, // APA double spacing everywhere
                 };
@@ -1370,7 +1458,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                                     size: 24,
                                     color: '000000'
                                 }),
-                                ...parseCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: 24, color: '000000' }),
+                                ...parseMarkdownAndCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: 24, color: '000000' }),
                             ];
                         } else {
                             // APA 7 §2.27: heading must end with period even when there is no inline paragraph
@@ -1425,9 +1513,21 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         // Prepend bullet character
                         paragraphOptions.children = [
                             new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: 24, color: '000000' }),
-                            ...parseCitationRuns(text, tagMap, baseRunProps)
+                            ...parseMarkdownAndCitationRuns(text, tagMap, baseRunProps)
                         ];
                         break;
+                    case 'Equation': {
+                        // Collect equation data for OMML post-processing; emit a placeholder paragraph
+                        const eqIdx = equationBlocks.length;
+                        equationBlocks.push({
+                            index: eqIdx,
+                            latex: text,
+                            number: effectiveBlock.metadata?.number ?? null,
+                        });
+                        paragraphOptions.alignment = AlignmentType.CENTER;
+                        paragraphOptions.children = [new TextRun({ text: eqPlaceholderText(eqIdx), font: 'Times New Roman', size: 24 })];
+                        break;
+                    }
                     case 'Paragraph':
                     default:
                         paragraphOptions.indent = { firstLine: 720 }; // 0.5 in first-line indent
@@ -1650,6 +1750,19 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     `</w:sdt>`,
                 ].join('');
             });
+        }
+
+        // 8. Replace equation placeholders with OMML XML
+        if (equationBlocks.length > 0) {
+            // xmlns:m must be declared on the root <w:document> element — Word requires it there
+            if (!docXml.includes('xmlns:m=')) {
+                docXml = docXml.replace('<w:document ', `<w:document xmlns:m="${OMML_NAMESPACE}" `);
+            }
+            for (const eq of equationBlocks) {
+                const placeholder = eqPlaceholderText(eq.index);
+                const ommlXml = buildEquationXml(eq.latex, eq.number);
+                docXml = replacePlaceholderParagraph(docXml, placeholder, ommlXml);
+            }
         }
 
         zip.file('word/document.xml', docXml);

@@ -11,6 +11,8 @@ function generateId(): string {
   });
 }
 import React, { useRef, useState, useEffect, useCallback } from 'react';
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus, Plus, Star } from 'lucide-react';
@@ -2440,6 +2442,28 @@ ${baseMsg}` : ''}`
               <p style={{ ...base }}>
                 <em>Nota.</em>{' '}{renderInline(String(fm.note).replace(/^Nota\.\s*/i, ''))}
               </p>
+            )}
+          </div>
+        );
+      }
+      case 'Equation': {
+        const eqText = String(block.text ?? '');
+        const eqNum = block.metadata?.number;
+        // Convert *var* → \textit{var} and **var** → \mathbf{var} for KaTeX
+        const latexText = eqText
+          .replace(/\*\*([^*]+)\*\*/g, '\\mathbf{$1}')
+          .replace(/\*([^*\n]+)\*/g, '\\textit{$1}');
+        let rendered = '';
+        try {
+          rendered = katex.renderToString(latexText, { displayMode: true, throwOnError: false, trust: true });
+        } catch {
+          rendered = `<span style="color:red">${eqText}</span>`;
+        }
+        return (
+          <div key={index} style={{ ...base, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', margin: '8px 0' }}>
+            <div dangerouslySetInnerHTML={{ __html: rendered }} />
+            {eqNum != null && (
+              <span style={{ ...base, position: 'absolute', right: 0, lineHeight: '2' }}>({eqNum})</span>
             )}
           </div>
         );

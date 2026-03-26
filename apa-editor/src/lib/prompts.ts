@@ -406,7 +406,17 @@ Reglas de bloques APA 7:
     - Autores estructurados (opcional pero preferido): "authors":[{"last":"Apellido","first":"N."},{"corporate":"OMS"}] — si se provee, el sistema lo usa directamente sin parsear el string "author"
     Para referencias sin fecha usa "year":"s.f." en español o "year":"n.d." en inglés.
     Tipos válidos: "Book" | "JournalArticle" | "InternetSite" | "DocumentFromInternetSite" | "BookSection" | "Report"
-- ListItem: solo el texto del ítem, sin viñeta.`;
+- ListItem: solo el texto del ítem, sin viñeta.
+- Equation: ecuaciones y fórmulas matemáticas APA 7. El campo "text" acepta sintaxis mixta: markdown inline (*variable* = cursiva, **vector** = negrita) combinado con LaTeX para estructuras complejas (\frac{}{}, \sqrt{}, ^{} _{}, griegas \alpha \sigma etc., operadores \times \cdot \leq \approx \sum_{}{} \int_{}{}, delimitadores \left( \right), \mathbf{}). El exportador a Word convierte todo a ecuación editable (OMML). Reglas APA 7:
+  * Variables escalares: *N*, *Z*, *p*, *q* (cursiva, igual que en el texto del documento).
+  * Vectores/matrices: **v** o \mathbf{v}.
+  * Ecuaciones referenciadas en el texto se numeran con "metadata.number" (entero).
+  * La ecuación se centra; el número aparece entre paréntesis al margen derecho.
+  * Sin referencia en el texto → omite "metadata.number".
+  Ejemplos:
+    Simple: {"type":"Equation","text":"*N* = 84.214","metadata":{"number":1}}
+    Cociente: {"type":"Equation","text":"*n* = \\frac{*Z*^{2} \\cdot *p* \\cdot *q* \\cdot *N*}{*e*^{2}(*N*-1)+*Z*^{2} \\cdot *p* \\cdot *q*}","metadata":{"number":2}}
+    Sin número: {"type":"Equation","text":"E = mc^{2}"}`;
 
     // Aplicar variante según modelo — inspirado en Cline PromptRegistry
     if (promptVariant === 'copilot') {
