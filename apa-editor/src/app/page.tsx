@@ -1384,26 +1384,33 @@ export default function Home() {
     setChatView('chat');
   };
 
-  const restoreSession = (session: ChatSession) => {
-    const restoredHistory = session.canvasHistory && session.canvasHistory.length > 0
-      ? session.canvasHistory
-      : (session.blocks.length > 0 ? [createCanvasRevision(session.blocks, 'chat', 'Documento restaurado')] : []);
+  const restoreSession = async (session: ChatSession) => {
+    let full: ChatSession = session;
+    try {
+      const res = await fetch(`/api/sessions?id=${encodeURIComponent(session.id)}`);
+      if (res.ok) full = await res.json();
+    } catch { /* usar datos en memoria */ }
+
+    const restoredHistory = full.canvasHistory && full.canvasHistory.length > 0
+      ? full.canvasHistory
+      : (full.blocks && full.blocks.length > 0 ? [createCanvasRevision(full.blocks, 'chat', 'Documento restaurado')] : []);
     const restoredIndex = restoredHistory.length === 0
       ? -1
-      : Math.min(Math.max(session.canvasHistoryIndex ?? restoredHistory.length - 1, 0), restoredHistory.length - 1);
+      : Math.min(Math.max(full.canvasHistoryIndex ?? restoredHistory.length - 1, 0), restoredHistory.length - 1);
 
     const currentBlocks = restoredIndex >= 0 ? restoredHistory[restoredIndex].blocks : [];
-    const restoredComments = remapCommentBlockIndices(session.comments ?? [], currentBlocks);
+    const restoredComments = remapCommentBlockIndices(full.comments ?? [], currentBlocks);
 
-    setCurrentSessionId(session.id);
-    setChatThread(session.chatThread);
-    setClaudeCodeSessionId(session.claudeCodeSessionId);
+    setCurrentSessionId(full.id);
+    setChatThread(full.chatThread ?? []);
+    setClaudeCodeSessionId(full.claudeCodeSessionId);
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
-    setCheckpoints(session.checkpoints ?? []);
-    setContent(session.rawContent ?? '');
+    setCheckpoints(full.checkpoints ?? []);
+    setContent(full.rawContent ?? '');
     setChatView('chat');
     setIsChatOpen(true);
+    setTimeout(scrollToBottom, 150);
   };
 
   const deleteSession = (id: string, e: React.MouseEvent) => {
@@ -1427,6 +1434,10 @@ export default function Home() {
   const scrollToBottom = () => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
+
+  useEffect(() => {
+    if (isChatOpen) setTimeout(scrollToBottom, 150);
+  }, [isChatOpen]);
 
   // ── Lógica de Comentarios ──────────────────────────────────────────────────
   const handleSelectComment = (comment: Comment) => {
@@ -4069,8 +4080,8 @@ ${baseMsg}` : ''}`
                                     {' · '}
                                     {new Date(session.lastMessageAt ?? session.createdAt).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}
                                   </span>
-                                  {session.chatThread.length > 0 && (
-                                    <span className="text-[10px] text-neutral-400">{Math.floor(session.chatThread.length / 2)} intercambios</span>
+                                  {((session as any).messageCount ?? session.chatThread?.length ?? 0) > 0 && (
+                                    <span className="text-[10px] text-neutral-400">{Math.floor(((session as any).messageCount ?? session.chatThread?.length ?? 0) / 2)} intercambios</span>
                                   )}
                                 </div>
                               </div>

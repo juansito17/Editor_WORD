@@ -7,6 +7,19 @@ function sessionPath(id: string) {
   return path.join(DATA_DIR, `${id}.json`);
 }
 
+function readSession(id: string): unknown | null {
+  try { return JSON.parse(fs.readFileSync(sessionPath(id), 'utf8')); }
+  catch { return null; }
+}
+
+function sessionSummary(session: any) {
+  const { chatThread, blocks, canvasHistory, checkpoints, rawContent, comments, ...meta } = session;
+  return {
+    ...meta,
+    messageCount: Array.isArray(chatThread) ? chatThread.length : 0,
+  };
+}
+
 function readAllSessions(): unknown[] {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -15,7 +28,9 @@ function readAllSessions(): unknown[] {
       try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, f), 'utf8')); }
       catch { return null; }
     }).filter(Boolean);
-    return sessions.sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    return sessions
+      .sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .map(sessionSummary);
   } catch {
     return [];
   }
@@ -26,7 +41,14 @@ function writeSession(session: any) {
   fs.writeFileSync(sessionPath(session.id), JSON.stringify(session));
 }
 
-export async function GET() {
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const id = searchParams.get('id');
+  if (id) {
+    const session = readSession(id);
+    if (!session) return Response.json({ error: 'Not found' }, { status: 404 });
+    return Response.json(session);
+  }
   return Response.json(readAllSessions());
 }
 
