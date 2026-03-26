@@ -38,29 +38,16 @@ Corregir y normalizar referencias de tipos especializados con criterio conservad
 
 ## Salida Esperada
 
-Devuelve JSON valido (sin markdown):
-{
-  "explanation": "resumen breve de correcciones",
-  "updates": [
-    {
-      "blockIndex": 0,
-      "referenceType": "thesis|conference|dataset|software|audiovisual|legislation",
-      "newText": "referencia normalizada APA 7",
-      "metadata": {
-        "type": "Report",
-        "author": "",
-        "year": "",
-        "title": "",
-        "publisher": "",
-        "doi": "",
-        "url": ""
-      },
-      "missingFields": ["opcional"]
-    }
-  ]
-}
+Usa el formato estándar del proyecto con operaciones quirúrgicas:
+
+---JSON---
+{"ops": [{"op": "modify", "index": N, "block": {...bloque Reference completo y corregido...}}], "explanation": "resumen de correcciones"}
+---EXPLICACIÓN---
+
+- Usa `op: "modify"` por cada referencia corregida con su `index` y el bloque completo actualizado.
+- Si no hay nada que corregir, devuelve `"ops": []`.
 
 ## Restricciones
 
 - No modificar bloques que no sean Reference.
-- No emitir texto fuera del JSON.
+- No inventar campos que no puedas inferir del texto original.

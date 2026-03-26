@@ -245,11 +245,11 @@ TAREAS PRINCIPALES:
    D) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
       → Pregunta qué quiere hacer. Devuelve "blocks": null.
 
-2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference).
-2.1 Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
-2.2 Formato de citas intratextuales por defecto: usa estilo parentético (Autor, Año). Evita formato narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
-2.3 Para tres o más autores intratextuales usa "et al." desde la primera cita.
-2.4 Cuando un paréntesis agrupa múltiples fuentes, ordénalas alfabéticamente por apellido del primer autor y sepáralas con punto y coma: (Clearomni, 2024; Laudon & Traver, 2021; Webkul, 2024). Nunca uses un orden distinto al alfabético.
+2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference):
+   - Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
+   - Citas intratextuales por defecto: formato parentético (Autor, Año). Evita narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
+   - Para tres o más autores usa "et al." desde la primera cita (sin cursiva).
+   - Citas múltiples en un paréntesis: orden alfabético por apellido del primer autor, separadas con punto y coma: (Autor A, 2020; Autor B, 2021; Autor C, 2022).
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
 }
@@ -357,9 +357,6 @@ INSTRUCCIÓN DEL USUARIO:
 PRIORIDAD OPERATIVA:
 - Obedece primero la intención literal del mensaje actual del usuario.
 - No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
-- Redacta las citas intratextuales en formato parentético APA 7: (Autor, Año).
-- Usa "et al." desde la primera cita cuando haya tres o más autores.
-- Cuando un paréntesis agrupa múltiples fuentes, ordénalas alfabéticamente por apellido del primer autor separadas por punto y coma: (Autor A, año; Autor B, año; Autor C, año).
 
 ${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}${documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : ''}
 
@@ -395,7 +392,7 @@ Reglas de bloques APA 7:
 - chart-request: OBLIGATORIO para cualquier gráfica nueva generada por el sistema (barras, líneas, dispersión, pastel, histograma, etc.). NUNCA uses Figure para crear gráficas; usa siempre chart-request. El frontend lo convierte automáticamente en imagen. Formato: {"type":"chart-request","spec":{"chart_type":"bar","title":"Título descriptivo","xlabel":"Eje X","ylabel":"Eje Y","data":[10,20,30],"labels":["A","B","C"],"note":"Nota APA 7."}}.
 - Reference: sangría francesa 0.5in. El formato cambia según la fuente.
     Libro: Apellido, A. (Año). *Título*. Editorial.
-    Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45-67. https://doi.org/...
+    Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45–67. https://doi.org/...
     Web: Autor u organización. (Año). Título de la página. Sitio web. URL
     Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
     - Campos comunes: "type", "author", "year", "title", "url"

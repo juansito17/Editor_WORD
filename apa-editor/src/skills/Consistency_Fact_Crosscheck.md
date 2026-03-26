@@ -29,23 +29,28 @@ Detectar y priorizar contradicciones internas, desalineaciones numericas y confl
 
 ## Salida Esperada
 
-Devuelve JSON valido (sin markdown):
-{
-  "summary": "resumen breve",
-  "issues": [
-    {
-      "severity": "critical|major|minor",
-      "location": "section|blockIndex|table|figure",
-      "type": "numeric_mismatch|logical_conflict|terminology_drift|cross_reference_error|citation_mismatch",
-      "description": "descripcion del problema",
-      "suggestedFix": "correccion sugerida o pregunta de aclaracion"
-    }
-  ],
-  "criticalCount": 0
-}
+Devuelve ESTRICTAMENTE el JSON estándar del proyecto (sin texto antes ni después):
+
+---JSON---
+{"ops": [], "explanation": "reporte completo aquí"}
+---EXPLICACIÓN---
+
+En `explanation` escribe el reporte en Markdown:
+
+**Resumen:** [frase breve: N inconsistencias, N críticas]
+
+Para cada problema:
+- **Ubicación (bloque N / Tabla / Figura):** descripcion
+- **Tipo:** Desajuste numérico / Conflicto lógico / Deriva terminológica / Error de referencia cruzada / Incompatibilidad con cita
+- **Severidad:** 🔴 Crítica / 🟡 Mayor / 🟢 Menor
+- **Sugerencia:** correccion o pregunta de aclaracion
+
+Al final:
+---
+**Problemas encontrados:** N | **Críticos:** N | **Mayores:** N
 
 ## Restricciones
 
+- Siempre `"ops": []` — este skill no modifica el documento.
 - No inventar datos para cerrar inconsistencias.
 - No reescribir todo el documento; limitarse a inconsistencias identificables.
-- No emitir salida fuera del JSON.

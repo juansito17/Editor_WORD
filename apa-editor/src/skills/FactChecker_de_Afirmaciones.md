@@ -33,22 +33,29 @@ Verificar afirmaciones del texto contra evidencia disponible (referencias, conte
 
 ## Salida Esperada
 
-Devuelve un JSON valido (sin markdown):
-{
-  "summary": "resumen breve de hallazgos",
-  "checkedClaims": [
-    {
-      "claim": "texto de la afirmacion",
-      "status": "supported|partially_supported|unsupported|not_verifiable",
-      "evidence": ["fuente o fragmento"],
-      "risk": "low|medium|high",
-      "suggestedRewrite": "opcional"
-    }
-  ],
-  "highRiskCount": 0
-}
+Devuelve ESTRICTAMENTE el JSON estándar del proyecto (sin texto antes ni después):
+
+---JSON---
+{"ops": [], "explanation": "reporte completo aquí"}
+---EXPLICACIÓN---
+
+En `explanation` escribe el reporte completo en Markdown con este formato:
+
+**Resumen:** [frase breve: N afirmaciones revisadas, N riesgos altos]
+
+Para cada afirmacion verificable:
+- **Afirmacion (bloque N):** texto
+- **Estado:** ✅ Soportada / ⚠️ Parcialmente soportada / ❌ Sin soporte / 🔍 No verificable
+- **Evidencia:** fuente, DOI o URL (o ausencia)
+- **Riesgo:** Bajo / Medio / Alto
+- **Sugerencia** *(si aplica)*: reformulacion o fuente a agregar
+
+Al final:
+---
+**Revisadas:** N | **Riesgo alto:** N | **Sin soporte:** N
 
 ## Restricciones
 
+- Siempre `"ops": []` — este skill no modifica el documento.
 - Prohibido inventar fuentes o estadisticas.
-- No producir prologo ni explicaciones fuera del JSON.
+- No omitir afirmaciones relevantes por exceso de cautela.

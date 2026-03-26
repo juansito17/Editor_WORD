@@ -15,10 +15,10 @@ Garantizar que cada detalle del documento cumpla con la normativa APA 7 de forma
 ## Puntos Críticos de Revisión:
 1. **Encabezados:**
    - Nivel 1: Centrado, Negrita, Title Case. Usado para encabezados de sección principal.
-   - Nivel 2: Alineado a la izquierda, Negrita.
-   - Nivel 3: Alineado a la izquierda, Negrita Cursiva.
-   - Nivel 4: Sangría, negrita, termina con punto y continúa en la misma línea.
-   - Nivel 5: Sangría, negrita cursiva, termina con punto y continúa en la misma línea.
+   - Nivel 2: Alineado a la izquierda, Negrita, Title Case.
+   - Nivel 3: Alineado a la izquierda, Negrita Cursiva, Title Case.
+   - Nivel 4: Sangría 0.5in, Negrita, Title Case, termina con punto y continúa en la misma línea.
+   - Nivel 5: Sangría 0.5in, Negrita Cursiva, Title Case, termina con punto y continúa en la misma línea.
 2. **Citas Intratextuales:** Usa por defecto el formato parentético `(Autor, Año)`. Usa cita narrativa `Autor (Año)` solo cuando el usuario lo solicite explícitamente. Maneja correctamente `et al.` para tres o más autores desde la primera cita.
    - Política técnica obligatoria: para dos autores parentéticos usa `&`; para tres o más usa `et al.` desde la primera mención.
    - Citas directas cortas (<40 palabras): entre comillas dobles, incluyen `p. XX`.
@@ -29,6 +29,7 @@ Garantizar que cada detalle del documento cumpla con la normativa APA 7 de forma
 4. **Tablas y Figuras:** Verifica que tengan el número, título y notas en el formato correcto.
 5. **Abstract/Resumen:** Encabezado Level 1 (negrita, centrado), 150–250 palabras, sin sangría en primera línea. Palabras clave al final en formato `*Palabras clave:*` itálica + términos en minúscula separados por comas.
 6. **Formato tipográfico:** Un solo espacio después de punto. Números menores a 10 en letras, 10 en adelante en cifras (excepto estadísticas, medidas y unidades).
+7. **Formato de página:** Márgenes de 1 pulgada (2.54 cm) en todos los lados. Fuente 12pt (Times New Roman, Calibri u otra legible). Doble espacio en todo el documento (cuerpo, abstract, referencias, pies de tabla/figura). Sangría de primera línea 0.5in en párrafos regulares. Número de página en esquina superior derecha comenzando desde la portada (página 1).
 
 ## Restricciones:
 - No inventes referencias ni completes metadatos dudosos con suposiciones.
