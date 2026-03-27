@@ -211,6 +211,9 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
         'Si una referencia está incompleta y no puedes completarla con confianza, mejora solo lo seguro y explícalo.',
+        'Títulos de artículos, capítulos y libros en sentence case (solo primera palabra y nombres propios en mayúscula). Los nombres de revistas sí van en Title Case.',
+        'DOIs siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx" ni otro formato abreviado.',
+        'Ordena la lista de referencias alfabéticamente por apellido del primer autor. Si coincide autor, ordena por año (más antiguo primero). Si coinciden autor y año, ordena por título.',
     ].join('\n');
 
     return [

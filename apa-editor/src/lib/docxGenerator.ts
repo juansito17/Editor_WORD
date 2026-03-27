@@ -1,4 +1,4 @@
-import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink } from 'docx';
+import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink, TabStopType } from 'docx';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
 
@@ -1289,7 +1289,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     }
 
                     // APA 7 §2.8: professional papers include running head (ALL CAPS, flush left)
-                    if (runningHead && !headerImageBlock?.metadata?.src) {
+                    if (runningHead) {
                         children.push(new TextRun({ text: runningHead, font: 'Times New Roman', size: 24 }));
                     }
 
@@ -1507,7 +1507,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         paragraphOptions.style = 'Bibliography';
                         break;
                     case 'ListItem':
-                        paragraphOptions.indent = { left: 720, hanging: 360 }; // APA-like list hanging indent
+                        paragraphOptions.indent = { left: 720, hanging: 720 }; // APA: bullet at margin, text at 0.5"
+                        paragraphOptions.tabStops = [{ type: TabStopType.LEFT, position: 720 }];
                         paragraphOptions.keepLines = true; // Keep each list item together (multi-line)
                         // Prepend bullet character
                         paragraphOptions.children = [

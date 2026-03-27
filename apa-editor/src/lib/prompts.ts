@@ -250,6 +250,9 @@ TAREAS PRINCIPALES:
    - Citas intratextuales por defecto: formato parentético (Autor, Año). Evita narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
    - Para tres o más autores usa "et al." desde la primera cita (sin cursiva).
    - Citas múltiples en un paréntesis: orden alfabético por apellido del primer autor, separadas con punto y coma: (Autor A, 2020; Autor B, 2021; Autor C, 2022).
+   - Citas directas (reproducción textual): agrega siempre el número de página: (Autor, Año, p. 45) o (Autor, Año, pp. 45–47). Usa "p." para una página y "pp." para un rango. El rango lleva guión largo (–), no guión corto (-).
+   - Autores corporativos: en la primera mención incluye el acrónimo entre corchetes si es una sigla conocida: (Organización Mundial de la Salud [OMS], 2020); en menciones posteriores usa solo el acrónimo: (OMS, 2022).
+   - Autores sin nombre individual (corporativos, instituciones): cita con el nombre completo de la organización: (Ministerio de Educación, 2021).
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
 }
@@ -391,9 +394,15 @@ Reglas de bloques APA 7:
 - Figure: figuras, diagramas o imágenes. Título descriptivo en 'metadata.title', notas en 'metadata.note'. Para imágenes adjuntadas por el usuario al chat, usa el token '__ATTACHED_IMAGE_0__' (primera imagen), '__ATTACHED_IMAGE_1__' (segunda), etc. en 'metadata.src' — el sistema lo reemplaza automáticamente con el base64 real. NO uses Figure para gráficas nuevas generadas desde datos. Opcionalmente: 'metadata.width' (ancho en puntos, ej. 150) para escalar la imagen; 'metadata.float' para posición flotante con texto envolvente: {"h":"left"|"right"|"center","v":"top"|"bottom"|"center"} para alinear relativo al margen, o {"offsetX":pt,"offsetY":pt} para posición absoluta desde la esquina de la página (1pt=1/72in, esquina sup-izq aprox offsetX:36,offsetY:36). Ejemplo logo esquina: {"type":"Figure","metadata":{"src":"__ATTACHED_IMAGE_0__","title":"Logo","float":{"offsetX":36,"offsetY":36},"width":120}}.
 - chart-request: OBLIGATORIO para cualquier gráfica nueva generada por el sistema (barras, líneas, dispersión, pastel, histograma, etc.). NUNCA uses Figure para crear gráficas; usa siempre chart-request. El frontend lo convierte automáticamente en imagen. Formato: {"type":"chart-request","spec":{"chart_type":"bar","title":"Título descriptivo","xlabel":"Eje X","ylabel":"Eje Y","data":[10,20,30],"labels":["A","B","C"],"note":"Nota APA 7."}}.
 - Reference: sangría francesa 0.5in. El formato cambia según la fuente.
-    Libro: Apellido, A. (Año). *Título*. Editorial.
-    Artículo: Apellido, A. (Año). Título del artículo. *Revista, 12*(3), 45–67. https://doi.org/...
-    Web: Autor u organización. (Año). Título de la página. Sitio web. URL
+    Libro: Apellido, A. (Año). *Título en sentence case*. Editorial.
+    Artículo: Apellido, A. (Año). Título del artículo en sentence case. *Nombre de la Revista, 12*(3), 45–67. https://doi.org/...
+    Web: Autor u organización. (Año). Título en sentence case. Nombre del Sitio Web. URL
+    REGLAS CRÍTICAS para referencias (APA 7):
+    1. SENTENCE CASE en títulos de artículos, capítulos y libros: solo mayúscula en la primera palabra, tras dos puntos, y en nombres propios. CORRECTO: "Efectos del aprendizaje en la memoria". INCORRECTO: "Efectos Del Aprendizaje En La Memoria". Los nombres de revistas SÍ van en Title Case (cada palabra importante en mayúscula).
+    2. GUIÓN LARGO (–) en rangos de páginas, nunca guión corto (-). Correcto: pp. 45–67. Incorrecto: pp. 45-67.
+    3. DOI siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx".
+    4. ORDEN ALFABÉTICO: las referencias deben estar ordenadas alfabéticamente por el apellido del primer autor. Si el primer autor coincide, ordena por año (más antiguo primero). Si el autor y el año coinciden, ordena por título.
+    5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
     Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
     - Campos comunes: "type", "author", "year", "title", "url"
     - Libro/capítulo: "publisher", "edition", "editionFormatted" (string pre-formateado p.ej. "(3.ª ed.)" — usar en vez de "edition" cuando el formato es irregular), "city"

@@ -2318,7 +2318,7 @@ ${baseMsg}` : ''}`
         );
       }
       case 'BlockQuote':
-        return <p key={index} style={{ ...base, paddingLeft: '0.5in', paddingRight: '0.5in' }}>{ri(block.text)}</p>;
+        return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{ri(block.text)}</p>;
       case 'Reference': {
         const referenceWarnings = block.metadata ? getReferenceCanvasWarnings(block.metadata) : [];
         return (
@@ -2337,9 +2337,9 @@ ${baseMsg}` : ''}`
       }
       case 'ListItem':
         return (
-          <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start', paddingLeft: '0.5in', textIndent: '-0.25in' }}>
-            <span style={{ marginRight: '0.25in', width: '0.1in', flexShrink: 0 }}>&bull;</span>
-            <span>{ri(block.text.replace(/^[•\-]\s*/, ''))}</span>
+          <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start' }}>
+            <span style={{ width: '0.5in', flexShrink: 0 }}>&bull;</span>
+            <span style={{ flex: 1 }}>{ri(block.text.replace(/^[•\-]\s*/, ''))}</span>
           </div>
         );
       case 'Table': {
