@@ -2444,7 +2444,7 @@ ${baseMsg}` : ''}`
               </p>
             )}
             {fm.src
-              ? <img src={fm.src} alt={fm.title || 'Figura'} style={{ maxWidth: '100%', display: 'block', margin: '0 auto' }} />
+              ? <img src={fm.src} alt={fm.title || 'Figura'} style={{ maxWidth: '100%', display: 'block', marginTop: 0, marginRight: 'auto', marginBottom: 0, marginLeft: 'auto' }} />
               : isErrorFigure
                 ? <p style={{ ...base, textAlign: 'center', color: '#ef4444' }}>{fm.note}</p>
                 : <p style={{ ...base, textAlign: 'center', color: '#9ca3af', fontStyle: 'italic' }}>[Imagen no disponible]</p>
@@ -2471,7 +2471,7 @@ ${baseMsg}` : ''}`
           rendered = `<span style="color:red">${eqText}</span>`;
         }
         return (
-          <div key={index} style={{ ...base, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', margin: '8px 0' }}>
+          <div key={index} style={{ ...base, display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', marginTop: '8px', marginBottom: '8px' }}>
             <div dangerouslySetInnerHTML={{ __html: rendered }} />
             {eqNum != null && (
               <span style={{ ...base, position: 'absolute', right: 0, lineHeight: '2' }}>({eqNum})</span>

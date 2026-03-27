@@ -96,7 +96,7 @@
     },
     {
         "name": "correct_references",
-        "description": "Corrige o actualiza la lista final de referencias en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía, O cuando pida agregar, añadir, incluir o poner URLs, enlaces, links o DOIs a las referencias. Esta herramienta también busca y añade los enlaces cuando el usuario lo solicita.",
+        "description": "Corrige o actualiza la lista final de referencias existentes en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía ya presente en el documento, O cuando pida agregar URLs o DOIs a las referencias existentes. IMPORTANTE: NO uses esta herramienta para añadir, generar o insertar nuevas referencias a la bibliografía a partir de citas huérfanas en el texto. Para resolver el problema de citas sin referencia, NO llames esta herramienta; el Editor Principal se encargará de insertar los bloques correspondientes.",
         "parameters": {
             "type": "object",
             "properties": {}

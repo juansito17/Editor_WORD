@@ -417,11 +417,10 @@ Reglas de bloques APA 7:
 
     // Aplicar variante según modelo — inspirado en Cline PromptRegistry
     if (promptVariant === 'copilot') {
-        // GitHub Copilot tiene límite de ~4k chars en system prompt; truncar preservando las instrucciones críticas
-        const MAX_COPILOT_CHARS = 4000;
-        return basePrompt.length > MAX_COPILOT_CHARS
-            ? basePrompt.slice(0, MAX_COPILOT_CHARS) + '\n[Contexto truncado por límite de modelo]'
-            : basePrompt;
+        // GitHub Copilot Copilot models like GPT-4o actually support large contexts.
+        // Truncating the prompt removes critical formatting instructions at the end.
+        // We return the full basePrompt here, and if necessary, githubCopilot.ts handles merging it into the user prompt.
+        return basePrompt;
     }
 
     if (promptVariant === 'claude') {

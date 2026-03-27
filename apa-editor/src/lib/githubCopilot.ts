@@ -94,8 +94,9 @@ export function resolveGitHubTokenFromSources(params: {
     }
 
     const envCandidates: Array<[string, string | undefined]> = [
-        ['env:GITHUB_TOKEN', env.GITHUB_TOKEN],
+        ['env:COPILOT_GITHUB_TOKEN', env.COPILOT_GITHUB_TOKEN],
         ['env:GH_TOKEN', env.GH_TOKEN],
+        ['env:GITHUB_TOKEN', env.GITHUB_TOKEN],
         ['env:GITHUB_PAT', env.GITHUB_PAT],
     ];
 
@@ -167,7 +168,11 @@ function buildCopilotCompletionError(status: number, detail: string, triedUrls: 
         return new Error(`GitHub Copilot devolvió 404 en completions. Se probaron estas rutas: ${triedUrls.join(', ')}.`);
     }
 
-    return new Error(`GitHub Copilot error ${status}: ${trimmedDetail || 'sin detalle'}`);
+    const err = new Error(`GitHub Copilot error ${status}: ${trimmedDetail || 'sin detalle'}`);
+    if (trimmedDetail.includes('model_max_prompt_tokens_exceeded') || trimmedDetail.includes('exceeds the limit')) {
+        (err as any).code = 'model_max_prompt_tokens_exceeded';
+    }
+    return err;
 }
 
 export function buildCopilotIdeHeaders(): Record<string, string> {
@@ -332,7 +337,7 @@ async function createCopilotRequestInit(options: CreateCopilotChatCompletionOpti
                 ...buildCopilotIdeHeaders(),
             },
             body: JSON.stringify({
-                model,
+                ...(model && model !== 'auto' ? { model } : {}),
                 messages: options.messages,
                 temperature: options.temperature ?? 0.2,
                 max_tokens: options.maxTokens ?? 8192,
@@ -347,9 +352,20 @@ async function createCopilotRequestInit(options: CreateCopilotChatCompletionOpti
 
 export async function createCopilotChatCompletion(options: CreateCopilotChatCompletionOptions): Promise<any> {
     const { urls, init } = await createCopilotRequestInit(options, false);
-    const response = await fetchCopilotCompletionResponse(urls, init);
 
-    return response.json();
+    try {
+        const response = await fetchCopilotCompletionResponse(urls, init);
+        return await response.json();
+    } catch (error: any) {
+        if (error.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
+            // Fallback a modelo de alto contexto (gpt-4o tiene 128k context window en Copilot)
+            const fallbackOptions = { ...options, model: 'gpt-4o' };
+            const fallback = await createCopilotRequestInit(fallbackOptions, false);
+            const fallbackResponse = await fetchCopilotCompletionResponse(fallback.urls, fallback.init);
+            return await fallbackResponse.json();
+        }
+        throw error;
+    }
 }
 
 export async function invokeCopilotTextCompletion(options: {
@@ -389,18 +405,32 @@ export async function* streamCopilotTextCompletion(options: {
     maxTokens?: number;
     signal?: AbortSignal;
 }): AsyncGenerator<string> {
-    const { urls, init } = await createCopilotRequestInit({
+    const baseOptions = {
         githubToken: options.githubToken,
         model: options.model,
         messages: [
-            { role: 'system', content: options.systemPrompt },
-            { role: 'user', content: options.prompt },
+            { role: 'system' as const, content: options.systemPrompt },
+            { role: 'user' as const, content: options.prompt },
         ],
         temperature: options.temperature,
         maxTokens: options.maxTokens,
         signal: options.signal,
-    }, true);
-    const response = await fetchCopilotCompletionResponse(urls, init);
+    };
+
+    const { urls, init } = await createCopilotRequestInit(baseOptions, true);
+
+    let response: Response;
+    try {
+        response = await fetchCopilotCompletionResponse(urls, init);
+    } catch (error: any) {
+        if (error.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
+            const fallbackOptions = { ...baseOptions, model: 'gpt-4o' };
+            const fallback = await createCopilotRequestInit(fallbackOptions, true);
+            response = await fetchCopilotCompletionResponse(fallback.urls, fallback.init);
+        } else {
+            throw error;
+        }
+    }
 
     if (!response.body) {
         throw new Error('GitHub Copilot no devolvió un cuerpo de streaming.');

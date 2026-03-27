@@ -14,6 +14,7 @@ import {
     resolveGitHubTokenFromSources,
 } from '../src/lib/githubCopilot';
 import {
+    COPILOT_XHIGH_MODEL_IDS,
     DEFAULT_GITHUB_COPILOT_MODEL,
     normalizeGitHubCopilotModel,
 } from '../src/lib/githubCopilotModels';
@@ -67,8 +68,13 @@ describe('githubCopilot utils', () => {
         ]);
     });
 
-    it('falls back to the default model when the input is unknown', () => {
+    it('falls back to the default model (auto) when the input is unknown', () => {
+        expect(normalizeGitHubCopilotModel('modelo-inexistente')).toBe('auto');
         expect(normalizeGitHubCopilotModel('modelo-inexistente')).toBe(DEFAULT_GITHUB_COPILOT_MODEL);
+    });
+
+    it('accepts "auto" as a valid copilot model (auto model selection)', () => {
+        expect(normalizeGitHubCopilotModel('auto')).toBe('auto');
     });
 
     it('accepts gpt-5-mini as a valid copilot model', () => {
@@ -85,10 +91,40 @@ describe('githubCopilot utils', () => {
         expect(normalizeGitHubCopilotModel('Gemini 3 Pro (Preview)')).toBe('gemini-3-pro-preview');
     });
 
+    it('accepts gpt-5.1 and gpt-5.3-codex as valid copilot models', () => {
+        expect(normalizeGitHubCopilotModel('gpt-5.1')).toBe('gpt-5.1');
+        expect(normalizeGitHubCopilotModel('gpt-5.3-codex')).toBe('gpt-5.3-codex');
+    });
+
+    it('normalizes UI friendly names into corresponding IDs', () => {
+        expect(normalizeGitHubCopilotModel('Raptor mini (Preview)')).toBe('raptor-mini-preview');
+        expect(normalizeGitHubCopilotModel('GPT-5 mini')).toBe('gpt-5-mini');
+    });
+
+    it('identifies X-High thinking models correctly (COPILOT_XHIGH_MODEL_IDS)', () => {
+        expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-5.3-codex')).toBe(true);
+        expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-5.1')).toBe(true);
+        expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-4o')).toBe(false);
+        expect(COPILOT_XHIGH_MODEL_IDS.has('claude-sonnet-4.6')).toBe(false);
+    });
+
     it('uses an environment token when no explicit GitHub token is provided', () => {
         expect(resolveGitHubTokenFromSources({ env: { GH_TOKEN: 'gh-env-token' } as unknown as NodeJS.ProcessEnv })).toEqual({
             token: 'gh-env-token',
             source: 'env:GH_TOKEN',
+        });
+    });
+
+    it('prefers COPILOT_GITHUB_TOKEN over GH_TOKEN and GITHUB_TOKEN (openclaw priority order)', () => {
+        expect(resolveGitHubTokenFromSources({
+            env: {
+                COPILOT_GITHUB_TOKEN: 'copilot-specific-token',
+                GH_TOKEN: 'gh-env-token',
+                GITHUB_TOKEN: 'github-token',
+            } as unknown as NodeJS.ProcessEnv,
+        })).toEqual({
+            token: 'copilot-specific-token',
+            source: 'env:COPILOT_GITHUB_TOKEN',
         });
     });
 

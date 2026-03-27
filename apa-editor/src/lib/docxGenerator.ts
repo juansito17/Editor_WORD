@@ -1508,8 +1508,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         break;
                     case 'ListItem':
                         paragraphOptions.indent = { left: 720, hanging: 360 }; // APA-like list hanging indent
-                        paragraphOptions.keepLines = true; // Keep each list item together
-                        paragraphOptions.keepNext = index < documentBlocks.length - 1 && documentBlocks[index + 1]?.type === 'ListItem';
+                        paragraphOptions.keepLines = true; // Keep each list item together (multi-line)
                         // Prepend bullet character
                         paragraphOptions.children = [
                             new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: 24, color: '000000' }),
