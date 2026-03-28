@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildSearchQueries, buildWebSearchContext, generateSearchQueries, performWebSearch } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
-import { stripCodeFences, extractJsonObject, rescueTruncatedJson, sanitizeJsonControlChars } from '@/lib/jsonUtils';
+import { stripCodeFences, extractJsonObject, rescueTruncatedJson, sanitizeJsonControlChars, robustJsonParse } from '@/lib/jsonUtils';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { enforceParentheticalInTextCitations } from '@/lib/citationCorrection';
@@ -2793,38 +2793,32 @@ export async function POST(req: Request) {
                 let parsed: any;
                 try {
                     const jsonToParse = extractJsonObject(jsonRaw);
-                    parsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(jsonToParse)));
+                    parsed = robustJsonParse(jsonToParse, jsonrepair);
                 } catch (parseError: any) {
-                    // Segundo intento: rescatar JSON truncado (común cuando un 429 corta la respuesta)
-                    try {
-                        const rescued = rescueTruncatedJson(jsonRaw.slice(jsonRaw.indexOf('{')));
-                        parsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(rescued)));
-                    } catch {
-                        console.error('Failed to parse AI JSON response:', {
-                            error: parseError.message,
-                            position: parseError.position,
-                            jsonRawPreview: jsonRaw.slice(0, 500) + '...',
-                            bufferLength: buffer.length,
-                            sepEndIdx
-                        });
-                        // Retry: pedir a la IA que corrija el JSON malformado
-                        if (hasDocument && generationAttempt < 2) {
-                            retryGenContext = [
-                                '\n\n[ERROR] Tu respuesta anterior contenía JSON malformado que no se pudo parsear.',
-                                'EN ESTE INTENTO devuelve el JSON corregido. Reglas críticas:',
-                                '- Usa \\n (escape) para saltos de línea dentro de strings, NUNCA newlines literales.',
-                                '- No uses comillas sin escapar dentro de strings.',
-                                '- Verifica que todos los { [ estén cerrados.',
-                            ].join('\n');
-                            const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — JSON malformado', detail: parseError.message?.slice(0, 80) ?? 'parse error', outcome: 'failed' });
-                            await send({ reasoning_step: retryStep });
-                            continue generationLoop;
-                        }
-                        // Fallback final: tratar como Tipo A (texto plano)
-                        if (streaming) await send({ delta: buffer });
-                        await send({ blocks: null, explanation: buffer.trim() });
-                        return;
+                    console.error('Failed to parse AI JSON response:', {
+                        error: parseError.message,
+                        position: parseError.position,
+                        jsonRawPreview: jsonRaw.slice(0, 500) + '...',
+                        bufferLength: buffer.length,
+                        sepEndIdx
+                    });
+                    // Retry: pedir a la IA que corrija el JSON malformado
+                    if (hasDocument && generationAttempt < 2) {
+                        retryGenContext = [
+                            '\n\n[ERROR] Tu respuesta anterior contenía JSON malformado que no se pudo parsear.',
+                            'EN ESTE INTENTO devuelve el JSON corregido. Reglas críticas:',
+                            '- Usa \\n (escape) para saltos de línea dentro de strings, NUNCA newlines literales.',
+                            '- No uses comillas sin escapar dentro de strings.',
+                            '- Verifica que todos los { [ estén cerrados.',
+                        ].join('\n');
+                        const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — JSON malformado', detail: parseError.message?.slice(0, 80) ?? 'parse error', outcome: 'failed' });
+                        await send({ reasoning_step: retryStep });
+                        continue generationLoop;
                     }
+                    // Fallback final: tratar como Tipo A (texto plano)
+                    if (streaming) await send({ delta: buffer });
+                    await send({ blocks: null, explanation: buffer.trim() });
+                    return;
                 }
 
                 const explanation = (explanationOverride || (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : null) || parsed.explanation || 'Hecho.').trim();

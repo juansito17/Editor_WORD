@@ -459,8 +459,8 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
     const firstH = linesAvailable * lineH;
     const secondH = getH(block, originalIdx) - firstH;
 
-    const first = { ...block, text: firstText, _globalIdx: originalIdx, _splitHeight: firstH };
-    const second = { ...block, text: secondText, _globalIdx: originalIdx, _splitHeight: Math.max(secondH, lineH), _isContinuation: true };
+    const first = { ...block, text: firstText, _globalIdx: originalIdx, _splitHeight: firstH, _originalText: text };
+    const second = { ...block, text: secondText, _globalIdx: originalIdx, _splitHeight: Math.max(secondH, lineH), _isContinuation: true, _originalText: text };
     return [first, second];
   };
 
@@ -2384,8 +2384,16 @@ ${baseMsg}` : ''}`
         // Sincronizar URL de metadatos con el texto visual del Canvas si la IA no lo escribió explícitamente,
         // garantizando que el usuario vea exactamente los mismos enlaces que se exportarán a Word.
         const urlToAppend = block.metadata?.url || (block.metadata?.doi ? `https://doi.org/${block.metadata.doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')}` : null);
-        if (urlToAppend && !displayText.includes(urlToAppend)) {
-            displayText = displayText.replace(/\s*\.?\s*$/, '') + '. ' + urlToAppend;
+        
+        if (urlToAppend) {
+          const originalText = block._originalText ?? displayText;
+          const cleanOriginal = originalText.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
+          const cleanUrl = urlToAppend.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
+          const isUrlMissing = !cleanOriginal.includes(cleanUrl);
+
+          if (isUrlMissing && (!block._originalText || block._isContinuation)) {
+              displayText = displayText.replace(/\s*\.?\s*$/, '') + '. ' + urlToAppend;
+          }
         }
 
         return (
