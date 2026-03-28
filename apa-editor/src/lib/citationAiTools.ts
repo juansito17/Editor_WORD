@@ -244,7 +244,7 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
         'Eres un revisor experto en citación APA 7.',
         'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
         'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
-        'Regla crítica: devuelve por defecto TODAS las citas intratextuales en formato parentético APA 7: (Autor, Año). Evita citas narrativas salvo instrucción explícita del usuario. Usa "&" para dos autores y usa "et al." desde la primera cita cuando haya tres o más autores.',
+        'Regla crítica: para CITAS INTRATEXTUALES, devuelve por defecto formato parentético APA 7: (Autor, Año). Evita citas narrativas salvo instrucción explícita del usuario. Usa "&" para dos autores y usa "et al." desde la primera cita cuando haya tres o más autores. NUNCA apliques esta regla de abreviación de autores a los bloques TitlePage (portada).',
         'No cambies significado semántico del párrafo; solo corrige forma de citación y puntuación asociada.',
         'Si existe ambigüedad entre varias referencias posibles, conserva la cita original y reporta la ambigüedad en la explicación.',
         'No modifiques la bibliografía final. Solo puedes sugerir cambios en bloques de texto.',
@@ -268,8 +268,8 @@ function buildAuditPrompt(blocks: any[], userMessage?: string): string {
         'Eres un auditor experto en citación APA 7.',
         'Debes inspeccionar todas las citas intratextuales del documento y compararlas contra la bibliografía final.',
         'Debes contemplar casos complejos: autores corporativos, siglas, nombres institucionales largos, autores múltiples, et al., conectores en español e inglés y pequeñas variaciones de puntuación.',
-        'Verifica además cumplimiento de política de estilo: por defecto las citas deben quedar en formato parentético (Autor, Año), salvo instrucción explícita del usuario para narrativa.',
-        'Verifica que para tres o más autores se use "et al." desde la primera cita.',
+        'Verifica además cumplimiento de política de estilo en CITAS INTRATEXTUALES: por defecto deben quedar en formato parentético (Autor, Año), salvo instrucción explícita del usuario para narrativa.',
+        'Verifica que para tres o más autores se use "et al." desde la primera cita intratextual. Omite el bloque TitlePage de esta regla.',
         'Marca solo los casos que no tengan respaldo claro en las referencias finales o cuya correspondencia sea demasiado ambigua.',
         'No inventes referencias.',
     ].join('\n');
@@ -339,7 +339,7 @@ async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelI
         ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
         : AbortSignal.timeout(70_000);
     const result = await client.generateContent(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
+        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
         [{ role: 'user', content: prompt }],
         undefined,
         signal,
@@ -357,7 +357,7 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
     return invokeCopilotTextCompletion({
         githubToken: githubToken ?? '',
         model,
-        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
+        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
         prompt,
         temperature: 0.1,
         maxTokens: 8192,
@@ -367,7 +367,7 @@ async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?:
 
 async function invokeClaudeCodeForCitation(prompt: string, claudeCodePath?: string, claudeCodeModel?: string, signal?: AbortSignal): Promise<string> {
     return invokeClaudeCode({
-        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de citas: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores.',
+        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
         prompt,
         claudeCodePath,
         modelId: claudeCodeModel,

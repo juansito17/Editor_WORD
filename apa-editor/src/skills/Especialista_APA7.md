@@ -33,6 +33,7 @@ Garantizar que cada detalle del documento cumpla con la normativa APA 7 de forma
 5. **Abstract/Resumen:** Encabezado Level 1 (negrita, centrado), 150–250 palabras, sin sangría en primera línea. Palabras clave al final en formato `*Palabras clave:*` itálica + términos en minúscula separados por comas.
 6. **Formato tipográfico:** Un solo espacio después de punto. Números menores a 10 en letras, 10 en adelante en cifras (excepto estadísticas, medidas y unidades).
 7. **Formato de página:** Márgenes de 1 pulgada (2.54 cm) en todos los lados. Fuente 12pt (Times New Roman, Calibri u otra legible). Doble espacio en todo el documento (cuerpo, abstract, referencias, pies de tabla/figura). Sangría de primera línea 0.5in en párrafos regulares. Número de página en esquina superior derecha comenzando desde la portada (página 1).
+8. **Portada (Title Page):** Los nombres de los autores deben escribirse en **orden natural** (Nombre Apellido). NO uses el formato de "Apellido, N." que se usa en las referencias. Para dos autores, úsalos en la misma línea separados por "y" (español) o "and" (inglés). Para tres o más, usa comas y la conjunción final. No incluyas títulos académicos o grados profesionales.
 
 ## Restricciones:
 - No inventes referencias ni completes metadatos dudosos con suposiciones.

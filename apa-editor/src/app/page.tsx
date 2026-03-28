@@ -355,7 +355,7 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
     ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(b?.type);
   const isListItemBlock = (b: any): boolean => b?.type === 'ListItem';
   const isSplittable = (b: any): boolean =>
-    ['Paragraph', 'BlockQuote', 'Abstract', 'Reference'].includes(b?.type);
+    ['Paragraph', 'BlockQuote', 'Abstract', 'Reference', 'Table'].includes(b?.type);
 
   const findNextNonEmptyBlock = (fromIndex: number): any | null => {
     for (let j = fromIndex + 1; j < blocks.length; j++) {
@@ -385,6 +385,61 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
     if (!isSplittable(block)) return null;
     const text = String(block.text ?? '');
     if (!text.trim()) return null;
+
+    if (block.type === 'Table') {
+      const lines = text.split('\n');
+      const overhead = 80;
+      const tableTotalH = getH(block, originalIdx);
+      
+      const dataHeight = Math.max(10, tableTotalH - overhead);
+      const spaceForData = availableHeight - overhead;
+      
+      // Necesitamos espacio para al menos el overhead + 1 fila mínima
+      if (spaceForData < 20) return null;
+      
+      // Encontrar el separador de la tabla Markdown
+      let sepIdx = -1;
+      for (let i = 1; i < lines.length; i++) {
+        if (lines[i].includes('|') && lines[i].replace(/[|\s:-]/g, '').length === 0) {
+           sepIdx = i;
+           break;
+        }
+      }
+      if (sepIdx === -1) sepIdx = 1;
+      
+      const dataRowsCount = Math.max(1, lines.length - (sepIdx + 1));
+      
+      // Proporción de filas que caben
+      const rowsWeCanFit = Math.floor((spaceForData / dataHeight) * dataRowsCount);
+      
+      if (rowsWeCanFit < 1 || rowsWeCanFit >= dataRowsCount) return null;
+      
+      const splitAt = sepIdx + 1 + rowsWeCanFit;
+      
+      const firstPartLines = lines.slice(0, splitAt);
+      const secondPartLines = [...lines.slice(0, sepIdx + 1), ...lines.slice(splitAt)];
+      
+      const firstH = availableHeight;
+      // Añadimos el overhead al second porque volverá a renderizar la cabecera (y la nota si la hubiera, aunque la removemos en el código)
+      const secondH = Math.max(50, tableTotalH - spaceForData + overhead * 0.5);
+      
+      const first = { 
+        ...block, 
+        text: firstPartLines.join('\n'), 
+        _globalIdx: originalIdx, 
+        _splitHeight: firstH,
+        metadata: { ...block.metadata, note: undefined } 
+      };
+      const second = { 
+        ...block, 
+        text: secondPartLines.join('\n'), 
+        _globalIdx: originalIdx, 
+        _splitHeight: secondH, 
+        _isContinuation: true,
+        metadata: { ...block.metadata, title: undefined }
+      };
+      return [first, second];
+    }
 
     const linesAvailable = Math.floor(availableHeight / lineH);
     if (linesAvailable < 2) return null; // menos de 2 líneas disponibles: no dividir
@@ -2216,7 +2271,7 @@ ${baseMsg}` : ''}`
   const renderInline = (text: string): React.ReactNode => {
     if (!text) return text;
     // Split on markdown formatting AND URLs (https://...) so DOIs render as clickable links
-    const parts = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_|https?:\/\/[^\s,;)>\]]+)/);
+    const parts = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_|https?:\/\/[^\s;)>\]]+)/);
     if (parts.length === 1) return text;
     return parts.map((part, i) => {
       if (part.startsWith('***') && part.endsWith('***'))
@@ -2226,7 +2281,7 @@ ${baseMsg}` : ''}`
       if ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_')))
         return <em key={i}>{part.slice(1, -1)}</em>;
       if (part.startsWith('http://') || part.startsWith('https://'))
-        return <a key={i} href={part} target="_blank" rel="noopener noreferrer" style={{ color: '#0563C1', textDecoration: 'underline' }}>{part}</a>;
+        return <a key={i} href={part} target="_blank" rel="noopener noreferrer" style={{ color: '#0563C1', textDecoration: 'underline', overflowWrap: 'anywhere', wordBreak: 'break-all' }}>{part}</a>;
       return part;
     });
   };
@@ -2338,7 +2393,7 @@ ${baseMsg}` : ''}`
             {autoRefHeading && (
               <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', marginBottom: 0 }}>Referencias</p>
             )}
-            <p style={{ ...base, paddingLeft: '0.5in', textIndent: block._isContinuation ? 0 : '-0.5in' }}>{ri(displayText)}</p>
+            <p style={{ ...base, paddingLeft: '0.5in', textIndent: block._isContinuation ? 0 : '-0.5in', overflowWrap: 'anywhere' }}>{ri(displayText)}</p>
             {referenceWarnings.map((warning, warningIndex) => (
               <p key={warningIndex} style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
                 {warning}
@@ -2367,13 +2422,15 @@ ${baseMsg}` : ''}`
           padding: '3px 8px',
           verticalAlign: 'top',
           color: '#000',
+          wordBreak: 'break-word',
+          overflowWrap: 'break-word',
         };
         const dataRows = rows.slice(1);
 
         return (
           <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
             {/* Número de tabla: negrita, sin cursiva */}
-            {tableNum != null && (
+            {tableNum != null && !block._isContinuation && (
               <p style={{ ...base, fontWeight: 'bold', marginBottom: 0 }}>Tabla {tableNum}</p>
             )}
             {/* Título de tabla: cursiva, sin "Tabla N" */}
@@ -2388,7 +2445,7 @@ ${baseMsg}` : ''}`
                 )}
               </p>
             )}
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', wordWrap: 'break-word' }}>
               <thead>
                 <tr>
                   {rows[0].map((cell, cellIndex) => (
