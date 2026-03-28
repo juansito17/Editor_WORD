@@ -76,10 +76,11 @@ function resolveReferenceMetadata(block: any): ReferenceMetadata {
         return metadata;
     }
 
-    // AI metadata is the source of truth. Parsed text only fills gaps where metadata is absent.
+    // Parsed text is the source of truth for the displayed reference content.
+    // Metadata fills gaps for fields not extractable from text (e.g., DOI, type, URL).
     return {
-        ...parsedFields,  // fallback: fields extracted from text
-        ...metadata,      // AI metadata always wins
+        ...metadata,      // base: AI metadata for structural fields
+        ...parsedFields,  // parsed text wins when it conflicts (title, author, year)
     };
 }
 
@@ -787,8 +788,9 @@ function parseCitationRuns(
         if (cm.start < last) continue; // solapamiento, saltar
         if (cm.start > last) runs.push(new TextRun({ text: text.slice(last, cm.start), ...runProps }));
         if (cm.isNarrative) {
-            runs.push(new TextRun({ text: cm.authorText + ' ', ...runProps }));
-            runs.push(new SimpleField(cm.instr, cm.yearText!));
+            // Include author in the field's cached display text so "Author (Year)" appears
+            // as a continuous string in document.xml (required by Word citation fields).
+            runs.push(new SimpleField(cm.instr, cm.authorText + ' ' + cm.yearText!));
         } else {
             runs.push(new SimpleField(cm.instr, cm.fullText));
         }
@@ -1438,7 +1440,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     case 'Heading5': {
                         paragraphOptions.heading = block.type === 'Heading4' ? HeadingLevel.HEADING_4 : HeadingLevel.HEADING_5;
                         paragraphOptions.alignment = AlignmentType.LEFT;
-                        paragraphOptions.indent = { left: 720 };
+                        paragraphOptions.indent = { firstLine: 720 }; // APA 7: H4/H5 son párrafos con sangría de primera línea (igual que Paragraph)
                         // APA 7: inline — la parte del título va bold (+ italic en H5), el resto normal
                         const dotIdx = text.indexOf('. ');
                         if (dotIdx > -1) {
@@ -1505,6 +1507,9 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         // El estilo "Bibliography" ya define la sangría francesa (0.5in).
                         // Word necesita este styleId para detectar la lista con "Actualizar bibliografía".
                         paragraphOptions.style = 'Bibliography';
+                        // Sangría explícita en el párrafo (además del estilo) para garantizar
+                        // que aparezca en document.xml y sea reconocida por Word independientemente.
+                        paragraphOptions.indent = { left: 720, hanging: 720 };
                         break;
                     case 'ListItem':
                         paragraphOptions.indent = { left: 720, hanging: 720 }; // APA: bullet at margin, text at 0.5"

@@ -26,6 +26,9 @@ Garantizar que cada detalle del documento cumpla con la normativa APA 7 de forma
    - Mismo autor y año: sufijos `a`, `b`, `c` en el año.
    - Fuentes secundarias: `(como se citó en Autor, año)`.
 3. **Referencias Finales:** Verifica sangría francesa, orden alfabético, cursivas en títulos de libros o revistas, y sufijos `a/b/c` cuando el mismo autor tiene varias obras del mismo año.
+   - Títulos de artículos, capítulos y libros en **sentence case** (solo primera palabra y nombres propios en mayúscula). Los nombres de revistas sí van en Title Case.
+   - DOI siempre como URL completa: `https://doi.org/10.xxxx/xxxxx`. Nunca como `doi: 10.xxx`.
+   - Rangos de páginas con **guión largo (–)**, no guión corto (-). Ejemplo correcto: `pp. 45–67`.
 4. **Tablas y Figuras:** Verifica que tengan el número, título y notas en el formato correcto.
 5. **Abstract/Resumen:** Encabezado Level 1 (negrita, centrado), 150–250 palabras, sin sangría en primera línea. Palabras clave al final en formato `*Palabras clave:*` itálica + términos en minúscula separados por comas.
 6. **Formato tipográfico:** Un solo espacio después de punto. Números menores a 10 en letras, 10 en adelante en cifras (excepto estadísticas, medidas y unidades).

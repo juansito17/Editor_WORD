@@ -25,7 +25,7 @@ Corregir y normalizar referencias de tipos especializados con criterio conservad
 
 1. No inventes autor, fecha, titulo, version, institucion, DOI ni URL.
 2. Si falta un campo critico, conserva lo verificable y marca el faltante.
-3. Prioriza DOI sobre URL cuando ambos existan.
+3. Prioriza DOI sobre URL cuando ambos existan. El DOI siempre como URL completa: `https://doi.org/10.xxxx/xxxxx`. Nunca como `doi: 10.xxx` ni formato abreviado.
 4. Mantiene consistencia entre texto visible y metadata estructurada.
 5. Respeta sangria francesa y puntuacion APA en el texto de referencia.
 6. Mapeo obligatorio del campo `metadata.type` segun el tipo de fuente:

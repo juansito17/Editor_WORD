@@ -519,7 +519,8 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('Abstract');
+        // Sin TitlePage, el lang por defecto es 'es', por lo que el encabezado es 'Resumen'
+        expect(documentXml).toContain('Resumen');
         expect(documentXml).toContain('Este es el resumen del documento.');
         expect(documentXml).not.toMatch(/Este es el resumen del documento\.[\s\S]*?<w:ind[^>]*w:firstLine="720"/);
     });

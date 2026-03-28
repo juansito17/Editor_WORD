@@ -19,17 +19,29 @@ export class ClaudeCodeProvider implements LLMProvider {
             .slice(0, -1)
             .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
-        yield* streamClaudeCode({
+        const commonOpts = {
             systemPrompt: system,
             prompt: lastMsg?.content ?? '',
             claudeCodePath: this.claudeCodePath,
             modelId: this.modelId,
             images: options?.images,
             history,
-            sessionId: options?.sessionId,
-            resumeSessionId: options?.resumeSessionId,
             onSessionId: options?.onSessionId,
-        });
+        };
+
+        // Si usamos --resume y el proceso falla (sesión expirada/inválida), reintentar sin ella
+        if (options?.resumeSessionId) {
+            try {
+                yield* streamClaudeCode({ ...commonOpts, resumeSessionId: options.resumeSessionId });
+                return;
+            } catch (e: any) {
+                const isExitError = typeof e?.message === 'string' && e.message.includes('terminó con código');
+                if (!isExitError) throw e;
+                // Fallthrough: reintentar con sesión nueva
+            }
+        }
+
+        yield* streamClaudeCode({ ...commonOpts, sessionId: options?.sessionId });
     }
 
     async complete(system: string, messages: LLMMessage[], options?: LLMStreamOptions): Promise<string> {

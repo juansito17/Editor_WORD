@@ -18,6 +18,9 @@ Transformar un texto "pobre en citas" en un texto académicamente sólido. No te
 3. **Contextualización:** No pongas la cita al final de forma aislada; por defecto usa formato parentético `(Autor, Año)` y cambia a narrativa solo cuando el usuario lo solicite explícitamente.
 4. **Política de Autores:** Para dos autores en parentética usa `&`; para tres o más autores usa `et al.` desde la primera cita.
 
+## Regla para Citas Directas:
+Cuando el texto reproduzca palabras textuales de una fuente, agrega siempre el número de página: `(Autor, Año, p. 45)` para una página o `(Autor, Año, pp. 45–47)` para un rango. El rango lleva guión largo (–), no guión corto (-).
+
 ## Restricciones:
 - No inventes citas, autores, años, páginas ni afirmaciones para justificar una fuente.
 - No fuerces una cita en cada oración si el contexto no la respalda claramente.

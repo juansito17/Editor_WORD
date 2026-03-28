@@ -283,6 +283,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
         `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
         `- Nunca llames más de una skill a la vez.\n` +
+        `- Si ya cargaste una skill y sus instrucciones piden leer datos del documento (ATENCIÓN PLANNER): ejecuta las herramientas de lectura indicadas (search_document, read_blocks) en la siguiente ronda antes de pasar a generación. search_document y read_blocks son repetibles con distintos argumentos.\n` +
         `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +

@@ -2053,8 +2053,8 @@ export async function POST(req: Request) {
                     blockCount: blocks?.length,
                 }, toolContextStr + loopProgressNote);
 
-                // Filtrar herramientas ya ejecutadas — web_search puede repetirse con queries distintas
-                const repeatable = new Set(['web_search']);
+                // Filtrar herramientas ya ejecutadas — web_search y search_document pueden repetirse con queries/tipos distintos
+                const repeatable = new Set(['web_search', 'search_document', 'read_blocks']);
                 let callsToRun = (currentToolCalls ?? []).filter(c => repeatable.has(c.name) || !executedToolNames.includes(c.name));
                 info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} — tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
 
