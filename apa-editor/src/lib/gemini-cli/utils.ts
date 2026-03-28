@@ -279,7 +279,13 @@ export async function* parseSSEStream(stream: Readable): AsyncGenerator<any> {
 			}
 			bufferedLines = []
 		} else if (line.startsWith("data: ")) {
-			bufferedLines.push(line.slice(6).trim())
+			const data = line.slice(6).trim()
+			// Terminador estándar SSE — ignorar
+			if (data === "[DONE]") continue
+			bufferedLines.push(data)
+		} else if (line.startsWith(":")) {
+			// Comentario SSE keep-alive — ignorar
+			continue
 		}
 	}
 
@@ -323,9 +329,12 @@ export function convertAnthropicMessageToGemini(message: ClineStorageMessage): a
 					})
 					break
 				case "tool_result":
+					// FIX: Gemini requiere el nombre de la función (ej: "web_search"),
+					// NO el ID de invocación (ej: "toulu_01ABC...").
+					// block.name es el nombre de la función; tool_use_id es el UUID de convocatoria.
 					parts.push({
 						functionResponse: {
-							name: block.tool_use_id,
+							name: block.name || block.tool_use_id,
 							response: { result: block.content },
 						},
 					})
@@ -477,10 +486,15 @@ export async function* withRetry<T>(
 			yield* fn()
 			return
 		} catch (error: any) {
+			// Reintentar en rate limit (429), errores de servidor (500/503)
+			// y errores de red transitorios — inspirado en el retry logic de Claude Code
 			const isRateLimit = error?.status === 429
+			const isServerError = error?.status === 500 || error?.status === 503
+			const isNetworkError = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|network error/i.test(error?.message ?? "")
+			const isRetryable = isRateLimit || isServerError || isNetworkError
 			const isLastAttempt = attempt === maxRetries - 1
 
-			if ((!isRateLimit && !retryAllErrors) || isLastAttempt) {
+			if ((!isRetryable && !retryAllErrors) || isLastAttempt) {
 				throw error
 			}
 

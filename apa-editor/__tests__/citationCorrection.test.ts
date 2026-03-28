@@ -392,3 +392,33 @@ describe('enforceParentheticalInTextCitations', () => {
         expect(result.blocks[0].text).toBe('(Laudon et al., 2021) sostienen que el sector sigue creciendo.');
     });
 });
+
+describe('s.f. (sin fecha) citation support', () => {
+    it('should not modify a correctly formatted (CEPAL, s.f.) citation', () => {
+        const blocks = [
+            { type: 'Paragraph', text: 'Según los datos disponibles (CEPAL, s.f.).' },
+            { type: 'Reference', metadata: { author: 'CEPAL', year: 's.f.' } }
+        ];
+        const result = correctInTextCitations(blocks);
+        expect(result.blocks[0].text).toBe('Según los datos disponibles (CEPAL, s.f.).');
+    });
+
+    it('should not flag (CEPAL, s.f.) as unmatched when reference exists', () => {
+        const blocks = [
+            { type: 'Paragraph', text: 'Los datos (CEPAL, s.f.) confirman la tendencia.' },
+            { type: 'Reference', metadata: { author: 'CEPAL', year: 's.f.' } }
+        ];
+        const result = auditInTextCitations(blocks);
+        expect(result.unmatchedCitations).toBe(0);
+        expect(result.matchedCitations).toBe(1);
+    });
+
+    it('should not flag narrative CEPAL (s.f.) as unmatched when reference exists', () => {
+        const blocks = [
+            { type: 'Paragraph', text: 'La CEPAL (s.f.) ha documentado el fenómeno.' },
+            { type: 'Reference', metadata: { author: 'CEPAL', year: 's.f.' } }
+        ];
+        const result = auditInTextCitations(blocks);
+        expect(result.unmatchedCitations).toBe(0);
+    });
+});

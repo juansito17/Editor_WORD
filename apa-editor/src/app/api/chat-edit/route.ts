@@ -37,7 +37,8 @@ import {
     canFallbackFromCliToApi,
     DEFAULT_GEMINI_REST_FALLBACK_MODELS,
 } from '@/lib/llm';
-import type { LLMMessage, GeminiRestModelId } from '@/lib/llm';
+import type { LLMMessage } from '@/lib/llm';
+import type { GeminiRestModelId } from '@/lib/llm/types';
 import { loadSkills, findSkill } from '@/lib/skills';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import {
@@ -1042,6 +1043,20 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
         parameters: { type: 'object', properties: {} },
     };
 
+    const grepSearchTool: ToolDeclaration = {
+        name: 'grep_search',
+        description: 'Busca contenido en los bloques del documento utilizando una expresión regular (Regex). Es extremadamente rápida y exacta. Devuelve el número de bloque y el contenido que hace match.',
+        parameters: {
+            type: 'object',
+            properties: {
+                regex: { type: 'string', description: 'La expresión regular de JavaScript a buscar.' },
+                case_insensitive: { type: 'boolean', description: 'Ignorar mayúsculas y minúsculas (flag i). Por defecto es true.' },
+                type: { type: 'string', description: 'Restringir la búsqueda a un tipo de bloque específico (ej: "Reference", "Paragraph"). Opcional.' }
+            },
+            required: ['regex']
+        },
+    };
+
     const searchDocumentTool: ToolDeclaration = {
         name: 'search_document',
         description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo específico. Devuelve el bloque coincidente MÁS los N bloques vecinos (context_radius). Úsala para localizar secciones antes de editarlas.',
@@ -1068,7 +1083,7 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
         },
     };
 
-    return [...baseTools, ...skillTools, commentTool, searchDocumentTool, readBlocksTool];
+    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool];
 }
 
 
@@ -1147,6 +1162,7 @@ async function planToolCallsWithCli(
         temperature: 0,
         maxOutputTokens: 256,
         enableGoogleSearch: false,
+        failFastOnRateLimit: cliFallbackToApiEnabled,
     });
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
 
@@ -1392,6 +1408,46 @@ async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
 ): Promise<string> {
+    if (call.name === 'grep_search') {
+        const regexStr = String(call.args.regex ?? '');
+        if (!regexStr) return 'Error: argumento regex es requerido.';
+        const isCaseInsensitive = call.args.case_insensitive !== false; // true por defecto
+        const blockType = typeof call.args.type === 'string' ? call.args.type : undefined;
+        
+        let regex: RegExp;
+        try {
+            regex = new RegExp(regexStr, isCaseInsensitive ? 'i' : '');
+        } catch (e: any) {
+            return `Error de sintaxis Regex: ${e.message}. Por favor intenta con otro patrón cambiando barras invertidas u operadores inseguros.`;
+        }
+
+        const hits: string[] = [];
+        for (let i = 0; i < blocks.length; i++) {
+            const b = blocks[i];
+            if (blockType && b.type !== blockType) continue;
+            
+            // Buscar tanto en texto limpio como en metadatos serializados
+            const textToSearch = String(typeof b.text === 'string' ? b.text : extractBlockTextForSearch(b));
+            const metadataToSearch = b.metadata ? JSON.stringify(b.metadata) : '';
+            
+            if (regex.test(textToSearch) || regex.test(metadataToSearch)) {
+                const preview = textToSearch.length > 0 ? textToSearch.slice(0, 150) : metadataToSearch.slice(0, 150);
+                hits.push(`[Índice: ${i}] (${b.type}) -> "${preview}${preview.length >= 150 ? '...' : ''}"`);
+                
+                // Límite de seguridad
+                if (hits.length >= 50) {
+                    hits.push('...[Límite de 50 coincidencias alcanzado, refina tu regex si no encuentras lo que buscas]...');
+                    break;
+                }
+            }
+        }
+
+        if (hits.length === 0) {
+            return `No se encontraron coincidencias para la expresión regular "${regexStr}".`;
+        }
+        return `RESULTADOS DE GREP_SEARCH (${hits.length} bloques):\n${hits.join('\n')}\n\n-> INSTRUCCIÓN: Ahora que tienes el número de [Índice], utiliza read_blocks pasándole ese(os) índice(s) si requieres ver el JSON crudo del bloque antes de editarlo (o si ya sabes lo necesario, evalúa llamar modify o patch_text).`;
+    }
+
     if (call.name === 'web_search') {
         await send({ status: 'searching' });
         try {
@@ -1652,7 +1708,9 @@ async function executeTool(
             const b = blocks[i];
             const isMatch = matchIndices.includes(i);
             const marker = isMatch ? '>>>' : '   ';
-            if (fullJson && isMatch) {
+            // Tablas y listas siempre necesitan JSON completo para ser útiles
+            const alwaysFullJson = isMatch && (b.type === 'Table' || b.type === 'ListItem');
+            if ((fullJson || alwaysFullJson) && isMatch) {
                 return `${marker} [${i}] ${JSON.stringify(sanitizeBlockSrcsForAI([{ ...b, _index: i }])[0])}`;
             }
             return `${marker} [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 200)}`;
@@ -1666,14 +1724,18 @@ async function executeTool(
         const from = Math.max(0, Number(call.args.from ?? 0));
         // Limitar a máx 30 bloques por llamada para evitar resultados excesivamente grandes.
         const MAX_BLOCKS_PER_READ = 30;
-        const to = Math.min(blocks.length - 1, Number(call.args.to ?? from + 29), from + MAX_BLOCKS_PER_READ - 1);
+        const requestedTo = Number(call.args.to ?? from + 29);
+        const to = Math.min(blocks.length - 1, requestedTo, from + MAX_BLOCKS_PER_READ - 1);
         if (from > to) return `Rango inválido: from=${from} > to=${to}.`;
 
         const slice = sanitizeBlockSrcsForAI(
             blocks.slice(from, to + 1).map((b: any, i: number) => ({ ...b, _index: from + i }))
         );
         // JSON compacto (sin pretty-print) para ahorrar ~35% de espacio.
-        return `BLOQUES [${from}–${to}] (${slice.length} bloques):\n${JSON.stringify(slice)}`;
+        const truncationNote = (requestedTo > to && requestedTo <= blocks.length - 1)
+            ? ` ⚠️ TRUNCADO: pediste hasta ${requestedTo}, pero el límite es 30 bloques por llamada. Llama read_blocks de nuevo con from=${to + 1} to=${Math.min(requestedTo, to + MAX_BLOCKS_PER_READ)} para continuar.`
+            : '';
+        return `BLOQUES [${from}–${to}] (${slice.length} bloques)${truncationNote}:\n${JSON.stringify(slice)}`;
     }
 
     if (call.name === 'web_fetch') {
@@ -2005,6 +2067,7 @@ export async function POST(req: Request) {
             let consecutiveEmptyRounds = 0; // AR-3: rondas sin herramientas o sin resultados útiles
             const MAX_CONSECUTIVE_EMPTY_ROUNDS = 2;
             const documentReadRanges = new Set<string>(); // AR-4: rangos de bloques ya leídos
+            const fetchedBlockIndices = new Set<number>(); // índices ya leídos con JSON completo (search_document full_json)
             const executedToolNames: string[] = [];
             const loopDetectionState = createLoopDetectionState();
 
@@ -2056,6 +2119,29 @@ export async function POST(req: Request) {
                 // Filtrar herramientas ya ejecutadas — web_search y search_document pueden repetirse con queries/tipos distintos
                 const repeatable = new Set(['web_search', 'search_document', 'read_blocks']);
                 let callsToRun = (currentToolCalls ?? []).filter(c => repeatable.has(c.name) || !executedToolNames.includes(c.name));
+
+                // Patrón Cline: si el planner planificó search_document y read_blocks en la misma ronda,
+                // descartar los read_blocks — el próximo loop tendrá el resultado del search y podrá
+                // planificar el rango correcto en lugar de hacer un scan lineal ciego.
+                const hasSearchDoc = callsToRun.some(c => c.name === 'search_document');
+                if (hasSearchDoc && callsToRun.some(c => c.name === 'read_blocks')) {
+                    callsToRun = callsToRun.filter(c => c.name !== 'read_blocks');
+                    info('[loop] Descartando read_blocks de la misma ronda que search_document — se re-planificarán con el índice exacto');
+                }
+
+                // Descartar read_blocks cuyos índices ya fueron leídos con JSON completo
+                // (por search_document auto-full_json o read_blocks previos)
+                callsToRun = callsToRun.filter(c => {
+                    if (c.name !== 'read_blocks' || fetchedBlockIndices.size === 0) return true;
+                    const from = Number(c.args?.from ?? 0);
+                    const to = Number(c.args?.to ?? from);
+                    // Si todos los índices del rango ya están en caché, descartar
+                    const allCovered = Array.from({ length: to - from + 1 }, (_, i) => from + i)
+                        .every(i => fetchedBlockIndices.has(i));
+                    if (allCovered) info(`[loop] Descartando read_blocks(${from}-${to}) — todos los índices ya leídos`);
+                    return !allCovered;
+                });
+
                 info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} — tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
 
                 if (!longFormToolApplied && aiLongFormPlan && !callsToRun.some(call => call.name === 'plan_long_form_writing')) {
@@ -2341,7 +2427,16 @@ export async function POST(req: Request) {
                             documentToolContext += toolResultEntry;
                             // AR-4: registrar rango leído para que el planner no lo repita
                             if (call.name === 'read_blocks') {
-                                documentReadRanges.add(`${call.args?.from ?? 0}-${call.args?.to ?? 0}`);
+                                const rbFrom = Number(call.args?.from ?? 0);
+                                const rbTo = Number(call.args?.to ?? 0);
+                                documentReadRanges.add(`${rbFrom}-${rbTo}`);
+                                for (let i = rbFrom; i <= rbTo; i++) fetchedBlockIndices.add(i);
+                            }
+                            // Registrar índices devueltos con JSON completo por search_document
+                            // (auto-full_json para Tables/ListItems, o full_json=true explícito)
+                            if (call.name === 'search_document') {
+                                const idxMatches = result.matchAll(/>>>\s*\[(\d+)\]/g);
+                                for (const m of idxMatches) fetchedBlockIndices.add(Number(m[1]));
                             }
                         }
                     }

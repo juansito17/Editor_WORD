@@ -1,24 +1,26 @@
 import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
+import type { GeminiRestModelId } from '@/lib/llm/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { invokeClaudeCode } from '@/lib/claude-code';
 import { warn } from '@/lib/logger';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
-
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
+    'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
+    'gemini-3-pro-preview',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite-preview',
 ];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
+    'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
     'gemini-3.1-pro-preview',
@@ -115,7 +117,7 @@ type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem']);
 
-const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
+const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:s\.f\.|n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
 
 export function requiresCitationReview(blocks: any[]): boolean {
     const { textBlocks, references } = buildCitationContext(blocks);

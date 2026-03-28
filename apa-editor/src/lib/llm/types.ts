@@ -40,16 +40,20 @@ export interface LLMProvider {
 }
 
 export type GeminiRestModelId =
-    | 'gemini-3-flash-preview'
     | 'gemini-2.5-flash-lite'
+    | 'gemini-2.5-flash'
     | 'gemini-2.5-pro'
+    | 'gemini-3-flash-preview'
+    | 'gemini-3-pro-preview'
     | 'gemini-3.1-pro-preview'
     | 'gemini-3.1-flash-lite-preview';
 
 export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-3-flash-preview',
+    'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
+    'gemini-3-flash-preview',
+    'gemini-3-pro-preview',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite-preview',
 ];

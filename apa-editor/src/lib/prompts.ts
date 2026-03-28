@@ -287,12 +287,14 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +
-        `- search_document(query, type?, context_radius?, full_json?): busca bloques por palabra clave o tipo. Retorna bloques vecinos para contexto (context_radius, default 2). Usa full_json=true para obtener el JSON completo del bloque antes de editarlo.\n` +
-        `- read_blocks(from, to): lee un rango de bloques por índice (como leer líneas de un archivo). Úsala cuando el documento es extenso y solo necesitás inspeccionar una sección.\n\n` +
+        `- grep_search(regex, type?, case_insensitive?): busca contenido en los bloques evaluando una Expresión Regular ('regex'). Devuelve los bloques que coinciden. ¡ESTA ES LA MEJOR FORMA DE LOCALIZAR CONTENIDO!\n` +
+        `- search_document(query, type?, context_radius?, full_json?): búsqueda simple por substring. Usa full_json=true para obtener el JSON completo del bloque antes de editarlo.\n` +
+        `- read_blocks(from, to): lee un rango exacto de bloques (LÍMITE ESTRICTO: máx 30). NUNCA leas a ciegas sin haber localizado la posición antes mediante grep_search.\n\n` +
         `ESTRATEGIA DE LECTURA (seguir en orden):\n` +
-        `1. Primero usa search_document para localizar los bloques relevantes por contenido o tipo.\n` +
-        `2. Solo si necesitás el JSON completo de un bloque para editarlo con precisión, usa read_blocks con ese rango específico.\n` +
-        `3. Para tareas que requieren leer TODO el documento, planificá múltiples llamadas read_blocks consecutivas (ej: 0-25, 25-50, etc.) hasta cubrir todos los bloques.`
+        `1. PRIMERO usa grep_search para localizar los bloques exactos utilizando patrones o regex de manera instantánea.\n` +
+        `2. Si requieres el JSON completo para editar y grep_search solo entregó un fragmento, usa read_blocks con ese índice exacto encontrado en el paso 1.\n` +
+        `3. REGLA ANTI-SCAN-LINEAL: ESTÁ TOTALMENTE PROHIBIDO intentar encontrar información leyendo rangos aleatorios como 0-30 o 30-60. Si no sabes dónde está el contenido, usa obligatoriamente grep_search.\n` +
+        `4. REGLA SECUENCIAL: NO ordenes grep_search y read_blocks en la misma respuesta. Primero localiza con grep, y en la iteración posterior lee el JSON exacto.`
     );
 }
 
@@ -406,11 +408,12 @@ Reglas de bloques APA 7:
     5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
     Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
     - Campos comunes: "type", "author", "year", "title", "url"
+    - CRÍTICO — campo "author": usa la forma abreviada de cita, NO el nombre completo para display. Ejemplos correctos: "CEPAL" (no "Comisión Económica para América Latina y el Caribe"), "OMS" (no "Organización Mundial de la Salud"), "MinTIC" (no "Ministerio de Tecnologías..."). Para autores personales: "Apellido, N." o "Apellido, N. N., & Apellido2, N."
     - Libro/capítulo: "publisher", "edition", "editionFormatted" (string pre-formateado p.ej. "(3.ª ed.)" — usar en vez de "edition" cuando el formato es irregular), "city"
     - Capítulo en libro editado: "editor" (string), "editorPlural":true/false (true si hay ≥2 editores — evita parsear la coma del apellido), "bookTitle", "pages"
     - Artículo: "journal", "volume", "issue", "pages", "doi"
     - Web: "siteName" (nombre del sitio, p.ej. "OMS", "CDC")
-    - Autores estructurados (opcional pero preferido): "authors":[{"last":"Apellido","first":"N."},{"corporate":"OMS"}] — si se provee, el sistema lo usa directamente sin parsear el string "author"
+    - Autores estructurados (opcional pero preferido): "authors":[{"last":"Apellido","first":"N."},{"corporate":"CEPAL"}] — para corporativos usa la sigla en "corporate", no el nombre completo. Si se provee, el sistema lo usa directamente sin parsear el string "author"
     Para referencias sin fecha usa "year":"s.f." en español o "year":"n.d." en inglés.
     Tipos válidos: "Book" | "JournalArticle" | "InternetSite" | "DocumentFromInternetSite" | "BookSection" | "Report"
 - ListItem: solo el texto del ítem, sin viñeta.

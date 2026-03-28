@@ -22,22 +22,25 @@ import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3-pro-preview' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
 type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
-  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
+  'gemini-3-flash-preview',
+  'gemini-3-pro-preview',
   'gemini-3.1-pro-preview',
   'gemini-3.1-flash-lite-preview',
-  'gemini-2.5-flash',
 ];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
+  'gemini-3-flash-preview',
+  'gemini-3-pro-preview',
   'gemini-3.1-pro-preview',
   'gemini-3.1-flash-lite-preview',
 ];
@@ -2321,12 +2324,21 @@ ${baseMsg}` : ''}`
         return <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>{ri(block.text)}</p>;
       case 'Reference': {
         const referenceWarnings = block.metadata ? getReferenceCanvasWarnings(block.metadata) : [];
+        let displayText = block.text ?? '';
+        
+        // Sincronizar URL de metadatos con el texto visual del Canvas si la IA no lo escribió explícitamente,
+        // garantizando que el usuario vea exactamente los mismos enlaces que se exportarán a Word.
+        const urlToAppend = block.metadata?.url || (block.metadata?.doi ? `https://doi.org/${block.metadata.doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')}` : null);
+        if (urlToAppend && !displayText.includes(urlToAppend)) {
+            displayText = displayText.replace(/\s*\.?\s*$/, '') + '. ' + urlToAppend;
+        }
+
         return (
           <div key={index}>
             {autoRefHeading && (
               <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', marginBottom: 0 }}>Referencias</p>
             )}
-            <p style={{ ...base, paddingLeft: '0.5in', textIndent: block._isContinuation ? 0 : '-0.5in' }}>{ri(block.text)}</p>
+            <p style={{ ...base, paddingLeft: '0.5in', textIndent: block._isContinuation ? 0 : '-0.5in' }}>{ri(displayText)}</p>
             {referenceWarnings.map((warning, warningIndex) => (
               <p key={warningIndex} style={{ ...base, paddingLeft: '0.5in', textIndent: 0, color: '#92400e', fontSize: '10pt' }}>
                 {warning}
@@ -2914,8 +2926,7 @@ ${baseMsg}` : ''}`
                                 className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
                               >
                                 {GEMINI_REST_MODEL_OPTIONS
-                                  .filter(m => m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview')
-                                  .map(model => (
+                                                                    .map(model => (
                                     <option key={model} value={model}>{model}</option>
                                   ))}
                               </select>
@@ -2946,8 +2957,7 @@ ${baseMsg}` : ''}`
                       <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
                         <p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad. El primero queda como prioridad principal.</p>
                         {GEMINI_REST_MODEL_OPTIONS
-                          .filter(m => m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview')
-                          .map(model => (
+                                                    .map(model => (
                             <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
                               <input
                                 type="checkbox"

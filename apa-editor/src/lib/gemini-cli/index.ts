@@ -25,6 +25,12 @@ export interface GeminiCliClientOptions {
 	maxOutputTokens?: number
 	thinkingBudget?: number
 	enableGoogleSearch?: boolean
+	/**
+	 * Cuando es true, no espera el retry-after en rate limits —
+	 * falla rápido para que el llamador (ej: GeminiCliProvider) pueda
+	 * hacer su propio fallback inmediatamente (a REST API).
+	 */
+	failFastOnRateLimit?: boolean
 }
 
 const DEFAULT_FALLBACK_MODEL_IDS: GeminiCliModelId[] = [
@@ -64,17 +70,32 @@ function getRetryAfterMs(error: any): number | null {
 
 function registerModelCooldown(error: any, fallbackModelId: GeminiCliModelId): void {
 	const status = error?.status ?? error?.response?.status
+	const rawModelId = String(error?.model || error?.requestedModel || fallbackModelId)
+	const resolvedModelId = getModel(rawModelId).id
+
+	// Modelos inexistentes (404) o acceso denegado (403) → cooldown de 1 hora
+	// para no seguir intentándolos en cada request durante esta sesión
+	if (status === 404 || status === 403) {
+		const oneHourMs = 60 * 60 * 1000
+		modelCooldownUntil.set(resolvedModelId, Date.now() + oneHourMs)
+		return
+	}
+
 	if (status !== 429) {
 		return
 	}
 
 	const retryAfterMs = getRetryAfterMs(error)
 	if (!retryAfterMs || retryAfterMs <= 0) {
+		// 429 sin Retry-After explícito → cooldown mínimo de 60s
+		const existingCooldown = modelCooldownUntil.get(resolvedModelId) ?? 0
+		const minCooldown = Date.now() + 60_000
+		if (minCooldown > existingCooldown) {
+			modelCooldownUntil.set(resolvedModelId, minCooldown)
+		}
 		return
 	}
 
-	const rawModelId = String(error?.model || error?.requestedModel || fallbackModelId)
-	const resolvedModelId = getModel(rawModelId).id
 	const cooldownUntil = Date.now() + retryAfterMs
 	const existingCooldown = modelCooldownUntil.get(resolvedModelId) ?? 0
 
@@ -91,9 +112,9 @@ function buildAllModelsCoolingDownError(modelIds: GeminiCliModelId[]): Error {
 	const minRemainingMs = remainingTimes.length > 0 ? Math.min(...remainingTimes) : 0
 	const retryAfterSeconds = Math.max(1, Math.ceil(minRemainingMs / 1000))
 	const error = new Error(`Rate Limit Exceeded: todos los modelos disponibles están en enfriamiento. Reintenta en ${retryAfterSeconds}s.`)
-	;(error as any).status = 429
-	;(error as any).retryAfter = retryAfterSeconds
-	;(error as any).requestedModel = modelIds[0]
+		; (error as any).status = 429
+		; (error as any).retryAfter = retryAfterSeconds
+		; (error as any).requestedModel = modelIds[0]
 	return error
 }
 
@@ -150,11 +171,16 @@ export class GeminiCliClient {
 		for (let index = 0; index < availableModelSequence.length; index++) {
 			const modelId = availableModelSequence[index]
 			const isLastModel = index === availableModelSequence.length - 1
+			// Si failFastOnRateLimit está activo, nunca esperamos el retry-after:
+			// usamos maxRetries=1 en todos los modelos para fallar rápido
+			// y ceder el control al fallback REST del llamador.
+			const maxRetries = this.options.failFastOnRateLimit ? 1
+				: isLastModel ? 2 : 1
 
 			try {
 				yield* withRetry(
 					() => this._createMessageInternal(systemPrompt, messages, tools, signal, modelId),
-					{ maxRetries: isLastModel ? 2 : 1, baseDelay: 2000, maxDelay: 10000 },
+					{ maxRetries, baseDelay: 2000, maxDelay: 10000 },
 				)
 				return
 			} catch (error) {
@@ -164,8 +190,11 @@ export class GeminiCliClient {
 					throw error
 				}
 
+				const failedModel = (error as any)?.requestedModel || modelId
+				const errStatus = (error as any)?.status ?? (error as any)?.response?.status ?? '?'
+				const errMsg = String((error as any)?.message ?? '').slice(0, 120)
 				warn(
-					`[GeminiCLI] Model ${(error as any)?.requestedModel || modelId} exhausted or unavailable. Trying ${availableModelSequence[index + 1]}...`,
+					`[GeminiCLI] Model ${failedModel} failed (HTTP ${errStatus}): ${errMsg} → falling back to ${availableModelSequence[index + 1]}`,
 				)
 			}
 		}
@@ -335,7 +364,8 @@ export class GeminiCliClient {
 	private async *_processStreamResponse(readableStream: Readable): AsyncGenerator<InternalStreamChunk> {
 		for await (const jsonData of parseSSEStream(readableStream)) {
 			const candidate = jsonData.response?.candidates?.[0]
-			const usageMetadata = jsonData.response?.usageMetadata || null
+			// Extraer usageMetadata del nivel response O del nivel raíz (Gemini varía por versión)
+			const usageMetadata = jsonData.response?.usageMetadata || jsonData.usageMetadata || null
 			const finishReason = candidate?.finishReason || null
 
 			if (candidate?.content?.parts) {
@@ -378,6 +408,7 @@ export class GeminiCliClient {
 					}
 				}
 			} else {
+				// Chunk de cierre: puede no tener parts pero sí usageMetadata y finishReason
 				yield {
 					type: "system",
 					content: null,

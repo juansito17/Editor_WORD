@@ -4,6 +4,7 @@ export type GeminiCliModelId =
 	| "gemini-2.5-pro"
 	| "gemini-3-flash-preview"
 	| "gemini-3-pro-preview"
+	| "gemini-3.1-pro-preview"
 
 export interface ModelInfo {
 	name?: string
@@ -93,6 +94,20 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 			supportsThinking: true,
 		},
 		description: "Gemini 3 Pro Preview",
+	},
+	"gemini-3.1-pro-preview": {
+		maxTokens: 8192,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		inputPrice: 0,
+		outputPrice: 0,
+		thinkingConfig: {
+			thinkingBudget: 16384,
+			supportsThinking: true,
+		},
+		description: "Gemini 3.1 Pro Preview",
 	},
 }
 

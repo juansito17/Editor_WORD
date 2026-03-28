@@ -76,11 +76,14 @@ function resolveReferenceMetadata(block: any): ReferenceMetadata {
         return metadata;
     }
 
-    // Parsed text is the source of truth for the displayed reference content.
-    // Metadata fills gaps for fields not extractable from text (e.g., DOI, type, URL).
+    // Parsed text wins for display fields (title, publisher, etc.).
+    // Metadata author/year/authors win: the AI sets these intentionally for citation matching.
     return {
-        ...metadata,      // base: AI metadata for structural fields
-        ...parsedFields,  // parsed text wins when it conflicts (title, author, year)
+        ...metadata,
+        ...parsedFields,
+        author: metadata.author || parsedFields.author,
+        authors: metadata.authors || parsedFields.authors,
+        year: metadata.year || parsedFields.year,
     };
 }
 
@@ -103,6 +106,8 @@ function normalizeSourceType(type?: string): string {
 
 function normalizeYear(year?: string, lang: 'en' | 'es' = 'es'): string {
     if (!year) return lang === 'en' ? 'n.d.' : 's.f.';
+    if (year === 'n.d.' && lang === 'es') return 's.f.';
+    if (year === 's.f.' && lang === 'en') return 'n.d.';
     return year;
 }
 
@@ -142,24 +147,12 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
         .replace(/\s+/g, ' ')
         .trim();
 
-    // Split on ", " that follows a period and precedes an uppercase letter (start of next author's lastname).
-    // This correctly handles multi-initial names like "García, M. T., López, J. A."
-    const entries = normalized.split(/(?<=\.),\s*(?=[A-ZÁ-ÚÑ])/);
+    const matches = [...normalized.matchAll(/([^,]+),\s*([^,]+?\.)/g)]
+        .map(m => ({ last: m[1].trim(), first: m[2].trim() }))
+        .filter(person => person.last);
 
-    const results: Array<{ last?: string; first?: string; corporate?: string }> = [];
-    for (const entry of entries) {
-        const trimmed = entry.trim();
-        if (!trimmed) continue;
-        const m = trimmed.match(/^([^,]+),\s*(.+)$/);
-        if (m) {
-            results.push({ last: m[1].trim(), first: m[2].trim() });
-        } else {
-            // No comma → treat as corporate author or single-name entity
-            results.push({ corporate: trimmed });
-        }
-    }
-
-    return results;
+    if (matches.length > 0) return matches;
+    return author.trim() ? [{ corporate: author.trim() }] : [];
 }
 
 // Resuelve autores desde metadata: usa el array estructurado si existe, parsea el string si no.
@@ -178,10 +171,16 @@ function toEnDash(pages: string): string {
 }
 
 // APA 7: si hay más de 20 autores mostrar los primeros 19, luego … y el último
-function truncateAuthors(ref: { author?: string; authors?: AuthorEntry[] }): string {
+function truncateAuthors(ref: { author?: string; authors?: AuthorEntry[] }, lang: 'en' | 'es' = 'es'): string {
     const authors = resolveAuthors(ref);
     if (authors.length === 0) return ref.author?.trim() || '';
-    if (authors.length <= 20) return authors.map(fmtAuthorEntry).join(', ');
+    if (authors.length === 1) return fmtAuthorEntry(authors[0]);
+    if (authors.length <= 20) {
+        const allButLast = authors.slice(0, -1).map(fmtAuthorEntry).join(', ');
+        const last = fmtAuthorEntry(authors[authors.length - 1]);
+        const conj = lang === 'en' ? '&' : (last.match(/^[iI]/) && !last.match(/^[iI][aeiouAEIOU]/) ? 'e' : 'y');
+        return `${allButLast}, ${conj} ${last}`;
+    }
     const first19 = authors.slice(0, 19).map(fmtAuthorEntry).join(', ');
     const last = fmtAuthorEntry(authors[authors.length - 1]);
     return `${first19}, … ${last}`;
@@ -193,12 +192,13 @@ function normalizeCitationKey(value: string): string {
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/\[[^\]]+\]/g, '')
         .replace(/\bet\s+al\.?/gi, 'et al')
-        .replace(/[“””'()\[\].,:;/\u2013\u2014\u2015]+/g, ' ')  // em-dash, en-dash, slash → space
-        .replace(/\s*&\s*/g, ' ')          // treat & as space (same as comma/y)
+        .replace(/\./g, '') // remove periods entirely
+        .replace(/[“””'()\[\],:;/\u2013\u2014\u2015]+/g, ' ')  // dashes, slash → space
+        .replace(/\s*&\s*/g, ' ')          // treat & as space
         .replace(/\s+/g, ' ')
         .trim()
         .toLocaleLowerCase()
-        .replace(/\b(?:y|e|and)\b/g, '')   // remove Spanish/English conjunctions (“Salud y Protección” ≡ “Salud, Protección”)
+        .replace(/\b(?:y|e|and)\b/g, '')   // remove Spanish/English conjunctions
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -207,8 +207,8 @@ function getCorporateCitationAliases(corporate: string): string[] {
     const aliases = new Set<string>();
     const cleanedCorporate = corporate.trim().replace(/\.$/, '');
 
-    // Extraer sigla explícita entre corchetes: [CCCE], [FAO], [OMS]
-    const bracketedAbbrev = cleanedCorporate.match(/\[([A-Za-zÁ-ÚÑá-úñ]+)\]/)?.[1];
+    // Extraer sigla explícita entre corchetes [CCCE] o paréntesis (CEPAL)
+    const bracketedAbbrev = cleanedCorporate.match(/[\[(]([A-ZÁÉÍÓÚÜÑA-Z]{2,15})[\])]/)?.[1];
     if (bracketedAbbrev) {
         aliases.add(bracketedAbbrev);
     }
@@ -226,7 +226,11 @@ function getCorporateCitationAliases(corporate: string): string[] {
             ? significantWords.filter(word => word.toUpperCase() !== bracketedAbbrev.toUpperCase())
             : significantWords;
         if (acronymWords.length >= 2) {
-            aliases.add(acronymWords.map(word => word[0].toUpperCase()).join(''));
+            const letters = acronymWords.map(word => word[0].toUpperCase());
+            aliases.add(letters.join(''));
+            for (let i = 2; i < letters.length; i++) {
+                aliases.add(letters.slice(0, i).join(''));
+            }
         }
     }
 
@@ -272,7 +276,7 @@ function getReferenceCitationAliases(ref: ReferenceMetadata): string[] {
 }
 
 function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): string {
-    const author = truncateAuthors(ref) || (lang === 'en' ? 'Unknown author' : 'Autor desconocido');
+    const author = truncateAuthors(ref, lang) || (lang === 'en' ? 'Unknown author' : 'Autor desconocido');
     const year = normalizeYear(ref.year, lang);
     const title = ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título');
     const url = ref.doi ? `https://doi.org/${sanitizeDoi(ref.doi)}` : (ref.url?.trim() || '');
@@ -308,24 +312,25 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
     }
 
     const editionStr = ref.editionFormatted?.trim() || (ref.edition?.trim() ? ` (${ref.edition.trim()} ed.)` : '');
+    const cleanTitle = editionStr ? (ref.title || '').replace(new RegExp(`\\s*${editionStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim() : (ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título'));
     const publisher = ref.publisher?.trim() || '';
     if (type === 'InternetSite' || type === 'DocumentFromInternetSite') {
         const siteName = ref.siteName?.trim() || ref.journal?.trim() || publisher || '';
         return [
-            `${author} (${year}). ${title}${editionStr}.`,
+            `${author} (${year}). ${cleanTitle}${editionStr}.`,
             siteName ? `${siteName}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
     }
     return [
-        `${author} (${year}). ${title}${editionStr}.`,
+        `${author} (${year}). ${cleanTitle}${editionStr}.`,
         publisher && publisher.toLowerCase() !== author.toLowerCase() ? `${publisher}.` : '',
         url,
     ].filter(Boolean).join(' ').trim();
 }
 
 function buildReferenceRuns(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): (TextRun | ExternalHyperlink)[] {
-    const author = truncateAuthors(ref) || (lang === 'en' ? 'Unknown author' : 'Autor desconocido');
+    const author = truncateAuthors(ref, lang) || (lang === 'en' ? 'Unknown author' : 'Autor desconocido');
     const year = normalizeYear(ref.year, lang);
     const title = ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título');
     const url = ref.doi ? `https://doi.org/${sanitizeDoi(ref.doi)}` : (ref.url?.trim() || '');
@@ -368,7 +373,8 @@ function buildReferenceRuns(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): (
         }
     } else {
         const editionStr = ref.editionFormatted?.trim() || (ref.edition?.trim() ? ` (${ref.edition.trim()} ed.)` : '');
-        runs.push(new TextRun({ text: title, ...base, italics: true }));
+        const cleanTitle = editionStr ? (ref.title || '').replace(new RegExp(`\\s*${editionStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim() : (ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título'));
+        runs.push(new TextRun({ text: cleanTitle, ...base, italics: true }));
         runs.push(new TextRun({ text: `${editionStr}. `, ...base }));
         if (type === 'InternetSite' || type === 'DocumentFromInternetSite') {
             const siteName = ref.siteName?.trim() || ref.journal?.trim() || ref.publisher?.trim() || '';
@@ -517,7 +523,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
     const doi = getDoiFromReferenceText(clean);
     const withoutUrl = clean.replace(/\s*https?:\/\/\S+/g, '').trim();
 
-    const articlePattern = withoutUrl.match(/^(.+?)\((\d{4}[a-z]?|n\.d\.)\)\.\s*(.+?)\.\s*(.+)$/);
+    const articlePattern = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?|n[./]?d\.?)|\d{4}[a-z]?)\)\.\s*(.+?)\.\s*(.+)$/i);
     if (articlePattern) {
         const author = cleanAuthorSegment(articlePattern[1]);
         const year = articlePattern[2].trim();
@@ -585,7 +591,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
     }
 
     // Patrón: "Autor, A. B. (Año). Título. Editorial."
-    const m = withoutUrl.match(/^(.+?)\((\d{4}[a-z]?|n\.d\.)\)\.\s*(.+?)\s*\.\s*([^\.]+)\.?\s*$/);
+    const m = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?|n[./]?d\.?)|\d{4}[a-z]?)\)\.\s*(.+?)\s*\.\s*([^\.]+)\.?\s*$/i);
     if (m) {
         const author = cleanAuthorSegment(m[1]);
         const year = m[2].trim();
@@ -604,7 +610,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
     }
 
     // Fallback: al menos extraer autor y año
-    const m2 = withoutUrl.match(/^(.+?)\((\d{4}[a-z]?|n\.d\.)\)\.\s*(.+)/);
+    const m2 = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?|n[./]?d\.?)|\d{4}[a-z]?)\)\.\s*(.+)/i);
     if (m2) {
         const author = cleanAuthorSegment(m2[1]);
         const year = m2[2].trim();
@@ -732,9 +738,9 @@ function parseCitationRuns(
         const parts = inner.split(';').map(s => s.trim());
         const tags: string[] = [];
         for (const part of parts) {
-            const yearM = part.match(/(\d{4}[a-z]?|n\.d\.)/);
+            const yearM = part.match(/([sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)/i);
             const year = yearM?.[1] ?? '';
-            const authorCue = part.replace(/,?\s*(?:n\.d\.|\d{4}[a-z]?)(?:.*)?$/i, '').trim();
+            const authorCue = part.replace(/,?\s*(?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:.*)?$/i, '').trim();
             const tag = resolveCitationTag(authorCue, year);
             if (tag && !tags.includes(tag)) tags.push(tag);
         }
@@ -747,7 +753,7 @@ function parseCitationRuns(
 
     // Patrón 1 — Cita parentética: (García, 2023) / (García & López, 2023) / (García, 2023; López, 2021)
     // Permite siglas entre paréntesis dentro del nombre: (American Society of Hematology (ASH), 2018)
-    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:n\.d\.|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
+    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
     let m: RegExpExecArray | null;
     while ((m = PAREN_RE.exec(text)) !== null) {
         const instr = buildInstr(m[1]);
@@ -758,15 +764,36 @@ function parseCitationRuns(
     // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
     const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
     // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words
-    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:n\.d\.|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
+    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
         if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
-        const ym = m[2].match(/n\.d\.|\d{4}[a-z]?/);
+        const ym = m[2].match(/s[./]?f\.?|n[./]?d\.?|\d{4}[a-z]?/i);
         const year = ym ? ym[0] : "";
         const sy = year ? m[2].slice(m[2].indexOf(year) + year.length).match(/\d{4}[a-z]?/) : null;
         const secondYear = sy ? sy[0] : undefined;
         const tag = resolveCitationTag(m[1], year, secondYear);
+        if (tag) {
+            allMatches.push({
+                start: m.index,
+                end: m.index + m[0].length,
+                fullText: m[0],
+                instr: ` CITATION ${tag} \\l ${WORD_CITATION_LCID} \\f `,
+                isNarrative: true,
+                authorText: m[1],
+                yearText: m[2],
+            });
+        }
+    }
+
+    // Patrón 3 — Cita narrativa con sigla entre corchetes: "Nombre Largo [SIGLA] (año)"
+    // Cubre casos como "Comisión Económica para América Latina y el Caribe [CEPAL] (s.f.)"
+    const BRACKET_NARR_RE = /([A-ZÁ-ÚÑa-zá-úñ][^[\]().]{2,120}\[[A-ZÁÉÍÓÚÜÑA-Z]{1,15}\])\s+(\((?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
+    while ((m = BRACKET_NARR_RE.exec(text)) !== null) {
+        if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
+        const ym = m[2].match(/s[./]?f\.?|n[./]?d\.?|\d{4}[a-z]?/i);
+        const year = ym ? ym[0] : "";
+        const tag = resolveCitationTag(m[1], year);
         if (tag) {
             allMatches.push({
                 start: m.index,
@@ -1189,10 +1216,12 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     refsWithSuffixes.forEach((ref, i) => {
         const tag = `Ref${i + 1}`;
         const year = String(ref.year ?? '');
+        const altYear = year === 's.f.' ? 'n.d.' : year === 'n.d.' ? 's.f.' : null;
         getReferenceCitationAliases(ref).forEach(alias => {
             const normalizedAlias = normalizeCitationKey(alias);
             if (!normalizedAlias) return;
             tagMap.set(`${normalizedAlias}_${year}`, tag);
+            if (altYear) tagMap.set(`${normalizedAlias}_${altYear}`, tag);
             tagMap.set(normalizedAlias, tag);
         });
     });
@@ -1492,6 +1521,7 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                                 new TextRun({ text: ' ' + kwStr, font: 'Times New Roman', size: 24, color: '000000' }),
                             ],
                             spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+                            indent: { firstLine: 720 },
                         }) : null;
                         return [
                             new Paragraph({

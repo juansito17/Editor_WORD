@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateApaDocxBuffer } from '../src/lib/docxGenerator';
+import { generateApaDocxBuffer, parseReferenceText } from '../src/lib/docxGenerator';
 import JSZip from 'jszip';
 
 describe('docxGenerator', () => {
@@ -537,5 +537,62 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('bloque de cita');
         expect(documentXml).toMatch(/<w:ind[^>]*w:left="720"/);
         expect(documentXml).not.toMatch(/<w:ind[^>]*w:left="720"[^>]*w:firstLine="720"/);
+    });
+
+    it('should generate CITATION field when reference text uses (CEPAL) parentheses format', async () => {
+        // APA standard format: abbreviation in regular parentheses, not brackets
+        const blocks = [
+            { type: 'Paragraph', text: 'Los indicadores sociales muestran retrocesos (CEPAL, s.f.).' },
+            {
+                type: 'Reference',
+                text: 'Comisión Económica para América Latina y el Caribe (CEPAL). (s.f.). Panorama social. https://cepal.org/',
+                metadata: { type: 'InternetSite', author: 'Comisión Económica para América Latina y el Caribe (CEPAL)', year: 's.f.', title: 'Panorama social', url: 'https://cepal.org/' }
+            }
+        ];
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const xml = await zip.file('word/document.xml')!.async('string');
+        expect(xml).toMatch(/CITATION Ref\d+/);
+    });
+
+    it('parseReferenceText should extract s.f. year from reference text', () => {
+        const text = 'CEPAL. (s.f.). Panorama social de América Latina. https://cepal.org/';
+        const result = parseReferenceText(text);
+        expect(result.author).toContain('CEPAL');
+        expect(result.year).toBe('s.f.');
+    });
+
+    it('should generate CITATION field for parenthetical (CEPAL, s.f.)', async () => {
+        const blocks = [
+            { type: 'Paragraph', text: 'Según los indicadores disponibles (CEPAL, s.f.).' },
+            {
+                type: 'Reference',
+                text: 'CEPAL. (s.f.). Panorama social. https://cepal.org/',
+                metadata: { type: 'InternetSite', author: 'CEPAL', year: 's.f.', title: 'Panorama social', url: 'https://cepal.org/' }
+            }
+        ];
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const xml = await zip.file('word/document.xml')!.async('string');
+        expect(xml).toMatch(/CITATION Ref\d+/);
+        expect(xml).toContain('CEPAL, s.f.');
+    });
+
+    it('should generate CITATION field for multi-citation (Kalmanovitz, 2003; CEPAL, s.f.)', async () => {
+        const blocks = [
+            { type: 'Paragraph', text: 'El crecimiento se explica (Kalmanovitz, 2003; CEPAL, s.f.).' },
+            {
+                type: 'Reference',
+                metadata: { type: 'Book', author: 'Kalmanovitz, S.', year: '2003', title: 'Economía colombiana', publisher: 'FCE' }
+            },
+            {
+                type: 'Reference',
+                metadata: { type: 'InternetSite', author: 'CEPAL', year: 's.f.', title: 'Panorama social', url: 'https://cepal.org/' }
+            }
+        ];
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const xml = await zip.file('word/document.xml')!.async('string');
+        expect(xml).toMatch(/CITATION Ref\d+[\s\S]*?\\m Ref\d+/);
     });
 });

@@ -31,8 +31,9 @@ export type CitationAuditResult = {
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5']);
 const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table']);
-const PARENTHETICAL_CITATION_RE = /\(([^()]*?(?:n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
-const CITATION_YEAR_RE = /^(n\.d\.|\d{4}[a-z]?)(.*)$/i;
+const NO_DATE_PATTERN = 's[./]?\\s*f\\.?|n[./]?\\s*d\\.?';
+const PARENTHETICAL_CITATION_RE = new RegExp(`\\(([^()]*?(?:${NO_DATE_PATTERN}|\\d{4}[a-z]?)[^()]*)\\)`, 'gi');
+const CITATION_YEAR_RE = new RegExp(`^(${NO_DATE_PATTERN}|\\d{4}[a-z]?)(.*)$`, 'i');
 
 function cloneRegex(regex: RegExp): RegExp {
     return new RegExp(regex.source, regex.flags);
@@ -139,7 +140,8 @@ function normalizeCitationKey(value: string): string {
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/\[[^\]]+\]/g, ' ')
-        .replace(/[“”"'().,:;]+/g, ' ')
+        .replace(/\./g, '')
+        .replace(/[“”"'(),:;]+/g, ' ')
         .replace(/\s*&\s*/g, ' & ')
         .replace(/\s+/g, ' ')
         .trim()
@@ -150,8 +152,8 @@ function getCorporateCitationAliases(corporate: string): string[] {
     const aliases = new Set<string>();
     const cleanedCorporate = corporate.trim().replace(/\.$/, '');
 
-    // Extract explicit bracketed abbreviation like [CCCE], [FAO], [OMS]
-    const bracketedAbbrev = cleanedCorporate.match(/\[([A-Za-zÁ-ÚÑá-úñ]+)\]/)?.[1];
+    // Extract explicit bracketed [CCCE] or parenthetical (CEPAL) abbreviation
+    const bracketedAbbrev = cleanedCorporate.match(/[\[(]([A-ZÁÉÍÓÚÜÑA-Z]{2,15})[\])]/)?.[1];
     if (bracketedAbbrev) {
         aliases.add(bracketedAbbrev);
     }
@@ -169,7 +171,12 @@ function getCorporateCitationAliases(corporate: string): string[] {
             ? significantWords.filter(word => word.toUpperCase() !== bracketedAbbrev.toUpperCase())
             : significantWords;
         if (acronymWords.length >= 2) {
-            aliases.add(acronymWords.map(word => word[0].toUpperCase()).join(''));
+            const letters = acronymWords.map(word => word[0].toUpperCase());
+            aliases.add(letters.join(''));
+            // Agregar prefijos del acrónimo para capturar variaciones (ej. CEPAL a partir de CEPALC)
+            for (let i = 2; i < letters.length; i++) {
+                aliases.add(letters.slice(0, i).join(''));
+            }
         }
     }
 
@@ -189,7 +196,7 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
         .filter(person => person.last);
 
     if (matches.length > 0) return matches;
-    return normalized ? [{ corporate: normalized }] : [];
+    return author.trim() ? [{ corporate: author.trim() }] : [];
 }
 
 function getReferenceCitationAliases(ref: CitationReference): string[] {
@@ -227,10 +234,14 @@ function buildReferenceIndex(blocks: any[]): Map<string, CitationReference> {
                 year: String(block.metadata.year).trim(),
             };
 
+            const normYear = ref.year.toLowerCase().replace(/[\s.]+/g, '');
+
+            const altNormYear = normYear === 'sf' ? 'nd' : normYear === 'nd' ? 'sf' : null;
             getReferenceCitationAliases(ref).forEach(alias => {
                 const normalizedAlias = normalizeCitationKey(alias);
                 if (!normalizedAlias) return;
-                index.set(`${normalizedAlias}_${ref.year}`, ref);
+                index.set(`${normalizedAlias}_${normYear}`, ref);
+                if (altNormYear) index.set(`${normalizedAlias}_${altNormYear}`, ref);
                 index.set(normalizedAlias, ref);
             });
         });
@@ -262,8 +273,9 @@ function getAuthorCueCandidates(authorCue: string): string[] {
 }
 
 function resolveReference(index: Map<string, CitationReference>, authorCue: string, year: string, secondYear?: string): CitationReference | null {
+    const normYear = year.toLowerCase().replace(/[\s.]+/g, '');
     for (const candidate of getAuthorCueCandidates(authorCue)) {
-        const withYear = index.get(`${candidate}_${year}`);
+        const withYear = index.get(`${candidate}_${normYear}`);
         if (withYear) return withYear;
 
         const withoutYear = index.get(candidate);
@@ -272,8 +284,9 @@ function resolveReference(index: Map<string, CitationReference>, authorCue: stri
 
     // Fallback para citas multi-año (e.g. "CCCE (2024, 2025)"): intentar con el segundo año
     if (secondYear) {
+        const normSecond = secondYear.toLowerCase().replace(/[\s.]+/g, '');
         for (const candidate of getAuthorCueCandidates(authorCue)) {
-            const withSecond = index.get(`${candidate}_${secondYear}`);
+            const withSecond = index.get(`${candidate}_${normSecond}`);
             if (withSecond) return withSecond;
         }
     }
@@ -340,16 +353,17 @@ function correctParentheticalCitations(text: string, index: Map<string, Citation
         let changedInMatch = false;
 
         const correctedParts = parts.map(part => {
-            const yearMatch = part.match(/(n\.d\.|\d{4}[a-z]?)/i);
+            const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
             if (!yearMatch) return part;
 
-            const year = yearMatch[1];
+            const yearText = yearMatch[1];
             const authorCue = part.slice(0, yearMatch.index).replace(/,\s*$/, '').trim();
-            const locator = part.slice((yearMatch.index ?? 0) + year.length);
-            const ref = resolveReference(index, authorCue, year);
+            const locator = part.slice((yearMatch.index ?? 0) + yearText.length);
+            const ref = resolveReference(index, authorCue, yearText);
             if (!ref) return part;
 
-            const correctedPart = `${formatParentheticalAuthor(ref, authorCue)}, ${year}${formatLocator(locator)}`;
+            const targetYear = ref.year || yearText;
+            const correctedPart = `${formatParentheticalAuthor(ref, authorCue)}, ${targetYear}${formatLocator(locator)}`;
             if (correctedPart !== part) changedInMatch = true;
             return correctedPart;
         });
@@ -374,7 +388,7 @@ function correctNarrativeCitations(text: string, index: Map<string, CitationRefe
         const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (!ref) continue;
 
-        const correctedMatch = `${formatNarrativeAuthor(ref, candidate.authorCue)} (${candidate.year}${candidate.locator.trim()})`
+        const correctedMatch = `${candidate.authorCue} (${ref.year || candidate.year}${candidate.locator.trim()})`
             .replace(/\(\s+/g, '(')
             .replace(/\s+\)/g, ')');
 
@@ -393,7 +407,7 @@ function correctBlockText(text: string, index: Map<string, CitationReference>): 
     const parenthetical = correctParentheticalCitations(text, index);
     const narrative = correctNarrativeCitations(parenthetical.text, index);
     const normalizedText = narrative.text
-        .replace(/,\s*(n\.d\.|\d{4}[a-z]?)/gi, ', $1')
+        .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'gi'), ', $1')
         .replace(/;\s+/g, '; ')
         .replace(/\(\s+/g, '(')
         .replace(/\s+\)/g, ')');
@@ -402,7 +416,7 @@ function correctBlockText(text: string, index: Map<string, CitationReference>): 
 
 function normalizeCitationWhitespace(text: string): string {
     return text
-        .replace(/,\s*(n\.d\.|\d{4}[a-z]?)/gi, ', $1')
+        .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'gi'), ', $1')
         .replace(/;\s+/g, '; ')
         .replace(/\(\s+/g, '(')
         .replace(/\s+\)/g, ')')
@@ -419,7 +433,7 @@ function enforceParentheticalCitations(text: string, index: Map<string, Citation
         const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (!ref) continue;
 
-        const convertedMatch = `(${formatParentheticalAuthor(ref, candidate.authorCue)}, ${candidate.year}${formatLocator(candidate.locator)})`;
+        const convertedMatch = `(${formatParentheticalAuthor(ref, candidate.authorCue)}, ${ref.year || candidate.year}${formatLocator(candidate.locator)})`;
         const original = text.slice(candidate.start, candidate.end);
         if (convertedMatch !== original) {
             changes += 1;
@@ -466,16 +480,16 @@ function auditParentheticalCitations(
         const parts = String(inner).split(';').map((part: string) => part.trim()).filter(Boolean);
 
         for (const part of parts) {
-            const yearMatch = part.match(/(n\.d\.|\d{4}[a-z]?)/i);
+            const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
             if (!yearMatch) continue;
 
-            const year = yearMatch[1];
+            const yearText = yearMatch[1];
             const authorCue = part.slice(0, yearMatch.index).replace(/,\s*$/, '').trim();
             // Paréntesis sin autor (ej. rangos de año "2022–2023") no son citas
             if (!authorCue) continue;
 
             total += 1;
-            const ref = resolveReference(index, authorCue, year);
+            const ref = resolveReference(index, authorCue, yearText);
 
             if (ref) {
                 matched += 1;
@@ -485,7 +499,7 @@ function auditParentheticalCitations(
             issues.push({
                 citationText: part,
                 authorCue,
-                year,
+                year: yearText,
                 blockIndex,
                 blockType,
             });

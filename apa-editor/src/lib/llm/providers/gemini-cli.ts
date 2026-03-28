@@ -50,6 +50,9 @@ export class GeminiCliProvider implements LLMProvider {
             apiModelId: cliModels.apiModelId,
             fallbackModelIds: cliModels.fallbackModelIds,
             thinkingBudget,
+            // Si hay fallback REST disponible, fallar rápido en rate limits
+            // para evitar esperar el retry-after (ej: 52s) y cambiar a REST inmediatamente
+            failFastOnRateLimit: this.cliFallbackToApiEnabled,
         });
 
         try {

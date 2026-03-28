@@ -1,6 +1,7 @@
 import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
+import type { GeminiRestModelId } from '@/lib/llm/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { invokeClaudeCode } from '@/lib/claude-code';
 import { warn } from '@/lib/logger';
@@ -8,18 +9,19 @@ import { findSkill } from './skills';
 import { auditInTextCitations } from './citationCorrection';
 import { requiresReferenceReview } from './referenceReview';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
-
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
+    'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
+    'gemini-3-pro-preview',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite-preview',
 ];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
+    'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
 ];
