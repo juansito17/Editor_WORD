@@ -8,7 +8,7 @@ export async function GET() {
     try {
         const raw = fs.readFileSync(SETTINGS_PATH, 'utf8');
         const settings = JSON.parse(raw);
-        return Response.json({ effortLevel: settings.effortLevel ?? 'low' });
+        return Response.json({ effortLevel: settings.effortLevel ?? 'medium' });
     } catch {
         return Response.json({ effortLevel: 'low' });
     }
@@ -16,7 +16,7 @@ export async function GET() {
 
 export async function POST(req: Request) {
     const { effortLevel } = await req.json();
-    const valid = ['low', 'normal', 'high'];
+    const valid = ['low', 'medium', 'high'];
     if (!valid.includes(effortLevel)) {
         return Response.json({ error: 'Invalid effortLevel' }, { status: 400 });
     }

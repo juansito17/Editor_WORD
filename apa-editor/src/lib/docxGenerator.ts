@@ -190,7 +190,6 @@ function normalizeCitationKey(value: string): string {
     return value
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
-        .replace(/\[[^\]]+\]/g, '')
         .replace(/\bet\s+al\.?/gi, 'et al')
         .replace(/\./g, '') // remove periods entirely
         .replace(/[“””'()\[\],:;/\u2013\u2014\u2015]+/g, ' ')  // dashes, slash → space
@@ -692,8 +691,10 @@ function parseCitationRuns(
     }
 
     function resolveCitationTag(authorCue: string, year: string, secondYear?: string): string | null {
+        // Normalize year to match tagMap keys (e.g. 's.f.-a' → 'sfa', 'n.d.-b' → 'ndb', '2023' → '2023')
+        const normYear = year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
         for (const candidate of getAuthorCueCandidates(authorCue)) {
-            const withYear = tagMap.get(`${candidate}_${year}`);
+            const withYear = tagMap.get(`${candidate}_${normYear}`) ?? tagMap.get(`${candidate}_${year}`);
             if (withYear) return withYear;
 
             const withoutYear = tagMap.get(candidate);
@@ -702,8 +703,9 @@ function parseCitationRuns(
 
         // Fallback para citas multi-año (ej. "CCCE (2024, 2025)"): intentar con el segundo año
         if (secondYear) {
+            const normSecond = secondYear.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
             for (const candidate of getAuthorCueCandidates(authorCue)) {
-                const withSecond = tagMap.get(`${candidate}_${secondYear}`);
+                const withSecond = tagMap.get(`${candidate}_${normSecond}`) ?? tagMap.get(`${candidate}_${secondYear}`);
                 if (withSecond) return withSecond;
             }
         }
@@ -718,7 +720,7 @@ function parseCitationRuns(
                 const bare = normalizedCue.replace(/\s+et\s+al\s*$/, '').trim();
                 if (bare.length >= 3) cueVariants.push(bare);
             }
-            const yearSuffix = year ? `_${year}` : '';
+            const yearSuffix = normYear ? `_${normYear}` : '';
             for (const cueVar of cueVariants) {
                 for (const [key, tag] of tagMap.entries()) {
                     if (yearSuffix && !key.endsWith(yearSuffix)) continue;
@@ -733,14 +735,15 @@ function parseCitationRuns(
         return null;
     }
 
+
     // Construye la instrucción CITATION para uno o varios autores separados por ";"
     function buildInstr(inner: string): string | null {
         const parts = inner.split(';').map(s => s.trim());
         const tags: string[] = [];
         for (const part of parts) {
-            const yearM = part.match(/([sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)/i);
+            const yearM = part.match(/([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)/i);
             const year = yearM?.[1] ?? '';
-            const authorCue = part.replace(/,?\s*(?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:.*)?$/i, '').trim();
+            const authorCue = part.replace(/,?\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:.*)?$/i, '').trim();
             const tag = resolveCitationTag(authorCue, year);
             if (tag && !tags.includes(tag)) tags.push(tag);
         }
@@ -753,7 +756,7 @@ function parseCitationRuns(
 
     // Patrón 1 — Cita parentética: (García, 2023) / (García & López, 2023) / (García, 2023; López, 2021)
     // Permite siglas entre paréntesis dentro del nombre: (American Society of Hematology (ASH), 2018)
-    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
+    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
     let m: RegExpExecArray | null;
     while ((m = PAREN_RE.exec(text)) !== null) {
         const instr = buildInstr(m[1]);
@@ -764,11 +767,11 @@ function parseCitationRuns(
     // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
     const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
     // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words
-    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
+    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’.-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’.-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
         if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
-        const ym = m[2].match(/s[./]?f\.?|n[./]?d\.?|\d{4}[a-z]?/i);
+        const ym = m[2].match(/s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?|\d{4}[a-z]?/i);
         const year = ym ? ym[0] : "";
         const sy = year ? m[2].slice(m[2].indexOf(year) + year.length).match(/\d{4}[a-z]?/) : null;
         const secondYear = sy ? sy[0] : undefined;
@@ -788,10 +791,10 @@ function parseCitationRuns(
 
     // Patrón 3 — Cita narrativa con sigla entre corchetes: "Nombre Largo [SIGLA] (año)"
     // Cubre casos como "Comisión Económica para América Latina y el Caribe [CEPAL] (s.f.)"
-    const BRACKET_NARR_RE = /([A-ZÁ-ÚÑa-zá-úñ][^[\]().]{2,120}\[[A-ZÁÉÍÓÚÜÑA-Z]{1,15}\])\s+(\((?:[sS][./]?[fF]\.?|[nN][./]?[dD]\.?|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
+    const BRACKET_NARR_RE = /([A-ZÁ-ÚÑa-zá-úñ][^[\]().]{2,120}\[[A-ZÁÉÍÓÚÜÑA-Z]{1,15}\])\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:,\s*(?:\d{4}[a-z]?|p{1,2}\.\s*\d[\d\u2013-]*))?\))/g;
     while ((m = BRACKET_NARR_RE.exec(text)) !== null) {
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
-        const ym = m[2].match(/s[./]?f\.?|n[./]?d\.?|\d{4}[a-z]?/i);
+        const ym = m[2].match(/s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?|\d{4}[a-z]?/i);
         const year = ym ? ym[0] : "";
         const tag = resolveCitationTag(m[1], year);
         if (tag) {
@@ -1162,7 +1165,9 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
             if (indices.length < 2) return;
             indices.forEach((refIndex, letterIndex) => {
                 const suffix = ALPHABET[letterIndex] ?? String(letterIndex + 1);
-                result[refIndex] = { ...result[refIndex], year: `${result[refIndex].year ?? ''}${suffix}` };
+                const isNoDate = /^(?:s\.?f\.?|n\.?d\.?)$/i.test(String(result[refIndex].year ?? '').trim());
+                const sep = isNoDate ? '-' : '';
+                result[refIndex] = { ...result[refIndex], year: `${result[refIndex].year ?? ''}${sep}${suffix}` };
             });
         });
         return result;
@@ -1216,12 +1221,20 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     refsWithSuffixes.forEach((ref, i) => {
         const tag = `Ref${i + 1}`;
         const year = String(ref.year ?? '');
-        const altYear = year === 's.f.' ? 'n.d.' : year === 'n.d.' ? 's.f.' : null;
+        // Normalize the year key: remove spaces and dots, convert hyphen-suffix to bare suffix
+        // So 's.f.' → 'sf', 's.f.-a' → 'sfa', 'n.d.-b' → 'ndb', '2023a' → '2023a'
+        const normYear = year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
+        const altNormYear = normYear.startsWith('sf') ? normYear.replace(/^sf/, 'nd') : normYear.startsWith('nd') ? normYear.replace(/^nd/, 'sf') : null;
+        // Also register bare base (e.g. 'sf' for 'sfa') so fallback without suffix works
+        const baseNormYear = /^(sf|nd)[a-z]$/.test(normYear) ? normYear.slice(0, -1) : null;
         getReferenceCitationAliases(ref).forEach(alias => {
             const normalizedAlias = normalizeCitationKey(alias);
             if (!normalizedAlias) return;
+            tagMap.set(`${normalizedAlias}_${normYear}`, tag);
+            if (altNormYear) tagMap.set(`${normalizedAlias}_${altNormYear}`, tag);
+            // Register with the literal year string too (for direct matching)
             tagMap.set(`${normalizedAlias}_${year}`, tag);
-            if (altYear) tagMap.set(`${normalizedAlias}_${altYear}`, tag);
+            if (baseNormYear) tagMap.set(`${normalizedAlias}_${baseNormYear}`, tag);
             tagMap.set(normalizedAlias, tag);
         });
     });

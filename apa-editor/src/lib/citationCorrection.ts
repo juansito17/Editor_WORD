@@ -31,7 +31,7 @@ export type CitationAuditResult = {
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading4', 'Heading5']);
 const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table']);
-const NO_DATE_PATTERN = 's[./]?\\s*f\\.?|n[./]?\\s*d\\.?';
+const NO_DATE_PATTERN = 's[./]?\\s*f\\.?(?:-[a-z])?|n[./]?\\s*d\\.?(?:-[a-z])?';
 const PARENTHETICAL_CITATION_RE = new RegExp(`\\(([^()]*?(?:${NO_DATE_PATTERN}|\\d{4}[a-z]?)[^()]*)\\)`, 'gi');
 const CITATION_YEAR_RE = new RegExp(`^(${NO_DATE_PATTERN}|\\d{4}[a-z]?)(.*)$`, 'i');
 
@@ -139,7 +139,7 @@ function normalizeCitationKey(value: string): string {
     return value
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
-        .replace(/\[[^\]]+\]/g, ' ')
+        .replace(/[\[\]“”"'(),:;]+/g, ' ')
         .replace(/\./g, '')
         .replace(/[“”"'(),:;]+/g, ' ')
         .replace(/\s*&\s*/g, ' & ')
@@ -234,14 +234,18 @@ function buildReferenceIndex(blocks: any[]): Map<string, CitationReference> {
                 year: String(block.metadata.year).trim(),
             };
 
-            const normYear = ref.year.toLowerCase().replace(/[\s.]+/g, '');
+            const normYear = ref.year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
 
-            const altNormYear = normYear === 'sf' ? 'nd' : normYear === 'nd' ? 'sf' : null;
+            // Alt form: sf↔nd (e.g. 'sfa'→'nda', bare 'sf'→'nd')
+            const altNormYear = normYear.startsWith('sf') ? normYear.replace(/^sf/, 'nd') : normYear.startsWith('nd') ? normYear.replace(/^nd/, 'sf') : null;
+            // Base without letter suffix (e.g. 'sfa'→'sf', 'ndb'→'nd'); only strip suffix from no-date forms
+            const baseNormYear = /^(sf|nd)[a-z]$/.test(normYear) ? normYear.slice(0, -1) : normYear;
             getReferenceCitationAliases(ref).forEach(alias => {
                 const normalizedAlias = normalizeCitationKey(alias);
                 if (!normalizedAlias) return;
                 index.set(`${normalizedAlias}_${normYear}`, ref);
                 if (altNormYear) index.set(`${normalizedAlias}_${altNormYear}`, ref);
+                if (baseNormYear !== normYear) index.set(`${normalizedAlias}_${baseNormYear}`, ref);
                 index.set(normalizedAlias, ref);
             });
         });
@@ -273,7 +277,7 @@ function getAuthorCueCandidates(authorCue: string): string[] {
 }
 
 function resolveReference(index: Map<string, CitationReference>, authorCue: string, year: string, secondYear?: string): CitationReference | null {
-    const normYear = year.toLowerCase().replace(/[\s.]+/g, '');
+    const normYear = year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
     for (const candidate of getAuthorCueCandidates(authorCue)) {
         const withYear = index.get(`${candidate}_${normYear}`);
         if (withYear) return withYear;

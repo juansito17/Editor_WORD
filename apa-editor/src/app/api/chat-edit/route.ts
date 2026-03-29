@@ -2641,6 +2641,15 @@ export async function POST(req: Request) {
 
             // Streaming real: los tokens llegan conforme el modelo los genera
             const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
+            // Para Claude Code: inyectar nivel de thinking en el system prompt (patrón OpenClaw)
+            // thinkingBudget=0 (trivial) → sin hint; resto mapea a low/medium/high
+            let effectiveSystemPrompt = systemPrompt;
+            if (provider === 'claude-code' && thinkingBudget > 0) {
+                const thinkLevel =
+                    thinkingBudget <= 4096 ? 'low' :
+                    thinkingBudget <= 8192 ? 'medium' : 'high';
+                effectiveSystemPrompt += `\n\nRuntime: thinking=${thinkLevel}`;
+            }
             const llmProvider = createProvider({
                 type: provider,
                 apiKey: bodyApiKey as string | undefined,
@@ -2680,7 +2689,7 @@ export async function POST(req: Request) {
             }
 
             const messageStream = llmProvider.stream(
-                systemPrompt,
+                effectiveSystemPrompt,
                 editorMessages,
                 { images: chatImages, thinkingBudget, ...claudeSessionOptions },
             );
