@@ -189,6 +189,7 @@ interface ChatSession {
   docTitle: string;
   createdAt: number;
   lastMessageAt?: number;
+  messageCount?: number;
   blocks: any[];
   chatThread: ChatMessage[];
   canvasHistory?: CanvasRevision[];
@@ -221,6 +222,7 @@ function estimateBlockHeight(block: any): number {
   switch (block.type) {
     case 'PageBreak':
     case 'TableOfContents': // ocupa su propia página
+    case 'TableOfFigures': // ocupa su propia página
     case 'TitlePage': return PAGE_CONTENT_HEIGHT; // ocupa la hoja completa → siguiente bloque en página nueva
     case 'Title':
     case 'Heading1': return lineH;
@@ -807,7 +809,8 @@ export default function Home() {
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatWidth, setChatWidth] = useState(384);
-  const chatDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const chatDragRef = useRef<{ startX: number; startWidth: number; lastWidth?: number } | null>(null);
+  const chatSidebarRef = useRef<HTMLElement | null>(null);
   const [chatDropActive, setChatDropActive] = useState(false);
   const [chatThread, setChatThread] = useState<ChatMessage[]>([]);
   const [isChatting, setIsChatting] = useState(false);
@@ -1428,7 +1431,9 @@ export default function Home() {
         title: smartSessionTitle(chatThread),
         docTitle: getDocTitle(result?.blocks ?? []),
         createdAt: existing?.createdAt ?? Date.now(),
-        lastMessageAt: Date.now(),
+        lastMessageAt: chatThread.length > (existing?.chatThread?.length ?? existing?.messageCount ?? 0)
+          ? Date.now()
+          : (existing?.lastMessageAt ?? Date.now()),
         blocks: result?.blocks ?? [],
         chatThread,
         canvasHistory,
@@ -2439,6 +2444,55 @@ ${baseMsg}` : ''}`
                     <div style={{ position: 'absolute', bottom: '8px', left: `${leftPad}px`, right: 0, borderBottom: '1px dotted #000', zIndex: 0 }} />
                     <span style={{ position: 'absolute', bottom: 0, right: 0, zIndex: 2, background: 'white', paddingLeft: '4px', lineHeight: '2' }}>{pageNum ?? '—'}</span>
                     <span style={{ position: 'relative', zIndex: 1, background: 'white', paddingRight: '2px' }}>{entry.text.trim()}</span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        );
+      }
+      case 'TableOfFigures': {
+        const tofLabel = block.text || (block.metadata?.lang === 'en' ? 'Table of Figures' : 'Tabla de ilustraciones');
+        const allBlocks = result?.blocks ?? [];
+        const figureEntries = allBlocks
+          .map((b: any, idx: number) => ({ block: b, idx }))
+          .filter(({ block: b }: { block: any }) => b?.type === 'Figure');
+
+        const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
+        const blockToPage: Record<number, number> = {};
+        pages.forEach((pageBlocks: any[], pIdx: number) => {
+          pageBlocks.forEach((b: any) => {
+            const globalIdx = allBlocks.indexOf(b);
+            if (globalIdx >= 0) blockToPage[globalIdx] = pIdx + 1;
+          });
+        });
+
+        return (
+          <div key={index} style={{ width: '100%' }}>
+            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0, marginBottom: '4px' }}>{tofLabel}</p>
+            {figureEntries.length === 0 ? (
+              <p style={{ ...base, textIndent: 0, color: '#6b7280', fontStyle: 'italic' }}>
+                [Agrega ilustraciones al documento para generar la tabla]
+              </p>
+            ) : (
+              figureEntries.map(({ block: entry, idx: entryIdx }: { block: any, idx: number }, i: number) => {
+                const pageNum = blockToPage[entryIdx];
+                const figTitle = (entry.metadata?.title || entry.text || '').replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, '');
+                const label = block.metadata?.lang === 'en' ? `Figure ${i + 1}` : `Figura ${i + 1}`;
+                return (
+                  <div key={i} style={{
+                    paddingRight: '28px',
+                    lineHeight: '2',
+                    fontFamily: "'Times New Roman', 'Times', serif",
+                    fontSize: '12pt',
+                    color: '#000',
+                    position: 'relative',
+                  }}>
+                    <div style={{ position: 'absolute', bottom: '8px', left: 0, right: 0, borderBottom: '1px dotted #000', zIndex: 0 }} />
+                    <span style={{ position: 'absolute', bottom: 0, right: 0, zIndex: 2, background: 'white', paddingLeft: '4px', lineHeight: '2' }}>{pageNum ?? '—'}</span>
+                    <span style={{ position: 'relative', zIndex: 1, background: 'white', paddingRight: '2px' }}>
+                      <strong>{label}</strong>{figTitle ? <>. <em>{figTitle}</em></> : null}
+                    </span>
                   </div>
                 );
               })
@@ -3687,6 +3741,7 @@ ${baseMsg}` : ''}`
         {/* Right Sidebar: Assistant Chat */}
         {isChatOpen && (
           <aside
+            ref={chatSidebarRef}
             className={`border-l border-neutral-200 bg-white flex flex-col animate-in slide-in-from-right duration-300 shadow-xl z-20 relative transition-colors ${chatDropActive ? 'bg-blue-50' : ''}`}
             style={{ width: chatWidth, minWidth: 280, maxWidth: 900, flexShrink: 0 }}
             onDragOver={e => { e.preventDefault(); e.stopPropagation(); if (e.dataTransfer.types.includes('Files')) setChatDropActive(true); }}
@@ -3726,9 +3781,17 @@ ${baseMsg}` : ''}`
                   if (!chatDragRef.current) return;
                   const delta = chatDragRef.current.startX - ev.clientX;
                   const next = Math.min(900, Math.max(280, chatDragRef.current.startWidth + delta));
-                  setChatWidth(next);
+                  // Actualizar DOM directamente para evitar re-renders de React durante el drag
+                  if (chatSidebarRef.current) {
+                    chatSidebarRef.current.style.width = `${next}px`;
+                  }
+                  chatDragRef.current.lastWidth = next;
                 };
                 const onUp = () => {
+                  // Sincronizar estado React solo al soltar
+                  if (chatDragRef.current?.lastWidth !== undefined) {
+                    setChatWidth(chatDragRef.current.lastWidth);
+                  }
                   chatDragRef.current = null;
                   window.removeEventListener('mousemove', onMove);
                   window.removeEventListener('mouseup', onUp);

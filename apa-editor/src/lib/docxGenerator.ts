@@ -1139,10 +1139,18 @@ function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, s
     const docxContent = [];
 
     if (m.title) {
-        // Figure Number (Bold) — estilo Caption para que Word lo detecte en tabla de figuras
-        docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `${lang === 'en' ? 'Figure' : 'Figura'} ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
-        // Figure Title (Italicized) below the number
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: m.title.replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, ''), font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        // APA 7: número en negrita + título en itálicas en un solo párrafo Caption.
+        // Un único párrafo Caption permite que Word capture la entrada completa en la tabla de ilustraciones.
+        const cleanTitle = m.title.replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, '');
+        docxContent.push(new Paragraph({
+            style: 'Caption',
+            children: [
+                new TextRun({ text: `${lang === 'en' ? 'Figure' : 'Figura'} ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true }),
+                new TextRun({ text: `. ${cleanTitle}`, font: 'Times New Roman', size: 24, italics: true }),
+            ],
+            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+            alignment: AlignmentType.LEFT,
+        }));
     }
 
     if (m.src) {
@@ -1233,6 +1241,7 @@ function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, s
  * ensuring docXml.indexOf() always finds it during post-processing.
  */
 const TOC_PLACEHOLDER = 'TOC_FIELD_PLACEHOLDER_APA7_UNIQUE';
+const TOF_PLACEHOLDER = 'TOF_FIELD_PLACEHOLDER_APA7_UNIQUE';
 
 /**
  * Builds the Word TOC field XML wrapped in a w:sdt with docPartGallery="Table of Contents".
@@ -1279,6 +1288,54 @@ function buildTocFieldXml(docLang: 'es' | 'en'): string {
         '</w:pPr>',
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>',
         '<w:r><w:rPr><w:noProof/></w:rPr><w:instrText xml:space="preserve"> TOC \\o "1-5" \\h \\z \\u</w:instrText></w:r>',
+        '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>',
+        `<w:r><w:t xml:space="preserve">${displayText}</w:t></w:r>`,
+        '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>',
+        '</w:p>',
+        '</w:sdtContent>',
+        '</w:sdt>',
+    ].join('');
+}
+
+/**
+ * Builds the Word TOF (Table of Figures) field XML wrapped in a w:sdt with docPartGallery="Table of Figures".
+ * Uses TOC \c "Figura" / TOC \c "Figure" to collect Caption-style paragraphs.
+ */
+function buildTofFieldXml(docLang: 'es' | 'en'): string {
+    const tofTitle = docLang === 'es' ? 'Tabla de ilustraciones' : 'Table of Figures';
+    const captionLabel = docLang === 'es' ? 'Figura' : 'Figure';
+    const displayText = docLang === 'es'
+        ? 'Haga clic derecho y seleccione &quot;Actualizar campo&quot; para ver la tabla de ilustraciones.'
+        : 'Right-click and select &quot;Update Field&quot; to populate the table of figures.';
+    const tocHeadingStyle = docLang === 'es' ? 'TtuloTDC' : 'TOCHeading';
+    const toc1Style = docLang === 'es' ? 'TDC1' : 'TOC1';
+    const langVal = docLang === 'es' ? 'es-MX' : 'en-US';
+    return [
+        '<w:sdt>',
+        '<w:sdtPr>',
+        `<w:rPr><w:lang w:val="${langVal}"/></w:rPr>`,
+        '<w:docPartObj>',
+        '<w:docPartGallery w:val="Table of Figures"/>',
+        '<w:docPartUnique/>',
+        '</w:docPartObj>',
+        '</w:sdtPr>',
+        `<w:sdtEndPr><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:sdtEndPr>`,
+        '<w:sdtContent>',
+        '<w:p>',
+        '<w:pPr>',
+        `<w:pStyle w:val="${tocHeadingStyle}"/>`,
+        '<w:jc w:val="center"/>',
+        '<w:spacing w:line="480" w:lineRule="auto" w:before="0" w:after="0"/>',
+        '</w:pPr>',
+        `<w:r><w:rPr><w:b/><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>${tofTitle}</w:t></w:r>`,
+        '</w:p>',
+        '<w:p>',
+        '<w:pPr>',
+        `<w:pStyle w:val="${toc1Style}"/>`,
+        '<w:spacing w:line="480" w:lineRule="auto" w:before="0" w:after="0"/>',
+        '</w:pPr>',
+        '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>',
+        `<w:r><w:rPr><w:noProof/></w:rPr><w:instrText xml:space="preserve"> TOC \\c "${captionLabel}" \\h \\z </w:instrText></w:r>`,
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>',
         `<w:r><w:t xml:space="preserve">${displayText}</w:t></w:r>`,
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>',
@@ -1694,6 +1751,19 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                     return buildFigureBlock(effectiveBlock, figureCount, tagMap, docLang);
                 }
 
+                if (effectiveBlock.type === 'TableOfFigures') {
+                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const needsPageBreakBefore = previousBlock && previousBlock.type !== 'TitlePage';
+                    return [
+                        ...(needsPageBreakBefore ? [new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } })] : []),
+                        new Paragraph({
+                            children: [new TextRun({ text: TOF_PLACEHOLDER, font: 'Times New Roman', size: 24 })],
+                            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+                        }),
+                        new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } }),
+                    ];
+                }
+
                 if (effectiveBlock.type === 'TableOfContents') {
                     const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
                     const needsPageBreakBefore = previousBlock && previousBlock.type !== 'TitlePage';
@@ -1894,7 +1964,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     const rawBuffer = await Packer.toBuffer(doc);
 
     const hasToc = blocks.some((b: any) => b.type === 'TableOfContents');
-    if ((!references || references.length === 0) && !hasToc) {
+    const hasTof = blocks.some((b: any) => b.type === 'TableOfFigures');
+    if ((!references || references.length === 0) && !hasToc && !hasTof) {
         return rawBuffer;
     }
 
@@ -2136,6 +2207,12 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         if (hasToc) {
             const tocXml = buildTocFieldXml(docLang);
             docXml = replacePlaceholderParagraph(docXml, TOC_PLACEHOLDER, tocXml);
+        }
+
+        // 8b. Replace TOF placeholder with Word Table of Figures field
+        if (hasTof) {
+            const tofXml = buildTofFieldXml(docLang);
+            docXml = replacePlaceholderParagraph(docXml, TOF_PLACEHOLDER, tofXml);
         }
 
         // 9. Replace equation placeholders with OMML XML
