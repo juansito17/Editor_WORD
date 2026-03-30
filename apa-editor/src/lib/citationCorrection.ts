@@ -145,7 +145,10 @@ function normalizeCitationKey(value: string): string {
         .replace(/\s*&\s*/g, ' ')          // treat & as space (matches docxGenerator)
         .replace(/\s+/g, ' ')
         .trim()
-        .toLocaleLowerCase();
+        .toLocaleLowerCase()
+        .replace(/\b(?:y|e|and)\b/g, '')   // remove Spanish/English conjunctions (matches docxGenerator)
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 function getCorporateCitationAliases(corporate: string): string[] {

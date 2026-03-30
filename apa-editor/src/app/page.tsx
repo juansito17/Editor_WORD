@@ -220,6 +220,7 @@ function estimateBlockHeight(block: any): number {
   const cpl = 78;
   switch (block.type) {
     case 'PageBreak':
+    case 'TableOfContents': // ocupa su propia página
     case 'TitlePage': return PAGE_CONTENT_HEIGHT; // ocupa la hoja completa → siguiente bloque en página nueva
     case 'Title':
     case 'Heading1': return lineH;
@@ -299,7 +300,17 @@ function paginateBlocks(blocks: any[]): any[][] {
         currentH = 0;
       }
       pages[pages.length - 1].push(block);
-      // DO NOT add PAGE_CONTENT_HEIGHT. The next block should flow naturally onto this new page.
+      continue;
+    }
+
+    // APA 7: Tabla de contenido ocupa su propia página
+    if (block?.type === 'TableOfContents') {
+      const currentPage = pages[pages.length - 1];
+      const hasMeaningfulContent = currentPage.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
+      if (hasMeaningfulContent) { pages.push([]); currentH = 0; }
+      pages[pages.length - 1].push(block);
+      pages.push([]);
+      currentH = 0;
       continue;
     }
 
@@ -478,6 +489,18 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
       const hasMeaningful = cp.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
       if (hasMeaningful) { pages.push([]); currentH = 0; }
       pages[pages.length - 1].push(block);
+      continue;
+    }
+
+    // APA 7: Tabla de contenido ocupa su propia página
+    if (block?.type === 'TableOfContents') {
+      const cp = pages[pages.length - 1];
+      const hasMeaningful = cp.some(b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()));
+      if (hasMeaningful) { pages.push([]); currentH = 0; }
+      pages[pages.length - 1].push(block);
+      // Forzar página nueva después para que el contenido siguiente no quede en la misma hoja
+      pages.push([]);
+      currentH = 0;
       continue;
     }
 
@@ -2371,6 +2394,54 @@ ${baseMsg}` : ''}`
               <p style={{ ...base }}>
                 <em><strong>Palabras clave:</strong></em>{' '}{kwStr}
               </p>
+            )}
+          </div>
+        );
+      }
+      case 'TableOfContents': {
+        const tocLabel = block.text || (block.metadata?.lang === 'en' ? 'Table of Contents' : 'Tabla de contenido');
+        const headingTypes = ['Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'];
+        const allBlocks = result?.blocks ?? [];
+        const tocEntries = allBlocks.map((b: any, idx: number) => ({ block: b, idx })).filter(({ block: b }: { block: any }) => headingTypes.includes(b?.type) && b?.text?.trim());
+
+        // Calcular número de página real para cada heading
+        const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
+        const blockToPage: Record<number, number> = {};
+        pages.forEach((pageBlocks: any[], pIdx: number) => {
+          pageBlocks.forEach((b: any) => {
+            const globalIdx = allBlocks.indexOf(b);
+            if (globalIdx >= 0) blockToPage[globalIdx] = pIdx + 1;
+          });
+        });
+
+        const indentPx: Record<string, number> = { Heading1: 0, Heading2: 24, Heading3: 48, Heading4: 72, Heading5: 96 };
+        return (
+          <div key={index} style={{ width: '100%' }}>
+            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0, marginBottom: '4px' }}>{tocLabel}</p>
+            {tocEntries.length === 0 ? (
+              <p style={{ ...base, textIndent: 0, color: '#6b7280', fontStyle: 'italic' }}>
+                [Agrega títulos al documento para generar la tabla de contenido]
+              </p>
+            ) : (
+              tocEntries.map(({ block: entry, idx: entryIdx }: { block: any, idx: number }, i: number) => {
+                const pageNum = blockToPage[entryIdx];
+                const leftPad = indentPx[entry.type] ?? 0;
+                return (
+                  <div key={i} style={{
+                    paddingLeft: `${leftPad}px`,
+                    paddingRight: '28px',
+                    lineHeight: '2',
+                    fontFamily: "'Times New Roman', 'Times', serif",
+                    fontSize: '12pt',
+                    color: '#000',
+                    position: 'relative',
+                  }}>
+                    <div style={{ position: 'absolute', bottom: '8px', left: `${leftPad}px`, right: 0, borderBottom: '1px dotted #000', zIndex: 0 }} />
+                    <span style={{ position: 'absolute', bottom: 0, right: 0, zIndex: 2, background: 'white', paddingLeft: '4px', lineHeight: '2' }}>{pageNum ?? '—'}</span>
+                    <span style={{ position: 'relative', zIndex: 1, background: 'white', paddingRight: '2px' }}>{entry.text.trim()}</span>
+                  </div>
+                );
+              })
             )}
           </div>
         );

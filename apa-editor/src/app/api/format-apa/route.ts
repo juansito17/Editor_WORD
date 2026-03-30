@@ -38,6 +38,7 @@ const ALLOWED_BLOCK_TYPES = new Set([
     'ListItem',
     'Table',
     'Figure',
+    'TableOfContents',
 ]);
 
 function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {

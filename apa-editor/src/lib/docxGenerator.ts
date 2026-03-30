@@ -1229,6 +1229,66 @@ function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, s
 }
 
 /**
+ * Unique placeholder — pure ASCII so the docx library never XML-encodes it as entities,
+ * ensuring docXml.indexOf() always finds it during post-processing.
+ */
+const TOC_PLACEHOLDER = 'TOC_FIELD_PLACEHOLDER_APA7_UNIQUE';
+
+/**
+ * Builds the Word TOC field XML wrapped in a w:sdt with docPartGallery="Table of Contents".
+ * The SDT is what makes Word show the floating "Actualizar tabla de contenido" button.
+ * dirty="true" causes Word to prompt an update on first open.
+ */
+function buildTocFieldXml(docLang: 'es' | 'en'): string {
+    const tocTitle = docLang === 'es' ? 'Tabla de contenido' : 'Table of Contents';
+    const displayText = docLang === 'es'
+        ? 'Haga clic derecho y seleccione &quot;Actualizar campo&quot; para ver el indice.'
+        : 'Right-click and select &quot;Update Field&quot; to populate the table of contents.';
+    // Estilos localizados: Word español usa TtuloTDC/TDC1, inglés usa TOCHeading/TOC1
+    const tocHeadingStyle = docLang === 'es' ? 'TtuloTDC' : 'TOCHeading';
+    const toc1Style = docLang === 'es' ? 'TDC1' : 'TOC1';
+    const langVal = docLang === 'es' ? 'es-MX' : 'en-US';
+    // w:sdt con docPartGallery: Word muestra el control TOC con botón "Actualizar".
+    // sdtEndPr con formato explícito y w:rPr con idioma en sdtPr son necesarios para que
+    // Word reconozca el SDT como TOC nativo (replicado del XML que Word genera al insertar TOC).
+    return [
+        '<w:sdt>',
+        '<w:sdtPr>',
+        `<w:rPr><w:lang w:val="${langVal}"/></w:rPr>`,
+        '<w:docPartObj>',
+        '<w:docPartGallery w:val="Table of Contents"/>',
+        '<w:docPartUnique/>',
+        '</w:docPartObj>',
+        '</w:sdtPr>',
+        `<w:sdtEndPr><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:sdtEndPr>`,
+        '<w:sdtContent>',
+        // Título APA 7: centrado, negrita, 12pt TNR — dentro del SDT
+        '<w:p>',
+        '<w:pPr>',
+        `<w:pStyle w:val="${tocHeadingStyle}"/>`,
+        '<w:jc w:val="center"/>',
+        '<w:spacing w:line="480" w:lineRule="auto" w:before="0" w:after="0"/>',
+        '</w:pPr>',
+        `<w:r><w:rPr><w:b/><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>${tocTitle}</w:t></w:r>`,
+        '</w:p>',
+        // Campo TOC
+        '<w:p>',
+        '<w:pPr>',
+        `<w:pStyle w:val="${toc1Style}"/>`,
+        '<w:spacing w:line="480" w:lineRule="auto" w:before="0" w:after="0"/>',
+        '</w:pPr>',
+        '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>',
+        '<w:r><w:rPr><w:noProof/></w:rPr><w:instrText xml:space="preserve"> TOC \\o "1-5" \\h \\z \\u</w:instrText></w:r>',
+        '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>',
+        `<w:r><w:t xml:space="preserve">${displayText}</w:t></w:r>`,
+        '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>',
+        '</w:p>',
+        '</w:sdtContent>',
+        '</w:sdt>',
+    ].join('');
+}
+
+/**
  * Replaces a placeholder paragraph in document.xml with OMML XML.
  * Uses positional search (not regex) to avoid cross-paragraph greedy matching.
  * Finds the <w:p> that directly contains the placeholder text and replaces it.
@@ -1407,6 +1467,12 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     const doc = new Document({
         styles: {
             default: {
+                // Estilo Normal del documento: 12pt TNR para todos los runs sin formato explícito,
+                // incluidos los campos CITATION (SimpleField) que no aceptan runProps propios.
+                document: {
+                    run: { font: 'Times New Roman', size: 24, color: '000000' },
+                    paragraph: { spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 } },
+                },
                 heading1: {
                     run: { ...APA_HEADING_RUN, bold: true },
                     paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.CENTER },
@@ -1458,6 +1524,55 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         alignment: AlignmentType.LEFT,
                     },
                 },
+                // Estilos TOC para Word en inglés (TOC1/2/3) y español (TDC1/2/3 = Tabla De Contenido).
+                // Word busca por styleId; definir ambos garantiza compatibilidad con cualquier instalación.
+                ...(['TOC1', 'TDC1'] as const).map((id, i) => ({
+                    id,
+                    name: i === 0 ? 'toc 1' : 'TDC1',
+                    basedOn: 'Normal',
+                    quickFormat: true,
+                    run: { font: 'Times New Roman', size: 24 },
+                    paragraph: {
+                        spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
+                        tabStops: [{ type: TabStopType.RIGHT, leader: 'dot' as any, position: 9350 }],
+                    },
+                })),
+                ...(['TOC2', 'TDC2'] as const).map((id, i) => ({
+                    id,
+                    name: i === 0 ? 'toc 2' : 'TDC2',
+                    basedOn: 'Normal',
+                    quickFormat: true,
+                    run: { font: 'Times New Roman', size: 24 },
+                    paragraph: {
+                        spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
+                        indent: { left: 360 },
+                        tabStops: [{ type: TabStopType.RIGHT, leader: 'dot' as any, position: 9350 }],
+                    },
+                })),
+                ...(['TOC3', 'TDC3'] as const).map((id, i) => ({
+                    id,
+                    name: i === 0 ? 'toc 3' : 'TDC3',
+                    basedOn: 'Normal',
+                    quickFormat: true,
+                    run: { font: 'Times New Roman', size: 24 },
+                    paragraph: {
+                        spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
+                        indent: { left: 720 },
+                        tabStops: [{ type: TabStopType.RIGHT, leader: 'dot' as any, position: 9350 }],
+                    },
+                })),
+                // Estilo de encabezado TOC: TOCHeading (inglés) y TtuloTDC (español)
+                ...(['TOCHeading', 'TtuloTDC'] as const).map((id, i) => ({
+                    id,
+                    name: i === 0 ? 'TOC Heading' : 'Ttulo TDC',
+                    basedOn: 'Normal',
+                    quickFormat: true,
+                    run: { font: 'Times New Roman', size: 24, bold: true },
+                    paragraph: {
+                        spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
+                        alignment: AlignmentType.CENTER,
+                    },
+                })),
             ],
         },
         sections: [{
@@ -1577,6 +1692,23 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 if (effectiveBlock.type === 'Figure') {
                     figureCount++;
                     return buildFigureBlock(effectiveBlock, figureCount, tagMap, docLang);
+                }
+
+                if (effectiveBlock.type === 'TableOfContents') {
+                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const needsPageBreakBefore = previousBlock && previousBlock.type !== 'TitlePage';
+                    return [
+                        // APA 7: la tabla de contenido ocupa su propia página
+                        ...(needsPageBreakBefore ? [new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } })] : []),
+                        // Placeholder: será reemplazado por el w:sdt completo (título + campo TOC) vía JSZip.
+                        // El título va DENTRO del SDT para que Word lo detecte como parte del control.
+                        new Paragraph({
+                            children: [new TextRun({ text: TOC_PLACEHOLDER, font: 'Times New Roman', size: 24 })],
+                            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+                        }),
+                        // Salto de página al final para que el contenido del cuerpo empiece en página nueva
+                        new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } }),
+                    ];
                 }
 
                 const referenceMeta: ReferenceMetadata | null = effectiveBlock.type === 'Reference'
@@ -1761,11 +1893,12 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
 
     const rawBuffer = await Packer.toBuffer(doc);
 
-    if (!references || references.length === 0) {
+    const hasToc = blocks.some((b: any) => b.type === 'TableOfContents');
+    if ((!references || references.length === 0) && !hasToc) {
         return rawBuffer;
     }
 
-    // Inject Bibliography XML using JSZip
+    // Inject Bibliography XML and/or TOC field using JSZip
     const zip = await JSZip.loadAsync(rawBuffer);
 
     // 1. Build b:Sources XML (bibliography)
@@ -1999,7 +2132,13 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
             });
         }
 
-        // 8. Replace equation placeholders with OMML XML
+        // 8. Replace TOC placeholder with Word TOC field (dirty=true → Word updates on open)
+        if (hasToc) {
+            const tocXml = buildTocFieldXml(docLang);
+            docXml = replacePlaceholderParagraph(docXml, TOC_PLACEHOLDER, tocXml);
+        }
+
+        // 9. Replace equation placeholders with OMML XML
         if (equationBlocks.length > 0) {
             // xmlns:m must be declared on the root <w:document> element — Word requires it there
             if (!docXml.includes('xmlns:m=')) {
@@ -2013,6 +2152,16 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
         }
 
         zip.file('word/document.xml', docXml);
+    }
+
+    // Patch settings.xml: disable the "update fields on open" prompt caused by HYPERLINK/TOC fields
+    const settingsFile = zip.file('word/settings.xml');
+    if (settingsFile) {
+        let settingsXml = await settingsFile.async('string');
+        // Remove any existing updateFields element to avoid duplicates, then insert with val="0"
+        settingsXml = settingsXml.replace(/<w:updateFields[^>]*\/>/g, '');
+        settingsXml = settingsXml.replace('</w:settings>', '<w:updateFields w:val="0"/></w:settings>');
+        zip.file('word/settings.xml', settingsXml);
     }
 
     // (No w:bibliographyStyle injection — Word itself does not add this element)
