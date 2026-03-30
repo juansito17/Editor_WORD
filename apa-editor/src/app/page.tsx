@@ -2493,7 +2493,11 @@ ${baseMsg}` : ''}`
               <p style={{ ...base, marginTop: '4pt' }}>
                 <em>Nota.</em>{' '}
                 {renderInline(
-                  String(block.metadata.note).replace(/\*\*/g, '').replace(/\*/g, '')
+                  String(block.metadata.note)
+                    .replace(/^(Nota|Note)\.?\s*/i, '') // Remove existing Note/Nota prefix
+                    .replace(/\*\*/g, '')
+                    .replace(/\*/g, '')
+                    .trim()
                 )}
               </p>
             )}
@@ -2528,7 +2532,7 @@ ${baseMsg}` : ''}`
             }
             {fm.note && !isErrorFigure && (
               <p style={{ ...base }}>
-                <em>Nota.</em>{' '}{renderInline(String(fm.note).replace(/^Nota\.\s*/i, ''))}
+                <em>Nota.</em>{' '}{renderInline(String(fm.note).replace(/^(Nota|Note)\.?\s*/i, ''))}
               </p>
             )}
           </div>
