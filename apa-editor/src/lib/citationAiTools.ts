@@ -1,7 +1,7 @@
 import { jsonrepair } from 'jsonrepair';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
-import type { GeminiRestModelId } from '@/lib/llm/types';
+import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
 import { invokeClaudeCode } from '@/lib/claude-code';
 import { warn } from '@/lib/logger';
@@ -108,6 +108,7 @@ type InvokeCitationAiInput = {
     userMessage?: string;
     claudeCodePath?: string;
     claudeCodeModel?: string;
+    zaiModels?: ZaiModelId[];
     signal?: AbortSignal;
 };
 
@@ -375,10 +376,32 @@ async function invokeClaudeCodeForCitation(prompt: string, claudeCodePath?: stri
     });
 }
 
-async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, signal: sig }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeZaiForCitation(
+    prompt: string,
+    apiKey?: string,
+    zaiModels?: ZaiModelId[],
+    outerSignal?: AbortSignal
+): Promise<string> {
+    const { createProvider } = await import('@/lib/llm/factory');
+    const llm = createProvider({ type: 'zai', apiKey, zaiModels });
+    const signal = outerSignal
+        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
+        : AbortSignal.timeout(70_000);
+    return llm.complete(
+        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
+        [{ role: 'user', content: prompt }],
+        { signal } as any
+    );
+}
+
+async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, zaiModels, signal: sig }: InternalInvokeCitationAiInput): Promise<string> {
     const prompt = mode === 'correct'
         ? buildCorrectionPrompt(blocks, userMessage)
         : buildAuditPrompt(blocks, userMessage);
+
+    if (provider === 'zai') {
+        return invokeZaiForCitation(prompt, apiKey, zaiModels, sig);
+    }
 
     if (provider === 'claude-code') {
         return invokeClaudeCodeForCitation(prompt, claudeCodePath, claudeCodeModel, sig);
@@ -415,7 +438,9 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
         const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
         try {
             let repairedRaw: string;
-            if (input.provider === 'claude-code') {
+            if (input.provider === 'zai') {
+                repairedRaw = await invokeZaiForCitation(repairPrompt, input.apiKey, input.zaiModels);
+            } else if (input.provider === 'claude-code') {
                 repairedRaw = await invokeClaudeCodeForCitation(repairPrompt, input.claudeCodePath, input.claudeCodeModel);
             } else if (input.provider === 'github-copilot') {
                 repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel);

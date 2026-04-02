@@ -453,31 +453,31 @@ export async function POST(req: Request) {
                         let verifiedBlocksForChunk = actorBlocks;
                         const shouldRunEvaluator = !disableEvaluator && !actorOutputPassesQuickCheck(actorBlocks);
                         if (shouldRunEvaluator) {
-                        sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
-                        try {
-                            const evaluatorSkill = findSkill('internal_structurer_evaluator');
-                            const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
+                            sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
+                            try {
+                                const evaluatorSkill = findSkill('internal_structurer_evaluator');
+                                const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
-                            const verificationResult = await invokeModel(
-                                'Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type (uno de: JournalArticle, Book, Report, InternetSite, DocumentFromInternetSite); si falta, infierelo del texto de la referencia.',
-                                verificationPrompt,
-                                provider,
-                                apiKey,
-                                githubToken,
-                                copilotModel,
-                                fallbackModels,
-                                cliFallbackToApiEnabled,
-                                modelTimeoutMs,
-                                claudeCodePath,
-                                claudeCodeModel,
-                                zaiModels,
-                            );
+                                const verificationResult = await invokeModel(
+                                    'Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type (uno de: JournalArticle, Book, Report, InternetSite, DocumentFromInternetSite); si falta, infierelo del texto de la referencia.',
+                                    verificationPrompt,
+                                    provider,
+                                    apiKey,
+                                    githubToken,
+                                    copilotModel,
+                                    fallbackModels,
+                                    cliFallbackToApiEnabled,
+                                    modelTimeoutMs,
+                                    claudeCodePath,
+                                    claudeCodeModel,
+                                    zaiModels,
+                                );
 
-                            verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
-                        } catch (e) {
-                            // Fallback to actor blocks if verification fails
-                            warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
-                        }
+                                verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
+                            } catch (e) {
+                                // Fallback to actor blocks if verification fails
+                                warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
+                            }
                         } else {
                             sendEvent({ status: `Fragmento ${i + 1}/${chunks.length}: verificador omitido.` });
                         }
@@ -529,9 +529,10 @@ export async function POST(req: Request) {
                                     cliFallbackToApiEnabled,
                                     claudeCodePath,
                                     claudeCodeModel,
+                                    zaiModels,
                                     signal,
                                     userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
-                                                'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
+                                        'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
                                 }),
                                 aiReviewTimeoutMs,
                                 'Revisión de referencias IA',
@@ -559,6 +560,7 @@ export async function POST(req: Request) {
                                     cliFallbackToApiEnabled,
                                     claudeCodePath,
                                     claudeCodeModel,
+                                    zaiModels,
                                     signal,
                                     userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                                 }),
