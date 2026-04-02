@@ -11,7 +11,9 @@ import { invokeClaudeCode } from '@/lib/claude-code';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { findSkill } from '@/lib/skills';
 
-type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code';
+import type { ZaiModelId } from '@/lib/llm/types';
+
+type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
 
@@ -171,7 +173,13 @@ async function invokeModel(
     timeoutMs = 120_000,
     claudeCodePath?: string,
     claudeCodeModel?: string,
+    zaiModels?: ZaiModelId[],
 ): Promise<string> {
+    if (provider === 'zai') {
+        const { createProvider } = await import('@/lib/llm/factory');
+        const llm = createProvider({ type: 'zai', apiKey, zaiModels });
+        return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
+    }
     if (provider === 'claude-code') {
         return invokeClaudeCode({ systemPrompt, prompt, claudeCodePath, modelId: claudeCodeModel });
     }
@@ -355,6 +363,7 @@ export async function POST(req: Request) {
         disableRefCorrection = false,
         disableCitationCorrection = false,
         chunkSize = 3500,
+        zaiModels,
     } = await req.json() as {
         text?: string;
         provider?: AiProvider;
@@ -372,6 +381,7 @@ export async function POST(req: Request) {
         disableRefCorrection?: boolean;
         disableCitationCorrection?: boolean;
         chunkSize?: number;
+        zaiModels?: ZaiModelId[];
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -425,6 +435,7 @@ export async function POST(req: Request) {
                         modelTimeoutMs,
                         claudeCodePath,
                         claudeCodeModel,
+                        zaiModels,
                     );
 
                     let actorBlocks = null;
@@ -459,6 +470,7 @@ export async function POST(req: Request) {
                                 modelTimeoutMs,
                                 claudeCodePath,
                                 claudeCodeModel,
+                                zaiModels,
                             );
 
                             verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
@@ -604,6 +616,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             modelTimeoutMs,
                             claudeCodePath,
                             claudeCodeModel,
+                            zaiModels,
                         );
 
                         const cleaned = stripCodeFences(rawCommentResult);

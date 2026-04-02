@@ -864,7 +864,7 @@ export default function Home() {
 
   // ── Settings ────────────────────────────────────────────────
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code';
+  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai';
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
     if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
     return 'gemini-api';
@@ -904,6 +904,14 @@ export default function Home() {
     if (typeof window === 'undefined') return DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
     const stored = localStorage.getItem('apa-claude-code-model');
     return (CLAUDE_CODE_MODEL_OPTIONS as readonly string[]).includes(stored ?? '') ? stored as ClaudeCodeModelId : DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
+  });
+  const [zaiModel, setZaiModel] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'glm-5';
+    return localStorage.getItem('apa-zai-model') ?? 'glm-5';
+  });
+  const [zaiApiKeyInput, setZaiApiKeyInput] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-zai-api-key') ?? '';
+    return '';
   });
   const [claudeEffortLevel, setClaudeEffortLevel] = useState<'low' | 'normal' | 'high'>(() => {
     if (typeof window === 'undefined') return 'low';
@@ -1104,6 +1112,8 @@ export default function Home() {
     localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
     localStorage.setItem('apa-gemini-api-fallback-models', JSON.stringify(geminiApiFallbackModels));
     localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
+    localStorage.setItem('apa-zai-model', zaiModel);
+    localStorage.setItem('apa-zai-api-key', zaiApiKeyInput.trim());
     setApiKeySaved(true);
     setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
   };
@@ -1164,6 +1174,7 @@ export default function Home() {
     if (aiProvider === 'gemini-api') return getAuxiliaryApiKey();
     if (aiProvider === 'github-copilot') return getAuxiliaryApiKey();
     if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
+    if (aiProvider === 'zai') return localStorage.getItem('apa-zai-api-key')?.trim() || undefined;
     // Para otros proveedores (claude-code, etc.): enviar la key auxiliar si está configurada,
     // ya que la búsqueda web siempre requiere Gemini API key independientemente del proveedor principal.
     const auxKey = getAuxiliaryApiKey();
@@ -1662,6 +1673,8 @@ export default function Home() {
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
+          zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
+          webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
           applyComments: autoStructureApplyComments && comments.filter(c => c.status === 'pending').length > 0,
           comments: autoStructureApplyComments ? comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, text: c.text, selection: c.selection })) : undefined,
           disableEvaluator: economyMode ? true : !useEvaluator,
@@ -1896,6 +1909,8 @@ ${baseMsg}` : ''}`
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
+          zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
+          webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload ?? [],
           selectionContext: capturedSelection ?? undefined,
@@ -2857,6 +2872,20 @@ ${baseMsg}` : ''}`
                           <p className="text-xs text-neutral-500">Usa la instalación local de Claude Code. Requiere <span className="bg-neutral-100 px-1 rounded font-mono">claude</span> instalado y autenticado con <span className="bg-neutral-100 px-1 rounded font-mono">claude login</span>.</p>
                         </div>
                       </label>
+                      <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                        <input
+                          type="radio"
+                          name="provider"
+                          value="zai"
+                          checked={aiProvider === 'zai'}
+                          onChange={() => setAiProvider('zai')}
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <div>
+                          <p className="text-sm font-medium">Zhipu AI (GLM-5)</p>
+                          <p className="text-xs text-neutral-500">Usa los modelos GLM-5/GLM-4 de Zhipu AI a través de su API compatible con OpenAI.</p>
+                        </div>
+                      </label>
                     </div>
                   )}
                 </div>
@@ -3043,11 +3072,49 @@ ${baseMsg}` : ''}`
                         </>
                       )}
 
-                      {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                      {aiProvider === 'zai' && (
+                        <>
+                          <div className="flex flex-col gap-1.5 mt-3">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="zai-model-input">
+                              Modelo Zhipu AI
+                            </label>
+                            <select
+                              id="zai-model-input"
+                              value={zaiModel}
+                              onChange={e => setZaiModel(e.target.value)}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                            >
+                              <option value="glm-5">GLM-5 (Razonamiento)</option>
+                              <option value="glm-5-turbo">GLM-5 Turbo</option>
+                              <option value="glm-4.7">GLM-4.7</option>
+                              <option value="glm-4">GLM-4</option>
+                            </select>
+                            <p className="text-xs text-neutral-400">Modelos de última generación de Zhipu AI con soporte nativo de razonamiento.</p>
+                          </div>
+                          <div className="flex flex-col gap-1.5 mt-3">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="zai-api-key-input">
+                              API Key (Zhipu AI / BigModel)
+                            </label>
+                            <input
+                              id="zai-api-key-input"
+                              type="password"
+                              value={zaiApiKeyInput}
+                              onChange={e => setZaiApiKeyInput(e.target.value)}
+                              placeholder="..."
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            />
+                            <p className="text-xs text-neutral-400">Añade tu API key de Zhipu AI aquí o en la variable ZAI_API_KEY del servidor.</p>
+                          </div>
+                        </>
+                      )}
+
+                      {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
                         <>
                           <div className="flex flex-col gap-1.5">
                             <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
-                              {aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key para búsqueda web (Google AI Studio)'}
+                              {aiProvider === 'gemini-api'
+                                ? 'API Key (Google AI Studio)'
+                                : 'API Key para búsqueda web (Google AI Studio)'}
                             </label>
                             <input
                               id="api-key-input"
@@ -3066,7 +3133,7 @@ ${baseMsg}` : ''}`
                             </p>
                           </div>
 
-                          {(aiProvider === 'github-copilot' || aiProvider === 'claude-code') && (
+                          {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai') && (
                             <div className="flex flex-col gap-1.5">
                               <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
                                 Modelo auxiliar para búsquedas web (Google)
@@ -3082,7 +3149,7 @@ ${baseMsg}` : ''}`
                                 ))}
                               </select>
                               <p className="text-xs text-neutral-400">
-                                Este selector aplica solo a la búsqueda web auxiliar con tu API key de Google. El modelo de respuesta principal de Copilot se elige arriba en "Modelo de Copilot".
+                                Este selector aplica solo a la búsqueda web auxiliar con tu API key de Google. El modelo de respuesta principal se elige arriba.
                               </p>
                             </div>
                           )}

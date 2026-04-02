@@ -1,15 +1,18 @@
-import type { LLMProvider, GeminiRestModelId } from './types';
+import type { LLMProvider, GeminiRestModelId, ZaiModelId, ZaiEndpointId } from './types';
 import { DEFAULT_GEMINI_REST_FALLBACK_MODELS } from './types';
 import { GeminiRestProvider } from './providers/gemini-rest';
 import { GeminiCliProvider } from './providers/gemini-cli';
 import { GitHubCopilotProvider } from './providers/github-copilot';
 import { ClaudeCodeProvider } from './providers/claude-code';
+import { ZaiProvider } from './providers/zai';
 
 export interface LLMProviderConfig {
     type: string | undefined;
     apiKey?: string;
     githubToken?: string;
     copilotModel?: string;
+    zaiModels?: ZaiModelId[];
+    zaiEndpointId?: ZaiEndpointId;
     fallbackModels?: GeminiRestModelId[];
     cliFallbackToApiEnabled?: boolean;
     claudeCodePath?: string;
@@ -36,6 +39,9 @@ export function createProvider(config: LLMProviderConfig): LLMProvider {
 
         case 'github-copilot':
             return new GitHubCopilotProvider(config.githubToken ?? '', config.copilotModel);
+
+        case 'zai':
+            return new ZaiProvider(config.apiKey, config.zaiModels);
 
         default:
             // gemini (REST API) es el default

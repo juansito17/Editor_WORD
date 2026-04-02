@@ -17,7 +17,17 @@ export interface LLMStreamOptions {
     resumeSessionId?: string;
     /** Callback cuando el CLI devuelve un session_id en el output */
     onSessionId?: (id: string) => void;
+    /** ZAI: ID del endpoint específico a usar */
+    zaiEndpointId?: ZaiEndpointId;
+    /** ZAI: Timeout para la detección de endpoint (ms) */
+    zaiEndpointTimeoutMs?: number;
 }
+
+export type ZaiEndpointId =
+    | 'zai-global'
+    | 'zai-cn'
+    | 'zai-coding-global'
+    | 'zai-coding-cn';
 
 /** Interfaz unificada que todos los providers implementan. */
 export interface LLMProvider {
@@ -48,6 +58,18 @@ export type GeminiRestModelId =
     | 'gemini-3.1-pro-preview'
     | 'gemini-3.1-flash-lite-preview';
 
+export type ZaiModelId =
+    | 'glm-5'
+    | 'glm-5-turbo'
+    | 'glm-4.7'
+    | 'glm-4.7-flash'
+    | 'glm-4.7-flashx'
+    | 'glm-4.6v'
+    | 'glm-4.5v'
+    | 'glm-4'
+    | 'glm-4-flash'
+    | 'glm-4v';
+
 export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
@@ -56,6 +78,14 @@ export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-pro-preview',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite-preview',
+];
+
+export const DEFAULT_ZAI_MODELS: ZaiModelId[] = [
+    'glm-5',
+    'glm-5-turbo',
+    'glm-4.7',
+    'glm-4.7-flash',
+    'glm-4.7-flashx',
 ];
 
 export function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {

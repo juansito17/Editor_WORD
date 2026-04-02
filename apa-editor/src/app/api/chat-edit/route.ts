@@ -38,7 +38,7 @@ import {
     DEFAULT_GEMINI_REST_FALLBACK_MODELS,
 } from '@/lib/llm';
 import type { LLMMessage } from '@/lib/llm';
-import type { GeminiRestModelId } from '@/lib/llm/types';
+import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { loadSkills, findSkill } from '@/lib/skills';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import {
@@ -531,6 +531,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
     cliFallbackToApiEnabled: boolean;
     claudeCodePath?: string;
     claudeCodeModel?: string;
+    zaiModels?: ZaiModelId[];
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
     const plannerInstructions = plannerSkill?.body ?? [
@@ -569,6 +570,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
             cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
             claudeCodePath: params.claudeCodePath,
             claudeCodeModel: params.claudeCodeModel,
+            zaiModels: params.zaiModels,
         });
 
         const parsed = parseJsonObject(raw);
@@ -598,6 +600,7 @@ async function generateWithProvider(params: {
     cliFallbackToApiEnabled: boolean;
     claudeCodePath?: string;
     claudeCodeModel?: string;
+    zaiModels?: ZaiModelId[];
 }): Promise<string> {
     const llm = createProvider({
         type: params.provider,
@@ -608,6 +611,7 @@ async function generateWithProvider(params: {
         cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
         claudeCodePath: params.claudeCodePath,
         claudeCodeModel: params.claudeCodeModel,
+        zaiModels: params.zaiModels,
     });
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
 }
@@ -625,6 +629,7 @@ export async function runLongFormSubagents(params: {
     send: (data: object) => Promise<void>;
     claudeCodePath?: string;
     claudeCodeModel?: string;
+    zaiModels?: ZaiModelId[];
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -1103,6 +1108,7 @@ async function planToolCallsWithRest(
     executedTools: string[] = [],
     docHeadings: string[] = [],
     blockCount?: number,
+    zaiModels?: ZaiModelId[],
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     info(`[planner] REST model=${modelId}`);
@@ -1153,6 +1159,7 @@ async function planToolCallsWithCli(
     executedTools: string[] = [],
     docHeadings: string[] = [],
     blockCount?: number,
+    zaiModels?: ZaiModelId[],
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     info(`[planner] CLI model=${cliModels.apiModelId} fallbacks=[${(cliModels.fallbackModelIds ?? []).join(', ')}]`);
@@ -1202,7 +1209,7 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools, docHeadings);
+            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools, docHeadings, blockCount, zaiModels);
         }
         warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
@@ -1220,6 +1227,7 @@ async function planToolCallsWithCopilot(
     executedTools: string[] = [],
     docHeadings: string[] = [],
     blockCount?: number,
+    zaiModels?: ZaiModelId[],
 ): Promise<ToolCall[] | null> {
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
 
@@ -1296,6 +1304,43 @@ async function planToolCallsWithClaudeCode(
     }
 }
 
+async function planToolCallsWithZai(
+    message: string,
+    docTitle: string,
+    apiKey: string,
+    availableTools: ToolDeclaration[],
+    zaiModels?: ZaiModelId[],
+    toolContext: string = '',
+    memoryContext: string = '',
+    executedTools: string[] = [],
+    docHeadings: string[] = [],
+    blockCount?: number,
+): Promise<ToolCall[] | null> {
+    const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount) +
+        `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
+        `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
+        `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
+        `Si no se necesita ninguna herramienta: []\n` +
+        `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada más.`;
+    const systemPrompt = 'Eres un planificador ESTÁTICO de herramientas. Tu única función es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni después, sin markdown.';
+    try {
+        info(`[planner] ZAI model=${zaiModels?.[0] ?? 'default'}`);
+        const { createProvider } = await import('@/lib/llm/factory');
+        const llm = createProvider({ type: 'zai', apiKey, zaiModels });
+        const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
+        const jsonMatch = raw.match(/\[[\s\S]*\]/);
+        if (!jsonMatch) return null;
+        const repaired = jsonrepair(jsonMatch[0]);
+        const parsed = JSON.parse(repaired);
+        if (!Array.isArray(parsed)) return null;
+        return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+    } catch (e) {
+        warn('planToolCallsWithZai failed, skipping planner:', e);
+        return null;
+    }
+}
+
 export async function planToolCalls(
     message: string,
     docTitle: string,
@@ -1312,6 +1357,8 @@ export async function planToolCalls(
         executedTools?: string[];
         docHeadings?: string[];
         blockCount?: number;
+        zaiModels?: ZaiModelId[];
+        zaiApiKey?: string;
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -1325,7 +1372,7 @@ export async function planToolCalls(
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
             message, docTitle, options.githubToken, availableTools, options.copilotModel,
-            toolContext, memoryContext, executedTools, docHeadings, blockCount,
+            toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1334,7 +1381,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithCli(
             message, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey, Boolean(options.cliFallbackToApiEnabled),
-            toolContext, memoryContext, executedTools, docHeadings, blockCount,
+            toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1347,11 +1394,19 @@ export async function planToolCalls(
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
 
+    if (options.provider === 'zai' && (options.zaiApiKey || options.apiKey)) {
+        const plannedCalls = await planToolCallsWithZai(
+            message, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
+            toolContext, memoryContext, executedTools, docHeadings, blockCount,
+        );
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+    }
+
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
         const plannedCalls = await planToolCallsWithRest(
             message, docTitle, options.apiKey, availableTools, fallbackModels[0],
-            toolContext, memoryContext, executedTools, docHeadings, blockCount,
+            toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1933,6 +1988,8 @@ export async function POST(req: Request) {
         disableEnrichment = false,
         sessionId,
         claudeCodeSessionId,
+        zaiModels,
+        webSearchApiKey,
     } = await req.json();
 
     if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
@@ -1969,6 +2026,7 @@ export async function POST(req: Request) {
                     cliFallbackToApiEnabled,
                     claudeCodePath,
                     claudeCodeModel,
+                    zaiModels,
                 });
 
             // Preparar historial: limita por turnos, estima tokens y resume si supera el presupuesto
@@ -2034,7 +2092,7 @@ export async function POST(req: Request) {
             let parentheticalCitationResult: ReturnType<typeof enforceParentheticalInTextCitations> | null = null;
             let longFormToolApplied = false;
 
-            const effectiveApiKey = (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
+            const effectiveApiKey = (webSearchApiKey as string | undefined)?.trim() || (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
             const memoryContext = formatMemoryForPrompt(Array.isArray(userMemory) ? (userMemory as MemoryEntry[]) : []);
             const docTitle =
                 blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
@@ -2058,6 +2116,7 @@ export async function POST(req: Request) {
                 cliFallbackToApiEnabled,
                 claudeCodePath: claudeCodePath as string | undefined,
                 claudeCodeModel: claudeCodeModel as string | undefined,
+                zaiModels,
             });
 
             let toolContextStr = '';
@@ -2104,6 +2163,7 @@ export async function POST(req: Request) {
                 const currentToolCalls = await planToolCalls(effectiveMessage, docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
+                    zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
                     githubToken: githubToken as string | undefined,
                     copilotModel: copilotModel as string | undefined,
                     fallbackModels,
@@ -2111,6 +2171,7 @@ export async function POST(req: Request) {
                     memoryContext,
                     claudeCodePath: claudeCodePath as string | undefined,
                     claudeCodeModel: claudeCodeModel as string | undefined,
+                    zaiModels,
                     executedTools: executedToolNames,
                     docHeadings,
                     blockCount: blocks?.length,
@@ -2165,6 +2226,7 @@ export async function POST(req: Request) {
                             const retriedCalls = await planToolCalls(effectiveMessage, docTitle, {
                                 provider,
                                 apiKey: effectiveApiKey,
+                                zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
                                 githubToken: githubToken as string | undefined,
                                 copilotModel: copilotModel as string | undefined,
                                 fallbackModels,
@@ -2172,6 +2234,7 @@ export async function POST(req: Request) {
                                 memoryContext,
                                 claudeCodePath: claudeCodePath as string | undefined,
                                 claudeCodeModel: claudeCodeModel as string | undefined,
+                                zaiModels,
                                 executedTools: executedToolNames,
                                 docHeadings,
                                 blockCount: blocks?.length,
@@ -2548,6 +2611,7 @@ export async function POST(req: Request) {
                     claudeCodePath: claudeCodePath as string | undefined,
                     claudeCodeModel: claudeCodeModel as string | undefined,
                     send,
+                    zaiModels,
                 });
 
                 longFormDraftContext = [
@@ -2704,12 +2768,17 @@ export async function POST(req: Request) {
             let sepMatchIdx = -1;
             let sepEndIdx = -1;
 
+            let pendingThought = '';
             for await (const text of messageStream) {
-                // Thinking tokens de Gemini/Claude — emitir como thought, no acumular en buffer
+                // Thinking tokens de Gemini/Claude — acumular y emitir como uno cuando llega contenido real
                 if (text.startsWith('\x00THOUGHT\x00')) {
-                    const thoughtText = text.slice('\x00THOUGHT\x00'.length);
-                    if (thoughtText.trim()) await send({ thought: thoughtText });
+                    pendingThought += text.slice('\x00THOUGHT\x00'.length);
                     continue;
+                }
+                // Primer token de contenido real: emitir el pensamiento acumulado
+                if (pendingThought) {
+                    await send({ thought: pendingThought });
+                    pendingThought = '';
                 }
                 buffer += text;
 
