@@ -175,5 +175,20 @@
             },
             "required": ["scope"]
         }
+    },
+    {
+        "name": "edit_comments",
+        "description": "Edita o actualiza el texto de comentarios de revisión existentes en el documento. Úsala cuando el usuario pida modificar, cambiar, reescribir o ajustar el contenido de una anotación o comentario ya presente. Los cambios se incluyen en el campo edited_comments[] del JSON de respuesta.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ids": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Lista de IDs de los comentarios que se van a editar."
+                }
+            },
+            "required": ["ids"]
+        }
     }
 ]

@@ -1415,11 +1415,36 @@ export async function planToolCalls(
 }
 
 /** Registra métricas de ejecución de herramienta (fire-and-forget, patrón openclaw after_tool_call). */
-function logToolCall(toolName: string, durationMs: number, resultLen: number, error?: string): void {
+function logToolCall(toolName: string, durationMs: number, resultLen: number, args?: any, error?: string): void {
+    let detail = '';
+    if (args) {
+        if (toolName === 'grep_search') {
+            detail = ` [regex: "${args.regex}"${args.case_insensitive === false ? '' : ' (i)'}${args.type ? `, type: ${args.type}` : ''}]`;
+        } else if (toolName === 'web_search' || toolName === 'search_document') {
+            detail = ` [query: "${args.query}"${args.type ? `, type: ${args.type}` : ''}]`;
+        } else if (toolName === 'read_blocks') {
+            detail = ` [range: ${args.from}-${args.to}]`;
+        } else if (toolName === 'resolve_doi') {
+            detail = ` [doi: ${args.doi}]`;
+        } else if (toolName === 'web_fetch') {
+            detail = ` [url: ${args.url}]`;
+        } else if (toolName === 'fetch_reference_content') {
+            detail = ` [query: "${args.query}", urls: ${Array.isArray(args.urls) ? args.urls.length : 'all'}]`;
+        } else if (typeof args === 'object' && Object.keys(args).length > 0) {
+            // Fallback para herramientas con otros argumentos
+            const keys = Object.keys(args);
+            if (keys.length === 1) detail = ` [${keys[0]}: ${JSON.stringify(args[keys[0]])}]`;
+            else detail = ` ${JSON.stringify(args)}`;
+        }
+    }
+
+    const status = error ? 'ERROR' : 'OK';
+    const message = `[tool] ${toolName}${detail} ${status} en ${durationMs}ms — ${resultLen} chars${error ? ` — ${error}` : ''}`;
+
     if (error) {
-        warn(`[tool] ${toolName} ERROR en ${durationMs}ms — ${error}`);
+        warn(message);
     } else {
-        info(`[tool] ${toolName} OK en ${durationMs}ms — ${resultLen} chars`);
+        info(message);
     }
 }
 
@@ -1892,6 +1917,12 @@ async function executeTool(
         return `Listo para agregar comentarios de revisión (scope: ${scope}). Incluye los comentarios en el campo new_comments[] del JSON de respuesta. Cada comentario debe tener: text (texto del comentario), blockIndices (array con los índices de los bloques a los que aplica), selection (fragmento representativo del bloque, o cadena vacía si aplica al bloque completo). Sé específico y útil en cada comentario.`;
     }
 
+    if (call.name === 'edit_comments') {
+        const ids = Array.isArray(call.args?.ids) ? call.args.ids : [];
+        if (ids.length === 0) return 'Error: Debes proporcionar al menos un ID de comentario para editar.';
+        return `Listo para editar los comentarios con IDs: [${ids.join(', ')}]. Incluye los nuevos textos en el campo edited_comments[] del JSON de respuesta. Formato por cada item: {"id":"ID","text":"Nuevo texto"}.`;
+    }
+
     warn(`executeTool: herramienta desconocida "${call.name}"`);
     return '';
 }
@@ -2340,7 +2371,7 @@ export async function POST(req: Request) {
                             claudeCodeModel: claudeCodeModel as string | undefined,
                             userMessage: effectiveMessage,
                         });
-                        logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0);
+                        logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
                         await markStep(call.name, 'done');
@@ -2352,7 +2383,7 @@ export async function POST(req: Request) {
                         await send({ status: 'reviewing_citations', thought: 'Convirtiendo citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
                         const t0par = Date.now();
                         parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
-                        logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0);
+                        logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
                         await markStep(call.name, 'done');
@@ -2375,7 +2406,7 @@ export async function POST(req: Request) {
                             claudeCodeModel: claudeCodeModel as string | undefined,
                             userMessage: effectiveMessage,
                         });
-                        logToolCall(call.name, Date.now() - t0audit, 0);
+                        logToolCall(call.name, Date.now() - t0audit, 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
                         await markStep(call.name, 'done');
@@ -2403,7 +2434,7 @@ export async function POST(req: Request) {
                             userMessage: effectiveMessage,
                             lookupContext,
                         });
-                        logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0);
+                        logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
                         await markStep(call.name, 'done');
@@ -2452,13 +2483,13 @@ export async function POST(req: Request) {
                     const toolStartMs = Date.now();
                     const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle, chain);
                     if (!rawResult) {
-                        logToolCall(call.name, Date.now() - toolStartMs, 0, 'resultado vacío');
+                        logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
                         finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
                         continue;
                     }
                     // Context guard: truncar resultados grandes antes de inyectar al contexto (patrón openclaw)
                     const result = guardToolResult(rawResult, call.name);
-                    logToolCall(call.name, Date.now() - toolStartMs, result.length);
+                    logToolCall(call.name, Date.now() - toolStartMs, result.length, call.args);
                     executedToolNames.push(call.name);
                     // Formato estructurado por herramienta (inspirado en Cline's tool_result injection)
                     const toolResultEntry = [
@@ -2523,7 +2554,7 @@ export async function POST(req: Request) {
                     } else if (call.name === 'plan_long_form_writing') {
                         longFormContext += `\n\n${result}`;
                         longFormToolApplied = true;
-                    } else if (call.name === 'add_comments') {
+                    } else if (call.name === 'add_comments' || call.name === 'edit_comments') {
                         skillContext += `\n\n${result}`;
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
@@ -3084,6 +3115,12 @@ export async function POST(req: Request) {
                         ? parsed.new_comments.filter((c: unknown) => c && typeof c === 'object')
                         : [];
 
+                // Extraer comentarios editados por la IA (edit_comments)
+                const editedComments: Array<{ id: string; text: string }> =
+                    Array.isArray(parsed.edited_comments)
+                        ? parsed.edited_comments.filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string' && typeof c.text === 'string')
+                        : [];
+
                 // Incluir warnings de ops fallidas en el explanation para que el AI lo vea en el siguiente turno
                 const warningsSuffix = opsWarnings.length > 0
                     ? `\n\n⚠️ Ops no aplicadas (usa search_document para localizar los bloques correctos en el próximo intento):\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
@@ -3094,6 +3131,7 @@ export async function POST(req: Request) {
                     explanation: explanation + warningsSuffix,
                     ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
                     ...(newComments.length > 0 ? { newComments } : {}),
+                    ...(editedComments.length > 0 ? { editedComments } : {}),
                     ...(opsWarnings.length > 0 ? { opsWarnings } : {}),
                 });
             }

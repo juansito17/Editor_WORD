@@ -2213,6 +2213,16 @@ ${baseMsg}` : ''}`
                 }));
                 setComments(prev => [...prev, ...created]);
               }
+              if (Array.isArray(payload.editedComments) && payload.editedComments.length > 0) {
+                setComments(prev => {
+                  const updated = [...prev];
+                  payload.editedComments.forEach((ec: { id: string; text: string }) => {
+                    const idx = updated.findIndex(c => c.id === ec.id);
+                    if (idx !== -1) updated[idx] = { ...updated[idx], text: ec.text };
+                  });
+                  return updated;
+                });
+              }
               // Si no llegó ningún delta, mostrar explanation directamente
               if (!streamedText && payload.explanation) {
                 setChatThread(prev => {
@@ -2237,6 +2247,17 @@ ${baseMsg}` : ''}`
                 date: now,
               }));
               setComments(prev => [...prev, ...created]);
+            }
+
+            if (!payload.blocks && Array.isArray(payload.editedComments) && payload.editedComments.length > 0) {
+              setComments(prev => {
+                const updated = [...prev];
+                payload.editedComments.forEach((ec: { id: string; text: string }) => {
+                  const idx = updated.findIndex(c => c.id === ec.id);
+                  if (idx !== -1) updated[idx] = { ...updated[idx], text: ec.text };
+                });
+                return updated;
+              });
             }
 
             if (!payload.blocks && !streamedText && payload.explanation) {
