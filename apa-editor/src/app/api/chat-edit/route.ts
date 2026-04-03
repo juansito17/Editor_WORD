@@ -1923,6 +1923,28 @@ async function executeTool(
         return `Listo para editar los comentarios con IDs: [${ids.join(', ')}]. Incluye los nuevos textos en el campo edited_comments[] del JSON de respuesta. Formato por cada item: {"id":"ID","text":"Nuevo texto"}.`;
     }
 
+    if (call.name === 'edit_chart') {
+        const index = Number(call.args?.index);
+        if (isNaN(index)) return 'Error: parámetro index numérico es requerido.';
+        const block = blocks[index];
+        if (!block) return `Error: El índice ${index} no corresponde a ningún bloque del documento.`;
+        if (block.type !== 'Figure') return `Error: El bloque en el índice ${index} es de tipo "${block.type}", no es una "Figure" generada por el sistema.`;
+        
+        const spec = block.metadata?.chartSpec;
+        if (!spec) return `Error: No se encontró la especificación original (chartSpec) en la Figura del índice ${index}. Es posible que esta imagen no haya sido generada por el sistema de gráficas.`;
+
+        return [
+            `ESPECIFICACIÓN ACTUAL PARA LA GRÁFICA EN EL ÍNDICE ${index}:`,
+            JSON.stringify(spec, null, 2),
+            `\nINSTRUCCIÓN DE EDICIÓN:`,
+            `1. Analiza los datos (data), el tipo de gráfico (chart_type) y el estilo (estilo, colores, etc.) de esta especificación.`,
+            `2. Realiza los cambios solicitados por el usuario sobre estos datos.`,
+            `3. Genera un NUEVO bloque de tipo "chart-request" con el "spec" actualizado.`,
+            `4. Emite una operación "modify" en el campo ops[] que sustituya el bloque en el índice ${index} por este nuevo "chart-request".`,
+            `5. El sistema detectará el cambio y regenerará la gráfica automáticamente.`,
+        ].join('\n');
+    }
+
     warn(`executeTool: herramienta desconocida "${call.name}"`);
     return '';
 }

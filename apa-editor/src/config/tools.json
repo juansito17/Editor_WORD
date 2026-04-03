@@ -190,5 +190,19 @@
             },
             "required": ["ids"]
         }
+    },
+    {
+        "name": "edit_chart",
+        "description": "Edita o actualiza los datos, tipo o diseño de una gráfica existente en el documento. Úsala cuando el usuario pida cambiar, corregir o ajustar una gráfica. Las gráficas se almacenan en bloques Figure con un campo chartSpec; para editar, debes leer ese bloque, modificar el chartSpec y enviar un nuevo bloque chart-request en su lugar.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "number",
+                    "description": "Índice del bloque Figure que contiene la gráfica a editar."
+                }
+            },
+            "required": ["index"]
+        }
     }
 ]

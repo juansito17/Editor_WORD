@@ -203,6 +203,7 @@ interface ChatSession {
 
 interface CanvasRevision {
   blocks: any[];
+  comments: Comment[];
   source: 'import' | 'auto-structure' | 'chat';
   summary: string;
   createdAt: number;
@@ -703,9 +704,10 @@ function remapCommentBlockIndices(comments: Comment[], blocks: any[]): Comment[]
   });
 }
 
-function createCanvasRevision(blocks: any[], source: CanvasRevision['source'], summary: string): CanvasRevision {
+function createCanvasRevision(blocks: any[], comments: Comment[], source: CanvasRevision['source'], summary: string): CanvasRevision {
   return {
     blocks: cloneBlocks(blocks),
+    comments: JSON.parse(JSON.stringify(comments)),
     source,
     summary,
     createdAt: Date.now(),
@@ -1013,44 +1015,51 @@ export default function Home() {
     setCanvasHistory(revisions);
     setCanvasHistoryIndex(index);
     const activeRevision = index >= 0 ? revisions[index] : null;
-    setResult(activeRevision ? { blocks: cloneBlocks(activeRevision.blocks) } : null);
+    if (activeRevision) {
+      setResult({ blocks: cloneBlocks(activeRevision.blocks) });
+      setComments(JSON.parse(JSON.stringify(activeRevision.comments || [])));
+    } else {
+      setResult(null);
+    }
   };
 
-  const resetCanvasHistory = (blocks: any[] | null | undefined, source: CanvasRevision['source'], summary: string) => {
+  const resetCanvasHistory = (blocks: any[] | null | undefined, commentsInRow: Comment[], source: CanvasRevision['source'], summary: string) => {
     if (!blocks || blocks.length === 0) {
       syncCanvasHistoryState([], -1);
       return;
     }
-    syncCanvasHistoryState([createCanvasRevision(blocks, source, summary)], 0);
+    syncCanvasHistoryState([createCanvasRevision(blocks as any[], commentsInRow, source, summary)], 0);
   };
 
-  const pushCanvasRevision = (blocks: any[], summary: string) => {
+  const pushCanvasRevision = (blocks: any[], summary: string, commentsOverride?: Comment[]) => {
     const currentRevisions = canvasHistoryRef.current;
     const currentIndex = canvasHistoryIndexRef.current;
     const truncated = currentIndex >= 0 ? currentRevisions.slice(0, currentIndex + 1) : [];
     const currentRevision = truncated[truncated.length - 1];
+    const commentsToStore = commentsOverride || comments;
 
     if (currentRevision && areBlocksEqual(currentRevision.blocks, blocks)) {
       syncCanvasHistoryState(truncated, truncated.length - 1);
       return;
     }
 
-    const nextRevisions = [...truncated, createCanvasRevision(blocks, 'chat', summary)];
+    const nextRevisions = [...truncated, createCanvasRevision(blocks, commentsToStore, 'chat', summary)];
     syncCanvasHistoryState(nextRevisions, nextRevisions.length - 1);
   };
 
   // Reemplaza la revisión actual en lugar de agregar una nueva.
   // Usado por el generador de gráficas para que el undo salte directamente
   // al estado previo al chart-request, sin pasar por el estado intermedio.
-  const replaceCurrentRevision = (blocks: any[], summary: string) => {
+  const replaceCurrentRevision = (blocks: any[], summary: string, commentsOverride?: Comment[]) => {
     const currentRevisions = canvasHistoryRef.current;
     const currentIndex = canvasHistoryIndexRef.current;
+    const commentsToStore = commentsOverride || comments;
     if (currentIndex < 0) {
-      pushCanvasRevision(blocks, summary);
+      pushCanvasRevision(blocks, summary, commentsToStore);
       return;
     }
     const updated = [...currentRevisions];
-    updated[currentIndex] = createCanvasRevision(blocks, 'chat', summary);
+    updated[currentIndex] = createCanvasRevision(blocks, commentsToStore, 'chat', summary);
     syncCanvasHistoryState(updated, currentIndex);
   };
 
@@ -1366,6 +1375,7 @@ export default function Home() {
                 title: block.spec?.title ?? 'Figura (error al generar)',
                 src: null,
                 note: `Error al generar la gráfica: ${json.error ?? 'Error desconocido'}`,
+                chartSpec: block.spec, // Guardamos el spec incluso si falló para reintentar
               },
             };
           } else {
@@ -1375,6 +1385,7 @@ export default function Home() {
                 title: block.spec?.title ?? '',
                 src: json.src,
                 note: block.spec?.note ?? json.note ?? null,
+                chartSpec: block.spec, // Guardamos el spec original
               },
             };
           }
@@ -1392,7 +1403,7 @@ export default function Home() {
         }
       }
 
-      replaceCurrentRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`);
+      replaceCurrentRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`, comments);
       setIsGeneratingChart(false);
       setChatThread(prev => {
         const next = [...prev];
@@ -1478,7 +1489,7 @@ export default function Home() {
       syncCanvasHistoryState([], -1);
       setContent('');
     } else {
-      resetCanvasHistory(result?.blocks ?? [], 'import', 'Documento base de la nueva sesión');
+      resetCanvasHistory(result?.blocks ?? [], comments, 'import', 'Documento base de la nueva sesión');
     }
     setChatView('chat');
   };
@@ -1492,7 +1503,7 @@ export default function Home() {
 
     const restoredHistory = full.canvasHistory && full.canvasHistory.length > 0
       ? full.canvasHistory
-      : (full.blocks && full.blocks.length > 0 ? [createCanvasRevision(full.blocks, 'chat', 'Documento restaurado')] : []);
+      : (full.blocks && full.blocks.length > 0 ? [createCanvasRevision(full.blocks, full.comments || [], 'chat', 'Documento restaurado')] : []);
     const restoredIndex = restoredHistory.length === 0
       ? -1
       : Math.min(Math.max(full.canvasHistoryIndex ?? restoredHistory.length - 1, 0), restoredHistory.length - 1);
@@ -1617,7 +1628,7 @@ export default function Home() {
       setComments(importedComments);
       if (data.blocks && data.blocks.length > 0) {
         const blocksWithIds = embedCommentIdsInBlocks(data.blocks, importedComments);
-        resetCanvasHistory(blocksWithIds, 'import', 'Documento original importado');
+        resetCanvasHistory(blocksWithIds, importedComments, 'import', 'Documento original importado');
         setIsEditorOpen(false);
       } else {
         syncCanvasHistoryState([], -1);
@@ -1745,14 +1756,17 @@ export default function Home() {
               setProgressStatus(payload.status);
             }
             if (payload.blocks) {
-              resetCanvasHistory(payload.blocks, 'auto-structure', 'Documento autoestructurado');
+              const newBlocks = payload.blocks;
               setIsEditorOpen(false); // Auto-close editor on first result to show canvas
               const resolvedSet = new Set<string>(Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []);
-              setComments(prev => {
-                const synced = syncCommentIndicesFromBlocks(prev, payload.blocks);
-                if (resolvedSet.size === 0) return synced;
-                return synced.map(c => resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c);
-              });
+              
+              // Calcular nuevos comentarios primero para incluirlos en el historial
+              const updatedComments = syncCommentIndicesFromBlocks(comments, newBlocks).map(c => 
+                resolvedSet.has(c.id) ? { ...c, status: 'completed' as const } : c
+              );
+              
+              resetCanvasHistory(newBlocks, updatedComments, 'auto-structure', 'Documento autoestructurado');
+              setComments(updatedComments);
             }
           } catch (e) {
             // Ignore malformed lines
@@ -2183,23 +2197,18 @@ ${baseMsg}` : ''}`
                 setHighlightedBlocks(changed);
                 setChangedBlockTexts(prevTexts);
               }
-              pushCanvasRevision(newBlocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat');
               setIsEditorOpen(false);
-              // Remappe blockIndices a los nuevos bloques y actualiza estados en una sola operación
+              
+              // Calcular el estado final de los comentarios para el historial
               const resolvedSet = new Set<string>(
                 Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []
               );
               if (solvingComment) resolvedSet.add(solvingComment.id);
-              setComments(prev => {
-                const synced = syncCommentIndicesFromBlocks(prev, payload.blocks);
-                return synced.map(c =>
-                  resolvedSet.has(c.id) ? { ...c, status: 'completed' } : c
-                );
-              });
-              if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
-                setAutoResolvedIds(resolvedSet);
-                setTimeout(() => setAutoResolvedIds(new Set()), 3000);
-              }
+              
+              let nextComments = syncCommentIndicesFromBlocks(comments, payload.blocks).map(c =>
+                resolvedSet.has(c.id) ? { ...c, status: 'completed' as const } : c
+              );
+
               if (Array.isArray(payload.newComments) && payload.newComments.length > 0) {
                 const now = new Date().toLocaleDateString('es-ES');
                 const created: Comment[] = payload.newComments.map((c: { text?: string; blockIndices?: number[]; selection?: string }) => ({
@@ -2211,17 +2220,22 @@ ${baseMsg}` : ''}`
                   author: 'IA',
                   date: now,
                 }));
-                setComments(prev => [...prev, ...created]);
+                nextComments = [...nextComments, ...created];
               }
+
               if (Array.isArray(payload.editedComments) && payload.editedComments.length > 0) {
-                setComments(prev => {
-                  const updated = [...prev];
-                  payload.editedComments.forEach((ec: { id: string; text: string }) => {
-                    const idx = updated.findIndex(c => c.id === ec.id);
-                    if (idx !== -1) updated[idx] = { ...updated[idx], text: ec.text };
-                  });
-                  return updated;
+                payload.editedComments.forEach((ec: { id: string; text: string }) => {
+                  const idx = nextComments.findIndex(c => c.id === ec.id);
+                  if (idx !== -1) nextComments[idx] = { ...nextComments[idx], text: ec.text };
                 });
+              }
+
+              pushCanvasRevision(newBlocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat', nextComments);
+              setComments(nextComments);
+
+              if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
+                setAutoResolvedIds(resolvedSet);
+                setTimeout(() => setAutoResolvedIds(new Set()), 3000);
               }
               // Si no llegó ningún delta, mostrar explanation directamente
               if (!streamedText && payload.explanation) {
