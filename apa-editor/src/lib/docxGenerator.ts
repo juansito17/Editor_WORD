@@ -1,4 +1,4 @@
-import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink, TabStopType } from 'docx';
+import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink, TabStopType, CommentRangeStart, CommentRangeEnd, CommentReference } from 'docx';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
 
@@ -1373,7 +1373,7 @@ function replacePlaceholderParagraph(docXml: string, placeholder: string, replac
     return docXml.slice(0, start) + replacement + docXml.slice(closeIdx + closeTag.length);
 }
 
-export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
+export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{ text: string; blockIndices: number[]; selection: string; author?: string; date?: string }>): Promise<Buffer> {
     const docLang = detectDocLang(blocks);
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
     const runningHead = titlePageBlock?.metadata?.runningHead?.trim().toUpperCase() || '';
@@ -1454,8 +1454,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                 return false;
             }
             return true;
-        })
-        : blocks.filter((b: any) => b.type !== 'HeaderImage');
+        }).map((block: any, _: number, arr: any[]) => ({ ...block, __originalIndex: blocks.indexOf(block) }))
+        : blocks.filter((b: any) => b.type !== 'HeaderImage').map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }));
 
     const originalRefHeading = blocks.find(isReferenceHeadingBlock);
     const refHeadingText = (typeof originalRefHeading?.text === 'string' && originalRefHeading.text.trim()) || (docLang === 'en' ? 'References' : 'Referencias');
@@ -1467,6 +1467,33 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
             ...sortedReferenceBlocks,
         ]
         : contentBlocks;
+
+    // Build comment structures for Word export
+    // Map: original block index → list of comment IDs (0-based sequential for Word)
+    const blockIndexToCommentNums = new Map<number, number[]>();
+    const wordCommentDefs: Array<{ id: number; text: string; author: string; date: Date }> = [];
+    if (docComments && docComments.length > 0) {
+        let commentNum = 0;
+        for (const c of docComments) {
+            const ids: number[] = [];
+            for (const bi of c.blockIndices) {
+                ids.push(commentNum);
+                wordCommentDefs.push({
+                    id: commentNum,
+                    text: c.text,
+                    author: c.author ?? 'IA',
+                    date: c.date ? new Date(c.date) : new Date(),
+                });
+                commentNum++;
+            }
+            for (const bi of c.blockIndices) {
+                if (!blockIndexToCommentNums.has(bi)) blockIndexToCommentNums.set(bi, []);
+            }
+            for (let k = 0; k < c.blockIndices.length; k++) {
+                blockIndexToCommentNums.get(c.blockIndices[k])!.push(ids[k]);
+            }
+        }
+    }
 
     log(`[docxGenerator] References for XML injection: ${references.length}`);
     if (normalizedReferences.length > 0) {
@@ -1522,6 +1549,16 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
     const APA_HEADING_RUN = { font: 'Times New Roman', size: 24, color: '000000' };
 
     const doc = new Document({
+        ...(wordCommentDefs.length > 0 ? {
+            comments: {
+                children: wordCommentDefs.map(cd => ({
+                    id: cd.id,
+                    author: cd.author,
+                    date: cd.date,
+                    children: [new Paragraph({ children: [new TextRun({ text: cd.text, font: 'Times New Roman', size: 24 })] })],
+                })),
+            },
+        } : {}),
         styles: {
             default: {
                 // Estilo Normal del documento: 12pt TNR para todos los runs sin formato explícito,
@@ -1946,6 +1983,22 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
                         break;
                 }
 
+                // Wrap paragraph children with Word comment markers if this block has comments
+                const origIdx: number = typeof block.__originalIndex === 'number' ? block.__originalIndex : -1;
+                const commentNums = origIdx >= 0 ? (blockIndexToCommentNums.get(origIdx) ?? []) : [];
+                if (commentNums.length > 0 && Array.isArray(paragraphOptions.children)) {
+                    const wrapped: any[] = [];
+                    for (const cNum of commentNums) {
+                        wrapped.push(new CommentRangeStart(cNum));
+                    }
+                    wrapped.push(...paragraphOptions.children);
+                    for (const cNum of commentNums) {
+                        wrapped.push(new CommentRangeEnd(cNum));
+                        wrapped.push(new TextRun({ children: [new CommentReference(cNum)], font: 'Times New Roman', size: 24 }));
+                    }
+                    paragraphOptions.children = wrapped;
+                }
+
                 if (block.__generatedReferenceHeading) {
                     const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
                     const needsPageBreak = previousBlock && previousBlock.type !== 'TitlePage';
@@ -1965,7 +2018,8 @@ export async function generateApaDocxBuffer(blocks: any[]): Promise<Buffer> {
 
     const hasToc = blocks.some((b: any) => b.type === 'TableOfContents');
     const hasTof = blocks.some((b: any) => b.type === 'TableOfFigures');
-    if ((!references || references.length === 0) && !hasToc && !hasTof) {
+    const hasEquations = equationBlocks.length > 0;
+    if ((!references || references.length === 0) && !hasToc && !hasTof && !hasEquations) {
         return rawBuffer;
     }
 

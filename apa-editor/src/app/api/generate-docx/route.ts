@@ -3,13 +3,13 @@ import { generateApaDocxBuffer } from '@/lib/docxGenerator';
 
 export async function POST(req: Request) {
     try {
-        const { blocks = [] } = await req.json();
+        const { blocks = [], comments } = await req.json();
 
         if (!blocks || blocks.length === 0) {
             return NextResponse.json({ error: 'Blocks array is required' }, { status: 400 });
         }
 
-        const buffer = await generateApaDocxBuffer(blocks);
+        const buffer = await generateApaDocxBuffer(blocks, Array.isArray(comments) ? comments : undefined);
 
         return new Response(buffer as any, {
             headers: {

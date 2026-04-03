@@ -1887,6 +1887,11 @@ async function executeTool(
         ].filter(Boolean).join('\n');
     }
 
+    if (call.name === 'add_comments') {
+        const scope = String(call.args?.scope ?? 'general');
+        return `Listo para agregar comentarios de revisión (scope: ${scope}). Incluye los comentarios en el campo new_comments[] del JSON de respuesta. Cada comentario debe tener: text (texto del comentario), blockIndices (array con los índices de los bloques a los que aplica), selection (fragmento representativo del bloque, o cadena vacía si aplica al bloque completo). Sé específico y útil en cada comentario.`;
+    }
+
     warn(`executeTool: herramienta desconocida "${call.name}"`);
     return '';
 }
@@ -2518,6 +2523,8 @@ export async function POST(req: Request) {
                     } else if (call.name === 'plan_long_form_writing') {
                         longFormContext += `\n\n${result}`;
                         longFormToolApplied = true;
+                    } else if (call.name === 'add_comments') {
+                        skillContext += `\n\n${result}`;
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
                     }
@@ -3071,6 +3078,12 @@ export async function POST(req: Request) {
                     ? parsed.resolved_comment_ids.filter((v: unknown) => typeof v === 'string')
                     : [];
 
+                // Extraer comentarios nuevos generados por la IA (add_comments)
+                const newComments: Array<{ text: string; blockIndices: number[]; selection: string }> =
+                    Array.isArray(parsed.new_comments)
+                        ? parsed.new_comments.filter((c: unknown) => c && typeof c === 'object')
+                        : [];
+
                 // Incluir warnings de ops fallidas en el explanation para que el AI lo vea en el siguiente turno
                 const warningsSuffix = opsWarnings.length > 0
                     ? `\n\n⚠️ Ops no aplicadas (usa search_document para localizar los bloques correctos en el próximo intento):\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
@@ -3080,6 +3093,7 @@ export async function POST(req: Request) {
                     blocks: finalBlocks,
                     explanation: explanation + warningsSuffix,
                     ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
+                    ...(newComments.length > 0 ? { newComments } : {}),
                     ...(opsWarnings.length > 0 ? { opsWarnings } : {}),
                 });
             }

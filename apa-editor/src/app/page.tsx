@@ -818,6 +818,8 @@ export default function Home() {
   const applyApaAbortControllerRef = useRef<AbortController | null>(null);
   const lastSentImagesRef = useRef<{ data: string; mimeType: string }[] | null>(null);
   const solvingCommentRef = useRef<Comment | null>(null);
+  const [uploadPendingFile, setUploadPendingFile] = useState<File | null>(null);
+  const [showUploadModeDialog, setShowUploadModeDialog] = useState(false);
   // ── Medición real de alturas para paginación fiel ──────────────────────────
   const [blockHeights, setBlockHeights] = useState<number[]>([]);
   const blockMeasureRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -1585,21 +1587,14 @@ export default function Home() {
   };
   // ─────────────────────────────────────────────────────────────────────────────
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.type !== "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
-      alert("Por favor sube un archivo Word (.docx)");
-      return;
-    }
-
+  const processDocxFile = async (file: File, mode: 'default' | 'embedded' | 'plain') => {
     setIsProcessing(true);
     try {
       const formData = new FormData();
       formData.append('file', file);
 
-      const response = await fetch('/api/parse-document', {
+      const url = mode === 'default' ? '/api/parse-document' : `/api/parse-document?mode=${mode}`;
+      const response = await fetch(url, {
         method: 'POST',
         body: formData,
       });
@@ -1623,7 +1618,7 @@ export default function Home() {
       if (data.blocks && data.blocks.length > 0) {
         const blocksWithIds = embedCommentIdsInBlocks(data.blocks, importedComments);
         resetCanvasHistory(blocksWithIds, 'import', 'Documento original importado');
-        setIsEditorOpen(false); // Cierra el editor para mostrar el canvas
+        setIsEditorOpen(false);
       } else {
         syncCanvasHistoryState([], -1);
       }
@@ -1632,8 +1627,49 @@ export default function Home() {
       alert('Error al leer el archivo Word.');
     } finally {
       setIsProcessing(false);
-      if (fileInputRef.current) fileInputRef.current.value = ''; // Reset input
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleUploadModeChoice = async (mode: 'embedded' | 'plain') => {
+    setShowUploadModeDialog(false);
+    if (!uploadPendingFile) return;
+    const file = uploadPendingFile;
+    setUploadPendingFile(null);
+    await processDocxFile(file, mode);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.type !== "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+      alert("Por favor sube un archivo Word (.docx)");
+      return;
+    }
+
+    // Detect if the file has embedded APA blocks (previously exported from this app)
+    try {
+      const detectFormData = new FormData();
+      detectFormData.append('file', file);
+      const detectRes = await fetch('/api/parse-document?mode=detect', {
+        method: 'POST',
+        body: detectFormData,
+      });
+      if (detectRes.ok) {
+        const { hasEmbeddedBlocks } = await detectRes.json();
+        if (hasEmbeddedBlocks) {
+          if (fileInputRef.current) fileInputRef.current.value = '';
+          setUploadPendingFile(file);
+          setShowUploadModeDialog(true);
+          return;
+        }
+      }
+    } catch {
+      // If detection fails, fall through to normal upload
+    }
+
+    await processDocxFile(file, 'default');
   };
 
   const handleApplyAPA = async () => {
@@ -2164,6 +2200,19 @@ ${baseMsg}` : ''}`
                 setAutoResolvedIds(resolvedSet);
                 setTimeout(() => setAutoResolvedIds(new Set()), 3000);
               }
+              if (Array.isArray(payload.newComments) && payload.newComments.length > 0) {
+                const now = new Date().toLocaleDateString('es-ES');
+                const created: Comment[] = payload.newComments.map((c: { text?: string; blockIndices?: number[]; selection?: string }) => ({
+                  id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  text: c.text ?? '',
+                  blockIndices: Array.isArray(c.blockIndices) ? c.blockIndices : [],
+                  selection: c.selection ?? '',
+                  status: 'pending' as const,
+                  author: 'IA',
+                  date: now,
+                }));
+                setComments(prev => [...prev, ...created]);
+              }
               // Si no llegó ningún delta, mostrar explanation directamente
               if (!streamedText && payload.explanation) {
                 setChatThread(prev => {
@@ -2174,6 +2223,20 @@ ${baseMsg}` : ''}`
                 });
                 streamedText = payload.explanation;
               }
+            }
+
+            if (!payload.blocks && Array.isArray(payload.newComments) && payload.newComments.length > 0) {
+              const now = new Date().toLocaleDateString('es-ES');
+              const created: Comment[] = payload.newComments.map((c: { text?: string; blockIndices?: number[]; selection?: string }) => ({
+                id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                text: c.text ?? '',
+                blockIndices: Array.isArray(c.blockIndices) ? c.blockIndices : [],
+                selection: c.selection ?? '',
+                status: 'pending' as const,
+                author: 'IA',
+                date: now,
+              }));
+              setComments(prev => [...prev, ...created]);
             }
 
             if (!payload.blocks && !streamedText && payload.explanation) {
@@ -2242,7 +2305,7 @@ ${baseMsg}` : ''}`
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocks: result.blocks }),
+        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending') }),
       });
 
       if (!response.ok) throw new Error('Error generating DOCX');
@@ -4393,6 +4456,38 @@ ${baseMsg}` : ''}`
           </aside>
         )}
       </main>
+
+      {/* Modal: elección de modo al subir un .docx con bloques embebidos */}
+      {showUploadModeDialog && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center">
+          <div className="bg-white rounded-xl shadow-xl p-6 max-w-sm w-full mx-4">
+            <h3 className="font-semibold text-gray-800 mb-2">¿Cómo quieres cargar el documento?</h3>
+            <p className="text-sm text-gray-500 mb-4">
+              Este archivo contiene bloques de formato APA guardados previamente. Puedes restaurarlos o cargarlo como texto plano.
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                onClick={() => handleUploadModeChoice('embedded')}
+                className="w-full py-2 px-4 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors"
+              >
+                Cargar con bloques (formato original)
+              </button>
+              <button
+                onClick={() => handleUploadModeChoice('plain')}
+                className="w-full py-2 px-4 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+              >
+                Cargar como texto plano
+              </button>
+              <button
+                onClick={() => { setShowUploadModeDialog(false); setUploadPendingFile(null); }}
+                className="text-xs text-gray-400 hover:text-gray-600 mt-1 transition-colors"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

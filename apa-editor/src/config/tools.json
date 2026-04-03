@@ -161,5 +161,19 @@
             "type": "object",
             "properties": {}
         }
+    },
+    {
+        "name": "add_comments",
+        "description": "Agrega comentarios de revisión al documento sobre bloques específicos. Úsala cuando el usuario pida agregar comentarios, anotar, revisar el texto con anotaciones, marcar secciones para revisión, o cuando quieras señalar algo al usuario sin modificar el cuerpo del documento. Los comentarios se incluyen en el campo new_comments[] del JSON de respuesta.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "scope": {
+                    "type": "string",
+                    "description": "Descripción breve de qué tipo de comentarios agregar (ej: 'errores APA', 'argumentación débil', 'coherencia', 'ortografía')."
+                }
+            },
+            "required": ["scope"]
+        }
     }
 ]

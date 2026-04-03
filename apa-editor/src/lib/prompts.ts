@@ -377,6 +377,7 @@ FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
    - "selected_skill" (opcional): nombre exacto de la skill que aplicaste, o "Editor_Principal".
    - "memory_set" (opcional): array de preferencias explícitas que el usuario declaró en este mensaje y que deben recordarse entre sesiones. Formato: [{"key":"nombre corto","value":"descripción concisa"}]. Solo incluye si el usuario expresó una preferencia clara (ej: "prefiero citas narrativas", "mi institución es X"). Deja el array vacío si no hay nada que recordar.
    - "resolved_comment_ids" (opcional): array de strings con los IDs de los comentarios relacionados (recibidos en CONTEXTO DE RESOLUCIÓN DE COMENTARIOS) que también quedan completamente resueltos por tus cambios. Omite o deja vacío si no aplica.
+   - "new_comments" (opcional): array de comentarios de revisión a agregar al documento. Úsalo SOLO cuando la herramienta add_comments fue llamada o el usuario pida explícitamente agregar comentarios. Cada elemento: {"text":"Texto del comentario","blockIndices":[N],"selection":"fragmento del bloque (o cadena vacía)"}. blockIndices debe contener los índices reales de los bloques del documento a los que aplica el comentario (basado en el array de bloques recibido). Sé concreto y útil en cada comentario.
    - IMPORTANTE: Si un bloque tiene el campo "commentIds", cópialo exactamente en el bloque de salida. Nunca elimines ese campo.
 3. Luego escribe exactamente en su propia línea: ---EXPLICACIÓN---
 4. Escribe tu respuesta en español de forma natural y conversacional.
