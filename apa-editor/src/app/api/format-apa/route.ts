@@ -13,7 +13,7 @@ import { findSkill } from '@/lib/skills';
 
 import type { ZaiModelId } from '@/lib/llm/types';
 
-type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai';
+type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai' | 'openai-codex';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
 
@@ -174,7 +174,14 @@ async function invokeModel(
     claudeCodePath?: string,
     claudeCodeModel?: string,
     zaiModels?: ZaiModelId[],
+    codexToken?: string,
+    codexModel?: string,
 ): Promise<string> {
+    if (provider === 'openai-codex') {
+        const { createProvider } = await import('@/lib/llm/factory');
+        const llm = createProvider({ type: 'openai-codex', codexToken, codexModel });
+        return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
+    }
     if (provider === 'zai') {
         const { createProvider } = await import('@/lib/llm/factory');
         const llm = createProvider({ type: 'zai', apiKey, zaiModels });
@@ -364,6 +371,8 @@ export async function POST(req: Request) {
         disableCitationCorrection = false,
         chunkSize = 3500,
         zaiModels,
+        codexToken,
+        codexModel,
     } = await req.json() as {
         text?: string;
         provider?: AiProvider;
@@ -382,6 +391,8 @@ export async function POST(req: Request) {
         disableCitationCorrection?: boolean;
         chunkSize?: number;
         zaiModels?: ZaiModelId[];
+        codexToken?: string;
+        codexModel?: string;
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -436,6 +447,8 @@ export async function POST(req: Request) {
                         claudeCodePath,
                         claudeCodeModel,
                         zaiModels,
+                        codexToken,
+                        codexModel,
                     );
 
                     let actorBlocks = null;
@@ -471,6 +484,8 @@ export async function POST(req: Request) {
                                     claudeCodePath,
                                     claudeCodeModel,
                                     zaiModels,
+                                    codexToken,
+                                    codexModel,
                                 );
 
                                 verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
@@ -530,6 +545,8 @@ export async function POST(req: Request) {
                                     claudeCodePath,
                                     claudeCodeModel,
                                     zaiModels,
+                                    codexToken,
+                                    codexModel,
                                     signal,
                                     userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
                                         'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
@@ -561,6 +578,8 @@ export async function POST(req: Request) {
                                     claudeCodePath,
                                     claudeCodeModel,
                                     zaiModels,
+                                    codexToken,
+                                    codexModel,
                                     signal,
                                     userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                                 }),
@@ -619,6 +638,8 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             claudeCodePath,
                             claudeCodeModel,
                             zaiModels,
+                            codexToken,
+                            codexModel,
                         );
 
                         const cleaned = stripCodeFences(rawCommentResult);

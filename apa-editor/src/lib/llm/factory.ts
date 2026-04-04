@@ -5,6 +5,8 @@ import { GeminiCliProvider } from './providers/gemini-cli';
 import { GitHubCopilotProvider } from './providers/github-copilot';
 import { ClaudeCodeProvider } from './providers/claude-code';
 import { ZaiProvider } from './providers/zai';
+import { OpenAICodexProvider } from './providers/openai-codex';
+import type { OpenAICodexModelId } from './providers/openai-codex';
 
 export interface LLMProviderConfig {
     type: string | undefined;
@@ -17,6 +19,10 @@ export interface LLMProviderConfig {
     cliFallbackToApiEnabled?: boolean;
     claudeCodePath?: string;
     claudeCodeModel?: string;
+    /** OpenAI Codex: OAuth Bearer token */
+    codexToken?: string;
+    /** OpenAI Codex: ID del modelo (default: codex-mini-latest) */
+    codexModel?: OpenAICodexModelId;
 }
 
 /**
@@ -42,6 +48,9 @@ export function createProvider(config: LLMProviderConfig): LLMProvider {
 
         case 'zai':
             return new ZaiProvider(config.apiKey, config.zaiModels);
+
+        case 'openai-codex':
+            return new OpenAICodexProvider(config.codexToken, config.codexModel);
 
         default:
             // gemini (REST API) es el default

@@ -3,6 +3,9 @@
  * Inspirado en el patrón ApiHandler de Cline.
  */
 
+export type { OpenAICodexModelId } from './providers/openai-codex';
+export { OPENAI_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, hasCodexToken } from './providers/openai-codex';
+
 export interface LLMMessage {
     role: 'user' | 'assistant';
     content: string;
@@ -21,6 +24,8 @@ export interface LLMStreamOptions {
     zaiEndpointId?: ZaiEndpointId;
     /** ZAI: Timeout para la detección de endpoint (ms) */
     zaiEndpointTimeoutMs?: number;
+    /** OpenAI Codex: OAuth Bearer token (override de OPENAI_CODEX_TOKEN env) */
+    codexToken?: string;
 }
 
 export type ZaiEndpointId =

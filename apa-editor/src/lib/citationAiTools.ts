@@ -109,6 +109,8 @@ type InvokeCitationAiInput = {
     claudeCodePath?: string;
     claudeCodeModel?: string;
     zaiModels?: ZaiModelId[];
+    codexToken?: string;
+    codexModel?: string;
     signal?: AbortSignal;
 };
 
@@ -394,10 +396,32 @@ async function invokeZaiForCitation(
     );
 }
 
-async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, zaiModels, signal: sig }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeCodexForCitation(
+    prompt: string,
+    codexToken?: string,
+    codexModel?: string,
+    outerSignal?: AbortSignal
+): Promise<string> {
+    const { createProvider } = await import('@/lib/llm/factory');
+    const llm = createProvider({ type: 'openai-codex', codexToken, codexModel });
+    const signal = outerSignal
+        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
+        : AbortSignal.timeout(70_000);
+    return llm.complete(
+        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
+        [{ role: 'user', content: prompt }],
+        { signal } as any
+    );
+}
+
+async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, signal: sig }: InternalInvokeCitationAiInput): Promise<string> {
     const prompt = mode === 'correct'
         ? buildCorrectionPrompt(blocks, userMessage)
         : buildAuditPrompt(blocks, userMessage);
+
+    if (provider === 'openai-codex') {
+        return invokeCodexForCitation(prompt, codexToken, codexModel, sig);
+    }
 
     if (provider === 'zai') {
         return invokeZaiForCitation(prompt, apiKey, zaiModels, sig);
@@ -438,7 +462,9 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
         const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
         try {
             let repairedRaw: string;
-            if (input.provider === 'zai') {
+            if (input.provider === 'openai-codex') {
+                repairedRaw = await invokeCodexForCitation(repairPrompt, input.codexToken, input.codexModel);
+            } else if (input.provider === 'zai') {
                 repairedRaw = await invokeZaiForCitation(repairPrompt, input.apiKey, input.zaiModels);
             } else if (input.provider === 'claude-code') {
                 repairedRaw = await invokeClaudeCodeForCitation(repairPrompt, input.claudeCodePath, input.claudeCodeModel);

@@ -532,6 +532,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
     claudeCodePath?: string;
     claudeCodeModel?: string;
     zaiModels?: ZaiModelId[];
+    codexToken?: string;
+    codexModel?: string;
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
     const plannerInstructions = plannerSkill?.body ?? [
@@ -571,6 +573,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
             claudeCodePath: params.claudeCodePath,
             claudeCodeModel: params.claudeCodeModel,
             zaiModels: params.zaiModels,
+            codexToken: params.codexToken,
+            codexModel: params.codexModel,
         });
 
         const parsed = parseJsonObject(raw);
@@ -601,6 +605,8 @@ async function generateWithProvider(params: {
     claudeCodePath?: string;
     claudeCodeModel?: string;
     zaiModels?: ZaiModelId[];
+    codexToken?: string;
+    codexModel?: string;
 }): Promise<string> {
     const llm = createProvider({
         type: params.provider,
@@ -612,6 +618,8 @@ async function generateWithProvider(params: {
         claudeCodePath: params.claudeCodePath,
         claudeCodeModel: params.claudeCodeModel,
         zaiModels: params.zaiModels,
+        codexToken: params.codexToken,
+        codexModel: params.codexModel,
     });
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
 }
@@ -630,6 +638,8 @@ export async function runLongFormSubagents(params: {
     claudeCodePath?: string;
     claudeCodeModel?: string;
     zaiModels?: ZaiModelId[];
+    codexToken?: string;
+    codexModel?: string;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -700,6 +710,9 @@ export async function runLongFormSubagents(params: {
                         cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
                         claudeCodePath: params.claudeCodePath,
                         claudeCodeModel: params.claudeCodeModel,
+                        zaiModels: params.zaiModels,
+                        codexToken: params.codexToken,
+                        codexModel: params.codexModel,
                     }),
                     timeoutMs,
                     `subagente ${section.agentName}`,
@@ -1341,6 +1354,43 @@ async function planToolCallsWithZai(
     }
 }
 
+async function planToolCallsWithCodex(
+    message: string,
+    docTitle: string,
+    codexToken: string,
+    codexModel: string | undefined,
+    availableTools: ToolDeclaration[],
+    toolContext: string = '',
+    memoryContext: string = '',
+    executedTools: string[] = [],
+    docHeadings: string[] = [],
+    blockCount?: number,
+): Promise<ToolCall[] | null> {
+    const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount) +
+        `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
+        `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
+        `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
+        `Si no se necesita ninguna herramienta: []\n` +
+        `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada más.`;
+    const systemPrompt = 'Eres un planificador ESTÁTICO de herramientas. Tu única función es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni después, sin markdown.';
+    try {
+        info(`[planner] Codex model=${codexModel ?? 'default'}`);
+        const { OpenAICodexProvider } = await import('@/lib/llm/providers/openai-codex');
+        const llm = new OpenAICodexProvider(codexToken, codexModel as any);
+        const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
+        const jsonMatch = raw.match(/\[[\s\S]*\]/);
+        if (!jsonMatch) return null;
+        const repaired = jsonrepair(jsonMatch[0]);
+        const parsed = JSON.parse(repaired);
+        if (!Array.isArray(parsed)) return null;
+        return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+    } catch (e) {
+        warn('planToolCallsWithCodex failed, skipping planner:', e);
+        return null;
+    }
+}
+
 export async function planToolCalls(
     message: string,
     docTitle: string,
@@ -1359,6 +1409,8 @@ export async function planToolCalls(
         blockCount?: number;
         zaiModels?: ZaiModelId[];
         zaiApiKey?: string;
+        codexToken?: string;
+        codexModel?: string;
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -1397,6 +1449,14 @@ export async function planToolCalls(
     if (options.provider === 'zai' && (options.zaiApiKey || options.apiKey)) {
         const plannedCalls = await planToolCallsWithZai(
             message, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
+            toolContext, memoryContext, executedTools, docHeadings, blockCount,
+        );
+        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+    }
+
+    if (options.provider === 'openai-codex' && options.codexToken) {
+        const plannedCalls = await planToolCallsWithCodex(
+            message, docTitle, options.codexToken, options.codexModel, availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
@@ -2048,7 +2108,12 @@ export async function POST(req: Request) {
         claudeCodeSessionId,
         zaiModels,
         webSearchApiKey,
+        codexToken: bodyCodexToken,
+        codexModel,
     } = await req.json();
+
+    // Resolver token Codex: prioridad request body → variable de entorno
+    const codexToken = bodyCodexToken?.trim() || process.env.OPENAI_CODEX_TOKEN?.trim() || undefined;
 
     if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
         return new Response(sse({ error: 'Message is required' }), {
@@ -2085,6 +2150,8 @@ export async function POST(req: Request) {
                     claudeCodePath,
                     claudeCodeModel,
                     zaiModels,
+                    codexToken,
+                    codexModel,
                 });
 
             // Preparar historial: limita por turnos, estima tokens y resume si supera el presupuesto
@@ -2175,6 +2242,8 @@ export async function POST(req: Request) {
                 claudeCodePath: claudeCodePath as string | undefined,
                 claudeCodeModel: claudeCodeModel as string | undefined,
                 zaiModels,
+                codexToken,
+                codexModel,
             });
 
             let toolContextStr = '';
@@ -2233,6 +2302,8 @@ export async function POST(req: Request) {
                     executedTools: executedToolNames,
                     docHeadings,
                     blockCount: blocks?.length,
+                    codexToken,
+                    codexModel,
                 }, toolContextStr + loopProgressNote);
 
                 // Filtrar herramientas ya ejecutadas — web_search y search_document pueden repetirse con queries/tipos distintos
@@ -2672,6 +2743,8 @@ export async function POST(req: Request) {
                     claudeCodeModel: claudeCodeModel as string | undefined,
                     send,
                     zaiModels,
+                    codexToken,
+                    codexModel,
                 });
 
                 longFormDraftContext = [
@@ -2783,6 +2856,8 @@ export async function POST(req: Request) {
                 cliFallbackToApiEnabled,
                 claudeCodePath: claudeCodePath as string | undefined,
                 claudeCodeModel: claudeCodeModel as string | undefined,
+                codexToken,
+                codexModel,
             });
             // Pasar historial como array nativo + prompt actual como último mensaje
             const editorMessages: LLMMessage[] = [

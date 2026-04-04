@@ -23,7 +23,7 @@ import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHub
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3-pro-preview' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
-type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
+type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash' | 'gemini-3.1-pro-preview';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
@@ -47,6 +47,7 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
 
 const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
   'gemini-3-flash-preview',
+  'gemini-3.1-pro-preview',
   'gemini-2.5-flash-lite',
   'gemini-3.1-flash-lite-preview',
   'gemini-2.5-flash',
@@ -868,7 +869,7 @@ export default function Home() {
 
   // ── Settings ────────────────────────────────────────────────
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai';
+  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai' | 'openai-codex';
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
     if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
     return 'gemini-api';
@@ -916,6 +917,14 @@ export default function Home() {
   const [zaiApiKeyInput, setZaiApiKeyInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-zai-api-key') ?? '';
     return '';
+  });
+  const [codexTokenInput, setCodexTokenInput] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-token') ?? '';
+    return '';
+  });
+  const [codexModelInput, setCodexModelInput] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-model') ?? 'gpt-5.4';
+    return 'gpt-5.4';
   });
   const [claudeEffortLevel, setClaudeEffortLevel] = useState<'low' | 'normal' | 'high'>(() => {
     if (typeof window === 'undefined') return 'low';
@@ -1722,6 +1731,8 @@ export default function Home() {
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
           webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
+          codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
+          codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           applyComments: autoStructureApplyComments && comments.filter(c => c.status === 'pending').length > 0,
           comments: autoStructureApplyComments ? comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, text: c.text, selection: c.selection })) : undefined,
           disableEvaluator: economyMode ? true : !useEvaluator,
@@ -1961,6 +1972,8 @@ ${baseMsg}` : ''}`
           claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
           webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
+          codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
+          codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload ?? [],
           selectionContext: capturedSelection ?? undefined,
@@ -2908,7 +2921,7 @@ ${baseMsg}` : ''}`
                   >
                     <div>
                       <p className="text-sm font-medium">Proveedor</p>
-                      <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : aiProvider === 'gemini-cli' ? 'Gemini CLI (OAuth)' : aiProvider === 'claude-code' ? 'Claude Code (CLI local)' : 'GitHub Copilot (VS Code / OpenAI-compatible)'}</p>
+                      <p className="text-xs text-neutral-500">{aiProvider === 'gemini-api' ? 'Gemini API oficial' : aiProvider === 'gemini-cli' ? 'Gemini CLI (OAuth)' : aiProvider === 'claude-code' ? 'Claude Code (CLI local)' : aiProvider === 'openai-codex' ? 'GPT Codex (ChatGPT backend)' : 'GitHub Copilot (VS Code / OpenAI-compatible)'}</p>
                     </div>
                     <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.provider ? 'rotate-180' : ''}`} />
                   </button>
@@ -2982,6 +2995,20 @@ ${baseMsg}` : ''}`
                         <div>
                           <p className="text-sm font-medium">Zhipu AI (GLM-5)</p>
                           <p className="text-xs text-neutral-500">Usa los modelos GLM-5/GLM-4 de Zhipu AI a través de su API compatible con OpenAI.</p>
+                        </div>
+                      </label>
+                      <label className="flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
+                        <input
+                          type="radio"
+                          name="provider"
+                          value="openai-codex"
+                          checked={aiProvider === 'openai-codex'}
+                          onChange={() => setAiProvider('openai-codex')}
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <div>
+                          <p className="text-sm font-medium">GPT Codex</p>
+                          <p className="text-xs text-neutral-500">Usa el backend de ChatGPT (<span className="bg-neutral-100 px-1 rounded font-mono">chatgpt.com</span>). Requiere un token OAuth de tu cuenta de OpenAI.</p>
                         </div>
                       </label>
                     </div>
@@ -3206,7 +3233,53 @@ ${baseMsg}` : ''}`
                         </>
                       )}
 
-                      {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                      {aiProvider === 'openai-codex' && (
+                        <>
+                          <div className="flex flex-col gap-1.5 mt-3">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">
+                              Modelo Codex
+                            </label>
+                            <select
+                              id="codex-model-input"
+                              value={codexModelInput}
+                              onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                            >
+                              <option value="gpt-5.4">gpt-5.4</option>
+                              <option value="gpt-5.4-mini">gpt-5.4-mini</option>
+                              <option value="gpt-5.3-codex">gpt-5.3-codex</option>
+                              <option value="gpt-5.3-codex-spark">gpt-5.3-codex-spark</option>
+                              <option value="gpt-5.2-codex">gpt-5.2-codex</option>
+                              <option value="gpt-5.2">gpt-5.2</option>
+                              <option value="gpt-5.1-codex-max">gpt-5.1-codex-max</option>
+                              <option value="gpt-5.1-codex-mini">gpt-5.1-codex-mini</option>
+                              <option value="gpt-5.3">gpt-5.3</option>
+                              <option value="o3">o3</option>
+                            </select>
+                            <p className="text-xs text-neutral-400">Modelos activos en el backend de ChatGPT (abril 2026). Los modelos GPT-4.1, o4-mini y codex-mini-latest fueron retirados en feb 2026.</p>
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="codex-token-input">
+                              Token OAuth de OpenAI
+                            </label>
+                            <input
+                              id="codex-token-input"
+                              type="password"
+                              value={codexTokenInput}
+                              onChange={e => { setCodexTokenInput(e.target.value); localStorage.setItem('apa-codex-token', e.target.value); }}
+                              placeholder="eyJ... (access_token de ~/.codex/auth.json)"
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            />
+                            <p className="text-xs text-neutral-400">
+                              Obtén el token ejecutando <span className="font-mono bg-neutral-100 px-1 rounded">codex login</span> y copiando
+                              el <span className="font-mono">access_token</span> de <span className="font-mono">~/.codex/auth.json</span>.
+                              También se puede configurar via <span className="font-mono bg-neutral-100 px-1 rounded">OPENAI_CODEX_TOKEN</span> en el servidor.
+                            </p>
+                          </div>
+                        </>
+                      )}
+
+                      {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
                         <>
                           <div className="flex flex-col gap-1.5">
                             <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
@@ -3227,11 +3300,13 @@ ${baseMsg}` : ''}`
                                 ? 'Si se deja vacío se usa la variable GEMINI_API_KEY del servidor.'
                                 : aiProvider === 'github-copilot'
                                   ? 'Es opcional. Si existe, la app usa Google Search; si no, Copilot sigue pudiendo disparar búsqueda bibliográfica pública para referencias y enlaces.'
-                                  : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
+                                  : aiProvider === 'openai-codex'
+                                    ? 'Es opcional. Si existe, la app usa Google Search para búsqueda web auxiliar junto con GPT Codex.'
+                                    : 'Se usará para búsqueda web y, si activas el rescate automático, también como respaldo cuando Gemini CLI no pueda responder.'}
                             </p>
                           </div>
 
-                          {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai') && (
+                          {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex') && (
                             <div className="flex flex-col gap-1.5">
                               <label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">
                                 Modelo auxiliar para búsquedas web (Google)

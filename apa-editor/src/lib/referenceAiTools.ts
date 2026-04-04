@@ -69,6 +69,8 @@ type InvokeReferenceAiInput = {
     claudeCodePath?: string;
     claudeCodeModel?: string;
     zaiModels?: ZaiModelId[];
+    codexToken?: string;
+    codexModel?: string;
     signal?: AbortSignal;
 };
 
@@ -339,9 +341,30 @@ async function invokeZaiForReference(
     );
 }
 
+async function invokeCodexForReference(
+    prompt: string,
+    codexToken?: string,
+    codexModel?: string,
+    outerSignal?: AbortSignal
+): Promise<string> {
+    const { createProvider } = await import('@/lib/llm/factory');
+    const llm = createProvider({ type: 'openai-codex', codexToken, codexModel });
+    const signal = outerSignal
+        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
+        : AbortSignal.timeout(70_000);
+    return llm.complete(
+        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
+        [{ role: 'user', content: prompt }],
+        { signal } as any
+    );
+}
+
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
     const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext);
     const sig = input.signal;
+    if (input.provider === 'openai-codex') {
+        return invokeCodexForReference(prompt, input.codexToken, input.codexModel, sig);
+    }
     if (input.provider === 'zai') {
         return invokeZaiForReference(prompt, input.apiKey, input.zaiModels, sig);
     }
@@ -378,7 +401,9 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
         try {
             let repairedRaw: string;
             const sig = input.signal;
-            if (input.provider === 'zai') {
+            if (input.provider === 'openai-codex') {
+                repairedRaw = await invokeCodexForReference(repairPrompt, input.codexToken, input.codexModel, sig);
+            } else if (input.provider === 'zai') {
                 repairedRaw = await invokeZaiForReference(repairPrompt, input.apiKey, input.zaiModels, sig);
             } else if (input.provider === 'claude-code') {
                 repairedRaw = await invokeClaudeCodeForReference(repairPrompt, input.claudeCodePath, input.claudeCodeModel, sig);
