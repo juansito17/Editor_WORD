@@ -16,7 +16,8 @@ describe('applyOps — operaciones básicas', () => {
     let applyOps: (...args: any[]) => any[];
 
     beforeEach(async () => {
-        ({ applyOps } = await import('../src/app/api/chat-edit/route'));
+        const route = await import('../src/app/api/chat-edit/route');
+        applyOps = (...args: any[]) => route.applyOps(args[0], args[1]).blocks;
     });
 
     it('ops vacías devuelve copia exacta del original', () => {
@@ -87,7 +88,8 @@ describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)'
     let applyOps: (...args: any[]) => any[];
 
     beforeEach(async () => {
-        ({ applyOps } = await import('../src/app/api/chat-edit/route'));
+        const route = await import('../src/app/api/chat-edit/route');
+        applyOps = (...args: any[]) => route.applyOps(args[0], args[1]).blocks;
     });
 
     /**
@@ -181,15 +183,15 @@ describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)'
 
 describe('buildDocumentPromptContext — bloques numerados por índice', () => {
     it('para full edit incluye índices [0], [1], ... para todos los bloques', async () => {
-        const { buildDocumentPromptContext } = await import('../src/app/api/chat-edit/route');
+        const { buildMainEditorPrompt } = await import('../src/lib/prompts');
         const blocks = doc(5);
-        const context = buildDocumentPromptContext({
+        const context = buildMainEditorPrompt({
             hasDocument: true,
             sectionInfo: null,
             editScope: 'full',
             blocksJson: JSON.stringify(blocks),
-            blocks,
-        });
+            blocks
+        } as any);
         for (let i = 0; i < 5; i++) {
             expect(context).toContain(`[${i}]`);
         }
@@ -197,16 +199,16 @@ describe('buildDocumentPromptContext — bloques numerados por índice', () => {
     });
 
     it('para section edit NO incluye índices (usa formato de sección)', async () => {
-        const { buildDocumentPromptContext } = await import('../src/app/api/chat-edit/route');
+        const { buildMainEditorPrompt } = await import('../src/lib/prompts');
         const blocks = doc(5);
         const sectionInfo = { section: blocks.slice(3), start: 3, end: 4 };
-        const context = buildDocumentPromptContext({
+        const context = buildMainEditorPrompt({
             hasDocument: true,
             sectionInfo,
             editScope: 'references',
             blocksJson: JSON.stringify(blocks.slice(3)),
-            blocks,
-        });
+            blocks
+        } as any);
         expect(context).toContain('SECCIÓN A MODIFICAR');
         expect(context).not.toContain('[0]'); // no hay numeración de índices globales
     });
@@ -248,7 +250,8 @@ describe('Invariante de seguridad: applyOps no debe destruir el documento', () =
     let applyOps: (...args: any[]) => any[];
 
     beforeEach(async () => {
-        ({ applyOps } = await import('../src/app/api/chat-edit/route'));
+        const route = await import('../src/app/api/chat-edit/route');
+        applyOps = (...args: any[]) => route.applyOps(args[0], args[1]).blocks;
     });
 
     it('con 1 delete sobre 50 bloques → 49 bloques', () => {

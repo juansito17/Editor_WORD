@@ -1,5 +1,6 @@
 export type ReferenceReviewInput = {
     type?: string;
+    title?: string;
     author?: string;
     year?: string;
     publisher?: string;

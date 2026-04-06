@@ -1463,6 +1463,63 @@ export default function Home() {
     return () => document.removeEventListener('mousedown', handler);
   }, [attachMenuOpen]);
 
+  // Extrae base64 → /api/images y devuelve el objeto con refs
+  // Usa un caché local (uploadedImageHashesRef) para no reenviar imágenes ya subidas
+  const extractImages = async (obj: any): Promise<any> => {
+    if (typeof obj === 'string') {
+      const dataUriMatch = obj.match(/^data:([^;]+);base64,([\s\S]+)$/);
+      if (dataUriMatch && obj.length > 2048) {
+        const b64data = dataUriMatch[2];
+        const mimeType = dataUriMatch[1];
+        try {
+          // Calcular SHA-256 localmente para evitar el POST si ya se subió
+          const encoded = new TextEncoder().encode(b64data);
+          const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
+          const hash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+
+          if (uploadedImageHashesRef.current.has(hash)) {
+            // Ya está en el servidor — devolver ref sin POST
+            return `__IMAGE_REF__${hash}__`;
+          }
+
+          const res = await fetch('/api/images', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data: b64data, mimeType }),
+          });
+          if (res.ok) {
+            uploadedImageHashesRef.current.add(hash);
+            return `__IMAGE_REF__${hash}__`;
+          }
+        } catch { /* fall through */ }
+        return '__IMAGE_STRIPPED__';
+      }
+      return obj;
+    }
+    if (Array.isArray(obj)) return Promise.all(obj.map(extractImages));
+    if (obj !== null && typeof obj === 'object') {
+      const out: any = {};
+      await Promise.all(Object.keys(obj).map(async k => { out[k] = await extractImages(obj[k]); }));
+      return out;
+    }
+    return obj;
+  };
+
+  const persistSession = async (session: any) => {
+    try {
+      const sessionForSave = await extractImages(session);
+      const payload = JSON.stringify(sessionForSave);
+      await fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: payload });
+    } catch { /* too large or network error */ }
+  };
+
+  // Ref para acceder a la sesión actual desde el listener de teclado
+  const pendingSessionRef = useRef<any>(null);
+
+  // Caché de hashes de imágenes ya subidas al servidor en esta sesión del navegador
+  // Evita reenviar la misma imagen base64 en cada auto-guardado
+  const uploadedImageHashesRef = useRef<Set<string>>(new Set());
+
   // Auto-guardar sesión cuando cambia el hilo de chat (debounced 1.5s para no saturar disco)
   const saveSessionsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -1491,13 +1548,29 @@ export default function Home() {
       const updated = idx >= 0
         ? prev.map(s => s.id === currentSessionId ? session : s)
         : [session, ...prev].slice(0, 50);
+      pendingSessionRef.current = session;
       if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
-      saveSessionsTimerRef.current = setTimeout(() => {
-        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => { });
-      }, 1500);
+      saveSessionsTimerRef.current = setTimeout(() => persistSession(session), 1500);
       return updated;
     });
   }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content]);
+
+  // Ctrl+S / Cmd+S → guardar inmediatamente sin esperar el debounce
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        if (!pendingSessionRef.current) return;
+        if (saveSessionsTimerRef.current) {
+          clearTimeout(saveSessionsTimerRef.current);
+          saveSessionsTimerRef.current = null;
+        }
+        persistSession(pendingSessionRef.current);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const createNewSession = (keepBlocks: boolean) => {
     setCurrentSessionId(generateId());
@@ -1519,6 +1592,31 @@ export default function Home() {
       const res = await fetch(`/api/sessions?id=${encodeURIComponent(session.id)}`);
       if (res.ok) full = await res.json();
     } catch { /* usar datos en memoria */ }
+
+    // Rehydrate image references: __IMAGE_REF__{hash}__ → data URI
+    const rehydrateImages = async (obj: any): Promise<any> => {
+      if (typeof obj === 'string') {
+        const m = obj.match(/^__IMAGE_REF__([a-f0-9]{64})__$/);
+        if (m) {
+          try {
+            const r = await fetch(`/api/images?hash=${m[1]}`);
+            if (r.ok) {
+              const { data, mimeType } = await r.json();
+              return `data:${mimeType};base64,${data}`;
+            }
+          } catch { /* leave as stripped */ }
+        }
+        return obj;
+      }
+      if (Array.isArray(obj)) return Promise.all(obj.map(rehydrateImages));
+      if (obj !== null && typeof obj === 'object') {
+        const out: any = {};
+        await Promise.all(Object.keys(obj).map(async k => { out[k] = await rehydrateImages(obj[k]); }));
+        return out;
+      }
+      return obj;
+    };
+    full = await rehydrateImages(full);
 
     const restoredHistory = full.canvasHistory && full.canvasHistory.length > 0
       ? full.canvasHistory
@@ -1864,11 +1962,17 @@ export default function Home() {
 
     // Solo interceptar si el portapapeles parece tener imagen (no solo texto plano)
     const syncTypes = Array.from(e.clipboardData?.types ?? []);
-    const looksLikeImage = syncTypes.some(t => t.startsWith('image/')) ||
+    const looksLikeImage = syncTypes.some(t => t.toLowerCase() === 'files' || t.startsWith('image/')) ||
       (syncTypes.includes('text/html') && !syncTypes.includes('text/plain')) ||
       syncTypes.some(t => t.startsWith('application/x-vnd.google'));
 
     if (!looksLikeImage) return; // dejar pasar texto normal
+
+    const hasDirectImage = Array.from(e.clipboardData?.items ?? []).some(item => item.type.startsWith('image/')) || Array.from(e.clipboardData?.files ?? []).some(file => file.type.startsWith('image/'));
+    if (hasDirectImage) {
+      handleChatPasteFallback(e);
+      return;
+    }
 
     // Intentar navigator.clipboard.read() — accede a todos los formatos
     // incluyendo text/html e image/* que Chrome oculta en clipboardData de textarea
@@ -2527,7 +2631,7 @@ ${baseMsg}` : ''}`
   const renderInline = (text: string): React.ReactNode => {
     if (!text) return text;
     // Split on markdown formatting AND URLs (https://...) so DOIs render as clickable links
-    const parts = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_|https?:\/\/[^\s;)>\]]+)/);
+    const parts = text.split(/(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_|\^[^^]+\^|https?:\/\/[^\s;)>\]]+)/);
     if (parts.length === 1) return text;
     return parts.map((part, i) => {
       if (part.startsWith('***') && part.endsWith('***'))
@@ -2536,6 +2640,8 @@ ${baseMsg}` : ''}`
         return <strong key={i}>{part.slice(2, -2)}</strong>;
       if ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_')))
         return <em key={i}>{part.slice(1, -1)}</em>;
+      if (part.startsWith('^') && part.endsWith('^'))
+        return <sup key={i}>{part.slice(1, -1)}</sup>;
       if (part.startsWith('http://') || part.startsWith('https://'))
         return <a key={i} href={part} target="_blank" rel="noopener noreferrer" style={{ color: '#0563C1', textDecoration: 'underline', overflowWrap: 'anywhere', wordBreak: 'break-all' }}>{part}</a>;
       return part;
@@ -2788,22 +2894,51 @@ ${baseMsg}` : ''}`
         };
         const dataRows = rows.slice(1);
 
+        // APA 7 §7.14: columnas con datos numéricos se alinean a la derecha.
+        // Una columna es numérica si ≥50% de sus celdas de datos contienen solo números
+        // (incluyendo negativos, decimales, porcentajes, rangos como "3–5").
+        const isNumericPattern = /^[-−]?[\d,]+(\.\d+)?(%|°)?$|^[-−]?\d+[–—-]\d+$|^\.\d+$/;
+        const numCols = rows[0].length;
+        const isNumericCol = Array.from({ length: numCols }, (_, ci) => {
+          if (ci === 0) return false; // stub column always left
+          const filled = dataRows.map(r => (r[ci] ?? '').trim()).filter(v => v !== '' && v !== '—' && v !== '-');
+          if (filled.length === 0) return false;
+          return filled.filter(v => isNumericPattern.test(v)).length / filled.length >= 0.5;
+        });
+
+        // Título en Title Case (respeta palabras cortas según APA)
+        const titleCaseAPA = (str: string): string => {
+          const minor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
+          return str.replace(/\S+/g, (word, offset) => {
+            const clean = word.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
+            if (offset === 0 || !minor.has(clean.toLowerCase())) {
+              return word.charAt(0).toUpperCase() + word.slice(1);
+            }
+            return word.toLowerCase();
+          });
+        };
+
+        const rawTitle = String(block.metadata?.title ?? '')
+          .replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '')
+          .replace(/\*\*/g, '')
+          .replace(/\*/g, '')
+          .trim();
+        const displayTitle = rawTitle ? titleCaseAPA(rawTitle) : '';
+
+        // Notas específicas (superíndices): metadata.specificNotes = [{sup:'a', text:'...'}, ...]
+        const specificNotes: Array<{ sup: string; text: string }> =
+          Array.isArray(block?.metadata?.specificNotes) ? block.metadata.specificNotes : [];
+
         return (
           <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
             {/* Número de tabla: negrita, sin cursiva */}
             {tableNum != null && !block._isContinuation && (
               <p style={{ ...base, fontWeight: 'bold', marginBottom: 0 }}>Tabla {tableNum}</p>
             )}
-            {/* Título de tabla: cursiva, sin "Tabla N" */}
-            {block?.metadata?.title && (
+            {/* Título de tabla: cursiva, title case, sin "Tabla N" */}
+            {displayTitle && (
               <p style={{ ...base, fontStyle: 'italic', marginBottom: '4pt' }}>
-                {renderInline(
-                  String(block.metadata.title)
-                    .replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '')
-                    .replace(/\*\*/g, '')
-                    .replace(/\*/g, '')
-                    .trim()
-                )}
+                {renderInline(displayTitle)}
               </p>
             )}
             <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', wordWrap: 'break-word' }}>
@@ -2813,9 +2948,8 @@ ${baseMsg}` : ''}`
                     <th key={cellIndex} style={{
                       ...cellStyle,
                       fontWeight: 'bold',
-                      // APA 7: primera columna (stub) alineada a la izquierda,
-                      // el resto centradas.
-                      textAlign: cellIndex === 0 ? 'left' : 'center',
+                      // APA 7: stub izquierda; numéricas derecha; resto centradas.
+                      textAlign: isNumericCol[cellIndex] ? 'right' : (cellIndex === 0 ? 'left' : 'center'),
                       borderTop: '1.5px solid #000',
                       borderBottom: '1.5px solid #000',
                     }}>
@@ -2830,7 +2964,7 @@ ${baseMsg}` : ''}`
                     {row.map((cell, cellIndex) => (
                       <td key={cellIndex} style={{
                         ...cellStyle,
-                        textAlign: cellIndex === 0 ? 'left' : 'center',
+                        textAlign: isNumericCol[cellIndex] ? 'right' : (cellIndex === 0 ? 'left' : 'center'),
                         // Solo la última fila lleva borde inferior (APA 7)
                         borderBottom: rowIndex === dataRows.length - 1 ? '1.5px solid #000' : 'none',
                       }}>
@@ -2841,19 +2975,26 @@ ${baseMsg}` : ''}`
                 ))}
               </tbody>
             </table>
-            {/* Nota de tabla: "Nota." en cursiva + texto con renderInline */}
+            {/* Nota general: "Nota." en cursiva + texto */}
             {block?.metadata?.note && (
               <p style={{ ...base, marginTop: '4pt' }}>
                 <em>Nota.</em>{' '}
                 {renderInline(
                   String(block.metadata.note)
-                    .replace(/^(Nota|Note)\.?\s*/i, '') // Remove existing Note/Nota prefix
+                    .replace(/^(Nota|Note)\.?\s*/i, '')
                     .replace(/\*\*/g, '')
                     .replace(/\*/g, '')
                     .trim()
                 )}
               </p>
             )}
+            {/* Notas específicas: superíndices a, b, c... (APA 7 §7.14) */}
+            {specificNotes.map((sn, si) => (
+              <p key={si} style={{ ...base, marginTop: si === 0 && !block?.metadata?.note ? '4pt' : '0' }}>
+                <sup><em>{sn.sup}</em></sup>{' '}
+                {renderInline(sn.text)}
+              </p>
+            ))}
           </div>
         );
       }

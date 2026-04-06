@@ -423,7 +423,7 @@ describe('chat tool planner', () => {
     });
 
     it('should allow general web questions without a loaded document', async () => {
-        const { buildDocumentPromptContext, buildTaskInstructions } = await import('../src/app/api/chat-edit/route');
+        const { buildDocumentPromptContext, buildTaskInstructions } = await import('../src/lib/prompts');
 
         const context = buildDocumentPromptContext({
             hasDocument: false,
@@ -442,7 +442,7 @@ describe('chat tool planner', () => {
     });
 
     it('should keep editorial guidance for document edits', async () => {
-        const { buildTaskInstructions } = await import('../src/app/api/chat-edit/route');
+        const { buildTaskInstructions } = await import('../src/lib/prompts');
 
         const instructions = buildTaskInstructions({ section: [], start: 0, end: 0 }, 'references');
 
@@ -452,7 +452,7 @@ describe('chat tool planner', () => {
     });
 
     it('should build quantified long-form context from requested pages', async () => {
-        const { buildLongFormToolContext } = await import('../src/app/api/chat-edit/route');
+        const { buildLongFormToolContext } = await import('../src/lib/prompts');
 
         const context = buildLongFormToolContext({
             pages: 5,

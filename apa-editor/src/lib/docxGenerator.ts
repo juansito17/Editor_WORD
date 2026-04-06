@@ -987,7 +987,7 @@ function parseMarkdownAndCitationRuns(
     baseRunProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string }
 ): (TextRun | SimpleField)[] {
     const result: (TextRun | SimpleField)[] = [];
-    const regex = /\*\*([^*]+)\*\*|\*([^*\n]+)\*/g;
+    const regex = /\*\*([^*]+)\*\*|\*([^*\n]+)\*|\^([^^]+)\^/g;
     let last = 0;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
@@ -1000,6 +1000,9 @@ function parseMarkdownAndCitationRuns(
         } else if (match[2] !== undefined) {
             // *italic*
             result.push(...parseCitationRuns(match[2], tagMap, { ...baseRunProps, italics: true }));
+        } else if (match[3] !== undefined) {
+            // ^superscript^
+            result.push(new TextRun({ text: match[3], ...baseRunProps, superScript: true }));
         }
         last = match.index + match[0].length;
     }
@@ -1078,25 +1081,41 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
 
     if (rows.length === 0) return [new Paragraph({ children: [new TextRun({ text: "Error: Tabla vacía", font: "Times New Roman" })] })];
 
+    // APA 7 §7.14: columnas numéricas se alinean a la derecha.
+    const isNumericPattern = /^[-−]?[\d,]+(\.\d+)?(%|°)?$|^[-−]?\d+[–—-]\d+$|^\.\d+$/;
+    const numCols = rows[0]?.length ?? 0;
+    const dataRowsForAlign = rows.slice(1);
+    const isNumericCol = Array.from({ length: numCols }, (_, ci) => {
+        if (ci === 0) return false;
+        const filled = dataRowsForAlign.map(r => (r[ci] ?? '').trim()).filter(v => v !== '' && v !== '—' && v !== '-');
+        if (filled.length === 0) return false;
+        return filled.filter(v => isNumericPattern.test(v)).length / filled.length >= 0.5;
+    });
+
     const elementRows = rows.map((rowCells: string[], rowIndex: number) => {
         const isHeader = rowIndex === 0;
         return new TableRow({
-                children: rowCells.map((cell: string) => new TableCell({
-                    children: [
-                        new Paragraph({
-                            children: [new TextRun({ text: cell, font: 'Times New Roman', size: 24, bold: isHeader })],
-                            alignment: AlignmentType.LEFT,
-                            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, // APA §7.14: double-spaced tables
-                        })
-                    ],
-                    margins: { top: 60, bottom: 60, left: 90, right: 90 },
-                    verticalAlign: VerticalAlign.TOP,
-                    borders: isHeader
-                        ? { top: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
-                        : rowIndex === rows.length - 1
-                            ? { bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, top: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
-                            : { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } },
-                }))
+                children: rowCells.map((cell: string, cellIndex: number) => {
+                    const alignment = isNumericCol[cellIndex]
+                        ? AlignmentType.RIGHT
+                        : cellIndex === 0 ? AlignmentType.LEFT : AlignmentType.CENTER;
+                    return new TableCell({
+                        children: [
+                            new Paragraph({
+                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: 'Times New Roman', size: 24, bold: isHeader }),
+                                alignment,
+                                spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, // APA §7.14: double-spaced tables
+                            })
+                        ],
+                        margins: { top: 60, bottom: 60, left: 90, right: 90 },
+                        verticalAlign: VerticalAlign.TOP,
+                        borders: isHeader
+                            ? { top: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
+                            : rowIndex === rows.length - 1
+                                ? { bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, top: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
+                                : { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } },
+                    });
+                })
             });
     });
 
@@ -1115,10 +1134,18 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
 
     const docxContent = [];
     if (m.title) {
+        // Title case APA 7 para el título (palabras menores sin capitalizar salvo al inicio)
+        const titleMinor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
+        const apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
+            const clean = word.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
+            if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
+            return word.toLowerCase();
+        });
+        const cleanTitle = apaTitleCase(m.title.replace(/^(Tabla|Table)\s+\d+[\.:]?\s*/i, '').trim());
         // Table Number (Bold) — estilo Caption para que Word lo detecte en tabla de tablas
         docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `${lang === 'en' ? 'Table' : 'Tabla'} ${tableIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
         // Table Title (Italicized) below the number
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: m.title.replace(/^(Tabla|Table)\s+\d+[\.:]?\s*/i, ''), font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        docxContent.push(new Paragraph({ children: [new TextRun({ text: cleanTitle, font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
     }
     docxContent.push(docxTable);
     if (m.note) {
@@ -1130,6 +1157,17 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
             ...parseCitationRuns(noteText, tagMap, { font: 'Times New Roman', size: 24 }),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+    }
+    // Notas específicas con superíndice (APA 7 §7.14): metadata.specificNotes = [{sup:'a', text:'...'}]
+    if (Array.isArray(m.specificNotes)) {
+        for (const sn of m.specificNotes as Array<{ sup: string; text: string }>) {
+            const snRuns = [
+                new TextRun({ text: sn.sup, font: 'Times New Roman', size: 24, superScript: true, italics: true }),
+                new TextRun({ text: ' ', font: 'Times New Roman', size: 24 }),
+                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: 'Times New Roman', size: 24 }),
+            ];
+            docxContent.push(new Paragraph({ children: snRuns, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        }
     }
 
     return docxContent;
