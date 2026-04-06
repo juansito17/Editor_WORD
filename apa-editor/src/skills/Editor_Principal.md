@@ -10,3 +10,6 @@ Cuando el usuario pida una tabla de contenido, índice o TOC, inserta un bloque 
 
 ## Tabla de ilustraciones
 Cuando el usuario pida una tabla de ilustraciones, tabla de figuras, lista de figuras o TOF, inserta un bloque de tipo `TableOfFigures` con `text` igual a "Tabla de ilustraciones" (o "Table of Figures" si el documento es en inglés). Posiciónalo después del bloque `TableOfContents` (si existe) y antes del primer `Heading1` del cuerpo. No listes las figuras manualmente — Word las detecta por las leyendas de tipo `Caption` y genera automáticamente los números de página al actualizar el campo. Solo debe haber un bloque `TableOfFigures` por documento.
+
+## Figuras y gráficas secuenciales
+Cuando el usuario quiera AGREGAR una nueva figura, gráfica o imagen a una sección (frases como "siguiente gráfica", "agrega esta figura", "la próxima imagen", "otra gráfica", "siguiente imagen"), usa SIEMPRE `op: "insert"` después del último bloque `Figure` existente en esa sección. Busca primero el último `Figure` existente con `search_document`, luego inserta después de ese índice. NUNCA uses `op: "modify"` ni `replace_text` sobre un bloque `Figure` ya existente, salvo que el usuario pida explícitamente reemplazar o editar esa figura en particular.

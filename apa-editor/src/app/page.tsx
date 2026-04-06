@@ -836,8 +836,9 @@ export default function Home() {
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
-  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string } | null>(null);
+  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[] } | null>(null);
   const [pendingRestoreInput, setPendingRestoreInput] = useState<string | null>(null);
+  const [pendingRestoreImages, setPendingRestoreImages] = useState<{ name: string; data: string; mimeType: string }[] | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1100,6 +1101,7 @@ export default function Home() {
     const cp = checkpoints.find(c => c.id === checkpointId);
     if (!cp) return;
     const pendingInput = restoreDialog?.pendingInput ?? '';
+    const pendingImages = restoreDialog?.pendingImages ?? [];
     // cp.chatThread already ends with the __checkpoint__ message — restore as-is
     setChatThread([...cp.chatThread]);
     if (!withChanges) {
@@ -1108,6 +1110,7 @@ export default function Home() {
     }
     setRestoreDialog(null);
     if (pendingInput) setPendingRestoreInput(pendingInput);
+    if (pendingImages.length > 0) setPendingRestoreImages(pendingImages);
   };
 
   const saveSettings = () => {
@@ -1326,6 +1329,13 @@ export default function Home() {
       setPendingRestoreInput(null);
     }
   }, [pendingRestoreInput]);
+
+  useEffect(() => {
+    if (pendingRestoreImages !== null) {
+      setChatImageAttachment(pendingRestoreImages);
+      setPendingRestoreImages(null);
+    }
+  }, [pendingRestoreImages]);
 
   useEffect(() => {
     canvasHistoryRef.current = canvasHistory;
@@ -1838,26 +1848,117 @@ export default function Home() {
   };
 
   const handleChatPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (const item of Array.from(items)) {
-      if (item.type.startsWith('image/')) {
-        e.preventDefault();
-        const file = item.getAsFile();
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const result = event.target?.result as string;
-          if (result) {
-            const [meta, data] = result.split(',');
-            const mimeType = meta.split(':')[1].split(';')[0];
-            setChatImageAttachment(prev => [...prev, { name: `imagen-pegada-${Date.now()}.png`, data, mimeType }]);
+    const addBlobAsAttachment = (blob: Blob, name?: string) => {
+      const finalName = name || `imagen-pegada-${Date.now()}.png`;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const result = ev.target?.result as string;
+        if (result) {
+          const mimeType = blob.type || 'image/png';
+          const data = result.split(',')[1];
+          setChatImageAttachment(prev => [...prev, { name: finalName, data, mimeType }]);
+        }
+      };
+      reader.readAsDataURL(blob);
+    };
+
+    // Solo interceptar si el portapapeles parece tener imagen (no solo texto plano)
+    const syncTypes = Array.from(e.clipboardData?.types ?? []);
+    const looksLikeImage = syncTypes.some(t => t.startsWith('image/')) ||
+      (syncTypes.includes('text/html') && !syncTypes.includes('text/plain')) ||
+      syncTypes.some(t => t.startsWith('application/x-vnd.google'));
+
+    if (!looksLikeImage) return; // dejar pasar texto normal
+
+    // Intentar navigator.clipboard.read() — accede a todos los formatos
+    // incluyendo text/html e image/* que Chrome oculta en clipboardData de textarea
+    if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+      e.preventDefault();
+      navigator.clipboard.read().then(async (clipItems) => {
+        for (const clipItem of clipItems) {
+          // 1. Imagen directa (screenshot, archivo de imagen)
+          const imageType = clipItem.types.find(t => t.startsWith('image/'));
+          if (imageType) {
+            const blob = await clipItem.getType(imageType);
+            addBlobAsAttachment(blob);
+            return;
           }
-        };
-        reader.readAsDataURL(file);
-        return;
-      }
+
+          // 2. text/html con <img src> (gráfica de Google Forms/Sheets/Docs)
+          if (clipItem.types.includes('text/html')) {
+            const htmlBlob = await clipItem.getType('text/html');
+            const html = await htmlBlob.text();
+            // Intentar extraer imagen inline (data:image/...)
+            const dataUriMatch = html.match(/src=["'](data:image\/[^"']+)["']/i);
+            if (dataUriMatch) {
+              const dataUri = dataUriMatch[1];
+              const mimeType = dataUri.split(';')[0].split(':')[1];
+              const base64 = dataUri.split(',')[1];
+              if (base64) {
+                const byteChars = atob(base64);
+                const byteArr = new Uint8Array(byteChars.length);
+                for (let i = 0; i < byteChars.length; i++) byteArr[i] = byteChars.charCodeAt(i);
+                addBlobAsAttachment(new Blob([byteArr], { type: mimeType }));
+                return;
+              }
+            }
+
+            // Intentar extraer URL de imagen y proxearla
+            const urlMatch = html.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+            if (urlMatch) {
+              const imgUrl = urlMatch[1];
+              try {
+                const res = await fetch(`/api/image-proxy?url=${encodeURIComponent(imgUrl)}`);
+                if (res.ok) {
+                  const blob = await res.blob();
+                  addBlobAsAttachment(blob);
+                  return;
+                }
+              } catch { /* ignorar */ }
+            }
+          }
+        }
+      }).catch(() => {
+        handleChatPasteFallback(e);
+      });
+      return;
     }
+
+    // Fallback si clipboard.read no está disponible
+    handleChatPasteFallback(e);
+  };
+
+  const handleChatPasteFallback = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const clipboardData = e.clipboardData;
+    if (!clipboardData) return;
+
+    const addFileAsAttachment = (file: File) => {
+      const name = file.name && file.name !== 'image.png' ? file.name : `imagen-pegada-${Date.now()}.png`;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const result = ev.target?.result as string;
+        if (result) {
+          const [meta, data] = result.split(',');
+          const mimeType = meta.split(':')[1].split(';')[0];
+          setChatImageAttachment(prev => [...prev, { name, data, mimeType }]);
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+
+    const items = Array.from(clipboardData.items);
+
+    const imageItem = items.find(item => item.type.startsWith('image/'));
+    if (imageItem) {
+      const file = imageItem.getAsFile();
+      if (file) { e.preventDefault(); addFileAsAttachment(file); return; }
+    }
+
+    const imageFiles = items.filter(i => i.kind === 'file').map(i => i.getAsFile()).filter((f): f is File => f !== null && f.type.startsWith('image/'));
+    if (imageFiles.length > 0) { e.preventDefault(); imageFiles.forEach(addFileAsAttachment); return; }
+
+    const dtFiles = Array.from(clipboardData.files).filter(f => f.type.startsWith('image/'));
+    if (dtFiles.length > 0) { e.preventDefault(); dtFiles.forEach(addFileAsAttachment); }
   };
 
   const findBlockElement = (node: Node | null): HTMLElement | null => {
@@ -4126,7 +4227,7 @@ ${baseMsg}` : ''}`
                     return (<div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} items-end gap-1`}>
                       {msg.role === 'user' && prevCheckpoint && (
                         <button
-                          onClick={() => setRestoreDialog({ id: prevCheckpoint.id, label: prevCheckpoint.label, pendingInput: typeof msg.content === 'string' ? msg.content : '' })}
+                          onClick={() => setRestoreDialog({ id: prevCheckpoint.id, label: prevCheckpoint.label, pendingInput: typeof msg.content === 'string' ? msg.content : '', pendingImages: msg.images ?? [] })}
                           className="shrink-0 w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center hover:bg-neutral-200 transition-colors mb-0.5"
                           title="Restaurar a este punto"
                         >

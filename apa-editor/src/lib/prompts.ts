@@ -233,6 +233,7 @@ TAREAS PRINCIPALES:
            3. Usa replace_text si no confirmaste el índice; usa modify con expect_type si sí lo confirmaste.
            NUNCA construyas una op modify basándote solo en el índice de una vista comprimida sin haber leído el bloque real.
          REGLA DE REFERENCIAS: Todo bloque nuevo con type="Reference" debe insertarse SIEMPRE después del último bloque existente con type="Reference" (al final de la sección de Referencias). NUNCA insertes bloques Reference en el cuerpo del texto.
+         REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}
 
    C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.

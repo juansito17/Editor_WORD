@@ -88,16 +88,12 @@ function buildCodexInput(
         const isAssistant = msg.role === 'assistant';
         const content: unknown[] = [{ type: isAssistant ? 'output_text' : 'input_text', text: msg.content }];
 
-        // Adjuntar imágenes al último mensaje de usuario
+        // Adjuntar imágenes al último mensaje de usuario (formato OpenAI Responses API)
         if (!isAssistant && i === lastUserIndex && images?.length) {
             for (const img of images) {
                 content.push({
                     type: 'input_image',
-                    source: {
-                        type: 'base64',
-                        media_type: img.mimeType,
-                        data: img.data,
-                    },
+                    image_url: `data:${img.mimeType};base64,${img.data}`,
                 });
             }
         }

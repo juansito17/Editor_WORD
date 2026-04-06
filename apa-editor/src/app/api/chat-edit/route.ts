@@ -1386,9 +1386,15 @@ async function planToolCallsWithCodex(
         const { OpenAICodexProvider } = await import('@/lib/llm/providers/openai-codex');
         const llm = new OpenAICodexProvider(codexToken, codexModel as any);
         const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
-        const jsonMatch = raw.match(/\[[\s\S]*\]/);
-        if (!jsonMatch) return null;
-        const repaired = jsonrepair(jsonMatch[0]);
+        const start = raw.indexOf('[');
+        const end = raw.lastIndexOf(']');
+        if (start === -1 || end === -1 || end < start) return null;
+        let repaired: string;
+        try {
+            repaired = jsonrepair(raw.slice(start, end + 1));
+        } catch {
+            try { repaired = jsonrepair(raw); } catch { return null; }
+        }
         const parsed = JSON.parse(repaired);
         if (!Array.isArray(parsed)) return null;
         return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
