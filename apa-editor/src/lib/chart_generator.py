@@ -3,6 +3,10 @@ chart_generator.py
 Genera gráficas con estilo APA 7 usando matplotlib.
 Entrada: JSON por stdin con la especificación de la gráfica.
 Salida: base64 PNG por stdout.
+
+Tipos soportados: bar, horizontal_bar, grouped_bar, stacked_bar, line, step,
+scatter, pie, histogram, boxplot, heatmap, area, stacked_area,
+violin, lollipop, bubble, dual_axis, forest_plot, subplots
 """
 import sys
 import json
@@ -12,19 +16,20 @@ import io
 import matplotlib
 matplotlib.use('Agg')  # Backend no interactivo — esencial para subprocess en Windows
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
+from matplotlib import ticker as mticker
 import numpy as np
 
 # Paleta de grises APA (publicación en blanco/negro por defecto)
 APA_GRAYSCALE = ['#000000', '#3a3a3a', '#6d6d6d', '#9e9e9e', '#c4c4c4', '#e0e0e0']
 APA_HATCHES = ['', '///', '...', 'xxx', '+++', '---']
+DEFAULT_MARKERS = ['o', 's', '^', 'D', 'v', 'P']
+DEFAULT_LINE_STYLES = ['-', '--', '-.', ':']
 
 
 def apply_apa_style(ax, fig):
     """Aplica estilo APA 7 §7.22-7.36 a los ejes."""
     fig.patch.set_facecolor('white')
     ax.set_facecolor('white')
-    ax.grid(False)
     # Solo spines izquierdo e inferior
     ax.spines['top'].set_visible(False)
     ax.spines['right'].set_visible(False)
@@ -47,6 +52,26 @@ def apply_apa_style(ax, fig):
             text.set_fontsize(10)
 
 
+def repeat_or_slice(values, n):
+    if not values:
+        return [None] * n
+    return (values * ((n // len(values)) + 1))[:n]
+
+
+def get_line_markers(spec, n):
+    markers = spec.get('markers')
+    if isinstance(markers, list) and markers:
+        return repeat_or_slice(markers, n)
+    return repeat_or_slice(DEFAULT_MARKERS, n)
+
+
+def get_line_styles(spec, n):
+    styles = spec.get('line_styles')
+    if isinstance(styles, list) and styles:
+        return repeat_or_slice(styles, n)
+    return repeat_or_slice(DEFAULT_LINE_STYLES, n)
+
+
 def get_colors(spec, n):
     """Devuelve lista de colores de longitud n."""
     custom = spec.get('colors')
@@ -55,65 +80,431 @@ def get_colors(spec, n):
     return (APA_GRAYSCALE * ((n // len(APA_GRAYSCALE)) + 1))[:n]
 
 
-def render_bar(spec, ax):
+def normalize_matrix(data, chart_type):
+    if not isinstance(data, list) or len(data) == 0:
+        raise ValueError(f'{chart_type}: data debe ser un array no vacío')
+    if not isinstance(data[0], list):
+        raise ValueError(f'{chart_type}: data debe ser number[][]')
+    width = len(data[0])
+    if width == 0:
+        raise ValueError(f'{chart_type}: cada serie debe contener al menos 1 dato')
+    for i, row in enumerate(data):
+        if not isinstance(row, list):
+            raise ValueError(f'{chart_type}: cada serie debe ser un array')
+        if len(row) != width:
+            raise ValueError(f'{chart_type}: todas las series deben tener la misma longitud (error en serie {i + 1})')
+    return data
+
+
+def normalize_number_list(data, chart_type):
+    if not isinstance(data, list) or len(data) == 0:
+        raise ValueError(f'{chart_type}: data debe ser number[] no vacío')
+    if isinstance(data[0], list):
+        raise ValueError(f'{chart_type}: data debe ser number[]')
+    return data
+
+
+def apply_value_labels_to_bars(ax, bars, fmt):
+    ymax = ax.get_ylim()[1] if ax.get_ylim() else 0
+    margin = abs(ymax) * 0.01 if ymax else 0.05
+    for bar in bars:
+        h = bar.get_height()
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            h + margin,
+            fmt.format(h),
+            ha='center',
+            va='bottom',
+            fontsize=8,
+            fontfamily='serif'
+        )
+
+
+def apply_line_point_labels(ax, xs, ys, fmt):
+    ymin, ymax = ax.get_ylim()
+    margin = (ymax - ymin) * 0.01 if ymax != ymin else 0.05
+    for x, y in zip(xs, ys):
+        ax.text(x, y + margin, fmt.format(y), ha='center', va='bottom', fontsize=8, fontfamily='serif')
+
+
+def parse_line_input(spec):
     data = spec['data']
-    if not isinstance(data[0], (int, float)):
-        raise ValueError('bar: data debe ser number[]')
+    labels = spec.get('labels')
+
+    if isinstance(data, dict):
+        x_values = data.get('x')
+        series = data.get('series')
+        if not isinstance(series, list) or len(series) == 0:
+            raise ValueError('line: si data es objeto, debe incluir "series" no vacío')
+        parsed = []
+        for i, item in enumerate(series):
+            if not isinstance(item, dict):
+                raise ValueError(f'line: series[{i}] debe ser objeto {{name, data}}')
+            y = item.get('data')
+            if not isinstance(y, list) or len(y) == 0:
+                raise ValueError(f'line: series[{i}].data debe ser number[] no vacío')
+            parsed.append({
+                'name': str(item.get('name', f'Serie {i + 1}')),
+                'x': item.get('x', x_values),
+                'y': y,
+            })
+        return parsed, labels
+
+    if isinstance(data, list) and len(data) > 0 and isinstance(data[0], list):
+        series_labels = spec.get('series_labels', [f'Serie {i + 1}' for i in range(len(data))])
+        x_values = spec.get('x')
+        parsed = []
+        for i, row in enumerate(normalize_matrix(data, 'line')):
+            parsed.append({'name': str(series_labels[i]), 'x': x_values, 'y': row})
+        return parsed, labels
+
+    y_values = normalize_number_list(data, 'line')
+    return [{'name': str(spec.get('series_labels', ['Serie 1'])[0]), 'x': spec.get('x'), 'y': y_values}], labels
+
+
+def ensure_x_values(x_values, length):
+    if x_values is None:
+        return list(range(length))
+    if not isinstance(x_values, list):
+        raise ValueError('x debe ser un array cuando se especifica')
+    if len(x_values) != length:
+        raise ValueError('x debe tener la misma longitud que los datos de cada serie')
+    return x_values
+
+
+def apply_axis_options(spec, ax):
+    if spec.get('xlabel'):
+        ax.set_xlabel(spec['xlabel'])
+    if spec.get('ylabel'):
+        ax.set_ylabel(spec['ylabel'])
+
+    if isinstance(spec.get('xlim'), list) and len(spec['xlim']) == 2:
+        ax.set_xlim(spec['xlim'][0], spec['xlim'][1])
+    if isinstance(spec.get('ylim'), list) and len(spec['ylim']) == 2:
+        ax.set_ylim(spec['ylim'][0], spec['ylim'][1])
+
+    y_scale = spec.get('y_scale')
+    if y_scale in ('linear', 'log'):
+        ax.set_yscale(y_scale)
+
+    if spec.get('invert_y'):
+        ax.invert_yaxis()
+
+    x_tick_rotation = spec.get('x_tick_rotation')
+    if isinstance(x_tick_rotation, (int, float)):
+        for tick in ax.get_xticklabels():
+            tick.set_rotation(x_tick_rotation)
+
+    y_tick_rotation = spec.get('y_tick_rotation')
+    if isinstance(y_tick_rotation, (int, float)):
+        for tick in ax.get_yticklabels():
+            tick.set_rotation(y_tick_rotation)
+
+    x_tick_step = spec.get('x_tick_step')
+    if isinstance(x_tick_step, (int, float)) and x_tick_step > 0:
+        ax.xaxis.set_major_locator(mticker.MultipleLocator(base=x_tick_step))
+
+    y_tick_step = spec.get('y_tick_step')
+    if isinstance(y_tick_step, (int, float)) and y_tick_step > 0:
+        ax.yaxis.set_major_locator(mticker.MultipleLocator(base=y_tick_step))
+
+    grid_cfg = spec.get('grid', False)
+    if isinstance(grid_cfg, bool):
+        if grid_cfg:
+            ax.grid(True, axis='y', linestyle=':', linewidth=0.6, alpha=0.55)
+        else:
+            ax.grid(False)
+    elif isinstance(grid_cfg, dict):
+        axis = grid_cfg.get('axis', 'y')
+        linestyle = grid_cfg.get('linestyle', ':')
+        linewidth = grid_cfg.get('linewidth', 0.6)
+        alpha = grid_cfg.get('alpha', 0.55)
+        ax.grid(True, axis=axis, linestyle=linestyle, linewidth=linewidth, alpha=alpha)
+
+    # Líneas de referencia horizontales
+    hlines = spec.get('hlines', [])
+    for hline in hlines:
+        if not isinstance(hline, dict):
+            continue
+        y_val = hline.get('y')
+        if y_val is None:
+            continue
+        ax.axhline(
+            y=y_val,
+            linestyle=hline.get('linestyle', '--'),
+            color=hline.get('color', '#555555'),
+            linewidth=float(hline.get('linewidth', 0.8)),
+            label=hline.get('label')
+        )
+
+    # Líneas de referencia verticales
+    vlines = spec.get('vlines', [])
+    for vline in vlines:
+        if not isinstance(vline, dict):
+            continue
+        x_val = vline.get('x')
+        if x_val is None:
+            continue
+        ax.axvline(
+            x=x_val,
+            linestyle=vline.get('linestyle', ':'),
+            color=vline.get('color', '#999999'),
+            linewidth=float(vline.get('linewidth', 0.8)),
+            label=vline.get('label')
+        )
+
+    # Regenerar leyenda si hlines/vlines tienen etiquetas
+    if any(h.get('label') for h in hlines if isinstance(h, dict)) or \
+       any(v.get('label') for v in vlines if isinstance(v, dict)):
+        handles, lbls = ax.get_legend_handles_labels()
+        if handles and spec.get('legend', True):
+            ax.legend(handles, lbls, loc=spec.get('legend_loc', 'best'))
+
+    # Anotaciones de texto
+    annotations = spec.get('annotations', [])
+    for ann in annotations:
+        if not isinstance(ann, dict):
+            continue
+        x_ann = ann.get('x')
+        y_ann = ann.get('y')
+        text = ann.get('text', '')
+        if x_ann is None or y_ann is None or not text:
+            continue
+        kwargs = dict(
+            fontsize=int(ann.get('fontsize', 9)),
+            fontfamily='serif',
+            ha=ann.get('ha', 'center'),
+            va=ann.get('va', 'bottom'),
+        )
+        arrowprops = ann.get('arrowprops')
+        if arrowprops:
+            ax.annotate(text, xy=(x_ann, y_ann),
+                        xytext=ann.get('xytext', (x_ann, y_ann)),
+                        arrowprops=arrowprops, **kwargs)
+        else:
+            ax.text(x_ann, y_ann, text, **kwargs)
+
+
+def render_bar(spec, ax):
+    data = normalize_number_list(spec['data'], 'bar')
     labels = spec.get('labels', [str(i) for i in range(len(data))])
     colors = get_colors(spec, len(data))
     hatches = [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]
-    bars = ax.bar(labels, data, color=colors, edgecolor='black', linewidth=0.6)
+    error = spec.get('error')
+    bars = ax.bar(
+        labels, data,
+        color=colors, edgecolor='black', linewidth=0.6,
+        yerr=error if error else None,
+        capsize=4 if error else 0,
+        error_kw={'ecolor': 'black', 'elinewidth': 0.8} if error else {}
+    )
     for bar, hatch in zip(bars, hatches):
         bar.set_hatch(hatch)
+    if spec.get('show_values'):
+        apply_value_labels_to_bars(ax, bars, str(spec.get('value_format', '{:.2g}')))
+
+
+def render_horizontal_bar(spec, ax):
+    data = normalize_number_list(spec['data'], 'horizontal_bar')
+    labels = spec.get('labels', [str(i) for i in range(len(data))])
+    colors = get_colors(spec, len(data))
+    y = np.arange(len(data))
+    error = spec.get('error')
+    bars = ax.barh(
+        y, data,
+        color=colors, edgecolor='black', linewidth=0.6,
+        xerr=error if error else None,
+        capsize=4 if error else 0,
+        error_kw={'ecolor': 'black', 'elinewidth': 0.8} if error else {}
+    )
+    for bar, hatch in zip(bars, [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]):
+        bar.set_hatch(hatch)
+    ax.set_yticks(y)
+    ax.set_yticklabels(labels)
 
 
 def render_grouped_bar(spec, ax):
-    data = spec['data']  # number[][] — filas = series, columnas = categorías
-    if not isinstance(data[0], list):
-        raise ValueError('grouped_bar: data debe ser number[][] (filas=series, columnas=categorías)')
+    data = normalize_matrix(spec['data'], 'grouped_bar')
     series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(data))])
     labels = spec.get('labels', [str(i) for i in range(len(data[0]))])
     x = np.arange(len(labels))
     n = len(data)
     width = 0.8 / n
     colors = get_colors(spec, n)
+    error = spec.get('error')  # number[][] — un array de errores por serie
     for i, (series, color) in enumerate(zip(data, colors)):
         offset = (i - n / 2 + 0.5) * width
-        bars = ax.bar(x + offset, series, width, label=series_labels[i],
-                      color=color, edgecolor='black', linewidth=0.6,
-                      hatch=APA_HATCHES[i % len(APA_HATCHES)])
+        yerr_i = None
+        if isinstance(error, list) and i < len(error):
+            yerr_i = error[i]
+        ax.bar(
+            x + offset, series, width,
+            label=series_labels[i],
+            color=color, edgecolor='black', linewidth=0.6,
+            hatch=APA_HATCHES[i % len(APA_HATCHES)],
+            yerr=yerr_i,
+            capsize=3 if yerr_i else 0,
+            error_kw={'ecolor': 'black', 'elinewidth': 0.8} if yerr_i else {}
+        )
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    ax.legend()
+    if spec.get('legend', True):
+        ax.legend(loc=spec.get('legend_loc', 'best'))
+
+
+def render_stacked_bar(spec, ax):
+    data = normalize_matrix(spec['data'], 'stacked_bar')
+    series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(data))])
+    labels = spec.get('labels', [str(i) for i in range(len(data[0]))])
+    x = np.arange(len(labels))
+    colors = get_colors(spec, len(data))
+    cumulative = np.zeros(len(data[0]))
+    for i, series in enumerate(data):
+        bars = ax.bar(
+            x,
+            series,
+            bottom=cumulative,
+            label=series_labels[i],
+            color=colors[i],
+            edgecolor='black',
+            linewidth=0.6,
+            hatch=APA_HATCHES[i % len(APA_HATCHES)]
+        )
+        cumulative = cumulative + np.array(series)
+        if spec.get('show_values'):
+            apply_value_labels_to_bars(ax, bars, str(spec.get('value_format', '{:.2g}')))
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels)
+    if spec.get('legend', True):
+        ax.legend(loc=spec.get('legend_loc', 'best'))
 
 
 def render_line(spec, ax):
+    series_items, labels = parse_line_input(spec)
+    colors = get_colors(spec, len(series_items))
+    markers = get_line_markers(spec, len(series_items))
+    styles = get_line_styles(spec, len(series_items))
+    linewidth = float(spec.get('line_width', 1.2))
+    marker_size = float(spec.get('marker_size', 5))
+    show_markers = spec.get('show_markers', True)
+    show_values = spec.get('show_values', False)
+    value_fmt = str(spec.get('value_format', '{:.2g}'))
+    error = spec.get('error')  # number[] o number[][] — errores por serie
+
+    has_multiple = len(series_items) > 1
+    for i, item in enumerate(series_items):
+        y_values = item['y']
+        x_values = ensure_x_values(item.get('x'), len(y_values))
+        marker = markers[i] if show_markers else None
+        label = item['name'] if has_multiple else None
+
+        # Determinar error para esta serie
+        yerr_i = None
+        if isinstance(error, list) and len(error) > 0:
+            if isinstance(error[0], list):
+                yerr_i = error[i] if i < len(error) else None
+            else:
+                yerr_i = error  # mismo error para todas las series
+
+        if yerr_i is not None:
+            ax.errorbar(
+                x_values, y_values,
+                yerr=yerr_i,
+                color=colors[i],
+                marker=marker,
+                linestyle=styles[i],
+                linewidth=linewidth,
+                markersize=marker_size,
+                label=label,
+                capsize=4,
+                elinewidth=0.8,
+                ecolor=colors[i]
+            )
+        else:
+            ax.plot(
+                x_values, y_values,
+                color=colors[i],
+                marker=marker,
+                linestyle=styles[i],
+                linewidth=linewidth,
+                markersize=marker_size,
+                label=label
+            )
+        if show_values:
+            apply_line_point_labels(ax, x_values, y_values, value_fmt)
+
+    if labels:
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(labels)
+    if has_multiple and spec.get('legend', True):
+        ax.legend(loc=spec.get('legend_loc', 'best'))
+
+
+def render_step(spec, ax):
     data = spec['data']
-    labels = spec.get('labels')
-    if isinstance(data[0], list):
-        # Multi-series
-        series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(data))])
-        x = list(range(len(data[0])))
-        colors = get_colors(spec, len(data))
-        markers = ['o', 's', '^', 'D', 'v', 'P']
-        for i, (series, color, label) in enumerate(zip(data, colors, series_labels)):
-            ax.plot(x, series, color=color, marker=markers[i % len(markers)],
-                    linewidth=1.2, markersize=5, label=label)
-        ax.legend()
-        if labels:
-            ax.set_xticks(range(len(labels)))
-            ax.set_xticklabels(labels)
+    if isinstance(data, list) and data and isinstance(data[0], list):
+        matrix = normalize_matrix(data, 'step')
+        series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(matrix))])
+        colors = get_colors(spec, len(matrix))
+        for i, row in enumerate(matrix):
+            x = ensure_x_values(spec.get('x'), len(row))
+            ax.step(
+                x,
+                row,
+                where=str(spec.get('step_where', 'mid')),
+                color=colors[i],
+                linewidth=float(spec.get('line_width', 1.2)),
+                label=series_labels[i]
+            )
+        if spec.get('legend', True):
+            ax.legend(loc=spec.get('legend_loc', 'best'))
     else:
-        x = list(range(len(data)))
-        color = get_colors(spec, 1)[0]
-        ax.plot(x, data, color=color, marker='o', linewidth=1.2, markersize=5)
-        if labels:
-            ax.set_xticks(range(len(labels)))
-            ax.set_xticklabels(labels)
+        values = normalize_number_list(data, 'step')
+        x = ensure_x_values(spec.get('x'), len(values))
+        ax.step(
+            x,
+            values,
+            where=str(spec.get('step_where', 'mid')),
+            color=get_colors(spec, 1)[0],
+            linewidth=float(spec.get('line_width', 1.2))
+        )
+
+    labels = spec.get('labels')
+    if labels:
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(labels)
 
 
 def render_scatter(spec, ax):
     data = spec['data']  # [[x,y], ...] o {'x': [...], 'y': [...]}
+    alpha = float(spec.get('alpha', 0.85))
+    size = float(spec.get('point_size', 40))
+    if isinstance(data, dict) and isinstance(data.get('series'), list):
+        series = data.get('series')
+        colors = get_colors(spec, len(series))
+        for i, item in enumerate(series):
+            if not isinstance(item, dict):
+                raise ValueError('scatter: cada serie debe ser objeto {x, y, name}')
+            x_vals = item.get('x')
+            y_vals = item.get('y')
+            if not isinstance(x_vals, list) or not isinstance(y_vals, list):
+                raise ValueError('scatter: cada serie debe incluir arrays x e y')
+            if len(x_vals) != len(y_vals):
+                raise ValueError('scatter: x e y deben tener la misma longitud en cada serie')
+            ax.scatter(
+                x_vals,
+                y_vals,
+                color=colors[i],
+                edgecolors='black',
+                linewidths=0.5,
+                s=size,
+                alpha=alpha,
+                label=str(item.get('name', f'Serie {i + 1}'))
+            )
+        if spec.get('legend', True):
+            ax.legend(loc=spec.get('legend_loc', 'best'))
+        return
+
     if isinstance(data, dict):
         x_vals = data['x']
         y_vals = data['y']
@@ -122,13 +513,22 @@ def render_scatter(spec, ax):
         y_vals = [p[1] for p in data]
     else:
         raise ValueError('scatter: data debe ser [[x,y],...] o {"x":[...],"y":[...]}')
+
+    if len(x_vals) != len(y_vals):
+        raise ValueError('scatter: x e y deben tener la misma longitud')
     color = get_colors(spec, 1)[0]
     ax.scatter(x_vals, y_vals, color=color, edgecolors='black', linewidths=0.5,
-               s=40, alpha=0.85)
+               s=size, alpha=alpha)
+    if spec.get('trendline') and len(x_vals) >= 2:
+        x_arr = np.array(x_vals)
+        y_arr = np.array(y_vals)
+        coeff = np.polyfit(x_arr, y_arr, 1)
+        y_fit = coeff[0] * x_arr + coeff[1]
+        ax.plot(x_arr, y_fit, color='#1f1f1f', linestyle='--', linewidth=1.0)
 
 
 def render_pie(spec, ax):
-    data = spec['data']
+    data = normalize_number_list(spec['data'], 'pie')
     labels = spec.get('labels', [str(i) for i in range(len(data))])
     colors = get_colors(spec, len(data))
     hatches = [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]
@@ -146,7 +546,7 @@ def render_pie(spec, ax):
 
 
 def render_histogram(spec, ax):
-    data = spec['data']  # valores crudos
+    data = normalize_number_list(spec['data'], 'histogram')  # valores crudos
     bins = spec.get('bins', 'auto')
     color = get_colors(spec, 1)[0]
     ax.hist(data, bins=bins, color=color, edgecolor='black', linewidth=0.6,
@@ -155,8 +555,9 @@ def render_histogram(spec, ax):
 
 def render_boxplot(spec, ax):
     data = spec['data']  # number[][] — un array por grupo
-    if not isinstance(data[0], list):
+    if isinstance(data, list) and data and not isinstance(data[0], list):
         data = [data]
+    data = normalize_matrix(data, 'boxplot')
     labels = spec.get('labels', [str(i+1) for i in range(len(data))])
     bp = ax.boxplot(data, labels=labels, patch_artist=True,
                     medianprops={'color': 'black', 'linewidth': 1.2},
@@ -172,7 +573,7 @@ def render_boxplot(spec, ax):
 
 
 def render_heatmap(spec, ax):
-    data = spec['data']  # number[][] — filas × columnas
+    data = normalize_matrix(spec['data'], 'heatmap')
     matrix = np.array(data)
     xlabels = spec.get('labels', [str(i) for i in range(matrix.shape[1])])
     ylabels = spec.get('series_labels', [str(i) for i in range(matrix.shape[0])])
@@ -181,39 +582,393 @@ def render_heatmap(spec, ax):
     ax.set_xticklabels(xlabels)
     ax.set_yticks(range(matrix.shape[0]))
     ax.set_yticklabels(ylabels)
-    plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    if spec.get('show_colorbar', True):
+        plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
     # Valores en celdas
-    for i in range(matrix.shape[0]):
-        for j in range(matrix.shape[1]):
-            val = matrix[i, j]
-            text_color = 'white' if val > (matrix.max() * 0.6) else 'black'
-            ax.text(j, i, f'{val:.2g}', ha='center', va='center',
-                    fontsize=8, color=text_color, fontfamily='serif')
+    if spec.get('show_cell_values', True):
+        for i in range(matrix.shape[0]):
+            for j in range(matrix.shape[1]):
+                val = matrix[i, j]
+                text_color = 'white' if val > (matrix.max() * 0.6) else 'black'
+                ax.text(j, i, f'{val:.2g}', ha='center', va='center',
+                        fontsize=8, color=text_color, fontfamily='serif')
 
 
 def render_area(spec, ax):
     data = spec['data']
     labels = spec.get('labels')
-    x = list(range(len(data)))
-    color = get_colors(spec, 1)[0]
-    ax.fill_between(x, data, alpha=0.6, color=color)
-    ax.plot(x, data, color=color, linewidth=1.2)
+    if isinstance(data, list) and data and isinstance(data[0], list):
+        matrix = normalize_matrix(data, 'area')
+        colors = get_colors(spec, len(matrix))
+        series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(matrix))])
+        for i, row in enumerate(matrix):
+            x = ensure_x_values(spec.get('x'), len(row))
+            ax.fill_between(x, row, alpha=0.25, color=colors[i])
+            ax.plot(x, row, color=colors[i], linewidth=float(spec.get('line_width', 1.2)), label=series_labels[i])
+        if spec.get('legend', True):
+            ax.legend(loc=spec.get('legend_loc', 'best'))
+    else:
+        values = normalize_number_list(data, 'area')
+        x = ensure_x_values(spec.get('x'), len(values))
+        color = get_colors(spec, 1)[0]
+        ax.fill_between(x, values, alpha=0.6, color=color)
+        ax.plot(x, values, color=color, linewidth=float(spec.get('line_width', 1.2)))
+
     if labels:
         ax.set_xticks(range(len(labels)))
         ax.set_xticklabels(labels)
 
 
+def render_stacked_area(spec, ax):
+    data = normalize_matrix(spec['data'], 'stacked_area')
+    labels = spec.get('labels')
+    series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(data))])
+    x = ensure_x_values(spec.get('x'), len(data[0]))
+    colors = get_colors(spec, len(data))
+    ax.stackplot(x, data, labels=series_labels, colors=colors, alpha=0.75)
+    if labels:
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(labels)
+    if spec.get('legend', True):
+        ax.legend(loc=spec.get('legend_loc', 'best'))
+
+
+def render_violin(spec, ax):
+    """Violin plot: distribución por grupo, más informativo que boxplot.
+    data: number[][] — un array por grupo
+    labels: string[]
+    show_box: bool (default true) — boxplot interior
+    show_points: bool (default false) — puntos individuales superpuestos
+    """
+    data = spec['data']
+    if isinstance(data, list) and data and not isinstance(data[0], list):
+        data = [data]
+    data = normalize_matrix(data, 'violin')
+    labels = spec.get('labels', [str(i + 1) for i in range(len(data))])
+    show_box = spec.get('show_box', True)
+    show_points = spec.get('show_points', False)
+
+    positions = list(range(1, len(data) + 1))
+    parts = ax.violinplot(
+        data,
+        positions=positions,
+        showmedians=True,
+        showboxes=show_box,
+        showextrema=True
+    )
+
+    colors = get_colors(spec, len(data))
+    for i, body in enumerate(parts['bodies']):
+        body.set_facecolor(colors[i])
+        body.set_edgecolor('black')
+        body.set_linewidth(0.8)
+        body.set_alpha(0.75)
+
+    for key in ('cbars', 'cmins', 'cmaxes', 'cmedians'):
+        if key in parts:
+            parts[key].set_color('black')
+            parts[key].set_linewidth(0.8)
+
+    if 'cboxes' in parts:
+        parts['cboxes'].set_color('black')
+        parts['cboxes'].set_linewidth(1.2)
+
+    if show_points:
+        rng = np.random.default_rng(42)
+        for i, group in enumerate(data):
+            jitter = rng.uniform(-0.07, 0.07, size=len(group))
+            ax.scatter(
+                [positions[i]] * len(group) + jitter,
+                group,
+                color='black', s=8, alpha=0.5, zorder=3
+            )
+
+    ax.set_xticks(positions)
+    ax.set_xticklabels(labels)
+
+
+def render_lollipop(spec, ax):
+    """Lollipop chart: alternativa limpia a barras para muchas categorías.
+    data: number[]
+    labels: string[]
+    horizontal: bool (default false)
+    show_values: bool
+    """
+    data = normalize_number_list(spec['data'], 'lollipop')
+    labels = spec.get('labels', [str(i) for i in range(len(data))])
+    horizontal = spec.get('horizontal', False)
+    color = get_colors(spec, 1)[0]
+    positions = np.arange(len(data))
+
+    if horizontal:
+        ax.hlines(positions, 0, data, colors=color, linewidth=1.2)
+        ax.plot(data, positions, 'o', color=color, markersize=7,
+                markeredgecolor='black', markeredgewidth=0.6)
+        ax.set_yticks(positions)
+        ax.set_yticklabels(labels)
+        ax.spines['left'].set_visible(False)
+        ax.yaxis.set_tick_params(length=0)
+    else:
+        ax.vlines(positions, 0, data, colors=color, linewidth=1.2)
+        ax.plot(positions, data, 'o', color=color, markersize=7,
+                markeredgecolor='black', markeredgewidth=0.6)
+        ax.set_xticks(positions)
+        ax.set_xticklabels(labels)
+
+    if spec.get('show_values'):
+        fmt = str(spec.get('value_format', '{:.2g}'))
+        if horizontal:
+            for pos, val in zip(positions, data):
+                ax.text(val, pos, f' {fmt.format(val)}', va='center',
+                        fontsize=8, fontfamily='serif')
+        else:
+            ymin, ymax = ax.get_ylim()
+            margin = (ymax - ymin) * 0.02 if ymax != ymin else 0.05
+            for pos, val in zip(positions, data):
+                ax.text(pos, val + margin, fmt.format(val), ha='center',
+                        va='bottom', fontsize=8, fontfamily='serif')
+
+
+def render_bubble(spec, ax):
+    """Bubble chart: scatter con tercera variable codificada como tamaño.
+    data: {"x": [...], "y": [...], "size": [...], "labels": [...]}
+    size_scale: número (multiplicador, default 300)
+    alpha: transparencia (default 0.7)
+    """
+    data = spec.get('data')
+    if not isinstance(data, dict):
+        raise ValueError('bubble: data debe ser objeto {x, y, size}')
+    x_vals = data.get('x')
+    y_vals = data.get('y')
+    size_vals = data.get('size')
+    if not isinstance(x_vals, list) or not isinstance(y_vals, list) or not isinstance(size_vals, list):
+        raise ValueError('bubble: data debe incluir arrays x, y y size')
+    if not (len(x_vals) == len(y_vals) == len(size_vals)):
+        raise ValueError('bubble: x, y y size deben tener la misma longitud')
+
+    size_scale = float(spec.get('size_scale', 300))
+    size_arr = np.array(size_vals, dtype=float)
+    size_min, size_max = size_arr.min(), size_arr.max()
+    if size_max > size_min:
+        size_normalized = (size_arr - size_min) / (size_max - size_min)
+    else:
+        size_normalized = np.ones_like(size_arr)
+    sizes = (size_normalized * size_scale) + (size_scale * 0.1)
+
+    color = get_colors(spec, 1)[0]
+    alpha = float(spec.get('alpha', 0.7))
+    ax.scatter(x_vals, y_vals, s=sizes, color=color, edgecolors='black',
+               linewidths=0.6, alpha=alpha)
+
+    point_labels = data.get('labels', [])
+    if point_labels:
+        for xi, yi, lbl in zip(x_vals, y_vals, point_labels):
+            ax.annotate(str(lbl), (xi, yi), textcoords='offset points',
+                        xytext=(0, 6), ha='center', fontsize=8, fontfamily='serif')
+
+
+def render_dual_axis(spec, ax):
+    """Dual Y-axis: combina dos tipos de gráfica con escalas distintas.
+    left: sub-spec con chart_type, data, ylabel y opciones del eje izquierdo
+    right: sub-spec con chart_type, data, ylabel y opciones del eje derecho
+    labels: etiquetas del eje X compartido (se inyectan a ambos sub-specs)
+    """
+    left_spec = spec.get('left')
+    right_spec = spec.get('right')
+    if not isinstance(left_spec, dict) or not isinstance(right_spec, dict):
+        raise ValueError('dual_axis: requiere campos "left" y "right" como objetos de spec')
+
+    shared_labels = spec.get('labels')
+    if shared_labels:
+        if 'labels' not in left_spec:
+            left_spec = {**left_spec, 'labels': shared_labels}
+        if 'labels' not in right_spec:
+            right_spec = {**right_spec, 'labels': shared_labels}
+
+    left_type = left_spec.get('chart_type', 'bar')
+    left_renderer = RENDERERS.get(left_type)
+    if left_renderer is None:
+        raise ValueError(f'dual_axis left: chart_type "{left_type}" no soportado')
+    left_renderer(left_spec, ax)
+    apply_axis_options(left_spec, ax)
+
+    ax2 = ax.twinx()
+    right_type = right_spec.get('chart_type', 'line')
+    right_renderer = RENDERERS.get(right_type)
+    if right_renderer is None:
+        raise ValueError(f'dual_axis right: chart_type "{right_type}" no soportado')
+    right_renderer(right_spec, ax2)
+    apply_axis_options(right_spec, ax2)
+
+    # APA 7 style completo al eje derecho (twinx no hereda apply_apa_style del ax principal)
+    ax2.set_facecolor('white')
+    ax2.spines['top'].set_visible(False)
+    # El spine derecho es el eje Y secundario — se mantiene visible pero con grosor APA
+    ax2.spines['right'].set_visible(True)
+    ax2.spines['right'].set_linewidth(0.8)
+    # El spine izquierdo en ax2 es redundante con ax (misma posición) — ocultarlo
+    ax2.spines['left'].set_visible(False)
+    ax2.spines['bottom'].set_linewidth(0.8)
+    for item in [ax2.yaxis.label]:
+        item.set_fontfamily('serif')
+        item.set_fontsize(11)
+    for tick in ax2.get_yticklabels():
+        tick.set_fontfamily('serif')
+        tick.set_fontsize(10)
+    legend2 = ax2.get_legend()
+    if legend2:
+        legend2.get_frame().set_linewidth(0.5)
+        legend2.get_frame().set_edgecolor('#aaaaaa')
+        for text in legend2.get_texts():
+            text.set_fontfamily('serif')
+            text.set_fontsize(10)
+
+
+def render_forest_plot(spec, ax):
+    """Forest plot para meta-análisis: estudios con estimado de efecto e IC.
+    data: {studies, effect, ci_lower, ci_upper, weights (opcional)}
+    zero_line: bool (default true) — línea vertical en x=0
+    summary: {effect, ci_lower, ci_upper, label} — diamante de efecto combinado (opcional)
+    """
+    data = spec.get('data')
+    if not isinstance(data, dict):
+        raise ValueError('forest_plot: data debe ser objeto {studies, effect, ci_lower, ci_upper}')
+
+    studies = data.get('studies', [])
+    effects = data.get('effect', [])
+    ci_lower = data.get('ci_lower', [])
+    ci_upper = data.get('ci_upper', [])
+    weights = data.get('weights')
+
+    n = len(studies)
+    if not (n == len(effects) == len(ci_lower) == len(ci_upper)):
+        raise ValueError('forest_plot: studies, effect, ci_lower y ci_upper deben tener la misma longitud')
+
+    positions = list(range(n, 0, -1))  # de arriba hacia abajo
+    weights_arr = np.array(weights, dtype=float) if weights else np.ones(n)
+    marker_sizes = (weights_arr / weights_arr.max()) * 80 + 20
+
+    for pos, eff, lo, hi, ms in zip(positions, effects, ci_lower, ci_upper, marker_sizes):
+        ax.plot([lo, hi], [pos, pos], color='black', linewidth=0.8)
+        ax.scatter([eff], [pos], s=ms, color='black', marker='s', zorder=5)
+
+    # Etiquetas de estudios a la izquierda usando coordenadas de eje
+    for i, (pos, study) in enumerate(zip(positions, studies)):
+        ax.text(-0.02, pos, study, ha='right', va='center',
+                fontsize=9, fontfamily='serif',
+                transform=ax.get_yaxis_transform())
+
+    if spec.get('zero_line', True):
+        ax.axvline(x=0, linestyle='--', color='#666666', linewidth=0.8)
+
+    summary = spec.get('summary')
+    if isinstance(summary, dict):
+        s_eff = summary.get('effect', 0)
+        s_lo = summary.get('ci_lower', 0)
+        s_hi = summary.get('ci_upper', 0)
+        s_label = summary.get('label', 'Resumen')
+        diamond_y = 0
+        diamond = plt.Polygon(
+            [[s_lo, diamond_y], [s_eff, diamond_y + 0.3],
+             [s_hi, diamond_y], [s_eff, diamond_y - 0.3]],
+            closed=True, color='black'
+        )
+        ax.add_patch(diamond)
+        ax.text(-0.02, diamond_y, s_label, ha='right', va='center',
+                fontsize=9, fontfamily='serif', fontstyle='italic',
+                transform=ax.get_yaxis_transform())
+        positions.append(diamond_y)
+
+    ax.set_yticks([])
+    ax.spines['left'].set_visible(False)
+    ax.set_ylim(min(positions) - 0.8, max(positions) + 0.8)
+
+
 RENDERERS = {
     'bar': render_bar,
+    'horizontal_bar': render_horizontal_bar,
     'grouped_bar': render_grouped_bar,
+    'stacked_bar': render_stacked_bar,
     'line': render_line,
+    'step': render_step,
     'scatter': render_scatter,
     'pie': render_pie,
     'histogram': render_histogram,
     'boxplot': render_boxplot,
     'heatmap': render_heatmap,
     'area': render_area,
+    'stacked_area': render_stacked_area,
+    # Nuevos tipos
+    'violin': render_violin,
+    'lollipop': render_lollipop,
+    'bubble': render_bubble,
+    'dual_axis': render_dual_axis,
+    'forest_plot': render_forest_plot,
 }
+
+
+def render_subplots(spec, fig):
+    """Múltiples gráficas en una figura con layout configurable.
+    layout: [filas, columnas] (default [1, 2])
+    panels: array de specs de gráfica individuales (cada una con su chart_type)
+    shared_x: bool — compartir eje X entre paneles (default false)
+    shared_y: bool — compartir eje Y entre paneles (default false)
+    Cada panel puede tener title_panel para etiqueta (default A, B, C...)
+    """
+    layout = spec.get('layout', [1, 2])
+    if not isinstance(layout, list) or len(layout) != 2:
+        raise ValueError('subplots: layout debe ser [filas, columnas]')
+    nrows, ncols = int(layout[0]), int(layout[1])
+    panels = spec.get('panels', [])
+    if not panels:
+        raise ValueError('subplots: panels no puede estar vacío')
+
+    shared_x = spec.get('shared_x', False)
+    shared_y = spec.get('shared_y', False)
+
+    axes = fig.subplots(nrows=nrows, ncols=ncols,
+                        sharex=shared_x, sharey=shared_y)
+
+    # Normalizar axes a lista plana
+    if nrows == 1 and ncols == 1:
+        axes_flat = [axes]
+    elif nrows == 1 or ncols == 1:
+        axes_flat = list(np.array(axes).flat)
+    else:
+        axes_flat = [ax for row in axes for ax in row]
+
+    panel_labels = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+    for idx, (panel, ax) in enumerate(zip(panels, axes_flat)):
+        if not isinstance(panel, dict):
+            continue
+        panel_type = panel.get('chart_type', 'bar')
+        renderer = RENDERERS.get(panel_type)
+        if renderer is None:
+            ax.text(0.5, 0.5, f'Tipo "{panel_type}" no soportado',
+                    ha='center', va='center', transform=ax.transAxes, fontsize=9)
+            continue
+
+        try:
+            renderer(panel, ax)
+        except Exception as e:
+            ax.text(0.5, 0.5, f'Error: {e}',
+                    ha='center', va='center', transform=ax.transAxes, fontsize=8)
+
+        apply_apa_style(ax, fig)
+        apply_axis_options(panel, ax)
+
+        # Etiqueta de panel en esquina superior izquierda
+        label_char = panel_labels[idx] if idx < len(panel_labels) else str(idx + 1)
+        panel_label = panel.get('title_panel', label_char)
+        ax.text(0.02, 0.97, panel_label,
+                transform=ax.transAxes,
+                fontsize=10, fontfamily='serif', fontstyle='italic',
+                va='top', ha='left')
+
+    # Ocultar ejes sobrantes si panels < nrows*ncols
+    for ax in axes_flat[len(panels):]:
+        ax.set_visible(False)
 
 
 def main():
@@ -225,41 +980,57 @@ def main():
         sys.exit(1)
 
     chart_type = spec.get('chart_type', 'bar')
-    renderer = RENDERERS.get(chart_type)
-    if renderer is None:
-        supported = ', '.join(RENDERERS.keys())
-        print(f'chart_type "{chart_type}" no soportado. Tipos: {supported}', file=sys.stderr)
+
+    figsize_raw = spec.get('figsize', [6.5, 4.0])
+    if not isinstance(figsize_raw, list) or len(figsize_raw) != 2:
+        print('figsize debe ser [ancho, alto] en pulgadas', file=sys.stderr)
         sys.exit(1)
+    figsize = (float(figsize_raw[0]), float(figsize_raw[1]))
+    dpi = int(spec.get('dpi', 300))
+    dpi = max(120, min(600, dpi))
 
-    if 'data' not in spec:
-        print('Campo "data" es requerido', file=sys.stderr)
-        sys.exit(1)
+    # Subplots: manejo especial con figura completa en lugar de ax único
+    if chart_type == 'subplots':
+        fig = plt.figure(figsize=figsize, facecolor='white', dpi=dpi)
+        try:
+            render_subplots(spec, fig)
+        except Exception as e:
+            print(f'Error al renderizar subplots: {e}', file=sys.stderr)
+            plt.close(fig)
+            sys.exit(1)
+    else:
+        renderer = RENDERERS.get(chart_type)
+        if renderer is None:
+            supported = ', '.join(RENDERERS.keys()) + ', subplots'
+            print(f'chart_type "{chart_type}" no soportado. Tipos: {supported}', file=sys.stderr)
+            sys.exit(1)
 
-    figsize = tuple(spec.get('figsize', [6.5, 4.0]))
-    fig, ax = plt.subplots(figsize=figsize, dpi=300)
+        # dual_axis y forest_plot tienen sus propios campos de data
+        needs_data = chart_type not in ('dual_axis', 'forest_plot')
+        if needs_data and 'data' not in spec:
+            print('Campo "data" es requerido', file=sys.stderr)
+            sys.exit(1)
 
-    try:
-        renderer(spec, ax)
-    except Exception as e:
-        print(f'Error al renderizar {chart_type}: {e}', file=sys.stderr)
-        plt.close(fig)
-        sys.exit(1)
+        fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
 
-    if spec.get('xlabel'):
-        ax.set_xlabel(spec['xlabel'])
-    if spec.get('ylabel'):
-        ax.set_ylabel(spec['ylabel'])
+        try:
+            renderer(spec, ax)
+        except Exception as e:
+            print(f'Error al renderizar {chart_type}: {e}', file=sys.stderr)
+            plt.close(fig)
+            sys.exit(1)
 
-    # Nota: el título NO va dentro de la imagen en APA 7 — va en el bloque Figure
-    apply_apa_style(ax, fig)
+        # Nota: el título NO va dentro de la imagen en APA 7 — va en el bloque Figure
+        apply_apa_style(ax, fig)
+        apply_axis_options(spec, ax)
 
-    try:
-        plt.tight_layout(pad=0.5)
-    except Exception:
-        pass  # tight_layout puede fallar con algunos chart types (pie), ignorar
+        try:
+            plt.tight_layout(pad=0.5)
+        except Exception:
+            pass  # tight_layout puede fallar con algunos chart types (pie), ignorar
 
     buf = io.BytesIO()
-    fig.savefig(buf, format='png', dpi=300, bbox_inches='tight',
+    fig.savefig(buf, format='png', dpi=dpi, bbox_inches='tight',
                 facecolor='white', edgecolor='none')
     plt.close(fig)
     buf.seek(0)

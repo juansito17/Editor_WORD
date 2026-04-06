@@ -1,4 +1,5 @@
 import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, ExternalHyperlink, TabStopType, CommentRangeStart, CommentRangeEnd, CommentReference } from 'docx';
+import sharp from 'sharp';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
 
@@ -1173,20 +1174,28 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
     return docxContent;
 }
 
-function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, string> = new Map(), lang: 'en' | 'es' = 'es'): any[] {
+async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, string> = new Map(), lang: 'en' | 'es' = 'es'): Promise<any[]> {
     const m = block.metadata || {};
     const docxContent = [];
 
     if (m.title) {
-        // APA 7: número en negrita + título en itálicas en un solo párrafo Caption.
-        // Un único párrafo Caption permite que Word capture la entrada completa en la tabla de ilustraciones.
-        const cleanTitle = m.title.replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, '');
+        // APA 7: número en negrita en su propio párrafo (Caption), título en itálicas en el siguiente párrafo.
+        // Igual que tablas: dos párrafos separados, título en title case.
+        const titleMinor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
+        const apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
+            const clean = word.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
+            if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
+            return word.toLowerCase();
+        });
+        const cleanTitle = apaTitleCase(m.title.replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, '').trim());
         docxContent.push(new Paragraph({
             style: 'Caption',
-            children: [
-                new TextRun({ text: `${lang === 'en' ? 'Figure' : 'Figura'} ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true }),
-                new TextRun({ text: `. ${cleanTitle}`, font: 'Times New Roman', size: 24, italics: true }),
-            ],
+            children: [new TextRun({ text: `${lang === 'en' ? 'Figure' : 'Figura'} ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true })],
+            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+            alignment: AlignmentType.LEFT,
+        }));
+        docxContent.push(new Paragraph({
+            children: [new TextRun({ text: cleanTitle, font: 'Times New Roman', size: 24, italics: true })],
             spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
             alignment: AlignmentType.LEFT,
         }));
@@ -1197,21 +1206,32 @@ function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, s
         // Detect MIME from data URI prefix, fallback to png
         const mimeMatch = srcStr.match(/^data:(image\/[^;]+);base64,/);
         const mime = mimeMatch ? mimeMatch[1] : 'image/png';
-        const typeMap: Record<string, 'png' | 'jpg' | 'gif' | 'bmp' | 'svg'> = {
-            'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif',
-            'image/bmp': 'bmp', 'image/svg+xml': 'svg', 'image/webp': 'png',
-        };
-        const imgType = (typeMap[mime] ?? 'png') as 'png' | 'jpg' | 'gif' | 'bmp';
+        const needsConversion = mime === 'image/svg+xml' || mime === 'image/webp' || mime === 'image/avif';
         const base64Data = srcStr.includes(',') ? srcStr.split(',')[1] : srcStr;
         try {
-            const buffer = Buffer.from(base64Data, 'base64');
-            const MAX_W = 468; // 6.5in — ancho máximo APA en página carta con márgenes 1in
+            if (!base64Data) throw new Error('Empty base64 data');
+            let buffer = Buffer.from(base64Data, 'base64');
+            if (buffer.length === 0) throw new Error('Empty image buffer');
+            // SVG, WebP y AVIF no los soporta Word — convertir a PNG con sharp
+            if (needsConversion) {
+                buffer = Buffer.from(await sharp(buffer).png().toBuffer());
+            }
+            const imgType: 'png' | 'jpg' | 'gif' | 'bmp' = needsConversion ? 'png' : (
+                ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/bmp': 'bmp' } as Record<string, 'png'|'jpg'|'gif'|'bmp'>)[mime] ?? 'png'
+            );
+            const MAX_W = 624; // 6.5in × 96dpi — ancho máximo APA en página carta con márgenes 1in (igual que canvas)
+            const MAX_H = 816; // ~8.5in × 96dpi — alto máximo (página carta menos márgenes)
             const dims = getImageDimensions(buffer);
-            let w = MAX_W;
-            let h = dims
-                ? Math.round(MAX_W * (dims.height / dims.width))
-                : Math.round(MAX_W * 0.6);
-            if (h > 620) { w = Math.round(620 * (dims!.width / dims!.height)); h = 620; }
+            // No upscale: respetar tamaño natural si es menor que MAX_W
+            const naturalW = (dims && dims.width > 0) ? dims.width : MAX_W;
+            const naturalH = (dims && dims.height > 0) ? dims.height : Math.round(MAX_W * 0.6);
+            let w = Math.min(MAX_W, naturalW);
+            let h = Math.round(w * (naturalH / naturalW));
+            // Clamp height
+            if (h > MAX_H) { w = Math.round(MAX_H * (naturalW / naturalH)); h = MAX_H; }
+            // Garantizar valores enteros positivos
+            w = Math.max(1, Math.round(w));
+            h = Math.max(1, Math.round(h));
 
             // Escala custom si el usuario especificó ancho (en pt)
             if (m.width && typeof m.width === 'number') {
@@ -1587,6 +1607,17 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
     const APA_HEADING_SPACING = { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
     const APA_HEADING_RUN = { font: 'Times New Roman', size: 24, color: '000000' };
 
+    // Pre-resolve figure blocks (async) before building the Document synchronously
+    const resolvedFigureBlocks = new Map<number, any[]>();
+    for (let i = 0; i < documentBlocks.length; i++) {
+        const b = documentBlocks[i];
+        if (b.type === 'Figure') {
+            figureCount++;
+            resolvedFigureBlocks.set(i, await buildFigureBlock(b, figureCount, tagMap, docLang));
+        }
+    }
+    figureCount = 0; // reset for the flatMap pass below
+
     const doc = new Document({
         ...(wordCommentDefs.length > 0 ? {
             comments: {
@@ -1824,7 +1855,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
 
                 if (effectiveBlock.type === 'Figure') {
                     figureCount++;
-                    return buildFigureBlock(effectiveBlock, figureCount, tagMap, docLang);
+                    return resolvedFigureBlocks.get(index) ?? [];
                 }
 
                 if (effectiveBlock.type === 'TableOfFigures') {

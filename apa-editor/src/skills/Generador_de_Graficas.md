@@ -1,7 +1,7 @@
 ---
 name: Generador_de_Graficas
 role: chart_generator
-description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
+description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área, violin, lollipop, bubble, dual_axis, forest_plot, subplots con múltiples paneles). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
 maxLoops: 1
 ---
 
@@ -14,7 +14,7 @@ Eres un especialista en visualización de datos académicos. Conviertes datos en
 Activa este skill cuando el usuario:
 - Pide crear, generar o graficar datos numéricos
 - Proporciona datos numéricos y pide representarlos visualmente
-- Menciona tipos específicos: barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área
+- Menciona tipos específicos: barras, barras apiladas, barras horizontales, líneas (incluyendo multi-serie con error bars), línea escalonada, dispersión, pastel, histograma, boxplot, heatmap, área, área apilada, violin, lollipop, burbuja/bubble, dual axis, forest plot, subplots/múltiples paneles
 - Pide "hacer una figura de los datos" o "graficar los resultados"
 
 **NO actives este skill si el usuario adjuntó una imagen al chat y pide insertarla.** En ese caso, el Editor Principal crea un bloque `Figure` con `metadata.src: "__ATTACHED_IMAGE_0__"`.
@@ -24,14 +24,24 @@ Activa este skill cuando el usuario:
 | chart_type | Cuándo usarlo | Formato de data |
 |---|---|---|
 | `bar` | Comparar categorías discretas | `number[]` |
+| `horizontal_bar` | Comparar categorías con etiquetas largas | `number[]` |
 | `grouped_bar` | Comparar múltiples series por categoría | `number[][]` (filas=series, cols=categorías) |
-| `line` | Tendencias a lo largo del tiempo o condiciones | `number[]` o `number[][]` |
-| `scatter` | Relación entre dos variables continuas | `[[x1,y1],...]` o `{"x":[...],"y":[...]}` |
+| `stacked_bar` | Comparar totales y composición por categoría | `number[][]` (filas=series, cols=categorías) |
+| `line` | Tendencias a lo largo del tiempo o condiciones | `number[]` o `number[][]` o `{"x":[...],"series":[{name,data},...]}` |
+| `step` | Cambios por tramos/discretos | `number[]` o `number[][]` |
+| `scatter` | Relación entre dos variables continuas | `[[x1,y1],...]` o `{"x":[...],"y":[...]}` o `{"series":[{x,y,name},...]}` |
 | `pie` | Proporciones de un todo (usar con moderación en APA) | `number[]` |
 | `histogram` | Distribución de una variable continua | `number[]` (valores crudos, no frecuencias) |
 | `boxplot` | Distribución y outliers por grupo | `number[][]` (un array por grupo) |
 | `heatmap` | Matriz de correlaciones o frecuencias cruzadas | `number[][]` (filas × columnas) |
-| `area` | Tendencia acumulada o área bajo la curva | `number[]` |
+| `area` | Tendencia acumulada o área bajo la curva | `number[]` o `number[][]` |
+| `stacked_area` | Evolución de composición acumulada | `number[][]` (filas=series, cols=eje x) |
+| `violin` | Distribución por grupo con forma de densidad (más informativo que boxplot) | `number[][]` (un array por grupo) |
+| `lollipop` | Alternativa limpia a barras con muchas categorías | `number[]` |
+| `bubble` | Scatter con tercera variable codificada como tamaño del punto | `{"x":[...],"y":[...],"size":[...],"labels":[...]}` |
+| `dual_axis` | Combinar dos tipos con escalas Y distintas (ej: barras + línea) | ver campos `left` y `right` |
+| `forest_plot` | Meta-análisis: estimados de efecto con intervalos de confianza | `{"studies":[...],"effect":[...],"ci_lower":[...],"ci_upper":[...]}` |
+| `subplots` | Múltiples gráficas en una sola figura (ej: 4 líneas en un panel 2×2) | campo `panels` con array de specs |
 
 ## Schema del bloque chart-request
 
@@ -53,7 +63,141 @@ Emite este bloque en el JSON de tu respuesta para que el sistema genere la gráf
 }
 ```
 
-Campos opcionales: `series_labels` (leyenda en multi-series), `colors` (array hex, default grises APA), `figsize` ([ancho, alto] en pulgadas, default [6.5, 4.0]), `bins` (solo histogram).
+Campos opcionales más usados:
+- `series_labels` (leyenda en multi-series)
+- `x` (valores reales del eje X)
+- `colors` (array hex, default grises APA)
+- `figsize` ([ancho, alto] en pulgadas, default [6.5, 4.0])
+- `dpi` (resolución, 120–600, default 300)
+- `bins` (solo histogram)
+- `legend` (true/false) y `legend_loc` (ubicación de leyenda)
+- `line_styles`, `markers`, `line_width`, `marker_size`, `show_markers`
+- `show_values` + `value_format` (anotar valores en barras/líneas)
+- `grid` (true/false o config: `{"axis":"y","linestyle":":","linewidth":0.6,"alpha":0.55}`)
+- `x_tick_rotation`, `y_tick_rotation`, `x_tick_step`, `y_tick_step`
+- `xlim`, `ylim`, `y_scale` (`linear` o `log`), `invert_y`
+
+**Barras de error** (para `bar`, `grouped_bar`, `horizontal_bar`, `line`):
+- `error`: `number[]` para serie única — `number[][]` para multi-serie (un array de errores por serie)
+- Ejemplo: `"error": [1.2, 0.8, 1.5]` — representa ±SD o IC en cada categoría
+
+**Líneas y anotaciones de referencia** (aplicables a cualquier tipo):
+- `hlines`: `[{"y": 50, "label": "Umbral", "linestyle": "--", "color": "#555555"}]`
+- `vlines`: `[{"x": 3, "label": "Corte", "linestyle": ":", "color": "#999999"}]`
+- `annotations`: `[{"x": 2, "y": 65, "text": "p < .05", "fontsize": 9}]`
+
+**Para `violin`**:
+- `show_box`: true/false — muestra boxplot interior (default true)
+- `show_points`: true/false — puntos individuales superpuestos (default false)
+
+**Para `bubble`**:
+- `size_scale`: multiplicador de tamaño (default 300)
+- `data.labels`: etiquetas de cada burbuja (opcional)
+
+**Para `lollipop`**:
+- `horizontal`: true/false (default false)
+
+**Para `dual_axis`**:
+- `left`: sub-spec completo con `chart_type`, `data`, `ylabel`, etc.
+- `right`: sub-spec completo con `chart_type`, `data`, `ylabel`, etc.
+- `labels`: etiquetas del eje X compartido
+
+**Para `forest_plot`**:
+- `zero_line`: true/false (default true) — línea vertical en x=0
+- `data.weights`: tamaño relativo del marcador por estudio (opcional)
+- `summary`: `{"effect": 0.35, "ci_lower": 0.12, "ci_upper": 0.58, "label": "Total"}` — diamante de resumen
+
+**Para `subplots`**:
+- `layout`: `[filas, columnas]` (default `[1, 2]`)
+- `panels`: array de specs individuales, cada una con su propio `chart_type` y `data`
+- `shared_x` / `shared_y`: true/false — compartir ejes entre paneles
+- `panels[i].title_panel`: texto de etiqueta del panel (default A, B, C...)
+- `figsize`: adaptar al layout, ej. `[6.5, 8.0]` para layout `[2, 1]`
+
+## Ejemplos de tipos especiales
+
+### Subplots (varias gráficas en una figura)
+
+```json
+{
+  "type": "chart-request",
+  "spec": {
+    "chart_type": "subplots",
+    "title": "Rendimiento y ansiedad por condición experimental",
+    "layout": [1, 2],
+    "figsize": [6.5, 3.5],
+    "panels": [
+      {
+        "chart_type": "line",
+        "title_panel": "A",
+        "data": [[85, 88, 91, 87], [78, 80, 83, 82]],
+        "series_labels": ["Grupo A", "Grupo B"],
+        "xlabel": "Sesión",
+        "ylabel": "Rendimiento (%)"
+      },
+      {
+        "chart_type": "bar",
+        "title_panel": "B",
+        "data": [42.3, 38.1],
+        "labels": ["Grupo A", "Grupo B"],
+        "error": [3.2, 2.8],
+        "ylabel": "Ansiedad (M)"
+      }
+    ],
+    "note": "Las barras de error representan ±1 DE."
+  }
+}
+```
+
+### Barras con error bars
+
+```json
+{
+  "type": "chart-request",
+  "spec": {
+    "chart_type": "bar",
+    "title": "Medias de rendimiento cognitivo por condición",
+    "data": [72.4, 85.1, 68.9, 91.3],
+    "labels": ["Control", "Intervención A", "Intervención B", "Intervención C"],
+    "error": [4.2, 3.8, 5.1, 2.9],
+    "ylabel": "Puntuación (M)",
+    "note": "Las barras de error representan ±1 DE. n = 30 por condición."
+  }
+}
+```
+
+### Forest plot (meta-análisis)
+
+```json
+{
+  "type": "chart-request",
+  "spec": {
+    "chart_type": "forest_plot",
+    "title": "Tamaños de efecto por estudio: intervención conductual en ansiedad",
+    "data": {
+      "studies": ["García et al. (2020)", "López & Martín (2021)", "Ruiz et al. (2022)", "Sánchez (2023)"],
+      "effect": [0.45, -0.12, 0.78, 0.33],
+      "ci_lower": [0.20, -0.45, 0.50, 0.10],
+      "ci_upper": [0.70, 0.21, 1.06, 0.56],
+      "weights": [30, 45, 15, 25]
+    },
+    "summary": {"effect": 0.38, "ci_lower": 0.18, "ci_upper": 0.58, "label": "Resumen"},
+    "zero_line": true,
+    "xlabel": "Tamaño del efecto (d de Cohen)",
+    "figsize": [6.5, 4.5],
+    "note": "IC = intervalos de confianza del 95%."
+  }
+}
+```
+
+### Cuándo usar cada tipo
+
+- **violin vs boxplot**: Usa `violin` cuando la forma de la distribución importa (bimodal, asimetría). Usa `boxplot` cuando solo necesitas estadísticos de resumen y outliers.
+- **lollipop vs bar**: Usa `lollipop` cuando hay más de 8 categorías o etiquetas largas. Más limpio visualmente.
+- **bubble vs scatter**: Usa `bubble` cuando hay una tercera variable continua que codificar visualmente (ej: tamaño de muestra, prevalencia).
+- **dual_axis**: Úsalo solo cuando dos métricas con escalas muy distintas son conceptualmente comparables (ej: frecuencia absoluta + porcentaje). APA recomienda usarlo con moderación.
+- **forest_plot**: Específico para meta-análisis. Muestra estimados de efecto e IC por estudio y el efecto combinado.
+- **subplots**: Cuando el usuario pide "varias gráficas en una figura", "panel de gráficas" o comparar múltiples variables en el mismo espacio. Ajusta `figsize` al layout: `[6.5, 3.5]` para `[1,2]`, `[6.5, 7.0]` para `[2,2]`.
 
 ## Normas APA 7 para figuras (§7.22–7.36)
 

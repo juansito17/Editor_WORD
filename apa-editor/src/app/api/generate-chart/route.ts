@@ -58,7 +58,9 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'JSON inválido en el cuerpo de la solicitud' }, { status: 400 });
     }
 
-    if (!spec.chart_type || !spec.data) {
+    // dual_axis usa {left, right}, forest_plot usa {data:{studies,...}}, subplots usa {panels}
+    const datalessTypes = ['dual_axis', 'forest_plot', 'subplots'];
+    if (!spec.chart_type || (!spec.data && !datalessTypes.includes(spec.chart_type as string))) {
         return NextResponse.json(
             { error: 'Los campos "chart_type" y "data" son requeridos' },
             { status: 400 }
