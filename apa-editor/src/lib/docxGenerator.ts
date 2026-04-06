@@ -294,7 +294,7 @@ function normalizeCitationKey(value: string): string {
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/\bet\s+al\.?/gi, 'et al')
         .replace(/\./g, '') // remove periods entirely
-        .replace(/[“””'()\[\],:;/\u2013\u2014\u2015-]+/g, ' ')  // dashes, slash, hyphen → space
+        .replace(/["“””'()\[\],:;/\u2013\u2014\u2015-]+/g, ' ')  // dashes, slash, hyphen → space
         .replace(/\s*&\s*/g, ' ')          // treat & as space
         .replace(/\s+/g, ' ')
         .trim()
@@ -894,7 +894,7 @@ function parseCitationRuns(
 
     // Patrón 1 — Cita parentética: (García, 2023) / (García & López, 2023) / (García, 2023; López, 2021)
     // Permite siglas entre paréntesis dentro del nombre: (American Society of Hematology (ASH), 2018)
-    const PAREN_RE = /\(([A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
+    const PAREN_RE = /\((["“”]?[A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
     let m: RegExpExecArray | null;
     while ((m = PAREN_RE.exec(text)) !== null) {
         const instr = buildInstr(m[1]);
@@ -905,7 +905,7 @@ function parseCitationRuns(
     // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
     const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
     // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words. Added / for institutional names.
-    const NARR_RE = /((?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*)\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)[^)]*\))/g;
+    const NARR_RE = /(["“”]?(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*["“”]?)\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)[^)]*\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
         if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
@@ -922,7 +922,7 @@ function parseCitationRuns(
                 end: m.index + m[0].length,
                 fullText: m[0],
                 // Generar instrucción multi-fuente si hay varios tags
-                instr: ` CITATION ${resolvedTags[0]} \\l ${WORD_CITATION_LCID} \\f ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
+                instr: ` CITATION ${resolvedTags[0]} \\l ${WORD_CITATION_LCID} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
                 isNarrative: true,
                 authorText: m[1],
                 yearText: m[2],
@@ -946,7 +946,7 @@ function parseCitationRuns(
                 start: m.index,
                 end: m.index + m[0].length,
                 fullText: m[0],
-                instr: ` CITATION ${resolvedTags[0]} \\l ${WORD_CITATION_LCID} \\f ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
+                instr: ` CITATION ${resolvedTags[0]} \\l ${WORD_CITATION_LCID} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
                 isNarrative: true,
                 authorText: m[1],
                 yearText: m[2],
@@ -962,9 +962,10 @@ function parseCitationRuns(
         if (cm.start < last) continue; // solapamiento, saltar
         if (cm.start > last) runs.push(new TextRun({ text: text.slice(last, cm.start), ...runProps }));
         if (cm.isNarrative) {
-            // Include author in the field's cached display text so "Author (Year)" appears
-            // as a continuous string in document.xml (required by Word citation fields).
-            runs.push(new SimpleField(cm.instr, cm.authorText + ' ' + cm.yearText!));
+            // Extraer el autor en un TextRun normal y delegar solo el año al campo interactivo
+            // gracias al switch \n añadido en cm.instr que suprime el autor
+            runs.push(new TextRun({ text: cm.authorText + ' ', ...runProps }));
+            runs.push(new SimpleField(cm.instr, cm.yearText!));
         } else {
             runs.push(new SimpleField(cm.instr, cm.fullText));
         }

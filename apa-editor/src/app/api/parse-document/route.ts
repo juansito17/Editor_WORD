@@ -169,7 +169,7 @@ function parseReferenceMetadata(text: string): Record<string, string> {
 
     // URL (non-DOI)
     if (!meta.doi) {
-        const urlMatch = clean.match(/https?:\/\/(?!doi\.org)[^\s,;]+/i);
+        const urlMatch = clean.match(/(https?:\/\/|www\.)(?!doi\.org)[^\s,;]+/i);
         if (urlMatch) meta.url = urlMatch[0].replace(/[.,;)]$/, '');
     }
 
@@ -242,12 +242,13 @@ function classifySections(blocks: any[]): any[] {
 
         if (!block.text?.trim()) continue;
 
-        if (inReferences && block.type === 'Paragraph') {
+        if (inReferences && (block.type === 'Paragraph' || block.type === 'ListItem')) {
             // Only classify as Reference if it looks like a reference (has year-like pattern or DOI/URL)
             const looksLikeRef = /\(\d{4}[a-z]?\)/.test(rawText) ||
-                                 /https?:\/\//.test(rawText) ||
+                                 /(https?:\/\/|www\.)/.test(rawText) ||
                                  /\bdoi[:\s]/i.test(rawText) ||
-                                 rawText.length > 40;
+                                 (rawText.length > 30 && /(https?:\/\/|www\.)/.test(rawText)) ||
+                                 rawText.length > 50;
             if (looksLikeRef) {
                 result[i] = {
                     type: 'Reference',

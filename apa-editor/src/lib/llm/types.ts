@@ -26,6 +26,8 @@ export interface LLMStreamOptions {
     zaiEndpointTimeoutMs?: number;
     /** OpenAI Codex: OAuth Bearer token (override de OPENAI_CODEX_TOKEN env) */
     codexToken?: string;
+    /** AbortSignal para cancelar la petición en curso */
+    signal?: AbortSignal;
 }
 
 export type ZaiEndpointId =

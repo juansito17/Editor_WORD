@@ -153,6 +153,7 @@ export class OpenAICodexProvider implements LLMProvider {
             method: 'POST',
             headers,
             body: JSON.stringify(body),
+            signal: _options?.signal ?? AbortSignal.timeout(120_000),
         });
 
         if (!response.ok) {
@@ -250,3 +251,16 @@ export function describeCodexProvider(model: OpenAICodexModelId, hasToken: boole
     const tokenStatus = hasToken ? 'token disponible' : 'sin token OAuth';
     return `openai-codex (${model}) @ ${OPENAI_CODEX_BASE_URL} — ${tokenStatus}`;
 }
+
+export const openaiCodexDefinition = {
+    id: 'openai-codex' as const,
+    label: 'GPT Codex',
+    extractConfig: (body: Record<string, unknown>) => ({
+        codexToken: body.codexToken,
+        codexModel: body.codexModel,
+    }),
+    instantiate: (config: Record<string, unknown>): LLMProvider => new OpenAICodexProvider(
+        config.codexToken as string | undefined,
+        config.codexModel as OpenAICodexModelId | undefined,
+    ),
+};

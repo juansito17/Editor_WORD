@@ -405,51 +405,51 @@ function paginateBlocksWithHeights(blocks: any[], measuredHeights: number[]): an
       const lines = text.split('\n');
       const overhead = 80;
       const tableTotalH = getH(block, originalIdx);
-      
+
       const dataHeight = Math.max(10, tableTotalH - overhead);
       const spaceForData = availableHeight - overhead;
-      
+
       // Necesitamos espacio para al menos el overhead + 1 fila mínima
       if (spaceForData < 20) return null;
-      
+
       // Encontrar el separador de la tabla Markdown
       let sepIdx = -1;
       for (let i = 1; i < lines.length; i++) {
         if (lines[i].includes('|') && lines[i].replace(/[|\s:-]/g, '').length === 0) {
-           sepIdx = i;
-           break;
+          sepIdx = i;
+          break;
         }
       }
       if (sepIdx === -1) sepIdx = 1;
-      
+
       const dataRowsCount = Math.max(1, lines.length - (sepIdx + 1));
-      
+
       // Proporción de filas que caben
       const rowsWeCanFit = Math.floor((spaceForData / dataHeight) * dataRowsCount);
-      
+
       if (rowsWeCanFit < 1 || rowsWeCanFit >= dataRowsCount) return null;
-      
+
       const splitAt = sepIdx + 1 + rowsWeCanFit;
-      
+
       const firstPartLines = lines.slice(0, splitAt);
       const secondPartLines = [...lines.slice(0, sepIdx + 1), ...lines.slice(splitAt)];
-      
+
       const firstH = availableHeight;
       // Añadimos el overhead al second porque volverá a renderizar la cabecera (y la nota si la hubiera, aunque la removemos en el código)
       const secondH = Math.max(50, tableTotalH - spaceForData + overhead * 0.5);
-      
-      const first = { 
-        ...block, 
-        text: firstPartLines.join('\n'), 
-        _globalIdx: originalIdx, 
+
+      const first = {
+        ...block,
+        text: firstPartLines.join('\n'),
+        _globalIdx: originalIdx,
         _splitHeight: firstH,
-        metadata: { ...block.metadata, note: undefined } 
+        metadata: { ...block.metadata, note: undefined }
       };
-      const second = { 
-        ...block, 
-        text: secondPartLines.join('\n'), 
-        _globalIdx: originalIdx, 
-        _splitHeight: secondH, 
+      const second = {
+        ...block,
+        text: secondPartLines.join('\n'),
+        _globalIdx: originalIdx,
+        _splitHeight: secondH,
         _isContinuation: true,
         metadata: { ...block.metadata, title: undefined }
       };
@@ -857,8 +857,8 @@ export default function Home() {
 
   // Refs estables para callbacks del ChatInputArea (evitan re-renders al escribir)
   const chatInputAreaRef = useRef<ChatInputAreaHandle>(null);
-  const handleSubmitRef = useRef<(msg: string) => void>(() => {});
-  const handlePasteRef = useRef<(e: React.ClipboardEvent<HTMLTextAreaElement>) => void>(() => {});
+  const handleSubmitRef = useRef<(msg: string) => void>(() => { });
+  const handlePasteRef = useRef<(e: React.ClipboardEvent<HTMLTextAreaElement>) => void>(() => { });
   const chatInputValueRef = useRef('');
   const stableOnSubmit = useCallback((msg: string) => handleSubmitRef.current(msg), []);
   const stableOnPaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => handlePasteRef.current(e), []);
@@ -869,7 +869,7 @@ export default function Home() {
 
   // ── Settings ────────────────────────────────────────────────
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai' | 'openai-codex';
+  type AiProvider = import('@/lib/llm').AiProviderId;
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
     if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
     return 'gemini-api';
@@ -1118,7 +1118,7 @@ export default function Home() {
     localStorage.setItem('apa-claude-code-path', claudeCodePath.trim());
     localStorage.setItem('apa-claude-code-model', claudeCodeModel);
     localStorage.setItem('apa-claude-effort-level', claudeEffortLevel);
-    fetch('/api/claude-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ effortLevel: claudeEffortLevel }) }).catch(() => {});
+    fetch('/api/claude-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ effortLevel: claudeEffortLevel }) }).catch(() => { });
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
@@ -1426,7 +1426,7 @@ export default function Home() {
     };
 
     resolve();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result?.blocks]);
 
   // Cargar sesiones guardadas al iniciar
@@ -1483,7 +1483,7 @@ export default function Home() {
         : [session, ...prev].slice(0, 50);
       if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
       saveSessionsTimerRef.current = setTimeout(() => {
-        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => {});
+        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => { });
       }, 1500);
       return updated;
     });
@@ -1535,7 +1535,7 @@ export default function Home() {
   const deleteSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setSessions(prev => prev.filter(s => s.id !== id));
-    fetch(`/api/sessions?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+    fetch(`/api/sessions?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => { });
   };
 
   const toggleFavorite = (id: string, e: React.MouseEvent) => {
@@ -1544,7 +1544,7 @@ export default function Home() {
       const updated = prev.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s);
       const session = updated.find(s => s.id === id);
       if (session) {
-        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => {});
+        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => { });
       }
       return updated;
     });
@@ -1625,14 +1625,14 @@ export default function Home() {
       setContent(data.text);
       const importedComments: Comment[] = data.comments && Array.isArray(data.comments)
         ? data.comments.map((c: any, idx: number) => ({
-            id: c.id || String(idx),
-            text: c.text,
-            blockIndices: c.blockIndices,
-            selection: c.selection,
-            status: c.status || 'pending',
-            author: c.author || undefined,
-            date: c.date || undefined,
-          }))
+          id: c.id || String(idx),
+          text: c.text,
+          blockIndices: c.blockIndices,
+          selection: c.selection,
+          status: c.status || 'pending',
+          author: c.author || undefined,
+          date: c.date || undefined,
+        }))
         : [];
       setComments(importedComments);
       if (data.blocks && data.blocks.length > 0) {
@@ -1770,12 +1770,12 @@ export default function Home() {
               const newBlocks = payload.blocks;
               setIsEditorOpen(false); // Auto-close editor on first result to show canvas
               const resolvedSet = new Set<string>(Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []);
-              
+
               // Calcular nuevos comentarios primero para incluirlos en el historial
-              const updatedComments = syncCommentIndicesFromBlocks(comments, newBlocks).map(c => 
+              const updatedComments = syncCommentIndicesFromBlocks(comments, newBlocks).map(c =>
                 resolvedSet.has(c.id) ? { ...c, status: 'completed' as const } : c
               );
-              
+
               resetCanvasHistory(newBlocks, updatedComments, 'auto-structure', 'Documento autoestructurado');
               setComments(updatedComments);
             }
@@ -1981,6 +1981,7 @@ ${baseMsg}` : ''}`
           solvingComment: solvingComment ?? undefined,
           relatedComments: relatedComments.length > 0 ? relatedComments : undefined,
           compressedComments: comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, t: c.text.slice(0, 80), b: c.blockIndices })),
+          disableEnrichment: economyMode ? true : !useCrossRef,
         }),
       });
 
@@ -2157,30 +2158,30 @@ ${baseMsg}` : ''}`
                   typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
                 .map((b: any) => b.metadata.src as string);
               const newBlocks: any[] = payload.blocks.map((block: any, blockPos: number) => {
-                    if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
-                      const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
-                      if (attachedMatch && savedImgs?.length) {
-                        const img = savedImgs[parseInt(attachedMatch[1], 10)];
-                        if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
-                      }
-                      const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
-                      if (existingMatch) {
-                        const idx = parseInt(existingMatch[1], 10);
-                        // Intento 1: índice global del documento (nuevo comportamiento)
-                        const byDocIdx = previousBlocks[idx];
-                        if (byDocIdx &&
-                          (byDocIdx.type === 'Figure' || byDocIdx.type === 'HeaderImage') &&
-                          typeof byDocIdx.metadata?.src === 'string' &&
-                          byDocIdx.metadata.src.startsWith('data:')) {
-                          return { ...block, metadata: { ...block.metadata, src: byDocIdx.metadata.src } };
-                        }
-                        // Fallback: resolución secuencial legacy
-                        const src = existingSrcs[idx] ?? existingSrcs[0];
-                        if (src) return { ...block, metadata: { ...block.metadata, src } };
-                      }
+                if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
+                  const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+                  if (attachedMatch && savedImgs?.length) {
+                    const img = savedImgs[parseInt(attachedMatch[1], 10)];
+                    if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
+                  }
+                  const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
+                  if (existingMatch) {
+                    const idx = parseInt(existingMatch[1], 10);
+                    // Intento 1: índice global del documento (nuevo comportamiento)
+                    const byDocIdx = previousBlocks[idx];
+                    if (byDocIdx &&
+                      (byDocIdx.type === 'Figure' || byDocIdx.type === 'HeaderImage') &&
+                      typeof byDocIdx.metadata?.src === 'string' &&
+                      byDocIdx.metadata.src.startsWith('data:')) {
+                      return { ...block, metadata: { ...block.metadata, src: byDocIdx.metadata.src } };
                     }
-                    return block;
-                  });
+                    // Fallback: resolución secuencial legacy
+                    const src = existingSrcs[idx] ?? existingSrcs[0];
+                    if (src) return { ...block, metadata: { ...block.metadata, src } };
+                  }
+                }
+                return block;
+              });
               const changed = new Set<number>();
               const prevTexts = new Map<number, string>();
               if (newBlocks.length === previousBlocks.length) {
@@ -2211,13 +2212,13 @@ ${baseMsg}` : ''}`
                 setChangedBlockTexts(prevTexts);
               }
               setIsEditorOpen(false);
-              
+
               // Calcular el estado final de los comentarios para el historial
               const resolvedSet = new Set<string>(
                 Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []
               );
               if (solvingComment) resolvedSet.add(solvingComment.id);
-              
+
               let nextComments = syncCommentIndicesFromBlocks(comments, payload.blocks).map(c =>
                 resolvedSet.has(c.id) ? { ...c, status: 'completed' as const } : c
               );
@@ -2631,11 +2632,11 @@ ${baseMsg}` : ''}`
       case 'Reference': {
         const referenceWarnings = block.metadata ? getReferenceCanvasWarnings(block.metadata) : [];
         let displayText = block.text ?? '';
-        
+
         // Sincronizar URL de metadatos con el texto visual del Canvas si la IA no lo escribió explícitamente,
         // garantizando que el usuario vea exactamente los mismos enlaces que se exportarán a Word.
         const urlToAppend = block.metadata?.url || (block.metadata?.doi ? `https://doi.org/${block.metadata.doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')}` : null);
-        
+
         if (urlToAppend) {
           const originalText = block._originalText ?? displayText;
           const cleanOriginal = originalText.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
@@ -2643,7 +2644,7 @@ ${baseMsg}` : ''}`
           const isUrlMissing = !cleanOriginal.includes(cleanUrl);
 
           if (isUrlMissing && (!block._originalText || block._isContinuation)) {
-              displayText = displayText.replace(/\s*\.?\s*$/, '') + '. ' + urlToAppend;
+            displayText = displayText.replace(/\s*\.?\s*$/, '') + '. ' + urlToAppend;
           }
         }
 
@@ -3360,7 +3361,7 @@ ${baseMsg}` : ''}`
                                 className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
                               >
                                 {GEMINI_REST_MODEL_OPTIONS
-                                                                    .map(model => (
+                                  .map(model => (
                                     <option key={model} value={model}>{model}</option>
                                   ))}
                               </select>
@@ -3391,7 +3392,7 @@ ${baseMsg}` : ''}`
                       <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
                         <p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad. El primero queda como prioridad principal.</p>
                         {GEMINI_REST_MODEL_OPTIONS
-                                                    .map(model => (
+                          .map(model => (
                             <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
                               <input
                                 type="checkbox"
@@ -3697,7 +3698,7 @@ ${baseMsg}` : ''}`
 
           {/* Barra superior con título y botón de exportar */}
           <div className="w-full max-w-204 flex items-center justify-between mb-6">
-            <h2 className="text-xs font-semibold text-neutral-300 uppercase tracking-widest">Vista Estructural APA 7</h2>
+            <h2 className="text-xs font-semibold text-neutral-400 uppercase tracking-widest">Vista Estructural APA 7</h2>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => moveCanvasHistory('undo')}
@@ -3903,9 +3904,8 @@ ${baseMsg}` : ''}`
                                     <button
                                       key={`mark-${c.id}`}
                                       onClick={(e) => { e.stopPropagation(); handleSelectComment(c); }}
-                                      className={`w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-sm hover:scale-110 active:scale-95 ${
-                                        selectedCommentId === c.id ? 'bg-amber-500 text-white animate-pulse' : 'bg-white text-neutral-400 border border-neutral-200 hover:text-amber-500 hover:border-amber-200'
-                                      }`}
+                                      className={`w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-sm hover:scale-110 active:scale-95 ${selectedCommentId === c.id ? 'bg-amber-500 text-white animate-pulse' : 'bg-white text-neutral-400 border border-neutral-200 hover:text-amber-500 hover:border-amber-200'
+                                        }`}
                                     >
                                       <MessageSquare className="w-3.5 h-3.5" />
                                     </button>
@@ -4077,7 +4077,7 @@ ${baseMsg}` : ''}`
             </div>
 
 
-        {/* Sidebar: Chat Asistente */}
+            {/* Sidebar: Chat Asistente */}
             {chatView === 'chat' && (
               <>
                 <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-neutral-50/30">
@@ -4115,13 +4115,13 @@ ${baseMsg}` : ''}`
                     // Checkpoint: find the nearest checkpoint BEFORE this user message
                     const prevCheckpoint = msg.role === 'user'
                       ? (() => {
-                          // walk backwards to find the most recent __checkpoint__ message before index i
-                          for (let j = i - 1; j >= 0; j--) {
-                            if (chatThread[j].checkpoint) return chatThread[j].checkpoint ?? null;
-                            if (chatThread[j].role === 'user') break; // stop at previous user msg
-                          }
-                          return null;
-                        })()
+                        // walk backwards to find the most recent __checkpoint__ message before index i
+                        for (let j = i - 1; j >= 0; j--) {
+                          if (chatThread[j].checkpoint) return chatThread[j].checkpoint ?? null;
+                          if (chatThread[j].role === 'user') break; // stop at previous user msg
+                        }
+                        return null;
+                      })()
                       : null;
                     return (<div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} items-end gap-1`}>
                       {msg.role === 'user' && prevCheckpoint && (
@@ -4169,16 +4169,16 @@ ${baseMsg}` : ''}`
                                   {msg.taskPlan && (
                                     <div className="rounded border border-blue-100 bg-blue-50/60 px-2.5 py-2 text-xs text-blue-800 mb-2">
                                       <p className="font-semibold mb-1">Plan de ejecución · <span className="font-normal opacity-70">{{
-                                    simple_edit: 'Edición',
-                                    format_review: 'Revisión de formato',
-                                    citation_review: 'Revisión de citas',
-                                    reference_correction: 'Corrección de referencias',
-                                    research_edit: 'Investigación + edición',
-                                    long_form: 'Escritura extendida',
-                                    consistency_check: 'Verificación de consistencia',
-                                    translation: 'Traducción',
-                                    general_query: 'Consulta',
-                                  }[msg.taskPlan.taskType as string] ?? msg.taskPlan.taskType}</span></p>
+                                        simple_edit: 'Edición',
+                                        format_review: 'Revisión de formato',
+                                        citation_review: 'Revisión de citas',
+                                        reference_correction: 'Corrección de referencias',
+                                        research_edit: 'Investigación + edición',
+                                        long_form: 'Escritura extendida',
+                                        consistency_check: 'Verificación de consistencia',
+                                        translation: 'Traducción',
+                                        general_query: 'Consulta',
+                                      }[msg.taskPlan.taskType as string] ?? msg.taskPlan.taskType}</span></p>
                                       <ol className="list-decimal pl-4 space-y-0.5">
                                         {msg.taskPlan.steps.map((step: string, si: number) => <li key={si}>{step}</li>)}
                                       </ol>
@@ -4329,7 +4329,8 @@ ${baseMsg}` : ''}`
                         )}
                       </div>
                     </div>
-                  ); })}
+                    );
+                  })}
                   <div ref={chatEndRef} />
                 </div>
 

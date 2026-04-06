@@ -1,12 +1,8 @@
 import { jsonrepair } from 'jsonrepair';
-import { GeminiCliClient } from '@/lib/gemini-cli';
-import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
-import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
-import { invokeClaudeCode } from '@/lib/claude-code';
-import { warn } from '@/lib/logger';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
+import { createProvider } from '@/lib/llm/factory';
 
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
@@ -17,36 +13,6 @@ export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite-preview',
 ];
-
-const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-    'gemini-3.1-pro-preview',
-    'gemini-3.1-flash-lite-preview',
-];
-
-function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
-    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
-    const filtered = input
-        .map(value => String(value).trim())
-        .filter((value): value is GeminiRestModelId => allowed.has(value));
-    const deduped = Array.from(new Set(filtered));
-    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-}
-
-function buildGeminiCliOptions(fallbackModels?: GeminiRestModelId[]): {
-    apiModelId: GeminiCliModelId;
-    fallbackModelIds: GeminiCliModelId[];
-} {
-    const normalized = normalizeGeminiRestFallbackModels(fallbackModels);
-    return {
-        apiModelId: normalized[0] as GeminiCliModelId,
-        fallbackModelIds: normalized.slice(1) as GeminiCliModelId[],
-    };
-}
 
 type CitationToolMode = 'correct' | 'audit';
 
@@ -166,14 +132,6 @@ function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[];
     return { textBlocks, references };
 }
 
-function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
-    if (!enabled) return false;
-    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
-
-    const status = (error as any)?.status ?? (error as any)?.response?.status;
-    const message = String((error as any)?.message ?? '');
-    return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
-}
 
 function stripCodeFences(value: string): string {
     return value
@@ -285,174 +243,15 @@ function buildAuditPrompt(blocks: any[], userMessage?: string): string {
     ].filter(Boolean).join('\n\n');
 }
 
-async function invokeGeminiRest(
-    prompt: string,
-    apiKey: string,
-    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
-    outerSignal?: AbortSignal,
-): Promise<string> {
-    let lastError: Error | null = null;
+const CITATION_SYSTEM_PROMPT = 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.';
 
-    for (const model of fallbackModels) {
-        if (outerSignal?.aborted) break;
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-        const signal = outerSignal
-            ? AbortSignal.any([outerSignal, AbortSignal.timeout(25_000)])
-            : AbortSignal.timeout(25_000);
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' },
-            }),
-            signal,
-        });
-
-        if (!response.ok) {
-            const detail = await response.text().catch(() => '');
-            const error = new Error(`Gemini REST error ${response.status} (${model}): ${detail || 'sin detalle'}`);
-            if (response.status === 429 || response.status === 503) {
-                lastError = error;
-                continue;
-            }
-            throw error;
-        }
-
-        const json = await response.json();
-        const text = json.candidates?.[0]?.content?.parts?.map((part: any) => part?.text ?? '').join('') ?? '';
-        if (text.trim()) {
-            return text;
-        }
-        lastError = new Error(`La IA no devolvió contenido para la revisión de citas (${model}).`);
-    }
-
-    throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles para la revisión de citas.');
-}
-
-async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelId[], outerSignal?: AbortSignal): Promise<string> {
-    const cliModels = buildGeminiCliOptions(fallbackModels);
-    const client = new GeminiCliClient({
-        apiModelId: cliModels.apiModelId,
-        fallbackModelIds: cliModels.fallbackModelIds,
-        temperature: 0.1,
-        maxOutputTokens: 8192,
-    });
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    const result = await client.generateContent(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
-        [{ role: 'user', content: prompt }],
-        undefined,
-        signal,
-    );
-    if (!result.text.trim()) {
-        throw new Error('Gemini CLI no devolvió contenido para la revisión de citas.');
-    }
-    return result.text;
-}
-
-async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?: string, outerSignal?: AbortSignal): Promise<string> {
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    return invokeCopilotTextCompletion({
-        githubToken: githubToken ?? '',
-        model,
-        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
-        prompt,
-        temperature: 0.1,
-        maxTokens: 8192,
-        signal,
-    });
-}
-
-async function invokeClaudeCodeForCitation(prompt: string, claudeCodePath?: string, claudeCodeModel?: string, signal?: AbortSignal): Promise<string> {
-    return invokeClaudeCode({
-        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
-        prompt,
-        claudeCodePath,
-        modelId: claudeCodeModel,
-        signal,
-    });
-}
-
-async function invokeZaiForCitation(
-    prompt: string,
-    apiKey?: string,
-    zaiModels?: ZaiModelId[],
-    outerSignal?: AbortSignal
-): Promise<string> {
-    const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: 'zai', apiKey, zaiModels });
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    return llm.complete(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
-        [{ role: 'user', content: prompt }],
-        { signal } as any
-    );
-}
-
-async function invokeCodexForCitation(
-    prompt: string,
-    codexToken?: string,
-    codexModel?: string,
-    outerSignal?: AbortSignal
-): Promise<string> {
-    const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: 'openai-codex', codexToken, codexModel });
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    return llm.complete(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
-        [{ role: 'user', content: prompt }],
-        { signal } as any
-    );
-}
-
-async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, signal: sig }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, signal }: InternalInvokeCitationAiInput): Promise<string> {
     const prompt = mode === 'correct'
         ? buildCorrectionPrompt(blocks, userMessage)
         : buildAuditPrompt(blocks, userMessage);
 
-    if (provider === 'openai-codex') {
-        return invokeCodexForCitation(prompt, codexToken, codexModel, sig);
-    }
-
-    if (provider === 'zai') {
-        return invokeZaiForCitation(prompt, apiKey, zaiModels, sig);
-    }
-
-    if (provider === 'claude-code') {
-        return invokeClaudeCodeForCitation(prompt, claudeCodePath, claudeCodeModel, sig);
-    }
-
-    if (provider === 'github-copilot') {
-        return invokeGitHubCopilot(prompt, githubToken, copilotModel, sig);
-    }
-
-    if (provider === 'gemini-cli') {
-        try {
-            return await invokeGeminiCli(prompt, fallbackModels, sig);
-        } catch (error) {
-            if (!canFallbackFromCliToApi(error, Boolean(cliFallbackToApiEnabled), apiKey)) {
-                throw error;
-            }
-
-            warn('Gemini CLI exhausted during citation review. Falling back to Gemini API.');
-            return invokeGeminiRest(prompt, apiKey ?? '', normalizeGeminiRestFallbackModels(fallbackModels), sig);
-        }
-    }
-
-    if (!apiKey) {
-        return invokeGeminiCli(prompt, fallbackModels, sig);
-    }
-
-    return invokeGeminiRest(prompt, apiKey, normalizeGeminiRestFallbackModels(fallbackModels), sig);
+    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel });
+    return llm.complete(CITATION_SYSTEM_PROMPT, [{ role: 'user', content: prompt }], { signal });
 }
 
 async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCitationAiInput): Promise<T> {
@@ -461,30 +260,8 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
     } catch (parseError) {
         const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
         try {
-            let repairedRaw: string;
-            if (input.provider === 'openai-codex') {
-                repairedRaw = await invokeCodexForCitation(repairPrompt, input.codexToken, input.codexModel);
-            } else if (input.provider === 'zai') {
-                repairedRaw = await invokeZaiForCitation(repairPrompt, input.apiKey, input.zaiModels);
-            } else if (input.provider === 'claude-code') {
-                repairedRaw = await invokeClaudeCodeForCitation(repairPrompt, input.claudeCodePath, input.claudeCodeModel);
-            } else if (input.provider === 'github-copilot') {
-                repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel);
-            } else if (input.provider === 'gemini-cli') {
-                try {
-                    repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels);
-                } catch (error) {
-                    if (!canFallbackFromCliToApi(error, Boolean(input.cliFallbackToApiEnabled), input.apiKey)) {
-                        throw error;
-                    }
-
-                    repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels));
-                }
-            } else if (!input.apiKey) {
-                repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels);
-            } else {
-                repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels));
-            }
+            const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel });
+            const repairedRaw = await llm.complete(CITATION_SYSTEM_PROMPT, [{ role: 'user', content: repairPrompt }], { signal: input.signal });
             return parseAiJson<T>(repairedRaw);
         } catch {
             throw parseError;

@@ -1,7 +1,7 @@
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } from '../types';
-import { collectStream } from '../types';
+import { collectStream, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '../types';
 import { GeminiRestProvider } from './gemini-rest';
 import { warn } from '@/lib/logger';
 
@@ -77,3 +77,18 @@ export class GeminiCliProvider implements LLMProvider {
         return collectStream(this.stream(system, messages, options));
     }
 }
+
+export const geminiCliDefinition = {
+    id: 'gemini-cli' as const,
+    label: 'Gemini CLI',
+    extractConfig: (body: Record<string, unknown>) => ({
+        apiKey: body.apiKey,
+        fallbackModels: Array.isArray(body.fallbackModels) ? body.fallbackModels : undefined,
+        cliFallbackToApiEnabled: Boolean(body.cliFallbackToApiEnabled),
+    }),
+    instantiate: (config: Record<string, unknown>): LLMProvider => new GeminiCliProvider(
+        Array.isArray(config.fallbackModels) ? config.fallbackModels as GeminiRestModelId[] : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS],
+        config.apiKey as string | undefined,
+        Boolean(config.cliFallbackToApiEnabled),
+    ),
+};

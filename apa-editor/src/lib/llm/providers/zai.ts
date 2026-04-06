@@ -384,7 +384,7 @@ export class ZaiProvider implements LLMProvider {
             method: 'POST',
             headers,
             body,
-            signal: AbortSignal.timeout(3_000_000), // 50 min — recomendado por Zhipu AI
+            signal: options?.signal ?? AbortSignal.timeout(3_000_000), // 50 min — recomendado por Zhipu AI
         });
 
         if (!res.ok || !res.body) {
@@ -486,3 +486,16 @@ export class ZaiProvider implements LLMProvider {
         this.detectedEndpoint = null;
     }
 }
+
+export const zaiDefinition = {
+    id: 'zai' as const,
+    label: 'ZAI (Zhipu AI)',
+    extractConfig: (body: Record<string, unknown>) => ({
+        apiKey: body.apiKey,
+        zaiModels: Array.isArray(body.zaiModels) ? body.zaiModels : undefined,
+    }),
+    instantiate: (config: Record<string, unknown>): LLMProvider => new ZaiProvider(
+        config.apiKey as string | undefined,
+        Array.isArray(config.zaiModels) ? config.zaiModels as ZaiModelId[] : undefined,
+    ),
+};

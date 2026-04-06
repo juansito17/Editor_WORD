@@ -1,29 +1,14 @@
 import { NextResponse } from 'next/server';
 import { jsonrepair } from 'jsonrepair';
-import { GeminiCliClient } from '@/lib/gemini-cli';
 import { enrichReference } from '@/lib/crossrefAgent';
 import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
 import { log, warn } from '@/lib/logger';
 import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
-import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
-import { invokeClaudeCode } from '@/lib/claude-code';
-import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import { findSkill } from '@/lib/skills';
-
-import type { ZaiModelId } from '@/lib/llm/types';
-
-type AiProvider = 'gemini-api' | 'gemini-cli' | 'github-copilot' | 'claude-code' | 'zai' | 'openai-codex';
-
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview';
-
-const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-    'gemini-3.1-pro-preview',
-    'gemini-3.1-flash-lite-preview',
-];
+import type { ZaiModelId, GeminiRestModelId } from '@/lib/llm/types';
+import { normalizeGeminiRestFallbackModels, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '@/lib/llm';
+import type { AiProviderId } from '@/lib/llm';
 
 const ALLOWED_BLOCK_TYPES = new Set([
     'TitlePage',
@@ -43,42 +28,6 @@ const ALLOWED_BLOCK_TYPES = new Set([
     'TableOfContents',
 ]);
 
-function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
-    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
-    const filtered = input
-        .map(value => String(value).trim())
-        .filter((value): value is GeminiRestModelId => allowed.has(value));
-    const deduped = Array.from(new Set(filtered));
-    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-}
-
-function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
-    apiModelId: GeminiCliModelId;
-    fallbackModelIds: GeminiCliModelId[];
-} {
-    // Filter only models that are supported by the CLI library
-    const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter((m): m is GeminiCliModelId =>
-        m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview'
-    );
-
-    // If no models remain after filtering, use the first two from the default CLI list as a safe fallback
-    const normalized: GeminiCliModelId[] = cliSupported.length > 0 ? cliSupported : ['gemini-3-flash-preview', 'gemini-2.5-flash-lite'];
-
-    return {
-        apiModelId: normalized[0],
-        fallbackModelIds: normalized.slice(1),
-    };
-}
-
-function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
-    if (!enabled) return false;
-    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
-
-    const status = (error as any)?.status ?? (error as any)?.response?.status;
-    const message = String((error as any)?.message ?? '');
-    return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
-}
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
     const raw = process.env[name];
@@ -109,127 +58,25 @@ function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T>, tim
     });
 }
 
-async function invokeGeminiRest(
-    systemPrompt: string,
-    prompt: string,
-    userApiKey?: string,
-    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
-    requestTimeoutMs = 120_000,
-): Promise<string> {
-    const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-        throw new Error('GEMINI_API_KEY no configurada. Añade una API key en Configuración.');
-    }
-
-    let lastError: Error | null = null;
-
-    for (const model of fallbackModels) {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                systemInstruction: { parts: [{ text: systemPrompt }] },
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                generationConfig: {
-                    temperature: 0.2,
-                    maxOutputTokens: 8192,
-                    responseMimeType: 'application/json',
-                },
-            }),
-            signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-
-        if (!response.ok) {
-            const detail = await response.text().catch(() => '');
-            const error = new Error(`Gemini REST error ${response.status} (${model}): ${detail || 'sin detalle'}`);
-            if (response.status === 429 || response.status === 503) {
-                lastError = error;
-                continue;
-            }
-            throw error;
-        }
-
-        const json = await response.json();
-        const text = json.candidates?.[0]?.content?.parts?.map((part: any) => part?.text ?? '').join('') ?? '';
-        if (text.trim()) {
-            return text;
-        }
-        lastError = new Error(`Gemini REST no devolvió contenido (${model}).`);
-    }
-
-    throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles ahora mismo.');
-}
-
 async function invokeModel(
     systemPrompt: string,
     prompt: string,
-    provider: AiProvider,
+    provider: AiProviderId,
     apiKey?: string,
     githubToken?: string,
     copilotModel?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     cliFallbackToApiEnabled = false,
-    timeoutMs = 120_000,
+    _timeoutMs = 120_000,
     claudeCodePath?: string,
     claudeCodeModel?: string,
     zaiModels?: ZaiModelId[],
     codexToken?: string,
     codexModel?: string,
 ): Promise<string> {
-    if (provider === 'openai-codex') {
-        const { createProvider } = await import('@/lib/llm/factory');
-        const llm = createProvider({ type: 'openai-codex', codexToken, codexModel });
-        return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
-    }
-    if (provider === 'zai') {
-        const { createProvider } = await import('@/lib/llm/factory');
-        const llm = createProvider({ type: 'zai', apiKey, zaiModels });
-        return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
-    }
-    if (provider === 'claude-code') {
-        return invokeClaudeCode({ systemPrompt, prompt, claudeCodePath, modelId: claudeCodeModel });
-    }
-
-    if (provider === 'github-copilot') {
-        return invokeCopilotTextCompletion({
-            githubToken: githubToken ?? '',
-            model: copilotModel,
-            systemPrompt,
-            prompt,
-            temperature: 0.2,
-            maxTokens: 8192,
-            signal: AbortSignal.timeout(timeoutMs),
-        });
-    }
-
-    if (provider === 'gemini-cli') {
-        const cliModels = buildGeminiCliOptions(fallbackModels);
-        const client = new GeminiCliClient({
-            apiModelId: cliModels.apiModelId,
-            fallbackModelIds: cliModels.fallbackModelIds,
-            temperature: 0.2,
-        });
-
-        try {
-            const result = await client.generateContent(
-                systemPrompt,
-                [{ role: 'user', content: prompt }],
-                undefined,
-                AbortSignal.timeout(timeoutMs),
-            );
-            return result.text;
-        } catch (error) {
-            if (!canFallbackFromCliToApi(error, cliFallbackToApiEnabled, apiKey)) {
-                throw error;
-            }
-
-            warn('Gemini CLI exhausted during format-apa. Falling back to Gemini API.');
-            return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels, timeoutMs);
-        }
-    }
-
-    return invokeGeminiRest(systemPrompt, prompt, apiKey, fallbackModels, timeoutMs);
+    const { createProvider } = await import('@/lib/llm/factory');
+    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel });
+    return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
 }
 
 // Pre-process text: split inline bullet lists ("• item1 • item2") into separate lines
@@ -375,7 +222,7 @@ export async function POST(req: Request) {
         codexModel,
     } = await req.json() as {
         text?: string;
-        provider?: AiProvider;
+        provider?: AiProviderId;
         apiKey?: string;
         githubToken?: string;
         copilotModel?: string;

@@ -257,7 +257,7 @@ TAREAS PRINCIPALES:
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, readRanges?: string[]): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, readRanges?: string[], disableEnrichment: boolean = false): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const headingsCtx = docHeadings.length > 0
         ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
@@ -269,15 +269,25 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
     const readRangesNote = readRanges && readRanges.length > 0
         ? `RANGOS DE BLOQUES YA LEÍDOS (no releer): ${readRanges.join(', ')}. Para leer más bloques, usa rangos distintos.\n\n`
         : '';
-    // Instrucción explícita para docs grandes/medianos: el editor verá contexto comprimido, debe leer antes de editar
+    
+    // Instrucción de enriquecimiento deshabilitado
+    const enrichmentNote = disableEnrichment
+        ? `🚫 RESTRICCIÓN CRÍTICA: El usuario ha DESHABILITADO el enriquecimiento bibliográfico externo.
+- NO uses resolve_doi.
+- NO uses web_search para buscar o verificar referencias bibliográficas, autores o años.
+- Debes confiar EXCLUSIVAMENTE en el contenido del documento y tu conocimiento interno.
+- Si una referencia es solo una URL, DEBES reconstruir su formato APA 7 (Sitio, Año, Título, URL) deduciendo el nombre del sitio del dominio y el título de la ruta de la URL. Esto NO cuenta como búsqueda externa; es procesamiento de texto local obligatorio.\n\n`
+        : '';
+
+    // Instrucción explícita para docs grandes/medianos
     const lazyNote = blockCount && blockCount > LAZY_DOC_THRESHOLD
         ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. Puedes llamar estas herramientas MÚLTIPLES VECES con distintos rangos — por ejemplo read_blocks(0,20), read_blocks(20,40), etc. — hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
         : '';
     return (
-        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${lazyNote}${executedNote}${readRangesNote}` +
+        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${enrichmentNote}${lazyNote}${executedNote}${readRangesNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. Las preferencias/memoria de sesiones anteriores son solo contexto informativo — NUNCA las uses para restringir el alcance de la tarea actual ni para negarte a ayudar al usuario.\n\n` +
         `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
-        `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.\n` +
+        `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
         `- Si la tarea requiere ver el contenido exacto de algún bloque: llama read_blocks o search_document.\n\n` +
         `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +

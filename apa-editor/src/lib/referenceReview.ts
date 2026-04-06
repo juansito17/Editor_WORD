@@ -7,6 +7,7 @@ export type ReferenceReviewInput = {
     url?: string;
     doi?: string;
     volume?: string;
+    text?: string;
 };
 
 export type ReferenceReviewFlags = {
@@ -15,6 +16,8 @@ export type ReferenceReviewFlags = {
     missingSourceContainer: boolean;
     genericFallbackType: boolean;
     missingUrl: boolean;
+    suspiciouslyShort: boolean;
+    missingTextRender?: boolean;
 };
 
 function hasUsableReferenceUrl(url?: string): boolean {
@@ -22,7 +25,7 @@ function hasUsableReferenceUrl(url?: string): boolean {
 
     const trimmed = url.trim();
     if (!trimmed) return false;
-    if (!/^https?:\/\//i.test(trimmed)) return false;
+    if (!/(https?:\/\/|www\.)/i.test(trimmed)) return false;
     if (/\[[^\]]+\]/.test(trimmed)) return false;
 
     return true;
@@ -38,7 +41,10 @@ export function getReferenceReviewFlags(reference: ReferenceReviewInput): Refere
         missingSourceContainer: !isJournalLike && (!reference.publisher && !reference.journal && !reference.url) || /^In\s+/i.test(reference.publisher ?? ''),
         genericFallbackType: reference.type === 'Book' && !reference.publisher && !reference.journal,
         missingUrl: !hasLink,
+        suspiciouslyShort: hasLink && (reference as any).text && (reference as any).text.length < 150 && !/\(\d{4}[a-z]?\)/.test((reference as any).text),
+        missingTextRender: !(reference as any).text || (reference as any).text.trim().length === 0,
     };
+
 }
 
 export function requiresReferenceReview(reference: ReferenceReviewInput): boolean {

@@ -65,7 +65,7 @@ export class GeminiRestProvider implements LLMProvider {
                             : {}),
                     },
                 }),
-                signal: AbortSignal.timeout(120_000),
+                signal: options?.signal ?? AbortSignal.timeout(120_000),
             });
 
             if (!res.ok || !res.body) {
@@ -126,3 +126,16 @@ export class GeminiRestProvider implements LLMProvider {
         return collectStream(this.stream(system, messages, options));
     }
 }
+
+export const geminiRestDefinition = {
+    id: 'gemini-api' as const,
+    label: 'Gemini API',
+    extractConfig: (body: Record<string, unknown>) => ({
+        apiKey: body.apiKey,
+        fallbackModels: Array.isArray(body.fallbackModels) ? body.fallbackModels : undefined,
+    }),
+    instantiate: (config: Record<string, unknown>): LLMProvider => new GeminiRestProvider(
+        config.apiKey as string | undefined,
+        Array.isArray(config.fallbackModels) ? config.fallbackModels as GeminiRestModelId[] : undefined,
+    ),
+};

@@ -5,4 +5,6 @@ export type { LLMProviderConfig } from './factory';
 export { buildGeminiCliOptions, canFallbackFromCliToApi } from './providers/gemini-cli';
 export type { OpenAICodexModelId } from './providers/openai-codex';
 export { OPENAI_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, hasCodexToken, resolveCodexToken } from './providers/openai-codex';
+export { PROVIDER_REGISTRY, PROVIDER_IDS, getProvider } from './registry';
+export type { AiProviderId, ProviderDefinition } from './registry';
 

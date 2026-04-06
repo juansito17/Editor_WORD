@@ -1,0 +1,87 @@
+'use client';
+/**
+ * registry.client.ts — Metadatos UI para cada provider.
+ * Importar solo desde componentes React (client-side).
+ *
+ * Para agregar un nuevo provider:
+ * 1. Crear providers/mi-provider.ts con la clase + miProviderDefinition
+ * 2. Agregar miProviderDefinition al PROVIDER_REGISTRY en registry.ts
+ * 3. Agregar la entrada UI aquí abajo
+ */
+
+import type { AiProviderId } from './registry';
+
+export interface ProviderUIDefinition {
+    id: AiProviderId;
+    /** Label para el radio button */
+    label: string;
+    /** Descripción corta */
+    description: string;
+    /**
+     * Claves de localStorage que este provider usa.
+     * key = nombre semántico, value = clave en localStorage.
+     */
+    localStorageKeys: Record<string, string>;
+    /** Valores por defecto cuando localStorage está vacío */
+    defaults: Record<string, unknown>;
+    /**
+     * Construye los campos del payload del fetch para este provider.
+     * Llamado en page.tsx antes de hacer el request.
+     */
+    buildPayload(config: Record<string, unknown>): Record<string, unknown>;
+}
+
+export const PROVIDER_UI_REGISTRY: ProviderUIDefinition[] = [
+    {
+        id: 'gemini-api',
+        label: 'Gemini API',
+        description: 'Gemini API oficial (REST)',
+        localStorageKeys: { apiKey: 'apa-api-key', fallbackModels: 'apa-gemini-fallback-models' },
+        defaults: {},
+        buildPayload: (config) => ({ apiKey: config.apiKey || undefined }),
+    },
+    {
+        id: 'gemini-cli',
+        label: 'Gemini CLI',
+        description: 'Gemini CLI (OAuth, sin API key)',
+        localStorageKeys: { apiKey: 'apa-api-key', fallbackModels: 'apa-gemini-cli-fallback-models' },
+        defaults: {},
+        buildPayload: (config) => ({ apiKey: config.apiKey || undefined }),
+    },
+    {
+        id: 'github-copilot',
+        label: 'GitHub Copilot',
+        description: 'GitHub Copilot (VS Code / OpenAI-compatible)',
+        localStorageKeys: { githubToken: 'apa-api-key', copilotModel: 'apa-copilot-model' },
+        defaults: {},
+        buildPayload: (config) => ({ githubToken: config.githubToken || undefined, copilotModel: config.copilotModel || undefined }),
+    },
+    {
+        id: 'claude-code',
+        label: 'Claude Code',
+        description: 'Claude Code (CLI local)',
+        localStorageKeys: { claudeCodePath: 'apa-api-key', claudeCodeModel: 'apa-claude-code-model' },
+        defaults: {},
+        buildPayload: (config) => ({ claudeCodePath: config.claudeCodePath || undefined, claudeCodeModel: config.claudeCodeModel || undefined }),
+    },
+    {
+        id: 'zai',
+        label: 'ZAI (Zhipu AI)',
+        description: 'Zhipu AI (GLM models)',
+        localStorageKeys: { apiKey: 'apa-zai-api-key', zaiModel: 'apa-zai-model' },
+        defaults: {},
+        buildPayload: (config) => ({ apiKey: config.apiKey || undefined, zaiModels: config.zaiModel ? [config.zaiModel] : undefined }),
+    },
+    {
+        id: 'openai-codex',
+        label: 'GPT Codex',
+        description: 'GPT Codex (ChatGPT backend)',
+        localStorageKeys: { codexToken: 'apa-codex-token', codexModel: 'apa-codex-model' },
+        defaults: {},
+        buildPayload: (config) => ({ codexToken: config.codexToken || undefined, codexModel: config.codexModel || undefined }),
+    },
+];
+
+export function getProviderUI(id: string | undefined): ProviderUIDefinition | undefined {
+    return PROVIDER_UI_REGISTRY.find(p => p.id === id);
+}

@@ -357,7 +357,7 @@ async function buildPublicReferenceLookupContext(message: string, blocks: any[])
     return `\n\nRESULTADOS DE VERIFICACIÓN BIBLIOGRÁFICA PÚBLICA (Crossref):\n${entries.join('\n\n')}\n\nREGLA CRÍTICA: Usa estos DOI o URLs solo si aparecen explícitamente arriba. Si no hay DOI o URL verificada, no la inventes.`;
 }
 
-async function buildReferenceLookupContext(message: string, blocks: any[], apiKey?: string): Promise<string> {
+async function buildReferenceLookupContext(message: string, blocks: any[], apiKey?: string, disableEnrichment: boolean = false): Promise<string> {
     if (!Array.isArray(blocks) || blocks.length === 0) return '';
 
     const references = selectRelevantReferenceBlocks(message, blocks);
@@ -384,6 +384,7 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
         if (joined) return joined;
     }
 
+    if (disableEnrichment) return '';
     return buildPublicReferenceLookupContext(message, blocks);
 }
 
@@ -1122,11 +1123,12 @@ async function planToolCallsWithRest(
     docHeadings: string[] = [],
     blockCount?: number,
     zaiModels?: ZaiModelId[],
+    disableEnrichment: boolean = false,
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     info(`[planner] REST model=${modelId}`);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment);
 
     try {
         const res = await fetch(endpoint, {
@@ -1173,6 +1175,7 @@ async function planToolCallsWithCli(
     docHeadings: string[] = [],
     blockCount?: number,
     zaiModels?: ZaiModelId[],
+    disableEnrichment: boolean = false,
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     info(`[planner] CLI model=${cliModels.apiModelId} fallbacks=[${(cliModels.fallbackModelIds ?? []).join(', ')}]`);
@@ -1184,7 +1187,7 @@ async function planToolCallsWithCli(
         enableGoogleSearch: false,
         failFastOnRateLimit: cliFallbackToApiEnabled,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -1241,8 +1244,9 @@ async function planToolCallsWithCopilot(
     docHeadings: string[] = [],
     blockCount?: number,
     zaiModels?: ZaiModelId[],
+    disableEnrichment: boolean = false,
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -1287,11 +1291,12 @@ async function planToolCallsWithClaudeCode(
     executedTools: string[] = [],
     docHeadings: string[] = [],
     blockCount?: number,
+    disableEnrichment: boolean = false,
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools
         .map(t => `- ${t.name}: ${t.description}`)
         .join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown, sin bloques de código, sin comillas envolventes, sin comentarios.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -1328,9 +1333,10 @@ async function planToolCallsWithZai(
     executedTools: string[] = [],
     docHeadings: string[] = [],
     blockCount?: number,
+    disableEnrichment: boolean = false,
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -1365,9 +1371,10 @@ async function planToolCallsWithCodex(
     executedTools: string[] = [],
     docHeadings: string[] = [],
     blockCount?: number,
+    disableEnrichment: boolean = false,
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -1411,6 +1418,7 @@ export async function planToolCalls(
         zaiApiKey?: string;
         codexToken?: string;
         codexModel?: string;
+        disableEnrichment?: boolean;
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -1425,6 +1433,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithCopilot(
             message, docTitle, options.githubToken, availableTools, options.copilotModel,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
+            Boolean(options.disableEnrichment),
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1434,6 +1443,7 @@ export async function planToolCalls(
             message, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey, Boolean(options.cliFallbackToApiEnabled),
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
+            Boolean(options.disableEnrichment),
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1442,6 +1452,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithClaudeCode(
             message, docTitle, availableTools, options.claudeCodePath, options.claudeCodeModel,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
+            Boolean(options.disableEnrichment),
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1450,6 +1461,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithZai(
             message, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
+            Boolean(options.disableEnrichment),
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1458,6 +1470,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithCodex(
             message, docTitle, options.codexToken, options.codexModel, availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
+            Boolean(options.disableEnrichment),
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1467,6 +1480,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithRest(
             message, docTitle, options.apiKey, availableTools, fallbackModels[0],
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
+            Boolean(options.disableEnrichment),
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1547,6 +1561,7 @@ async function executeTool(
     userMessage: string = '',
     docTitle: string = '',
     chain?: ThinkingChain,
+    disableEnrichment: boolean = false,
 ): Promise<string> {
     if (call.name === 'grep_search') {
         const regexStr = String(call.args.regex ?? '');
@@ -1748,6 +1763,9 @@ async function executeTool(
     }
 
     if (call.name === 'resolve_doi') {
+        if (disableEnrichment) {
+            return `No se puede resolver el DOI ${call.args.doi} porque el enriquecimiento bibliográfico externo está deshabilitado por el usuario. El agente debe usar exclusivamente la información presente en el documento o proporcionada en el chat.`;
+        }
         try {
             const doi = String(call.args.doi ?? '');
             if (chain && doi) {
@@ -2304,6 +2322,7 @@ export async function POST(req: Request) {
                     blockCount: blocks?.length,
                     codexToken,
                     codexModel,
+                    disableEnrichment,
                 }, toolContextStr + loopProgressNote);
 
                 // Filtrar herramientas ya ejecutadas — web_search y search_document pueden repetirse con queries/tipos distintos
@@ -2507,11 +2526,14 @@ export async function POST(req: Request) {
                     }
                     if (call.name === 'correct_references') {
                         await markStep(call.name, 'running');
-                        const refSearchStep = addStep(chain, { phase: 'execute', label: 'Buscando contexto para referencias', detail: 'Consultando Crossref y fuentes web para enriquecer la lista de referencias', toolName: call.name });
+                        const detail = disableEnrichment
+                            ? 'Usando contexto local del documento únicamente (enriquecimiento externo deshabilitado).'
+                            : 'Consultando Crossref y fuentes web para enriquecer la lista de referencias';
+                        const refSearchStep = addStep(chain, { phase: 'execute', label: 'Buscando contexto para referencias', detail, toolName: call.name });
                         await send({ thought: 'Iniciando búsqueda de contexto para referenciación...', reasoning_step: refSearchStep });
                         await send({ status: 'searching' });
                         const t0ref = Date.now();
-                        const lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey);
+                        const lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey, disableEnrichment);
                         await send({ status: 'reviewing_references' });
                         await send({ thought: 'Evaluando y corrigiendo lista de referencias...', status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
@@ -2524,8 +2546,11 @@ export async function POST(req: Request) {
                             cliFallbackToApiEnabled,
                             claudeCodePath: claudeCodePath as string | undefined,
                             claudeCodeModel: claudeCodeModel as string | undefined,
+                            codexToken: codexToken as string | undefined,
+                            codexModel: codexModel as string | undefined,
                             userMessage: effectiveMessage,
                             lookupContext,
+                            disableEnrichment,
                         });
                         logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
                         executedToolNames.push(call.name);
@@ -2574,7 +2599,7 @@ export async function POST(req: Request) {
                     }
                     await send({ reasoning_step: toolExecStep });
                     const toolStartMs = Date.now();
-                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle, chain);
+                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle, chain, disableEnrichment);
                     if (!rawResult) {
                         logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
                         finalizeStep(chain, toolExecStep.stepIndex, 'skipped');

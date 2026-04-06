@@ -48,3 +48,16 @@ export class ClaudeCodeProvider implements LLMProvider {
         return collectStream(this.stream(system, messages, options));
     }
 }
+
+export const claudeCodeDefinition = {
+    id: 'claude-code' as const,
+    label: 'Claude Code',
+    extractConfig: (body: Record<string, unknown>) => ({
+        claudeCodePath: body.claudeCodePath,
+        claudeCodeModel: body.claudeCodeModel,
+    }),
+    instantiate: (config: Record<string, unknown>): LLMProvider => new ClaudeCodeProvider(
+        config.claudeCodePath as string | undefined,
+        config.claudeCodeModel as string | undefined,
+    ),
+};

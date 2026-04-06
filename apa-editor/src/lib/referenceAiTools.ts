@@ -1,13 +1,9 @@
 import { jsonrepair } from 'jsonrepair';
-import { GeminiCliClient } from '@/lib/gemini-cli';
-import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
-import { invokeCopilotTextCompletion } from '@/lib/githubCopilot';
-import { invokeClaudeCode } from '@/lib/claude-code';
-import { warn } from '@/lib/logger';
 import { findSkill } from './skills';
 import { auditInTextCitations } from './citationCorrection';
 import { requiresReferenceReview } from './referenceReview';
+import { createProvider } from '@/lib/llm/factory';
 
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3-flash-preview',
@@ -19,42 +15,6 @@ export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3.1-flash-lite-preview',
 ];
 
-const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-];
-
-function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
-    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
-    const filtered = input
-        .map(value => String(value).trim())
-        .filter((value): value is GeminiRestModelId => allowed.has(value));
-    const deduped = Array.from(new Set(filtered));
-    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-}
-
-function buildGeminiCliOptions(fallbackModels?: GeminiRestModelId[]): {
-    apiModelId: GeminiCliModelId;
-    fallbackModelIds: GeminiCliModelId[];
-} {
-    const normalized = normalizeGeminiRestFallbackModels(fallbackModels);
-    return {
-        apiModelId: normalized[0] as unknown as GeminiCliModelId,
-        fallbackModelIds: normalized.slice(1) as unknown as GeminiCliModelId[],
-    };
-}
-
-function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
-    if (!enabled) return false;
-    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
-
-    const status = (error as any)?.status ?? (error as any)?.response?.status;
-    const message = String((error as any)?.message ?? '');
-    return status === 429 || status === 503 || /rate.?limit|resource_exhausted|unavailable|cooling down|enfriamiento/i.test(message);
-}
 
 type InvokeReferenceAiInput = {
     blocks: any[];
@@ -71,6 +31,7 @@ type InvokeReferenceAiInput = {
     zaiModels?: ZaiModelId[];
     codexToken?: string;
     codexModel?: string;
+    disableEnrichment?: boolean;
     signal?: AbortSignal;
 };
 
@@ -203,11 +164,11 @@ function buildRepairPrompt(rawResponse: string): string {
     ].join('\n\n');
 }
 
-function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, lookupContext?: string): string {
+function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, lookupContext?: string, disableEnrichment: boolean = false): string {
     const context = buildReferenceContext(blocks);
     const skill = findSkill('internal_reference_corrector');
 
-    const instructions = skill?.body ?? [
+    const fallbackInstructions = [
         'Eres un editor experto en referencias APA 7.',
         'Debes corregir la lista final de referencias del documento usando APA 7.',
         'Corrige puntuación, orden de elementos, uso de cursivas, capitalización, metadatos y consistencia entre texto y metadata.',
@@ -215,11 +176,28 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'No toques bloques que no sean Reference.',
         'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
-        'Si una referencia está incompleta y no puedes completarla con confianza, mejora solo lo seguro y explícalo.',
+        'EXCEPCIÓN CRÍTICA PARA URLs SOLITARIAS: Si el texto del bloque es casi exclusivamente una URL (ej. https://who.int/news/...) DEBES construir una cita APA 7 de página web. Para ello, APLICA INFERENCIA LÓGICA LOCAL: extrae el nombre de la organización a partir del dominio (ej. who.int -> World Health Organization) y extrae el título a partir del final de la ruta de la URL. Pon el año como (s.f.) si no es evidente. ¡ESTO ES OBLIGATORIO Y NO SE CONSIDERA "INVENTAR DATOS"! Jamás devuelvas la URL cruda sin intentar esta inferencia.',
         'Títulos de artículos, capítulos y libros en sentence case (solo primera palabra y nombres propios en mayúscula). Los nombres de revistas sí van en Title Case.',
         'DOIs siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx" ni otro formato abreviado.',
         'Ordena la lista de referencias alfabéticamente por apellido del primer autor. Si coincide autor, ordena por año (más antiguo primero). Si coinciden autor y año, ordena por título.',
     ].join('\n');
+
+    let instructions = skill?.body ?? fallbackInstructions;
+
+    if (disableEnrichment) {
+        instructions = `🚫 AVISO CRÍTICO MODO OFFLINE: El enriquecimiento externo (búsqueda web/DOI) está totalmente DESHABILITADO.
+Tu deber OBLIGATORIO es reconstruir CUALQUIER URL SOLITARIA (bare URLs) al formato APA 7 usando deducción lógica.
+
+REGLAS DE MODO OFFLINE:
+1. Si el texto del bloque es casi exclusivamente una URL (ej. "https://aws.amazon.com/es/s3/" o "Fuente: https://..."), NO LO IGNORES y NO digas que ya está bien.
+2. Infiere el nombre de la organización (ej. aws.amazon.com -> Amazon Web Services).
+3. Infiere el título de la página (ej. final de la ruta -> S3).
+4. Aplica el año (s.f.) si no es evidente.
+5. DEBES generar una actualización (en 'updates') transformando la URL en algo como: "Amazon Web Services. (s.f.). *S3*. Recuperado de https://aws.amazon.com/es/s3/".
+¡SI DEJAS LAS URLs CRUDAS INTACTAS O DEVUELVES UPDATES VACÍOS, ESTARÁS FALLANDO TU INSTRUCCIÓN PRINCIPAL!
+
+${instructions}`;
+    }
 
     return [
         instructions,
@@ -230,167 +208,12 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
     ].filter(Boolean).join('\n\n');
 }
 
-async function invokeGeminiRest(
-    prompt: string,
-    apiKey: string,
-    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
-    outerSignal?: AbortSignal,
-): Promise<string> {
-    let lastError: Error | null = null;
-
-    for (const model of fallbackModels) {
-        if (outerSignal?.aborted) break;
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-        const signal = outerSignal
-            ? AbortSignal.any([outerSignal, AbortSignal.timeout(25_000)])
-            : AbortSignal.timeout(25_000);
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' },
-            }),
-            signal,
-        });
-
-        if (!response.ok) {
-            const detail = await response.text().catch(() => '');
-            const error = new Error(`Gemini REST error ${response.status} (${model}): ${detail || 'sin detalle'}`);
-            if (response.status === 429 || response.status === 503) {
-                lastError = error;
-                continue;
-            }
-            throw error;
-        }
-
-        const json = await response.json();
-        const text = json.candidates?.[0]?.content?.parts?.map((part: any) => part?.text ?? '').join('') ?? '';
-        if (text.trim()) {
-            return text;
-        }
-        lastError = new Error(`La IA no devolvió contenido para la revisión de referencias (${model}).`);
-    }
-
-    throw lastError ?? new Error('Todos los modelos de Gemini están no disponibles para la revisión de referencias.');
-}
-
-async function invokeGeminiCli(prompt: string, fallbackModels?: GeminiRestModelId[], outerSignal?: AbortSignal): Promise<string> {
-    const cliModels = buildGeminiCliOptions(fallbackModels);
-    const client = new GeminiCliClient({
-        apiModelId: cliModels.apiModelId,
-        fallbackModelIds: cliModels.fallbackModelIds,
-        temperature: 0.1,
-        maxOutputTokens: 8192,
-    });
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    const result = await client.generateContent(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
-        [{ role: 'user', content: prompt }],
-        undefined,
-        signal,
-    );
-    if (!result.text.trim()) {
-        throw new Error('Gemini CLI no devolvió contenido para la revisión de referencias.');
-    }
-    return result.text;
-}
-
-async function invokeGitHubCopilot(prompt: string, githubToken?: string, model?: string, outerSignal?: AbortSignal): Promise<string> {
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    return invokeCopilotTextCompletion({
-        githubToken: githubToken ?? '',
-        model,
-        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
-        prompt,
-        temperature: 0.1,
-        maxTokens: 8192,
-        signal,
-    });
-}
-
-async function invokeClaudeCodeForReference(prompt: string, claudeCodePath?: string, claudeCodeModel?: string, signal?: AbortSignal): Promise<string> {
-    return invokeClaudeCode({
-        systemPrompt: 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
-        prompt,
-        claudeCodePath,
-        modelId: claudeCodeModel,
-        signal,
-    });
-}
-
-async function invokeZaiForReference(
-    prompt: string,
-    apiKey?: string,
-    zaiModels?: ZaiModelId[],
-    outerSignal?: AbortSignal
-): Promise<string> {
-    const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: 'zai', apiKey, zaiModels });
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    return llm.complete(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
-        [{ role: 'user', content: prompt }],
-        { signal } as any
-    );
-}
-
-async function invokeCodexForReference(
-    prompt: string,
-    codexToken?: string,
-    codexModel?: string,
-    outerSignal?: AbortSignal
-): Promise<string> {
-    const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: 'openai-codex', codexToken, codexModel });
-    const signal = outerSignal
-        ? AbortSignal.any([outerSignal, AbortSignal.timeout(70_000)])
-        : AbortSignal.timeout(70_000);
-    return llm.complete(
-        'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.',
-        [{ role: 'user', content: prompt }],
-        { signal } as any
-    );
-}
+const REFERENCE_SYSTEM_PROMPT = 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.';
 
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
-    const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext);
-    const sig = input.signal;
-    if (input.provider === 'openai-codex') {
-        return invokeCodexForReference(prompt, input.codexToken, input.codexModel, sig);
-    }
-    if (input.provider === 'zai') {
-        return invokeZaiForReference(prompt, input.apiKey, input.zaiModels, sig);
-    }
-    if (input.provider === 'claude-code') {
-        return invokeClaudeCodeForReference(prompt, input.claudeCodePath, input.claudeCodeModel, sig);
-    }
-    if (input.provider === 'github-copilot') {
-        return invokeGitHubCopilot(prompt, input.githubToken, input.copilotModel, sig);
-    }
-    if (input.provider === 'gemini-cli') {
-        try {
-            return await invokeGeminiCli(prompt, input.fallbackModels, sig);
-        } catch (error) {
-            if (!canFallbackFromCliToApi(error, Boolean(input.cliFallbackToApiEnabled), input.apiKey)) {
-                throw error;
-            }
-
-            warn('Gemini CLI exhausted during reference review. Falling back to Gemini API.');
-            return invokeGeminiRest(prompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
-        }
-    }
-
-    if (!input.apiKey) {
-        return invokeGeminiCli(prompt, input.fallbackModels, sig);
-    }
-    return invokeGeminiRest(prompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
+    const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext, input.disableEnrichment);
+    const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel });
+    return llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: prompt }], { signal: input.signal });
 }
 
 async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAiInput): Promise<T> {
@@ -399,31 +222,8 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
     } catch (parseError) {
         const repairPrompt = buildRepairPrompt(raw);
         try {
-            let repairedRaw: string;
-            const sig = input.signal;
-            if (input.provider === 'openai-codex') {
-                repairedRaw = await invokeCodexForReference(repairPrompt, input.codexToken, input.codexModel, sig);
-            } else if (input.provider === 'zai') {
-                repairedRaw = await invokeZaiForReference(repairPrompt, input.apiKey, input.zaiModels, sig);
-            } else if (input.provider === 'claude-code') {
-                repairedRaw = await invokeClaudeCodeForReference(repairPrompt, input.claudeCodePath, input.claudeCodeModel, sig);
-            } else if (input.provider === 'github-copilot') {
-                repairedRaw = await invokeGitHubCopilot(repairPrompt, input.githubToken, input.copilotModel, sig);
-            } else if (input.provider === 'gemini-cli') {
-                try {
-                    repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels, sig);
-                } catch (error) {
-                    if (!canFallbackFromCliToApi(error, Boolean(input.cliFallbackToApiEnabled), input.apiKey)) {
-                        throw error;
-                    }
-
-                    repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey ?? '', normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
-                }
-            } else if (!input.apiKey) {
-                repairedRaw = await invokeGeminiCli(repairPrompt, input.fallbackModels, sig);
-            } else {
-                repairedRaw = await invokeGeminiRest(repairPrompt, input.apiKey, normalizeGeminiRestFallbackModels(input.fallbackModels), sig);
-            }
+            const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel });
+            const repairedRaw = await llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: repairPrompt }], { signal: input.signal });
             return parseAiJson<T>(repairedRaw);
         } catch {
             throw parseError;
@@ -431,26 +231,108 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
     }
 }
 
+/** Returns true if a block looks like a bare reference entry (just a URL or reference-like text). */
+function isBareReferenceCandidate(block: any): boolean {
+    const text = String(block?.text ?? '').trim();
+    if (!text || text.length < 5) return false;
+
+    // contains a URL
+    const hasUrl = /(https?:\/\/|www\.)\S+/i.test(text);
+    if (!hasUrl) return false;
+
+    // If it's short and has a URL, it's likely a candidate unless it already looks like a full reference
+    const isShort = text.length < 300;
+    const hasYearPattern = /\(\d{4}[a-z]?\)/.test(text);
+
+    // Bare URL (exactly)
+    if (/^https?:\/\/\S+$/.test(text)) return true;
+
+    // Starts with URL or phrases like "Fuente:" or "Source:" and is short
+    const isReferenceLikePrompt = /^(fuente|source|enlace|url|link|recuperado|disponible)[:\s]/i.test(text);
+    if (isShort && (isReferenceLikePrompt || !hasYearPattern)) return true;
+
+    return false;
+}
+
 export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput): Promise<ReferenceAiCorrectionResult> {
-    const referencesNeedingReview = input.blocks.filter(b => b?.type === 'Reference' && requiresReferenceReview(b?.metadata ?? {}));
+    // Include Reference-type blocks that need review AND Paragraph blocks that look like bare URL references
+    const referencesNeedingReview = input.blocks.filter(b => {
+        if (b?.type === 'Reference') return requiresReferenceReview({ ...(b?.metadata ?? {}), text: b.text });
+        if ((b?.type === 'Paragraph' || b?.type === 'ListItem') && isBareReferenceCandidate(b)) return true;
+        return false;
+    });
+
+    try {
+        const fs = require('fs');
+        fs.writeFileSync('c:\\Users\\juanu\\Downloads\\Editor_WORD\\apa-editor\\DEBUG_BLOCKS.json', JSON.stringify({ inputBlocks: input.blocks, referencesNeedingReview }, null, 2));
+    } catch { /* ignore */ }
+
     if (referencesNeedingReview.length === 0) {
+        const hasAnyReferenceBlocks = input.blocks.some(b => b?.type === 'Reference');
+        if (!hasAnyReferenceBlocks) {
+            return { blocks: input.blocks, explanation: 'No se encontraron bloques de tipo Reference en el documento. Las referencias pueden estar guardadas como párrafos. Intenta reescribir o resubir el documento para que el parser las detecte.', modifiedBlocks: 0, updates: [] };
+        }
         return { blocks: input.blocks, explanation: 'Todas las referencias ya cumplen los requisitos APA 7.', modifiedBlocks: 0, updates: [] };
     }
 
-    const raw = await invokeReferenceAi(input);
-    const parsed = await parseReferenceAiResponse<{ explanation?: string; updates?: ReferenceAiUpdate[] }>(raw, input);
-    const updates = Array.isArray(parsed.updates)
+    // Temporarily promote bare URL Paragraph and ListItem blocks to Reference type so the AI processes them
+    const blocksForAi = input.blocks.map(b => {
+        if ((b?.type === 'Paragraph' || b?.type === 'ListItem') && isBareReferenceCandidate(b)) {
+            return { ...b, type: 'Reference', metadata: b.metadata ?? {} };
+        }
+        return b;
+    });
+    const augmentedInput = { ...input, blocks: blocksForAi };
+
+    const raw = await invokeReferenceAi(augmentedInput);
+    const parsed = await parseReferenceAiResponse<{ explanation?: string; updates?: ReferenceAiUpdate[] }>(raw, augmentedInput);
+    const rawUpdates = Array.isArray(parsed.updates)
         ? parsed.updates.filter(update => Number.isInteger(update?.blockIndex) && typeof update?.newText === 'string')
         : [];
+
+    // Fallback automatizado: Si el modelo falló en retornar un update para una URL solitaria (muy común en modelos conservadores como Codex), forzar la corrección en servidor.
+    const updates = [...rawUpdates];
+    if (input.disableEnrichment) {
+        for (const block of blocksForAi) {
+            const index = block.originalIndex;
+            if (!updates.some(u => u.blockIndex === index) && isBareReferenceCandidate(block)) {
+                const text = String(block.text ?? '').trim();
+                const urlMatch = text.match(/(https?:\/\/|www\.)[^\s,;]+/i);
+                if (urlMatch) {
+                    const url = urlMatch[0];
+                    let siteName = 'Sitio Web';
+                    let title = 'Documento en línea';
+                    try {
+                        const parsedUrl = new URL(url.startsWith('www.') ? `https://${url}` : url);
+                        siteName = parsedUrl.hostname.replace(/^www\./, '').split('.')[0];
+                        siteName = siteName.charAt(0).toUpperCase() + siteName.slice(1);
+                        const pathParts = parsedUrl.pathname.split('/').filter(Boolean);
+                        if (pathParts.length > 0) {
+                            title = pathParts[pathParts.length - 1].replace(/[-_]/g, ' ');
+                            title = title.charAt(0).toUpperCase() + title.slice(1);
+                        }
+                    } catch { /* ignorar fail de URL nativo */ }
+                    updates.push({
+                        blockIndex: index,
+                        newText: `${siteName}. (s.f.). *${title}*. Recuperado de ${url}`,
+                        metadata: { type: 'website', author: siteName, year: 's.f.', title, url },
+                        reason: 'Reconstrucción local automática (fallback) aplicada por el motor interno.'
+                    });
+                }
+            }
+        }
+    }
 
     let modifiedBlocks = 0;
     const updatedBlocks = input.blocks.map((block, index) => {
         const update = updates.find(item => item.blockIndex === index);
-        if (!update) return block;
-        if (block?.type !== 'Reference') return block;
+        const requiresTextRender = block?.type === 'Reference' && (!block.text || block.text.trim().length === 0);
 
-        const nextText = normalizeReferenceTextOutput(update.newText) ?? update.newText;
-        const nextMetadata = update.metadata && typeof update.metadata === 'object'
+        if (!update && !requiresTextRender) return block;
+        if (!update && block?.type !== 'Reference' && !isBareReferenceCandidate(block)) return block;
+
+        let nextText = update ? (normalizeReferenceTextOutput(update.newText) ?? update.newText) : block.text;
+        const nextMetadata = update && update.metadata && typeof update.metadata === 'object'
             ? {
                 ...(block.metadata ?? {}),
                 ...update.metadata,
@@ -458,12 +340,27 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
             }
             : block.metadata;
 
-        const changed = nextText !== block.text || JSON.stringify(nextMetadata ?? {}) !== JSON.stringify(block.metadata ?? {});
+        // Auto-rebuild valid APA 7 text from metadata if missing (e.g. lost in previous session)
+        if ((!nextText || nextText.trim().length === 0) && nextMetadata) {
+            const m = nextMetadata as any;
+            if (m.author || m.title || m.year) {
+                const authorStr = m.author ? `${m.author}. ` : '';
+                const yearStr = m.year ? `(${m.year}). ` : '(s.f.). ';
+                const titleStr = m.title ? `${m.type === 'Book' || m.type === 'book' ? `*${m.title}*` : m.title}. ` : '';
+                const urlStr = m.url ? `Recuperado de ${m.url}` : '';
+                nextText = `${authorStr}${yearStr}${titleStr}${urlStr}`.trim();
+            }
+        }
+
+        const changed = nextText !== block.text || JSON.stringify(nextMetadata ?? {}) !== JSON.stringify(block.metadata ?? {}) || block.type !== 'Reference';
         if (!changed) return block;
 
+
         modifiedBlocks += 1;
-        return { ...block, text: nextText, metadata: nextMetadata };
+        // Promote to Reference if it wasn't already
+        return { ...block, type: 'Reference', text: nextText, metadata: nextMetadata };
     });
+
 
     if (modifiedBlocks > 0) {
         const beforeAudit = auditInTextCitations(input.blocks);

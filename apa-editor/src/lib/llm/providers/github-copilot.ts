@@ -11,7 +11,7 @@ export class GitHubCopilotProvider implements LLMProvider {
     async *stream(
         system: string,
         messages: LLMMessage[],
-        _options?: LLMStreamOptions,
+        options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
         const prompt = messagesToPrompt(messages);
         yield* streamCopilotTextCompletion({
@@ -21,7 +21,7 @@ export class GitHubCopilotProvider implements LLMProvider {
             prompt,
             temperature: 0.3,
             maxTokens: 8192,
-            signal: AbortSignal.timeout(300_000),
+            signal: options?.signal ?? AbortSignal.timeout(300_000),
         });
     }
 
@@ -29,3 +29,16 @@ export class GitHubCopilotProvider implements LLMProvider {
         return collectStream(this.stream(system, messages, options));
     }
 }
+
+export const githubCopilotDefinition = {
+    id: 'github-copilot' as const,
+    label: 'GitHub Copilot',
+    extractConfig: (body: Record<string, unknown>) => ({
+        githubToken: body.githubToken,
+        copilotModel: body.copilotModel,
+    }),
+    instantiate: (config: Record<string, unknown>): LLMProvider => new GitHubCopilotProvider(
+        (config.githubToken as string | undefined) ?? '',
+        config.copilotModel as string | undefined,
+    ),
+};

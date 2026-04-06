@@ -141,7 +141,7 @@ function normalizeCitationKey(value: string): string {
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/\bet\s+al\.?/gi, 'et al')
         .replace(/\./g, '') // remove periods entirely
-        .replace(/[“””'()\[\],:;/\u2013\u2014\u2015-]+/g, ' ')  // dashes, slash, hyphen → space
+        .replace(/["“””'()\[\],:;/\u2013\u2014\u2015-]+/g, ' ')  // dashes, slash, hyphen → space
         .replace(/\s*&\s*/g, ' ')          // treat & as space (matches docxGenerator)
         .replace(/\s+/g, ' ')
         .trim()
