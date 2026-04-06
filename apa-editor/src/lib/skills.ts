@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { error } from './logger';
 
 export interface SkillMetadata {
     name: string;
@@ -71,7 +72,7 @@ export function loadSkills(): Skill[] {
             })
             .filter((s: Skill | null): s is Skill => s !== null);
     } catch (e) {
-        console.error('Error al cargar skills:', e);
+        error('Error al cargar skills:', e);
         return [];
     }
 }

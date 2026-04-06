@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { error } from './logger';
 
 const CACHE_DIR = path.join(process.cwd(), '.cache');
 const CACHE_FILE = path.join(CACHE_DIR, 'apa-cache.json');
@@ -22,7 +23,7 @@ function loadCache(): CacheData {
         const data = fs.readFileSync(CACHE_FILE, 'utf-8');
         return JSON.parse(data);
     } catch (e) {
-        console.error("Error loading cache:", e);
+        error("Error loading cache:", e);
         return {};
     }
 }
@@ -31,7 +32,7 @@ function saveCache(cache: CacheData) {
     try {
         fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2), 'utf-8');
     } catch (e) {
-        console.error("Error saving cache:", e);
+        error("Error saving cache:", e);
     }
 }
 
@@ -54,7 +55,7 @@ export function clearCache() {
     try {
         saveCache({});
     } catch (e) {
-        console.error('Error clearing cache:', e);
+        error('Error clearing cache:', e);
         throw e;
     }
 }

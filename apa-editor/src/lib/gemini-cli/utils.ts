@@ -1,5 +1,5 @@
 import fs from "fs/promises"
-import { log, warn } from '../logger'
+import { log, warn, error } from '../logger'
 import os from "os"
 import path from "path"
 import * as readline from "readline"
@@ -97,7 +97,7 @@ export class OAuthManager {
 			try {
 				await this.authClient.refreshAccessToken()
 			} catch (error) {
-				console.error(`[GeminiCLI] Failed to refresh token:`, error)
+				error(`[GeminiCLI] Failed to refresh token:`, error)
 			}
 		}
 
@@ -141,7 +141,7 @@ export class CodeAssistClient {
 			})
 			return res.data
 		} catch (error: any) {
-			console.error(`[GeminiCLI] Error calling ${method}:`, error)
+			error(`[GeminiCLI] Error calling ${method}:`, error)
 			if (error.response?.status === 401) {
 				throw new Error("Authentication required: Token expired or invalid.")
 			}
@@ -161,7 +161,7 @@ export class CodeAssistClient {
 			})
 			return res.data
 		} catch (error: any) {
-			console.error(`[GeminiCLI] Error polling operation:`, error)
+			error(`[GeminiCLI] Error polling operation:`, error)
 			throw error
 		}
 	}
@@ -275,7 +275,7 @@ export async function* parseSSEStream(stream: Readable): AsyncGenerator<any> {
 			try {
 				yield JSON.parse(bufferedLines.join("\n"))
 			} catch (parseError) {
-				console.error("Error parsing JSON chunk:", parseError)
+				error("Error parsing JSON chunk:", parseError)
 			}
 			bufferedLines = []
 		} else if (line.startsWith("data: ")) {
@@ -293,7 +293,7 @@ export async function* parseSSEStream(stream: Readable): AsyncGenerator<any> {
 		try {
 			yield JSON.parse(bufferedLines.join("\n"))
 		} catch (parseError) {
-			console.error("Error parsing final buffered content:", parseError)
+			error("Error parsing final buffered content:", parseError)
 		}
 	}
 }

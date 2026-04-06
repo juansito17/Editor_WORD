@@ -1,5 +1,6 @@
 import type { LLMMessage, LLMProvider, LLMStreamOptions, ZaiModelId, ZaiEndpointId } from '../types';
 import { collectStream, DEFAULT_ZAI_MODELS } from '../types';
+import { log, warn, error } from '../../logger';
 
 // Endpoint Anthropic-compatible de Zhipu AI
 const ZAI_ENDPOINTS = {
@@ -147,12 +148,12 @@ export class ZaiProvider implements LLMProvider {
             const result = await this.testEndpoint(endpointId, apiKey, timeoutMs);
             if (result.success) {
                 this.detectedEndpoint = endpointId;
-                console.log(`ZAI: Endpoint detectado: ${endpointId} (${result.url})`);
+                log(`ZAI: Endpoint detectado: ${endpointId} (${result.url})`);
                 return endpointId;
             }
         }
 
-        console.error('ZAI: No se pudo detectar ningún endpoint válido');
+        error('ZAI: No se pudo detectar ningún endpoint válido');
         return null;
     }
 
@@ -191,7 +192,7 @@ export class ZaiProvider implements LLMProvider {
 
             if (res.ok || res.status === 400 || res.status === 401 || res.status === 429) {
                 // Si responde (aunque sea con error de rate limit o auth), el endpoint funciona
-                console.log(`ZAI: Endpoint ${endpointId} OK (HTTP ${res.status})`);
+                log(`ZAI: Endpoint ${endpointId} OK (HTTP ${res.status})`);
                 return {
                     endpoint: endpointId,
                     url,
@@ -201,7 +202,7 @@ export class ZaiProvider implements LLMProvider {
             }
 
             const detail = await res.text().catch(() => '');
-            console.warn(`ZAI: Endpoint ${endpointId} falló — HTTP ${res.status}: ${detail.slice(0, 200)}`);
+            warn(`ZAI: Endpoint ${endpointId} falló — HTTP ${res.status}: ${detail.slice(0, 200)}`);
             return {
                 endpoint: endpointId,
                 url,
@@ -210,7 +211,7 @@ export class ZaiProvider implements LLMProvider {
             };
         } catch (error) {
             const msg = error instanceof Error ? error.message : 'Unknown error';
-            console.warn(`ZAI: Endpoint ${endpointId} error — ${msg}`);
+            warn(`ZAI: Endpoint ${endpointId} error — ${msg}`);
             return {
                 endpoint: endpointId,
                 url,
@@ -233,7 +234,7 @@ export class ZaiProvider implements LLMProvider {
         // Fallback: buscar el modelo más cercano en orden de prioridad
         for (const model of ZAI_MODEL_FALLBACK_ORDER) {
             if (this.availableModels.includes(model)) {
-                console.log(`ZAI: Fallback de modelo ${requestedModel} → ${model}`);
+                log(`ZAI: Fallback de modelo ${requestedModel} → ${model}`);
                 return model;
             }
         }
@@ -297,7 +298,7 @@ export class ZaiProvider implements LLMProvider {
             for (let attempt = 0; attempt < MAX_RATE_LIMIT_RETRIES; attempt++) {
                 if (attempt > 0) {
                     const delay = RATE_LIMIT_BASE_DELAY_MS * 2 ** (attempt - 1);
-                    console.log(`ZAI: Esperando ${delay}ms antes de reintentar ${candidate} (intento ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES})...`);
+                    log(`ZAI: Esperando ${delay}ms antes de reintentar ${candidate} (intento ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES})...`);
                     await new Promise(resolve => setTimeout(resolve, delay));
                 }
                 try {
@@ -310,7 +311,7 @@ export class ZaiProvider implements LLMProvider {
                         continue;
                     }
                     if (msg.includes('1211') || msg.includes('Unknown Model')) {
-                        console.log(`ZAI: Modelo ${candidate} no disponible en este endpoint, probando siguiente...`);
+                        log(`ZAI: Modelo ${candidate} no disponible en este endpoint, probando siguiente...`);
                         lastRateLimitError = null;
                         break;
                     }
@@ -318,7 +319,7 @@ export class ZaiProvider implements LLMProvider {
                 }
             }
             if (lastRateLimitError) {
-                console.log(`ZAI: Rate limit persistente en ${candidate} tras ${MAX_RATE_LIMIT_RETRIES} intentos, probando siguiente modelo...`);
+                log(`ZAI: Rate limit persistente en ${candidate} tras ${MAX_RATE_LIMIT_RETRIES} intentos, probando siguiente modelo...`);
                 lastError = lastRateLimitError;
             }
         }
