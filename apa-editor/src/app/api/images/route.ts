@@ -16,7 +16,12 @@ export async function GET(req: Request) {
     return Response.json({ error: 'Invalid hash' }, { status: 400 });
   try {
     const content = fs.readFileSync(imagePath(hash), 'utf8');
-    return Response.json(JSON.parse(content));
+    return new Response(content, {
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      },
+    });
   } catch {
     return Response.json({ error: 'Not found' }, { status: 404 });
   }

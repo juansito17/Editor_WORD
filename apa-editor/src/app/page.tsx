@@ -1516,6 +1516,14 @@ export default function Home() {
   // Ref para acceder a la sesión actual desde el listener de teclado
   const pendingSessionRef = useRef<any>(null);
 
+  // Solo guardar checkpoints referenciados en el chatThread (evita acumular cientos de copias)
+  const pruneCheckpoints = (cps: Checkpoint[], thread: typeof chatThread) => {
+    const referencedIds = new Set(
+      thread.flatMap(m => m.checkpoint?.id ? [m.checkpoint.id] : [])
+    );
+    return cps.filter(cp => referencedIds.has(cp.id));
+  };
+
   // Caché de hashes de imágenes ya subidas al servidor en esta sesión del navegador
   // Evita reenviar la misma imagen base64 en cada auto-guardado
   const uploadedImageHashesRef = useRef<Set<string>>(new Set());
@@ -1539,7 +1547,7 @@ export default function Home() {
         canvasHistory,
         canvasHistoryIndex,
         comments,
-        checkpoints,
+        checkpoints: pruneCheckpoints(checkpoints, chatThread),
         rawContent: content,
         favorite: existing?.favorite,
         claudeCodeSessionId: claudeCodeSessionId,
@@ -1594,29 +1602,47 @@ export default function Home() {
     } catch { /* usar datos en memoria */ }
 
     // Rehydrate image references: __IMAGE_REF__{hash}__ → data URI
-    const rehydrateImages = async (obj: any): Promise<any> => {
+    // Step 1: collect all unique hashes
+    const collectHashes = (obj: any, out: Set<string>) => {
       if (typeof obj === 'string') {
         const m = obj.match(/^__IMAGE_REF__([a-f0-9]{64})__$/);
-        if (m) {
-          try {
-            const r = await fetch(`/api/images?hash=${m[1]}`);
-            if (r.ok) {
-              const { data, mimeType } = await r.json();
-              return `data:${mimeType};base64,${data}`;
-            }
-          } catch { /* leave as stripped */ }
-        }
-        return obj;
+        if (m) out.add(m[1]);
+      } else if (Array.isArray(obj)) {
+        obj.forEach(v => collectHashes(v, out));
+      } else if (obj !== null && typeof obj === 'object') {
+        Object.values(obj).forEach(v => collectHashes(v, out));
       }
-      if (Array.isArray(obj)) return Promise.all(obj.map(rehydrateImages));
+    };
+    const hashes = new Set<string>();
+    collectHashes(full, hashes);
+    // Step 2: fetch all unique images in parallel
+    const imageCache: Record<string, string> = {};
+    await Promise.all([...hashes].map(async hash => {
+      try {
+        const r = await fetch(`/api/images?hash=${hash}`);
+        if (r.ok) {
+          const { data, mimeType } = await r.json();
+          imageCache[hash] = `data:${mimeType};base64,${data}`;
+        }
+      } catch { /* leave as ref */ }
+    }));
+    // Populate upload cache so extractImages won't re-upload these hashes
+    hashes.forEach(h => uploadedImageHashesRef.current.add(h));
+    // Step 3: synchronous replacement pass
+    const rehydrateImages = (obj: any): any => {
+      if (typeof obj === 'string') {
+        const m = obj.match(/^__IMAGE_REF__([a-f0-9]{64})__$/);
+        return (m && imageCache[m[1]]) ? imageCache[m[1]] : obj;
+      }
+      if (Array.isArray(obj)) return obj.map(rehydrateImages);
       if (obj !== null && typeof obj === 'object') {
         const out: any = {};
-        await Promise.all(Object.keys(obj).map(async k => { out[k] = await rehydrateImages(obj[k]); }));
+        for (const k of Object.keys(obj)) out[k] = rehydrateImages(obj[k]);
         return out;
       }
       return obj;
     };
-    full = await rehydrateImages(full);
+    full = rehydrateImages(full);
 
     const restoredHistory = full.canvasHistory && full.canvasHistory.length > 0
       ? full.canvasHistory

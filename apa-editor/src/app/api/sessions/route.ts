@@ -1,16 +1,14 @@
 import fs from 'fs';
+import { Readable } from 'stream';
 import path from 'path';
 
 const DATA_DIR = path.join(process.cwd(), 'data', 'sessions');
+const INDEX_FILE = path.join(DATA_DIR, '_index.json');
 
 function sessionPath(id: string) {
   return path.join(DATA_DIR, `${id}.json`);
 }
 
-function readSession(id: string): unknown | null {
-  try { return JSON.parse(fs.readFileSync(sessionPath(id), 'utf8')); }
-  catch { return null; }
-}
 
 function sessionSummary(session: any) {
   const { chatThread, blocks, canvasHistory, checkpoints, rawContent, comments, ...meta } = session;
@@ -20,20 +18,94 @@ function sessionSummary(session: any) {
   };
 }
 
-function readAllSessions(): unknown[] {
+function readIndex(): any[] {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith('.json'));
-    const sessions = files.map(f => {
-      try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, f), 'utf8')); }
-      catch { return null; }
-    }).filter(Boolean);
-    return sessions
-      .sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      .map(sessionSummary);
+    const data = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8'));
+    return Array.isArray(data) ? data : [];
   } catch {
     return [];
   }
+}
+
+function writeIndex(sessions: any[]) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(INDEX_FILE, JSON.stringify(sessions));
+}
+
+function updateIndex(summary: any) {
+  const sessions = readIndex();
+  const idx = sessions.findIndex((s: any) => s.id === summary.id);
+  if (idx >= 0) {
+    sessions[idx] = summary;
+  } else {
+    sessions.push(summary);
+  }
+  writeIndex(sessions);
+}
+
+function removeFromIndex(id: string) {
+  const sessions = readIndex();
+  writeIndex(sessions.filter((s: any) => s.id !== id));
+}
+
+function readSessionMeta(filePath: string): any | null {
+  // Read only the first 2KB to extract metadata fields without parsing the full file
+  try {
+    const buf = Buffer.alloc(2048);
+    const fd = fs.openSync(filePath, 'r');
+    const bytesRead = fs.readSync(fd, buf, 0, 2048, 0);
+    fs.closeSync(fd);
+    const chunk = buf.subarray(0, bytesRead).toString('utf8');
+    const extractStr = (key: string): string | undefined => {
+      const m = chunk.match(new RegExp(`"${key}":\\s*"([^"]*?)"`));
+      return m ? m[1] : undefined;
+    };
+    const extractNum = (key: string): number | undefined => {
+      const m = chunk.match(new RegExp(`"${key}":\\s*(\\d+)`));
+      return m ? Number(m[1]) : undefined;
+    };
+    const extractBool = (key: string): boolean | undefined => {
+      const m = chunk.match(new RegExp(`"${key}":\\s*(true|false)`));
+      return m ? m[1] === 'true' : undefined;
+    };
+    const id = extractStr('id');
+    if (!id) return null;
+    return {
+      id,
+      title: extractStr('title'),
+      docTitle: extractStr('docTitle'),
+      createdAt: extractNum('createdAt'),
+      updatedAt: extractNum('updatedAt') ?? extractNum('lastMessageAt'),
+      lastMessageAt: extractNum('lastMessageAt'),
+      favorite: extractBool('favorite'),
+      messageCount: 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildIndex(): any[] {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith('.json') && f !== '_index.json');
+    const summaries = files
+      .map(f => readSessionMeta(path.join(DATA_DIR, f)))
+      .filter(Boolean)
+      .sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    writeIndex(summaries);
+    return summaries;
+  } catch {
+    return [];
+  }
+}
+
+function readAllSessions(): any[] {
+  // If index doesn't exist yet, build it once from all session files (migration)
+  if (!fs.existsSync(INDEX_FILE)) {
+    return buildIndex();
+  }
+  return readIndex().sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
 function writeSession(session: any) {
@@ -45,9 +117,19 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const id = searchParams.get('id');
   if (id) {
-    const session = readSession(id);
-    if (!session) return Response.json({ error: 'Not found' }, { status: 404 });
-    return Response.json(session);
+    const filePath = sessionPath(id);
+    try {
+      const stat = fs.statSync(filePath);
+      const stream = fs.createReadStream(filePath);
+      return new Response(Readable.toWeb(stream) as ReadableStream, {
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': stat.size.toString(),
+        },
+      });
+    } catch {
+      return Response.json({ error: 'Not found' }, { status: 404 });
+    }
   }
   return Response.json(readAllSessions());
 }
@@ -58,7 +140,10 @@ export async function PUT(req: Request) {
     if (!Array.isArray(sessions)) return Response.json({ error: 'Expected array' }, { status: 400 });
     fs.mkdirSync(DATA_DIR, { recursive: true });
     for (const session of sessions) {
-      if (session?.id) writeSession(session);
+      if (session?.id) {
+        writeSession(session);
+        updateIndex(sessionSummary(session));
+      }
     }
     return Response.json({ ok: true });
   } catch (err) {
@@ -71,6 +156,7 @@ export async function PATCH(req: Request) {
     const session = await req.json();
     if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
     writeSession(session);
+    updateIndex(sessionSummary(session));
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
@@ -83,6 +169,7 @@ export async function DELETE(req: Request) {
     const id = searchParams.get('id');
     if (!id) return Response.json({ error: 'Missing id' }, { status: 400 });
     try { fs.unlinkSync(sessionPath(id)); } catch { /* already gone */ }
+    removeFromIndex(id);
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
