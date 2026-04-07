@@ -27,12 +27,12 @@ function readIndex(): any[] {
   }
 }
 
-function writeIndex(sessions: any[]) {
+async function writeIndex(sessions: any[]) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(INDEX_FILE, JSON.stringify(sessions));
+  await fs.promises.writeFile(INDEX_FILE, JSON.stringify(sessions));
 }
 
-function updateIndex(summary: any) {
+async function updateIndex(summary: any) {
   const sessions = readIndex();
   const idx = sessions.findIndex((s: any) => s.id === summary.id);
   if (idx >= 0) {
@@ -40,7 +40,7 @@ function updateIndex(summary: any) {
   } else {
     sessions.push(summary);
   }
-  writeIndex(sessions);
+  await writeIndex(sessions);
 }
 
 function removeFromIndex(id: string) {
@@ -108,9 +108,9 @@ function readAllSessions(): any[] {
   return readIndex().sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
-function writeSession(session: any) {
+async function writeSession(session: any) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(sessionPath(session.id), JSON.stringify(session));
+  await fs.promises.writeFile(sessionPath(session.id), JSON.stringify(session));
 }
 
 export async function GET(req: Request) {
@@ -139,12 +139,10 @@ export async function PUT(req: Request) {
     const sessions = await req.json();
     if (!Array.isArray(sessions)) return Response.json({ error: 'Expected array' }, { status: 400 });
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    for (const session of sessions) {
-      if (session?.id) {
-        writeSession(session);
-        updateIndex(sessionSummary(session));
-      }
-    }
+    await Promise.all(sessions.filter(s => s?.id).map(async session => {
+      await writeSession(session);
+      await updateIndex(sessionSummary(session));
+    }));
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
@@ -155,8 +153,10 @@ export async function PATCH(req: Request) {
   try {
     const session = await req.json();
     if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
-    writeSession(session);
-    updateIndex(sessionSummary(session));
+    await Promise.all([
+      writeSession(session),
+      updateIndex(sessionSummary(session)),
+    ]);
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
