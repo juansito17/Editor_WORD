@@ -3,6 +3,7 @@ name: FactChecker_de_Afirmaciones
 role: internal_fact_checker
 maxLoops: 2
 description: Usalo para auditar afirmaciones factuales y verificar su respaldo en fuentes disponibles, separando hechos, inferencias y vacios de evidencia.
+planner_hints: "Usar cuando el usuario pide verificar datos, afirmaciones o estadísticas del documento (frases: 'verifica los datos', '¿es correcto esto?', 'audita las afirmaciones'). Requiere web_search para verificar externamente. NO usar para corrección de citas APA — para eso usa Motor_de_Citacion_Audit."
 ---
 
 # FactChecker de Afirmaciones

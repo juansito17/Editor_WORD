@@ -1,4 +1,5 @@
-import { findSkill } from '@/lib/skills';
+import { findSkill, buildSkillRoutingGuide, type Skill } from '@/lib/skills';
+import { getStaticPromptBase } from '@/lib/promptCache';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -30,6 +31,25 @@ export function selectPromptVariant(provider?: string): PromptVariant {
     if (provider === 'claude-code') return 'claude';
     if (provider === 'github-copilot') return 'copilot';
     return 'gemini';
+}
+
+// ── Presupuesto adaptativo ────────────────────────────────────────────────────
+
+/**
+ * Calcula el presupuesto de chars para el documento de forma adaptativa.
+ * Inspirado en el sistema de token budgeting de Claude Code.
+ *
+ * - Si tool context ya contiene el documento (>20K chars): el editor no necesita
+ *   ver el doc completo de nuevo → presupuesto reducido.
+ * - Docs pequeños: presupuesto amplio (el doc entero cabe fácilmente).
+ * - Docs medianos: presupuesto estándar.
+ * - Docs grandes: presupuesto máximo (compresión lazy de todos modos).
+ */
+export function adaptiveDocumentBudget(blockCount: number, toolContextLength: number): number {
+    if (toolContextLength > 20_000) return 60_000;   // tool results ya traen el doc
+    if (blockCount < 20) return 80_000;
+    if (blockCount < 50) return 150_000;
+    return TOTAL_PROMPT_CHAR_BUDGET;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -258,7 +278,7 @@ TAREAS PRINCIPALES:
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, readRanges?: string[], disableEnrichment: boolean = false): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, readRanges?: string[], disableEnrichment: boolean = false, skills?: Skill[]): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const headingsCtx = docHeadings.length > 0
         ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
@@ -290,6 +310,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
         `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
         `- Si la tarea requiere ver el contenido exacto de algún bloque: llama read_blocks o search_document.\n\n` +
+        (skills && skills.length > 0 ? buildSkillRoutingGuide(skills) + '\n\n' : '') +
         `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
         `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
@@ -329,57 +350,13 @@ export function buildSectionPrompt(
     ].join('\n');
 }
 
-export function buildMainEditorPrompt(params: {
-    webContext: string;
-    verifyContext: string;
-    doiContext: string;
-    skillContext: string;
-    longFormContext: string;
-    longFormDraftContext: string;
-    intentMessage: string;
-    effectiveMessage: string;
-    hasDocument: boolean;
-    sectionInfo: SectionInfo | null;
-    editScope: EditScope;
-    blocksJson: string | null;
-    blocks?: any[];
-    agentRole: AgentRole;
-    selectionContext?: { blockIndices: number[]; selectedText: string };
-    commentContext?: string;
-    focalIndices?: Set<number>;
-    documentToolContext?: string;
-    promptVariant?: PromptVariant;
-}): string {
-    const {
-        webContext, verifyContext, doiContext, skillContext,
-        longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
-        hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
-        selectionContext, commentContext, focalIndices, documentToolContext,
-        promptVariant = 'gemini',
-    } = params;
-
-    const selectionCtx = selectionContext
-        ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
-        : '';
-
-    // Presupuesto dinámico: documento recibe lo que sobra del presupuesto total tras restar el resto del contexto
-    const otherContextChars = [webContext, verifyContext, doiContext, skillContext, longFormContext, longFormDraftContext, selectionCtx, commentContext ?? ''].reduce((s, c) => s + c.length, 0);
-    const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, TOTAL_PROMPT_CHAR_BUDGET - otherContextChars);
-
-    const basePrompt = `Actúa como un editor experto de documentos APA 7.${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
-
-INSTRUCCIÓN DEL USUARIO:
-"${intentMessage || effectiveMessage}"
-
-PRIORIDAD OPERATIVA:
-- Obedece primero la intención literal del mensaje actual del usuario.
-- No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
-
-${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}${documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : ''}
-
-${buildTaskInstructions(agentRole, sectionInfo, editScope)}
-
-FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
+/**
+ * Sección estática del editor: formato de respuesta JSON y reglas de bloques APA 7.
+ * Se construye una sola vez por proceso (caché en módulo via promptCache.ts).
+ * Inspirado en el patrón systemPromptSection() de Claude Code.
+ */
+function buildStaticEditorSuffix(): string {
+    return `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
 1. Escribe exactamente en su propia línea, sin nada antes: ---JSON---
 2. Escribe el JSON puro sin texto extra ni markdown ni bloques de código.
    - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
@@ -440,6 +417,75 @@ Reglas de bloques APA 7:
     Simple: {"type":"Equation","text":"*N* = 84.214","metadata":{"number":1}}
     Cociente: {"type":"Equation","text":"*n* = \\frac{*Z*^{2} \\cdot *p* \\cdot *q* \\cdot *N*}{*e*^{2}(*N*-1)+*Z*^{2} \\cdot *p* \\cdot *q*}","metadata":{"number":2}}
     Sin número: {"type":"Equation","text":"E = mc^{2}"}`;
+}
+
+/** Devuelve la sección estática cacheada del editor (formato + reglas APA 7). */
+function getStaticEditorSuffix(): string {
+    return getStaticPromptBase(buildStaticEditorSuffix);
+}
+
+export function buildMainEditorPrompt(params: {
+    webContext: string;
+    verifyContext: string;
+    doiContext: string;
+    skillContext: string;
+    longFormContext: string;
+    longFormDraftContext: string;
+    intentMessage: string;
+    effectiveMessage: string;
+    hasDocument: boolean;
+    sectionInfo: SectionInfo | null;
+    editScope: EditScope;
+    blocksJson: string | null;
+    blocks?: any[];
+    agentRole: AgentRole;
+    selectionContext?: { blockIndices: number[]; selectedText: string };
+    commentContext?: string;
+    focalIndices?: Set<number>;
+    documentToolContext?: string;
+    promptVariant?: PromptVariant;
+    /** Longitud del documentToolContext ya acumulado (para presupuesto adaptativo). */
+    toolContextLength?: number;
+}): string {
+    const {
+        webContext, verifyContext, doiContext, skillContext,
+        longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
+        hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
+        selectionContext, commentContext, focalIndices, documentToolContext,
+        promptVariant = 'gemini',
+        toolContextLength,
+    } = params;
+
+    const selectionCtx = selectionContext
+        ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
+        : '';
+
+    // Presupuesto adaptativo: escala según tamaño del doc y tool context ya cargado
+    const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
+    const otherContextChars = [webContext, verifyContext, doiContext, skillContext, longFormContext, longFormDraftContext, selectionCtx, commentContext ?? ''].reduce((s, c) => s + c.length, 0);
+    const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget - otherContextChars);
+
+    // Sección dinámica del prompt (varía por request)
+    const dynamicPart = `Actúa como un editor experto de documentos APA 7.${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
+
+INSTRUCCIÓN DEL USUARIO:
+"${intentMessage || effectiveMessage}"
+
+PRIORIDAD OPERATIVA:
+- Obedece primero la intención literal del mensaje actual del usuario.
+- No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
+
+${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}${documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : ''}
+
+${buildTaskInstructions(agentRole, sectionInfo, editScope)}
+
+`;
+
+    // Sección estática cacheada (formato de respuesta + reglas APA 7 de bloques)
+    // Se construye una sola vez por proceso gracias a promptCache.ts
+    const staticSuffix = getStaticEditorSuffix();
+
+    const basePrompt = dynamicPart + staticSuffix;
 
     // Aplicar variante según modelo — inspirado en Cline PromptRegistry
     if (promptVariant === 'copilot') {

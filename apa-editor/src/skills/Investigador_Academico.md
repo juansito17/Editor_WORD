@@ -3,6 +3,7 @@ name: Investigador_Academico
 role: researcher
 description: Úsalo cuando necesites extraer datos factuales, resumir hallazgos de investigación o procesar información compleja de fuentes externas para presentarla de forma clara y precisa.
 maxLoops: 2
+planner_hints: "Usar cuando la tarea requiere buscar, sintetizar o verificar información externa (web_search). NO usar para edición de texto ya existente. Preferir sobre Editor_Principal cuando el usuario pide datos actualizados, estadísticas o fuentes de internet."
 ---
 
 # Investigador Académico (Researcher)

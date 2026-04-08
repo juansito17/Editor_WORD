@@ -1,6 +1,7 @@
 ---
 name: Creador_de_Skills
 description: Crea, edita, mejora o audita skills del editor. Úsalo cuando el usuario pida crear un skill nuevo, mejorar uno existente, revisar su estructura, o agregar capacidades al chat. Activa con frases como "crea un skill", "agrega un skill", "mejora el skill X", "revisa el skill X", "necesito que el chat sepa hacer Y".
+planner_hints: "Usar SOLO cuando el usuario pide crear, editar o revisar un skill del chat (frases: 'crea un skill', 'agrega una habilidad', 'mejora el skill X'). NO usar para ninguna tarea de edición de documentos."
 ---
 
 # Creador de Skills

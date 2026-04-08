@@ -3,6 +3,7 @@ name: Consistency_Fact_Crosscheck
 role: internal_consistency_checker
 maxLoops: 2
 description: Usalo para detectar contradicciones entre secciones, tablas, figuras y conclusiones, y para verificar consistencia factual global del documento.
+planner_hints: "Usar cuando el usuario pide revisar la consistencia del documento completo (frases: 'revisa contradicciones', '¿hay inconsistencias?', 'chequea que los datos sean coherentes'). Requiere leer el documento completo con read_blocks. NO usar para tareas de edición de contenido."
 ---
 
 # Consistency Fact Crosscheck

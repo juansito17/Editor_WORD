@@ -3,6 +3,7 @@ name: Generador_de_Graficas
 role: chart_generator
 description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área, violin, lollipop, bubble, dual_axis, forest_plot, subplots con múltiples paneles). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
 maxLoops: 1
+planner_hints: "Usar SOLO para gráficas generadas desde datos (chart-request). NO usar si el usuario adjunta una imagen existente. No usar si ya existe una gráfica en el documento y el usuario quiere editarla — en ese caso usa edit_chart."
 ---
 
 # Generador de Gráficas APA 7

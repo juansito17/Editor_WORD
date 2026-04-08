@@ -3,6 +3,7 @@ name: Editor_de_Estilo
 role: writer
 maxLoops: 1
 description: Úsalo para mejorar la fluidez, el tono académico, la coherencia y la elocuencia de los párrafos existentes, asegurando una narrativa profesional sin alterar el significado técnico.
+planner_hints: "Usar cuando el usuario pide mejorar el estilo, la fluidez, el tono o la redacción de texto existente. NO usar para agregar contenido nuevo ni corregir citas. Preferir sobre Editor_Principal cuando la tarea es puramente de estilo (fluidez, tono, coherencia narrativa)."
 ---
 
 # Editor de Estilo y Redactor (Writer)

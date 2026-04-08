@@ -3,6 +3,7 @@ name: Expansor_de_Contenido
 role: content_expander
 maxLoops: 2
 description: Amplía secciones existentes respetando APA 7, devuelve JSON puro con bloques completos.
+planner_hints: "Usar cuando el usuario pide expandir, ampliar o extender una sección que ya existe en el documento (frases: 'amplía', 'desarrolla más', 'agrega más contenido a...'). NO usar para crear secciones desde cero — para eso usa Redactor_Academico."
 ---
 
 # Expansor de Contenido (APA 7)

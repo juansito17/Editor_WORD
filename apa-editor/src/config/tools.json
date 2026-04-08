@@ -21,7 +21,7 @@
     },
     {
         "name": "web_search",
-        "description": "Busca en internet referencias bibliográficas académicas, datos actualizados, autores, publicaciones, estadísticas o cualquier información factual verificada. Úsala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites información que no tienes disponible. También úsala cuando el usuario pida agregar o incluir referencias sin especificar cuáles.",
+        "description": "Busca en internet referencias bibliográficas académicas, datos actualizados, autores, publicaciones, estadísticas o cualquier información factual verificada. Úsala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites información que no tienes disponible. También úsala cuando el usuario pida agregar o incluir referencias sin especificar cuáles. CUÁNDO NO USAR: No la uses si ya tienes referencias suficientes en el documento o si el usuario solo pide corregir formato. No la uses más de 3 veces por tarea. PREFIERE SOBRE: web_fetch cuando no tienes una URL específica. CASOS BORDE: Si el primer query no retorna resultados relevantes, reformula con términos más específicos o en inglés.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -56,7 +56,7 @@
     },
     {
         "name": "resolve_doi",
-        "description": "Obtiene los metadatos completos (autores, año, título, revista, volumen, páginas, DOI) de un artículo científico a partir de su DOI. Úsala cuando el usuario proporcione un DOI o cuando necesites completar o verificar datos bibliográficos de una referencia específica.",
+        "description": "Obtiene los metadatos completos (autores, año, título, revista, volumen, páginas, DOI) de un artículo científico a partir de su DOI. Úsala cuando el usuario proporcione un DOI o cuando necesites completar o verificar datos bibliográficos de una referencia específica. CUÁNDO NO USAR: No la uses si el usuario no proporcionó un DOI y no hay ninguno visible en el documento; en ese caso usa web_search para encontrar la referencia completa. PREFIERE SOBRE: web_search cuando ya tienes el DOI disponible (más precisa y rápida). CASOS BORDE: Si el DOI retorna error, intenta normalizarlo eliminando 'https://doi.org/' del prefijo antes de reintentar.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -96,7 +96,7 @@
     },
     {
         "name": "correct_references",
-        "description": "Corrige o actualiza la lista final de referencias existentes en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía ya presente en el documento, O cuando pida agregar URLs o DOIs a las referencias existentes. IMPORTANTE: NO uses esta herramienta para añadir, generar o insertar nuevas referencias a la bibliografía a partir de citas huérfanas en el texto. Para resolver el problema de citas sin referencia, NO llames esta herramienta; el Editor Principal se encargará de insertar los bloques correspondientes.",
+        "description": "Corrige o actualiza la lista final de referencias existentes en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía ya presente en el documento, O cuando pida agregar URLs o DOIs a las referencias existentes. IMPORTANTE: NO uses esta herramienta para añadir, generar o insertar nuevas referencias a la bibliografía a partir de citas huérfanas en el texto. Para resolver el problema de citas sin referencia, NO llames esta herramienta; el Editor Principal se encargará de insertar los bloques correspondientes. CUÁNDO NO USAR: No la uses si el usuario solo quiere agregar nuevas referencias (eso lo hace el editor directamente). No la uses si el problema son las citas intratextuales (usa correct_in_text_citations). PREFIERE SOBRE: correct_in_text_citations cuando el error está en la lista final, no en el cuerpo del texto.",
         "parameters": {
             "type": "object",
             "properties": {}
@@ -104,7 +104,7 @@
     },
     {
         "name": "web_fetch",
-        "description": "Recupera el contenido textual de una URL específica para extraer información de una fuente concreta. Úsala cuando el usuario proporcione una URL específica que quiera consultar, cuando necesites el contenido real de un sitio mencionado en el documento, o cuando quieras verificar o extraer texto de una fuente específica ya conocida.",
+        "description": "Recupera el contenido textual de una URL específica para extraer información de una fuente concreta. Úsala cuando el usuario proporcione una URL específica que quiera consultar, cuando necesites el contenido real de un sitio mencionado en el documento, o cuando quieras verificar o extraer texto de una fuente específica ya conocida. CUÁNDO NO USAR: No la uses si no tienes una URL exacta disponible; en ese caso usa web_search primero para encontrarla. No la uses para búsquedas generales (usa web_search). PREFIERE SOBRE: web_search cuando ya tienes la URL exacta de la fuente que necesitas verificar.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -156,7 +156,7 @@
     },
     {
         "name": "get_document_stats",
-        "description": "Calcula estadísticas estructurales del documento: conteo de bloques por tipo, palabras estimadas, secciones y estado de referencias. Úsala cuando el usuario pida saber cuántas páginas tiene el documento, cuántas referencias hay, qué secciones contiene, o cuando necesites evaluar la extensión del documento antes de planificar una tarea.",
+        "description": "Calcula estadísticas estructurales del documento: conteo de bloques por tipo, palabras estimadas, secciones y estado de referencias. Úsala cuando el usuario pida saber cuántas páginas tiene el documento, cuántas referencias hay, qué secciones contiene, o cuando necesites evaluar la extensión del documento antes de planificar una tarea. CUÁNDO NO USAR: No la uses si el documento ya está en el contexto de lectura completo y puedes contar tú mismo los bloques. PREFIERE SOBRE: leer bloques uno a uno cuando solo necesitas la estructura general del documento.",
         "parameters": {
             "type": "object",
             "properties": {}

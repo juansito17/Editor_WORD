@@ -32,12 +32,21 @@ export interface LoopDetectionState {
     /** Total absoluto de llamadas antes de circuit breaker */
     circuitBreakerMax: number;
     totalCalls: number;
-    /** Hashes de resultados vistos recientemente (para detectar no-progreso real) */
+    /** Hashes de resultados vistos recientemente (para detectar no-progreso real por hash) */
     recentResultHashes: Set<string>;
+    /**
+     * Token-bag semántico: conjunto de tokens únicos extraídos de todos los resultados vistos.
+     * Detecta no-progreso semántico cuando un resultado nuevo no aporta tokens nuevos,
+     * aunque su hash sea diferente (palabras distintas pero mismo contenido).
+     * Inspirado en el sistema de detección de progreso de Claude Code.
+     */
+    resultTokenBag: Set<string>;
     /** Rondas consecutivas sin resultado nuevo */
     noProgressRounds: number;
     /** Umbral de rondas sin progreso para emitir warning */
     noProgressWarningThreshold: number;
+    /** Herramienta llamada en la ronda anterior (para detectar repetición consecutiva) */
+    lastRoundToolName: string | null;
 }
 
 export interface LoopDetectionResult {
@@ -69,6 +78,31 @@ export function hashResult(result: unknown): string {
     return hashValue(result);
 }
 
+/**
+ * Extrae un bag de tokens semánticos de un texto de resultado.
+ * Normaliza: minúsculas, sin diacríticos, solo palabras ≥4 chars, top 15 más frecuentes.
+ */
+export function extractTokenBag(text: string): Set<string> {
+    const normalized = text
+        .slice(0, 300)
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')  // quitar diacríticos
+        .replace(/[^a-z0-9\s]/g, ' ');
+    const words = normalized.split(/\s+/).filter(w => w.length >= 4);
+    // Top 15 palabras únicas por orden de aparición
+    const seen = new Set<string>();
+    const bag = new Set<string>();
+    for (const w of words) {
+        if (!seen.has(w)) {
+            seen.add(w);
+            bag.add(w);
+            if (bag.size >= 15) break;
+        }
+    }
+    return bag;
+}
+
 /** Inicializa un estado limpio de detección para un request */
 export function createLoopDetectionState(overrides?: Partial<LoopDetectionState>): LoopDetectionState {
     return {
@@ -80,8 +114,10 @@ export function createLoopDetectionState(overrides?: Partial<LoopDetectionState>
         circuitBreakerMax: 30,
         totalCalls: 0,
         recentResultHashes: new Set<string>(),
+        resultTokenBag: new Set<string>(),
         noProgressRounds: 0,
         noProgressWarningThreshold: 2,
+        lastRoundToolName: null,
         ...overrides,
     };
 }
@@ -176,13 +212,23 @@ export function detectLoopBeforeExecution(
 /**
  * Registra las llamadas ejecutadas y sus resultados en la ventana deslizante.
  * Llamar DESPUÉS de ejecutar cada ronda de herramientas.
+ *
+ * Detecta no-progreso de dos formas:
+ * 1. Hash exacto: si el resultado ya fue visto antes (sin variación).
+ * 2. Token-bag semántico: si los tokens del resultado ya están en el bag global
+ *    (resultado equivalente aunque el texto sea levemente distinto).
  */
 export function recordToolCallResults(
     state: LoopDetectionState,
     calls: Array<{ name: string; args: unknown }>,
     results: string[],
 ): void {
-    let roundHasNewResult = false;
+    // Token mínimo de novedad: al menos 3 tokens nuevos por ronda para contar como progreso
+    const MIN_NEW_TOKENS_FOR_PROGRESS = 3;
+
+    let roundNewTokens = 0;
+    let roundHasNewHash = false;
+
     for (let i = 0; i < calls.length; i++) {
         const call = calls[i];
         const result = results[i] ?? '';
@@ -198,15 +244,38 @@ export function recordToolCallResults(
         }
         if (!state.recentResultHashes.has(rHash)) {
             state.recentResultHashes.add(rHash);
-            roundHasNewResult = true;
+            roundHasNewHash = true;
+        }
+
+        // Enriquecer token-bag y contar tokens nuevos
+        const tokens = extractTokenBag(result);
+        for (const token of tokens) {
+            if (!state.resultTokenBag.has(token)) {
+                state.resultTokenBag.add(token);
+                roundNewTokens++;
+            }
         }
     }
+
     state.totalCalls += calls.length;
+
+    // Detectar si la ronda misma tool que la anterior (umbral más agresivo)
+    const currentRoundToolName = calls.length === 1 ? calls[0].name : null;
+    const isRepeatTool = currentRoundToolName !== null && currentRoundToolName === state.lastRoundToolName;
+    state.lastRoundToolName = currentRoundToolName;
+
     if (calls.length > 0) {
-        if (roundHasNewResult) {
+        const hasProgress = roundHasNewHash || (roundNewTokens >= MIN_NEW_TOKENS_FOR_PROGRESS);
+        if (hasProgress) {
             state.noProgressRounds = 0;
         } else {
             state.noProgressRounds++;
+        }
+        // Para repetición de misma tool consecutiva: threshold más agresivo (1 ronda)
+        if (isRepeatTool && state.noProgressWarningThreshold > 1) {
+            // Guardar threshold original y bajar temporalmente para la siguiente comprobación
+            // Nota: se aplica en checkNoProgressWarning comparando con threshold reducido
+            state.noProgressRounds = Math.max(state.noProgressRounds, state.noProgressWarningThreshold);
         }
     }
 }

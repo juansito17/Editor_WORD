@@ -11,6 +11,12 @@ export interface SkillMetadata {
     triggers?: string[];
     /** Sugerencia de número máximo de loops del agente para esta skill */
     maxLoops?: number;
+    /**
+     * Hints para el planner sobre cuándo usar/preferir esta skill.
+     * Inspirado en el sistema de per-tool prompts de Claude Code.
+     * Ej: "Usar cuando el usuario pide formato de citas, no cuando pide editar texto"
+     */
+    plannerHints?: string;
 }
 
 export interface Skill {
@@ -47,6 +53,8 @@ export function loadSkills(): Skill[] {
                     const descMatch = yamlRaw.match(/description:\s*(.+)/);
                     const triggersMatch = yamlRaw.match(/triggers:\s*\[([^\]]*)\]/);
                     const maxLoopsMatch = yamlRaw.match(/maxLoops:\s*(\d+)/);
+                    // planner_hints: extrae el valor de la línea (una sola línea, puede tener comillas)
+                    const plannerHintsMatch = yamlRaw.match(/planner_hints:\s*["']?([^\n"']+?)["']?\s*(?:\n|$)/);
 
                     if (nameMatch && descMatch) {
                         const rawTriggers = triggersMatch
@@ -61,6 +69,7 @@ export function loadSkills(): Skill[] {
                                 description: descMatch[1].trim(),
                                 triggers: rawTriggers,
                                 maxLoops: maxLoopsMatch ? parseInt(maxLoopsMatch[1], 10) : undefined,
+                                plannerHints: plannerHintsMatch ? plannerHintsMatch[1].trim().replace(/\s+/g, ' ') : undefined,
                             },
                             body,
                             path: fullPath
@@ -81,4 +90,21 @@ export function loadSkills(): Skill[] {
 export function findSkill(identifier: string): Skill | undefined {
     const skills = loadSkills();
     return skills.find(s => s.metadata.name === identifier || s.metadata.role === identifier);
+}
+
+/**
+ * Genera una guía compacta de routing para el planner basada en los plannerHints de cada skill.
+ * Inspirado en el sistema de per-tool prompt files de Claude Code.
+ *
+ * Solo incluye skills que tienen plannerHints definidos.
+ * Se inyecta en buildPlanningPrompt para ayudar al planner a elegir el skill correcto.
+ */
+export function buildSkillRoutingGuide(skills: Skill[]): string {
+    const withHints = skills.filter(s => s.metadata.plannerHints);
+    if (withHints.length === 0) return '';
+
+    const lines = withHints.map(s =>
+        `  • ${s.metadata.name}: ${s.metadata.plannerHints}`
+    );
+    return `GUÍA DE ROUTING DE SKILLS (cuándo preferir cada skill sobre el editor base):\n${lines.join('\n')}`;
 }

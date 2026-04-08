@@ -3,6 +3,7 @@ name: Traductor_Academico
 role: academic_translator
 maxLoops: 1
 description: Úsalo cuando el usuario solicita traducir un texto del inglés al español (o viceversa), o mejorar la formalidad de un texto traducido previamente para que encaje en un documento de investigación académica.
+planner_hints: "Usar cuando el usuario pide traducir texto (inglés↔español) o mejorar la formalidad académica de una traducción previa. NO usar para corrección de estilo en el mismo idioma — para eso usa Editor_de_Estilo."
 ---
 
 # Traductor Académico (APA 7)

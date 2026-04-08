@@ -1,4 +1,15 @@
 "use client";
+
+/** Infiere la categoría semántica de una entrada de memoria (retrocompatibilidad con entries sin category). */
+function inferMemoryCategory(key: string, value: string): string {
+    const k = key.toLowerCase();
+    const v = value.toLowerCase();
+    if (/institución|universidad|facultad|carrera|curso|docente|instructor|sede/.test(k + v)) return 'project_fact';
+    if (/cita|referencia|apa|bibliograf|formato/.test(k + v)) return 'reference_style';
+    if (/no |evita|siempre|nunca|prefiero|prefer/.test(k + v)) return 'feedback';
+    return 'preference';
+}
+
 // generateId() requires a secure context (HTTPS/localhost).
 // This fallback works on plain HTTP (e.g. local network access via IP).
 function generateId(): string {
@@ -2319,14 +2330,16 @@ ${baseMsg}` : ''}`
               });
             }
 
-            // Guardar preferencias del usuario en memoria persistente
+            // Guardar preferencias del usuario en memoria persistente (con categoría tipificada)
             if (Array.isArray(payload.memory_set) && payload.memory_set.length > 0) {
               try {
                 const existing = JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]');
                 const updated = payload.memory_set.reduce(
-                  (acc: { key: string; value: string; updatedAt: number }[], entry: { key: string; value: string }) => {
+                  (acc: { key: string; value: string; updatedAt: number; category?: string }[], entry: { key: string; value: string; category?: string }) => {
                     const cleaned = acc.filter((e) => e.key !== entry.key);
-                    return [...cleaned, { key: entry.key, value: entry.value, updatedAt: Date.now() }];
+                    // Inferir categoría si la IA no la declaró explícitamente
+                    const category = entry.category ?? inferMemoryCategory(entry.key, entry.value);
+                    return [...cleaned, { key: entry.key, value: entry.value, updatedAt: Date.now(), category }];
                   },
                   existing
                 );

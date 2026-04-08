@@ -41,6 +41,7 @@ import type { LLMMessage } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { loadSkills, findSkill } from '@/lib/skills';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
+import { verifyEditWithAi, shouldVerifyEdit } from '@/lib/editVerifier';
 import {
     createLoopDetectionState,
     detectLoopBeforeExecution,
@@ -56,6 +57,7 @@ import {
     buildNoToolsUsedHint,
     clampPageCount,
     selectPromptVariant,
+    adaptiveDocumentBudget,
 } from '@/lib/prompts';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
 import {
@@ -779,10 +781,40 @@ export async function runLongFormSubagents(params: {
     };
 }
 
-/** Detecta si el mensaje apunta a una sección específica del documento (sin llamada extra al LLM). */
-function classifyEditScope(_message: string): EditScope {
-    // El AI recibe siempre el documento completo y decide qué editar por sí mismo
-    return 'full';
+/**
+ * Detecta la sección objetivo del mensaje usando una llamada LLM minimal.
+ * Inspirado en la detección semántica de intención de Claude Code.
+ *
+ * Gate: solo se invoca cuando el mensaje es corto (<350 chars) y el doc tiene >20 bloques.
+ * Si la llamada LLM falla o excede el timeout de 2s → fallback a 'full'.
+ *
+ * @param message Mensaje del usuario
+ * @param blockCount Cantidad de bloques del documento actual
+ * @param callModel Función para llamar al modelo (ya configurada en el request handler)
+ */
+async function classifyEditScopeLLM(
+    message: string,
+    blockCount: number,
+    callModel: (systemPrompt: string, prompt: string) => Promise<string>,
+): Promise<EditScope> {
+    // Gate: mensajes cortos con documentos no triviales
+    if (message.length >= 350 || blockCount <= 20) return 'full';
+
+    const VALID_SCOPES: EditScope[] = ['full', 'references', 'abstract', 'introduction', 'conclusion'];
+
+    const systemPrompt = 'Eres un clasificador de intención de una sola palabra. Responde ÚNICAMENTE con una de estas palabras: full, references, abstract, introduction, conclusion.';
+    const prompt = `Mensaje del usuario: "${message.slice(0, 300)}"\n\n¿A qué sección apunta este mensaje? Responde una sola palabra.`;
+
+    try {
+        const result = await Promise.race([
+            callModel(systemPrompt, prompt),
+            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
+        ]);
+        const clean = result.trim().toLowerCase().replace(/[^a-z]/g, '') as EditScope;
+        return VALID_SCOPES.includes(clean) ? clean : 'full';
+    } catch {
+        return 'full';
+    }
 }
 
 /**
@@ -804,10 +836,49 @@ function extractBlockTextForSearch(obj: any): string {
     return '';
 }
 
-export function applyOps(originalBlocks: any[], ops: any[]): { blocks: any[]; warnings: string[] } {
+/**
+ * Ajusta índices de ops `modify`, `delete` e `insert` para compensar el drift
+ * causado por inserciones/borrados anteriores en la misma respuesta del AI.
+ *
+ * El AI genera todos los índices relativos al snapshot que vio (pre-ops).
+ * Cuando una op `insert` o `delete` desplaza el array, las ops siguientes
+ * que usan índices fijos apuntarán a los bloques equivocados.
+ *
+ * Solo aplica cuando el AI declara `ops_are_sequential: true` en su JSON,
+ * indicando que los índices son del snapshot original y deben corregirse.
+ *
+ * Las ops `replace_text` y `patch_text` son content-addressed (no usan índice)
+ * y no necesitan reindexación.
+ */
+export function reindexOps(ops: any[]): any[] {
+    let offset = 0;
+    return ops.map(op => {
+        if (op.op === 'insert' && typeof op.after === 'number') {
+            const adjusted = { ...op, after: op.after + offset };
+            offset += 1;
+            return adjusted;
+        }
+        if (op.op === 'delete' && typeof op.index === 'number') {
+            const adjusted = { ...op, index: op.index + offset };
+            offset -= 1;
+            return adjusted;
+        }
+        if (op.op === 'modify' && typeof op.index === 'number') {
+            return { ...op, index: op.index + offset };
+        }
+        if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
+            return { ...op, from: op.from + offset, to: op.to + offset };
+        }
+        return op;
+    });
+}
+
+export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[] } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
-    const valid = ops.filter(op => op && typeof op.op === 'string');
+    const rawOps = ops.filter(op => op && typeof op.op === 'string');
+    // Si el AI declaró ops_are_sequential, corregir drift de índices antes de aplicar
+    const valid = opsAreSequential ? reindexOps(rawOps) : rawOps;
 
     for (const op of valid) {
         if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
@@ -1064,7 +1135,7 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
 
     const grepSearchTool: ToolDeclaration = {
         name: 'grep_search',
-        description: 'Busca contenido en los bloques del documento utilizando una expresión regular (Regex). Es extremadamente rápida y exacta. Devuelve el número de bloque y el contenido que hace match.',
+        description: 'Busca contenido en los bloques del documento utilizando una expresión regular (Regex). Es extremadamente rápida y exacta. Devuelve el número de bloque y el contenido que hace match. CUÁNDO NO USAR: No la uses si el texto que buscas puede tener variaciones de formato o acento; en ese caso usa search_document. PREFIERE SOBRE: search_document cuando conoces el patrón exacto (ej: un apellido, un número, una cita). CASOS BORDE: Si no hay resultados, intenta sin diacríticos o con alternativas (ej: "Garc[ií]a" en vez de "García").',
         parameters: {
             type: 'object',
             properties: {
@@ -1078,7 +1149,7 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
 
     const searchDocumentTool: ToolDeclaration = {
         name: 'search_document',
-        description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo específico. Devuelve el bloque coincidente MÁS los N bloques vecinos (context_radius). Úsala para localizar secciones antes de editarlas.',
+        description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo específico. Devuelve el bloque coincidente MÁS los N bloques vecinos (context_radius). Úsala para localizar secciones antes de editarlas. CUÁNDO NO USAR: No la uses si el bloque ya está visible en el CONTEXTO DE LECTURA del sistema. No repitas la misma query dos veces. PREFIERE SOBRE: read_blocks cuando no sabes el índice exacto del bloque. PREFIERE SOBRE: grep_search cuando el texto puede tener variaciones de formato. CASOS BORDE: Usa type="Reference" para buscar solo en bibliografía; usa full_json=true si vas a editar el bloque.',
         parameters: {
             type: 'object',
             properties: {
@@ -1092,7 +1163,7 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
 
     const readBlocksTool: ToolDeclaration = {
         name: 'read_blocks',
-        description: 'Lee un rango específico de bloques del documento por índice (MÁXIMO 30 bloques por llamada, si pides un rango mayor se truncará silenciosamente). Equivale a leer líneas X a Y en un editor de código. Útil para inspeccionar el contenido exacto de una sección antes de editarla.',
+        description: 'Lee un rango específico de bloques del documento por índice (MÁXIMO 30 bloques por llamada, si pides un rango mayor se truncará silenciosamente). Equivale a leer líneas X a Y en un editor de código. Útil para inspeccionar el contenido exacto de una sección antes de editarla. CUÁNDO NO USAR: No la uses sin antes conocer el índice aproximado; primero usa grep_search o search_document para localizar el bloque. No la uses si el bloque ya está en el contexto de lectura. PREFIERE SOBRE: search_document cuando ya conoces el índice del bloque y quieres ver sus vecinos en rango.',
         parameters: {
             type: 'object',
             properties: {
@@ -1124,11 +1195,12 @@ async function planToolCallsWithRest(
     blockCount?: number,
     zaiModels?: ZaiModelId[],
     disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const modelId = primaryModel || 'gemini-2.5-flash-lite';
     info(`[planner] REST model=${modelId}`);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
 
     try {
         const res = await fetch(endpoint, {
@@ -1176,6 +1248,7 @@ async function planToolCallsWithCli(
     blockCount?: number,
     zaiModels?: ZaiModelId[],
     disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const cliModels = buildGeminiCliOptions(fallbackModels);
     info(`[planner] CLI model=${cliModels.apiModelId} fallbacks=[${(cliModels.fallbackModelIds ?? []).join(', ')}]`);
@@ -1187,7 +1260,7 @@ async function planToolCallsWithCli(
         enableGoogleSearch: false,
         failFastOnRateLimit: cliFallbackToApiEnabled,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -1245,8 +1318,9 @@ async function planToolCallsWithCopilot(
     blockCount?: number,
     zaiModels?: ZaiModelId[],
     disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -1292,11 +1366,12 @@ async function planToolCallsWithClaudeCode(
     docHeadings: string[] = [],
     blockCount?: number,
     disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools
         .map(t => `- ${t.name}: ${t.description}`)
         .join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown, sin bloques de código, sin comillas envolventes, sin comentarios.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -1334,9 +1409,10 @@ async function planToolCallsWithZai(
     docHeadings: string[] = [],
     blockCount?: number,
     disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -1372,9 +1448,10 @@ async function planToolCallsWithCodex(
     docHeadings: string[] = [],
     blockCount?: number,
     disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -1425,6 +1502,7 @@ export async function planToolCalls(
         codexToken?: string;
         codexModel?: string;
         disableEnrichment?: boolean;
+        skills?: import('@/lib/skills').Skill[];
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
@@ -1434,12 +1512,13 @@ export async function planToolCalls(
     const executedTools = options.executedTools ?? [];
     const docHeadings = options.docHeadings ?? [];
     const blockCount = options.blockCount;
+    const skills = options.skills;
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
             message, docTitle, options.githubToken, availableTools, options.copilotModel,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment),
+            Boolean(options.disableEnrichment), skills,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1449,7 +1528,7 @@ export async function planToolCalls(
             message, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey, Boolean(options.cliFallbackToApiEnabled),
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment),
+            Boolean(options.disableEnrichment), skills,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1458,7 +1537,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithClaudeCode(
             message, docTitle, availableTools, options.claudeCodePath, options.claudeCodeModel,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment),
+            Boolean(options.disableEnrichment), skills,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1467,7 +1546,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithZai(
             message, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment),
+            Boolean(options.disableEnrichment), skills,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1476,7 +1555,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithCodex(
             message, docTitle, options.codexToken, options.codexModel, availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment),
+            Boolean(options.disableEnrichment), skills,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -1486,7 +1565,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithRest(
             message, docTitle, options.apiKey, availableTools, fallbackModels[0],
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment),
+            Boolean(options.disableEnrichment), skills,
         );
         return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
     }
@@ -2206,9 +2285,15 @@ export async function POST(req: Request) {
             ]);
 
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
-            const editScope = hasDocument ? classifyEditScope(effectiveMessage) : 'full';
+            // Usa clasificación LLM minimal (con timeout 2s + fallback a 'full') para docs grandes
+            const editScope = hasDocument
+                ? await classifyEditScopeLLM(effectiveMessage, blocks.length, callModelForSummary)
+                : 'full';
             const sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
+
+            // Cargar skills para routing hints en el planner
+            const loadedSkills = loadSkills();
 
             // Emitir estado inicial para mantener la conexión viva
             await send({ status: 'thinking' });
@@ -2329,6 +2414,7 @@ export async function POST(req: Request) {
                     codexToken,
                     codexModel,
                     disableEnrichment,
+                    skills: loadedSkills,
                 }, toolContextStr + loopProgressNote);
 
                 // Filtrar herramientas ya ejecutadas — web_search y search_document pueden repetirse con queries/tipos distintos
@@ -2392,6 +2478,7 @@ export async function POST(req: Request) {
                                 executedTools: executedToolNames,
                                 docHeadings,
                                 blockCount: blocks?.length,
+                                skills: loadedSkills,
                             }, toolContextStr + hint);
                             const filteredRetry = (retriedCalls ?? []).filter(c => !executedToolNames.includes(c.name));
                             if (filteredRetry.length > 0) {
@@ -2851,6 +2938,7 @@ export async function POST(req: Request) {
                 focalIndices,
                 documentToolContext: documentToolContext || undefined,
                 promptVariant: selectPromptVariant(provider),
+                toolContextLength: (documentToolContext ?? '').length,
             }) + retryGenContext;
 
             // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
@@ -3097,7 +3185,8 @@ export async function POST(req: Request) {
                         snapshotVersion(sessionId, blocks, effectiveMessage || message || '');
                     }
                     // Aplicar operaciones quirúrgicas sobre el array original
-                    const opsResult = applyOps(blocks, parsed.ops);
+                    // Si el AI declaró ops_are_sequential, activar reindexación de drift
+                    const opsResult = applyOps(blocks, parsed.ops, parsed.ops_are_sequential === true);
                     finalBlocks = opsResult.blocks;
                     opsWarnings = opsResult.warnings;
 
@@ -3217,6 +3306,24 @@ export async function POST(req: Request) {
                     });
                     await send({ reasoning_step: verifyStep });
                     await send({ verification_result: verificationData });
+                }
+
+                // ── Verificación AI asíncrona (fire-and-forget) para ediciones de alto riesgo ──
+                // Inspirado en el patrón VerificationAgent de Claude Code.
+                // No bloquea la respuesta principal; el resultado llega como evento SSE adicional.
+                if (finalBlocks && shouldVerifyEdit(editScope, Array.isArray(parsed?.ops) ? parsed.ops.length : 0)) {
+                    verifyEditWithAi({
+                        originalBlocks: blocks ?? [],
+                        finalBlocks,
+                        userMessage: intentMessage || effectiveMessage,
+                        editScope,
+                        opCount: Array.isArray(parsed?.ops) ? parsed.ops.length : 0,
+                        callModel: callModelForSummary,
+                    }).then(result => {
+                        if (!result.passed && result.issues.length > 0) {
+                            send({ verification_ai: result }).catch(() => {});
+                        }
+                    }).catch(() => {});
                 }
 
                 // ── Paso de reflexión final ─────────────────────────────────────────────

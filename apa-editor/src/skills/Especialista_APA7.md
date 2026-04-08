@@ -3,6 +3,7 @@ name: Especialista_APA7
 role: formatter
 description: Úsalo para revisiones estrictas de formato, incluyendo niveles de encabezados, sangrías, cursivas en referencias y normas específicas del manual APA 7ma edición.
 maxLoops: 1
+planner_hints: "Usar para revisión de FORMATO APA (encabezados, sangrías, cursivas, niveles de heading). NO usar si el usuario solo edita contenido del texto. Preferir sobre Editor_Principal para preguntas sobre reglas específicas del manual APA 7."
 ---
 
 # Especialista en Normas APA 7 (Formatter)

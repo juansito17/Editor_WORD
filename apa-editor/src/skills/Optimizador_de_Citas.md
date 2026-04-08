@@ -3,6 +3,7 @@ name: Optimizador_de_Citas
 role: citation_optimizer
 maxLoops: 1
 description: Úsalo para maximizar el respaldo bibliográfico de un párrafo sacando provecho de las referencias cargadas. Transforma afirmaciones simples en oraciones sólidamente citadas.
+planner_hints: "Usar cuando el usuario quiere agregar más citas a párrafos que ya existen, o fortalecer el respaldo bibliográfico de afirmaciones concretas. NO usar para corregir formato de citas existentes — para eso usa Motor_de_Citacion_Correct. Requiere que haya referencias cargadas en el documento."
 ---
 
 # Optimizador de Citas Bibliográficas
