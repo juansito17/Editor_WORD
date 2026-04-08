@@ -6,7 +6,7 @@
 
 export type ReasoningPhase = 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect';
 export type StepOutcome = 'ok' | 'partial' | 'skipped' | 'failed';
-export type StepStatus = 'pending' | 'running' | 'done' | 'skipped';
+export type StepStatus = 'pending' | 'running' | 'completed' | 'skipped';
 
 export interface ReasoningStep {
     phase: ReasoningPhase;

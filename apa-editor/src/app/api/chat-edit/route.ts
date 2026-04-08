@@ -2529,34 +2529,61 @@ export async function POST(req: Request) {
                 }
 
                 // Emitir cada herramienta planificada como step pendiente antes de ejecutar
-                const toolStepLabel = (name: string): string => {
-                    if (name === 'web_search') return 'Búsqueda web';
-                    if (name === 'verify_links') return 'Verificar enlaces';
-                    if (name === 'fetch_reference_content') return 'Leer fuentes';
-
-                    if (name === 'resolve_doi') return 'Resolver DOI';
-                    if (name === 'correct_in_text_citations') return 'Corregir citas';
-                    if (name === 'enforce_parenthetical_citations') return 'Formato parentético';
-                    if (name === 'audit_in_text_citations') return 'Auditar citas';
-                    if (name === 'correct_references') return 'Corregir referencias';
-                    if (name === 'plan_long_form_writing') return 'Planificar escritura';
-                    if (name === 'search_document') return 'Buscar en documento';
-                    if (name === 'read_blocks') return 'Leer bloques';
-                    if (name.startsWith('skill_')) return name.replace('skill_', '');
-                    return name;
+                // Genera label + detail para cada herramienta planificada
+                // label: nombre legible de la herramienta (mostrado como heading bold)
+                // detail: contexto del argumento (query, índices, url...) — mostrado como descripción
+                const toolStepInfo = (name: string, args?: Record<string, unknown>): { label: string; detail: string } => {
+                    const arg = args ?? {};
+                    if (name === 'web_search') {
+                        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 60)}"` : '';
+                        return { label: 'Búsqueda web', detail: q };
+                    }
+                    if (name === 'verify_links') return { label: 'Verificar enlaces', detail: '' };
+                    if (name === 'fetch_reference_content') {
+                        const u = typeof arg.url === 'string' ? (() => { try { return new URL(arg.url as string).hostname; } catch { return (arg.url as string).slice(0, 40); } })() : '';
+                        return { label: 'Leer fuente', detail: u };
+                    }
+                    if (name === 'resolve_doi') {
+                        const d = typeof arg.doi === 'string' ? arg.doi.slice(0, 40) : '';
+                        return { label: 'Resolver DOI', detail: d };
+                    }
+                    if (name === 'correct_in_text_citations') return { label: 'Corregir citas', detail: 'formato APA 7 intratextual' };
+                    if (name === 'enforce_parenthetical_citations') return { label: 'Formato parentético', detail: 'convertir a (Autor, Año)' };
+                    if (name === 'audit_in_text_citations') return { label: 'Auditar citas', detail: 'detectar citas huérfanas' };
+                    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'lista bibliográfica APA 7' };
+                    if (name === 'plan_long_form_writing') return { label: 'Planificar escritura', detail: 'estructura por secciones' };
+                    if (name === 'search_document' || name === 'grep_search') {
+                        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
+                        return { label: 'Buscar en documento', detail: q };
+                    }
+                    if (name === 'read_blocks') {
+                        const indices = Array.isArray(arg.block_indices) ? `bloques [${(arg.block_indices as number[]).slice(0, 4).join(', ')}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]` : '';
+                        return { label: 'Leer bloques', detail: indices };
+                    }
+                    if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
+                    if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
+                    if (name === 'edit_comments') return { label: 'Editar comentarios', detail: '' };
+                    if (name === 'ask_clarification') return { label: 'Pedir aclaración', detail: '' };
+                    if (name === 'edit_chart') return { label: 'Editar gráfica', detail: '' };
+                    if (name.startsWith('skill_')) {
+                        const skillName = name.replace('skill_', '').replace(/_/g, ' ');
+                        return { label: `Activar skill`, detail: skillName };
+                    }
+                    return { label: name.replace(/_/g, ' '), detail: '' };
                 };
                 const plannedSteps: Map<string, ReasoningStep> = new Map();
                 for (const call of callsToRun) {
-                    const ps = addStep(chain, { phase: 'execute', label: toolStepLabel(call.name), toolName: call.name, status: 'pending', detail: '' });
+                    const { label, detail } = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
+                    const ps = addStep(chain, { phase: 'execute', label, toolName: call.name, status: 'pending', detail });
                     await send({ reasoning_step: ps });
                     plannedSteps.set(call.name, ps);
                 }
                 let executedAny = false;
 
                 // Helper para transicionar el step pre-emitido de pending → running → done
-                const markStep = async (toolName: string, status: 'running' | 'done') => {
+                const markStep = async (toolName: string, status: 'running' | 'completed') => {
                     const ps = plannedSteps.get(toolName);
-                    if (ps) await send({ reasoning_step: { ...ps, status, outcome: status === 'done' ? 'ok' as const : undefined } });
+                    if (ps) await send({ reasoning_step: { ...ps, status, outcome: status === 'completed' ? 'ok' as const : undefined } });
                 };
 
                 for (const call of callsToRun) {
@@ -2580,7 +2607,7 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'done');
+                        await markStep(call.name, 'completed');
                         continue;
                     }
                     if (call.name === 'enforce_parenthetical_citations') {
@@ -2592,7 +2619,7 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'done');
+                        await markStep(call.name, 'completed');
                         continue;
                     }
                     if (call.name === 'audit_in_text_citations') {
@@ -2615,21 +2642,29 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0audit, 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'done');
+                        await markStep(call.name, 'completed');
                         continue;
                     }
                     if (call.name === 'correct_references') {
-                        await markStep(call.name, 'running');
-                        const detail = disableEnrichment
-                            ? 'Usando contexto local del documento únicamente (enriquecimiento externo deshabilitado).'
-                            : 'Consultando Crossref y fuentes web para enriquecer la lista de referencias';
-                        const refSearchStep = addStep(chain, { phase: 'execute', label: 'Buscando contexto para referencias', detail, toolName: call.name });
-                        await send({ thought: 'Iniciando búsqueda de contexto para referenciación...', reasoning_step: refSearchStep });
-                        await send({ status: 'searching' });
+                        // Actualizar el planned step con el detail correcto según modo de enriquecimiento
+                        // disableEnrichment = CrossRef/DOI deshabilitado. La búsqueda web (web_search) es independiente.
+                        const hasWebKey = !!effectiveApiKey?.trim();
+                        const refDetail = disableEnrichment
+                            ? hasWebKey ? 'búsqueda web · sin Crossref' : 'solo contexto local del documento'
+                            : 'búsqueda web + Crossref';
+                        const refPlanned = plannedSteps.get(call.name);
+                        if (refPlanned) {
+                            const updated = { ...refPlanned, detail: refDetail };
+                            plannedSteps.set(call.name, updated);
+                            await send({ reasoning_step: { ...updated, status: 'running' } });
+                        } else {
+                            await markStep(call.name, 'running');
+                        }
+                        // Emitir status 'searching' si hay búsqueda web activa (con o sin Crossref)
+                        if (hasWebKey) await send({ status: 'searching' });
                         const t0ref = Date.now();
                         const lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey, disableEnrichment);
                         await send({ status: 'reviewing_references' });
-                        await send({ thought: 'Evaluando y corrigiendo lista de referencias...', status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
                             blocks: blocks ?? [],
                             provider,
@@ -2649,7 +2684,7 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'done');
+                        await markStep(call.name, 'completed');
                         continue;
                     }
                     if (call.name === 'resolve_comments') {
@@ -2668,30 +2703,29 @@ export async function POST(req: Request) {
                         executedAny = true;
                         continue;
                     }
-                    let toolExecStep: ReasoningStep;
-                    if (call.name === 'search_document') {
-                        await markStep(call.name, 'running');
-                        const sqQuery = String(call.args.query ?? '');
-                        toolExecStep = addStep(chain, {
-                            phase: 'execute',
-                            label: 'Buscando en documento',
-                            detail: `"${sqQuery}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`,
-                            toolName: call.name,
-                            status: 'running',
-                        });
+                    // Actualizar el planned step con detalle dinámico y transicionar a 'running'
+                    // (en lugar de crear un segundo step duplicado)
+                    let plannedStep = plannedSteps.get(call.name);
+                    if (call.name === 'search_document' || call.name === 'grep_search') {
+                        const sqQuery = String(call.args.query ?? call.args.regex ?? '');
+                        const dynamicDetail = `"${sqQuery.slice(0, 50)}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`;
+                        if (plannedStep) {
+                            // Actualizar el Map con el detail dinámico para que markStep('completed') lo preserva
+                            plannedStep = { ...plannedStep, detail: dynamicDetail };
+                            plannedSteps.set(call.name, plannedStep);
+                            await send({ reasoning_step: { ...plannedStep, status: 'running' } });
+                        }
                     } else if (call.name === 'read_blocks') {
-                        await markStep(call.name, 'running');
-                        toolExecStep = addStep(chain, {
-                            phase: 'execute',
-                            label: 'Leyendo bloques',
-                            detail: `[${call.args.from ?? 0}–${call.args.to ?? '?'}]`,
-                            toolName: call.name,
-                            status: 'running',
-                        });
+                        const dynamicDetail = `[${call.args.from ?? 0}–${call.args.to ?? '?'}]`;
+                        if (plannedStep) {
+                            plannedStep = { ...plannedStep, detail: dynamicDetail };
+                            plannedSteps.set(call.name, plannedStep);
+                            await send({ reasoning_step: { ...plannedStep, status: 'running' } });
+                        }
                     } else {
-                        toolExecStep = addStep(chain, { phase: 'execute', label: `Ejecutando: ${call.name}`, detail: `Herramienta: ${call.name}`, toolName: call.name });
+                        await markStep(call.name, 'running');
                     }
-                    await send({ reasoning_step: toolExecStep });
+                    const toolExecStep = plannedStep ?? addStep(chain, { phase: 'execute', label: call.name, detail: '', toolName: call.name, status: 'running' });
                     const toolStartMs = Date.now();
                     const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle, chain, disableEnrichment);
                     if (!rawResult) {
@@ -2753,21 +2787,20 @@ export async function POST(req: Request) {
                     }
                     if (call.name === 'web_search') {
                         webContext += `\n\n${result}`;
-                        const webDoneStep = addStep(chain, { phase: 'execute', label: 'Búsqueda web completada', detail: 'Contexto web disponible para el agente', toolName: call.name, outcome: 'ok' });
-                        await send({ thought: `Búsqueda en internet finalizada con éxito.`, reasoning_step: webDoneStep });
+                        await markStep(call.name, 'completed');
                     } else if (call.name === 'verify_links') {
                         verifyContext += `\n\n${result}`;
-                        const verifyDoneStep = addStep(chain, { phase: 'execute', label: 'Verificación de links completada', detail: 'Estado HTTP de URLs disponible', toolName: call.name, outcome: 'ok' });
-                        await send({ thought: `Procesamiento de estado HTTP de los links completado.`, reasoning_step: verifyDoneStep });
+                        await markStep(call.name, 'completed');
                     } else if (call.name === 'resolve_doi') {
                         doiContext += `\n\n${result}`;
-                        const doiDoneStep = addStep(chain, { phase: 'execute', label: 'DOI resuelto', detail: 'Metadatos Crossref disponibles', toolName: call.name, outcome: 'ok' });
-                        await send({ thought: `Metadatos recuperados vía Crossref DOI.`, reasoning_step: doiDoneStep });
+                        await markStep(call.name, 'completed');
                     } else if (call.name === 'plan_long_form_writing') {
                         longFormContext += `\n\n${result}`;
                         longFormToolApplied = true;
+                        await markStep(call.name, 'completed');
                     } else if (call.name === 'add_comments' || call.name === 'edit_comments') {
                         skillContext += `\n\n${result}`;
+                        await markStep(call.name, 'completed');
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
                         // Actualizar complexity según el skill activo (tabla formal en taskClassifier)
@@ -2777,6 +2810,10 @@ export async function POST(req: Request) {
                             complexity = skillTier;
                             info(`[task] complexity actualizada por skill=${activatedSkillRole} → ${skillTier}`);
                         }
+                        await markStep(call.name, 'completed');
+                    } else {
+                        // search_document, grep_search, read_blocks, etc.
+                        await markStep(call.name, 'completed');
                     }
                     // Registrar resultado para detección de bucles (QW-4: progress tracking por hash)
                     recordToolCallResults(loopDetectionState, [call], [result]);
@@ -2886,25 +2923,32 @@ export async function POST(req: Request) {
             }
 
             if (parentheticalCitationResult) {
-                const explanation = parentheticalCitationResult.modifiedBlocks > 0
-                    ? `Convertí las citas intratextuales al formato parentético APA 7 (Autor, Año). Bloques modificados: ${parentheticalCitationResult.modifiedBlocks}.`
+                const modCount = parentheticalCitationResult.modifiedBlocks ?? 0;
+                const explanation = modCount > 0
+                    ? `Convertí las citas intratextuales al formato parentético APA 7 (Autor, Año). Bloques modificados: ${modCount}.`
                     : 'Revisé las citas intratextuales y ya estaban en formato parentético APA 7.';
-                await send({ blocks: parentheticalCitationResult.blocks, explanation, citationReview: parentheticalCitationResult });
+                const parReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: modCount > 0 ? `${modCount} bloque${modCount !== 1 ? 's' : ''} con citas corregido${modCount !== 1 ? 's' : ''}` : 'Citas ya en formato correcto', outcome: 'ok' });
+                await send({ reasoning_step: parReflect, blocks: parentheticalCitationResult.blocks, explanation, citationReview: parentheticalCitationResult });
                 return;
             }
 
             if (citationCorrectionResult) {
-                await send({ blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
+                const citCount = citationCorrectionResult.blocks?.length ?? 0;
+                const citReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: `Citas APA 7 corregidas · ${citCount} bloque${citCount !== 1 ? 's' : ''}`, outcome: 'ok' });
+                await send({ reasoning_step: citReflect, blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
                 return;
             }
 
             if (citationAuditResult) {
-                await send({ explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
+                const auditReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: `Auditoría completada · ${citationAuditResult.issues?.length ?? 0} problemas encontrados`, outcome: 'ok' });
+                await send({ reasoning_step: auditReflect, explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
                 return;
             }
 
             if (referenceCorrectionResult) {
-                await send({ blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
+                const refCount = referenceCorrectionResult.blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
+                const refReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: `${refCount} referencia${refCount !== 1 ? 's' : ''} corregida${refCount !== 1 ? 's' : ''}`, outcome: 'ok' });
+                await send({ reasoning_step: refReflect, blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
                 return;
             }
 

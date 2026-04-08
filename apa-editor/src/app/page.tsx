@@ -4426,10 +4426,27 @@ ${baseMsg}` : ''}`
                         </div>
                         {(msg.reasoningSteps && msg.reasoningSteps.length > 0 || msg.thoughts && msg.thoughts.length > 0) && (() => {
                           const isOpen = expandedThoughts.has(i);
-                          const stepCount = msg.reasoningSteps?.length ?? 0;
-                          const thoughtCount = msg.thoughts?.length ?? 0;
+                          const steps: ReasoningStep[] = msg.reasoningSteps ?? [];
+                          // El mensaje terminó si ya tiene contenido final (no es placeholder de carga)
+                          const msgFinished = typeof msg.content === 'string' && msg.content !== '' &&
+                            msg.content !== '__thinking__' && msg.content !== '__searching__' &&
+                            msg.content !== '__checkpoint__';
+                          // Si el mensaje terminó, ningún paso sigue "corriendo" aunque no se haya marcado
+                          const hasRunning = !msgFinished && steps.some(s => s.status === 'running' || s.status === 'pending');
+                          const doneCount = msgFinished ? steps.length : steps.filter(s => s.status === 'completed').length;
+                          const totalCount = steps.length;
+
+                          // Cabecera dinámica: muestra el paso activo mientras corre, o resumen cuando termina
+                          const activeStep = steps.find(s => s.status === 'running');
+                          const headerLabel = hasRunning && activeStep
+                            ? activeStep.label
+                            : totalCount > 0
+                              ? `${doneCount} paso${doneCount !== 1 ? 's' : ''} ejecutado${doneCount !== 1 ? 's' : ''}`
+                              : 'Ver proceso';
+
                           return (
-                            <div className="mb-2 rounded-lg border border-neutral-200 text-xs overflow-hidden">
+                            <div className="mb-2 rounded-lg border border-neutral-200 text-xs overflow-hidden font-mono">
+                              {/* ── Cabecera colapsable ── */}
                               <button
                                 onClick={() => setExpandedThoughts(prev => {
                                   const next = new Set(prev);
@@ -4438,87 +4455,128 @@ ${baseMsg}` : ''}`
                                 })}
                                 className="w-full cursor-pointer select-none px-3 py-1.5 font-medium text-neutral-500 flex items-center justify-between gap-1.5 hover:bg-neutral-100 transition-colors bg-neutral-50"
                               >
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-neutral-400">⚙</span>
-                                  <span>Ver proceso{stepCount > 0 ? ` · ${stepCount} pasos` : ''}</span>
-                                </div>
-                                <span className={`transition-transform duration-200 text-neutral-400 text-[10px] ${isOpen ? 'rotate-180' : ''}`}>▼</span>
-                              </button>
-                              {isOpen && (
-                                <div className="px-2.5 pb-2.5 pt-1.5 border-t border-neutral-200 space-y-1.5">
-                                  {/* Plan de tarea */}
-                                  {msg.taskPlan && (
-                                    <div className="rounded border border-blue-100 bg-blue-50/60 px-2.5 py-2 text-xs text-blue-800 mb-2">
-                                      <p className="font-semibold mb-1">Plan de ejecución · <span className="font-normal opacity-70">{{
-                                        simple_edit: 'Edición',
-                                        format_review: 'Revisión de formato',
-                                        citation_review: 'Revisión de citas',
-                                        reference_correction: 'Corrección de referencias',
-                                        research_edit: 'Investigación + edición',
-                                        long_form: 'Escritura extendida',
-                                        consistency_check: 'Verificación de consistencia',
-                                        translation: 'Traducción',
-                                        general_query: 'Consulta',
-                                      }[msg.taskPlan.taskType as string] ?? msg.taskPlan.taskType}</span></p>
-                                      <ol className="list-decimal pl-4 space-y-0.5">
-                                        {msg.taskPlan.steps.map((step: string, si: number) => <li key={si}>{step}</li>)}
-                                      </ol>
-                                    </div>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {hasRunning ? (
+                                    <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                                  ) : (
+                                    <span className="shrink-0 text-emerald-500 text-[11px]">✓</span>
                                   )}
-                                  {/* Timeline de razonamiento */}
-                                  {msg.reasoningSteps && msg.reasoningSteps.map((step: ReasoningStep, idx: number) => {
-                                    const phaseIcon: Record<string, string> = { plan: '◦', skill_route: '◈', execute: '◎', verify: '✓', reflect: '✦' };
-                                    const phaseColor: Record<string, string> = {
-                                      plan: 'text-neutral-400',
-                                      skill_route: 'text-indigo-500',
-                                      execute: 'text-emerald-600',
-                                      verify: step.outcome === 'partial' ? 'text-amber-500' : 'text-emerald-500',
-                                      reflect: 'text-indigo-500',
-                                    };
-                                    const isPending = step.status === 'pending';
-                                    const isRunning = step.status === 'running';
-                                    const stepIcon = isPending ? '○' : isRunning ? '⟳' : (phaseIcon[step.phase] ?? '·');
-                                    const stepColor = isPending
-                                      ? 'text-neutral-300'
+                                  <span className={`truncate ${hasRunning ? 'text-blue-600' : 'text-neutral-500'}`}>{headerLabel}</span>
+                                </div>
+                                <span className={`shrink-0 transition-transform duration-200 text-neutral-400 text-[10px] ${isOpen ? 'rotate-180' : ''}`}>▼</span>
+                              </button>
+
+                              {isOpen && (
+                                <div className="px-2.5 pb-2.5 pt-2 border-t border-neutral-100 space-y-0.5">
+
+                                  {/* ── Lista de pasos estilo TaskListV2 de Claude Code ── */}
+                                  {steps.map((step: ReasoningStep, idx: number) => {
+                                    // Si el mensaje ya terminó, todos los pasos se consideran completados
+                                    const isDone = step.status === 'completed' || msgFinished;
+                                    const isRunning = !msgFinished && step.status === 'running';
+                                    const isPending = !msgFinished && step.status === 'pending';
+                                    const isError = step.outcome === 'failed';
+                                    const isPartial = step.outcome === 'partial';
+
+                                    // Icono de estado (igual que Claude Code TaskListV2)
+                                    // ✓ completado, ▪ en progreso (spinner), ▫ pendiente
+                                    const statusIcon = isDone
+                                      ? isError ? '✗' : isPartial ? '⚠' : '✓'
+                                      : isRunning ? null  // spinner SVG abajo
+                                      : '▫';
+
+                                    // Color del icono
+                                    const iconColor = isDone
+                                      ? isError ? 'text-red-500' : isPartial ? 'text-amber-500' : 'text-emerald-500'
+                                      : isRunning ? 'text-blue-400'
+                                      : 'text-neutral-300';
+
+                                    // Estilo del label
+                                    const labelStyle = isDone
+                                      ? 'text-neutral-400 line-through decoration-neutral-300'
                                       : isRunning
-                                        ? 'text-blue-400'
-                                        : (phaseColor[step.phase] ?? 'text-neutral-400');
+                                        ? 'text-neutral-800 font-semibold'
+                                        : 'text-neutral-400';
+
+                                    // Etiqueta de fase (solo para pasos no-execute)
+                                    const phaseTag: Record<string, string> = {
+                                      plan: 'planificar',
+                                      skill_route: 'skill',
+                                      verify: 'verificar',
+                                      reflect: 'revisar',
+                                    };
+                                    const tag = phaseTag[step.phase];
+
                                     return (
-                                      <div key={idx} className="flex items-start gap-1.5">
-                                        <span className={`shrink-0 mt-0.5 ${stepColor}${isRunning ? ' animate-pulse' : ''}`}>{stepIcon}</span>
-                                        <div className="min-w-0">
-                                          <span className={`font-medium${isPending ? ' text-neutral-400' : ''}`}>{step.label}</span>
-                                          {step.confidence !== undefined && (
-                                            <span className="ml-1.5 inline-block rounded-full bg-blue-100 px-1.5 py-0 text-[10px] text-blue-700 font-semibold">
-                                              {Math.round(step.confidence * 100)}%
-                                            </span>
+                                      <div key={idx} className={`flex items-start gap-2 py-0.5 px-1 rounded transition-colors ${isRunning ? 'bg-blue-50/60' : ''}`}>
+                                        {/* Icono de estado */}
+                                        <span className={`shrink-0 w-3.5 text-center mt-[1px] ${iconColor}`}>
+                                          {isRunning ? (
+                                            <span className="inline-block w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                                          ) : (
+                                            <span className="text-[11px] leading-none">{statusIcon}</span>
                                           )}
-                                          {step.detail && <p className="text-neutral-400 leading-snug mt-0.5">{step.detail}</p>}
+                                        </span>
+
+                                        {/* Contenido */}
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            {/* Label principal — siempre se muestra */}
+                                            <span className={`text-[11px] leading-snug ${labelStyle}`}>
+                                              {step.label}
+                                            </span>
+                                            {/* Detalle del argumento: visible siempre que exista, distinto del label */}
+                                            {step.detail && step.detail !== step.label && (
+                                              <span className={`text-[10px] font-mono rounded px-1 py-0 ${
+                                                isRunning
+                                                  ? 'text-blue-700 bg-blue-100'
+                                                  : isDone
+                                                    ? 'text-neutral-500 bg-neutral-100'
+                                                    : 'text-neutral-400 bg-neutral-50'
+                                              }`}>
+                                                {step.detail}
+                                              </span>
+                                            )}
+                                            {/* Badge de fase para non-execute */}
+                                            {tag && (
+                                              <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-neutral-400 bg-neutral-100 rounded px-1 py-0">
+                                                {tag}
+                                              </span>
+                                            )}
+                                            {/* Confidence badge */}
+                                            {step.confidence !== undefined && (
+                                              <span className="shrink-0 inline-block rounded-full bg-blue-100 px-1.5 py-0 text-[9px] text-blue-700 font-semibold">
+                                                {Math.round(step.confidence * 100)}%
+                                              </span>
+                                            )}
+                                          </div>
                                         </div>
                                       </div>
                                     );
                                   })}
-                                  {/* Resultado de verificación — solo mostrar si hay advertencias */}
+
+                                  {/* ── Resultado de verificación ── */}
                                   {msg.verificationResult && !msg.verificationResult.passed && (
-                                    <div className="mt-1.5 rounded px-2 py-1.5 text-xs bg-amber-50 text-amber-700 border border-amber-100">
-                                      <p className="font-semibold">⚠ Advertencias</p>
+                                    <div className="mt-1.5 rounded px-2 py-1.5 bg-amber-50 text-amber-700 border border-amber-100">
+                                      <p className="font-semibold text-[10px] uppercase tracking-wide mb-0.5">⚠ Advertencias</p>
                                       {msg.verificationResult.checks.filter((c: VerificationCheck) => c.result !== 'ok').map((c: VerificationCheck, ci: number) => (
-                                        <p key={ci} className="mt-0.5 opacity-90">{c.name}: {c.detail}</p>
+                                        <p key={ci} className="mt-0.5 opacity-90 text-[11px]">{c.name}: {c.detail}</p>
                                       ))}
                                     </div>
                                   )}
-                                  {/* Pensamientos — colapsables */}
+
+                                  {/* ── Pensamientos colapsables ── */}
                                   {msg.thoughts && msg.thoughts.length > 0 && (
-                                    <details className="pt-1 border-t border-neutral-100 mt-1 group">
-                                      <summary className="flex items-center gap-1 text-xs text-neutral-400 cursor-pointer select-none list-none hover:text-neutral-600 transition-colors">
-                                        <span className="text-[10px]">💭</span>
-                                        <span>{msg.thoughts.length} pensamiento{msg.thoughts.length !== 1 ? 's' : ''} del modelo</span>
-                                        <span className="ml-auto text-[10px] group-open:rotate-180 transition-transform">▼</span>
+                                    <details className="pt-1.5 border-t border-neutral-100 mt-1.5 group">
+                                      <summary className="flex items-center gap-1.5 text-[11px] text-neutral-400 cursor-pointer select-none list-none hover:text-neutral-600 transition-colors">
+                                        <span className="opacity-60">💭</span>
+                                        <span>{msg.thoughts.length} pensamiento{msg.thoughts.length !== 1 ? 's' : ''}</span>
+                                        <span className="ml-auto text-[9px] group-open:rotate-180 transition-transform">▼</span>
                                       </summary>
-                                      <div className="mt-1.5 space-y-1">
+                                      <div className="mt-1.5 space-y-1 pl-1">
                                         {msg.thoughts.map((t: string, tidx: number) => (
-                                          <p key={tidx} className="flex items-start gap-1.5 leading-relaxed text-neutral-500 text-xs">
-                                            <span className="shrink-0 text-[10px] mt-0.5 opacity-60">💭</span>
+                                          <p key={tidx} className="flex items-start gap-1.5 leading-relaxed text-neutral-500 text-[11px]">
+                                            <span className="shrink-0 opacity-40 mt-0.5">💭</span>
                                             <span>{t}</span>
                                           </p>
                                         ))}

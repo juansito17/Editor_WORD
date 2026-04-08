@@ -98,6 +98,7 @@ export function loadSkills(): Skill[] {
 
     skillsCache = result;
     return skillsCache;
+}
 
 /** Busca una skill por nombre o por rol */
 export function findSkill(identifier: string): Skill | undefined {
