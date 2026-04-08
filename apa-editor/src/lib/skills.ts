@@ -25,17 +25,28 @@ export interface Skill {
     path: string;
 }
 
-/** 
+/** Cache de módulo para evitar lecturas repetidas de disco en cada ronda del planner */
+let skillsCache: Skill[] | null = null;
+
+/** Invalida el cache de skills (útil si los archivos .md cambian en desarrollo) */
+export function invalidateSkillsCache(): void {
+    skillsCache = null;
+}
+
+/**
  * Carga de forma síncrona las skills desde src/skills.
- * Se mantiene síncrono para simplicidad en las API routes.
+ * Usa un cache de módulo para evitar I/O repetido en requests multi-ronda.
  */
 export function loadSkills(): Skill[] {
+    if (skillsCache !== null) return skillsCache;
+
     const skillsDir = path.join(process.cwd(), 'src', 'skills');
     if (!fs.existsSync(skillsDir)) return [];
 
+    let result: Skill[] = [];
     try {
         const files = fs.readdirSync(skillsDir);
-        return files
+        result = files
             .filter((f: string) => f.endsWith('.md'))
             .map((f: string) => {
                 const fullPath = path.join(skillsDir, f);
@@ -84,12 +95,49 @@ export function loadSkills(): Skill[] {
         error('Error al cargar skills:', e);
         return [];
     }
-}
+
+    skillsCache = result;
+    return skillsCache;
 
 /** Busca una skill por nombre o por rol */
 export function findSkill(identifier: string): Skill | undefined {
     const skills = loadSkills();
     return skills.find(s => s.metadata.name === identifier || s.metadata.role === identifier);
+}
+
+/**
+ * Auto-selecciona el skill más relevante para un mensaje basándose en sus triggers.
+ * Se usa como fallback cuando el planner no elige ningún skill_* tool explícitamente.
+ * Inspirado en el sistema de searchHint per-tool de Claude Code.
+ *
+ * @param message Mensaje del usuario (en minúsculas internamente)
+ * @param skills Lista de skills cargados
+ * @returns El skill más relevante, o undefined si ninguno hace match
+ */
+export function selectSkillByTriggers(message: string, skills: Skill[]): Skill | undefined {
+    const msgLower = message.toLowerCase();
+    let bestSkill: Skill | undefined;
+    let bestScore = 0;
+
+    for (const skill of skills) {
+        const triggers = skill.metadata.triggers;
+        if (!triggers || triggers.length === 0) continue;
+        // Evitar el skill main_editor como fallback (es el default)
+        if (skill.metadata.role === 'main_editor') continue;
+
+        let score = 0;
+        for (const trigger of triggers) {
+            if (msgLower.includes(trigger.toLowerCase())) {
+                score++;
+            }
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestSkill = skill;
+        }
+    }
+
+    return bestScore > 0 ? bestSkill : undefined;
 }
 
 /**

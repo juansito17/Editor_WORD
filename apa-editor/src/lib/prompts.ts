@@ -1,5 +1,6 @@
 import { findSkill, buildSkillRoutingGuide, type Skill } from '@/lib/skills';
 import { getStaticPromptBase } from '@/lib/promptCache';
+import { buildBudgetedPrompt } from '@/lib/promptBudget';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -460,30 +461,92 @@ export function buildMainEditorPrompt(params: {
         ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
         : '';
 
-    // Presupuesto adaptativo: escala según tamaño del doc y tool context ya cargado
-    const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
-    const otherContextChars = [webContext, verifyContext, doiContext, skillContext, longFormContext, longFormDraftContext, selectionCtx, commentContext ?? ''].reduce((s, c) => s + c.length, 0);
-    const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget - otherContextChars);
-
-    // Sección dinámica del prompt (varía por request)
-    const dynamicPart = `Actúa como un editor experto de documentos APA 7.${webContext}${verifyContext}${doiContext}${skillContext}${longFormContext}${longFormDraftContext}${selectionCtx}${commentContext ?? ''}
-
-INSTRUCCIÓN DEL USUARIO:
-"${intentMessage || effectiveMessage}"
-
-PRIORIDAD OPERATIVA:
-- Obedece primero la intención literal del mensaje actual del usuario.
-- No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.
-
-${buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget })}${documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : ''}
-
-${buildTaskInstructions(agentRole, sectionInfo, editScope)}
-
-`;
-
     // Sección estática cacheada (formato de respuesta + reglas APA 7 de bloques)
     // Se construye una sola vez por proceso gracias a promptCache.ts
     const staticSuffix = getStaticEditorSuffix();
+
+    // Presupuesto adaptativo: escala según tamaño del doc y tool context ya cargado
+    const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
+    const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget);
+
+    const docSection = buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget });
+
+    // Usar buildBudgetedPrompt para garantizar que secciones críticas no sean desplazadas
+    // P1: instrucciones estáticas APA — nunca truncar
+    // P2: documento + instrucción del usuario — casi nunca truncar
+    // P3: skill/comment/selection context — truncar si hay presión
+    // P4: tool results (doi, verify, documentTool) — truncar si es necesario
+    // P5: web context y long form draft — truncar primero
+    const { prompt: dynamicPart } = buildBudgetedPrompt([
+        {
+            name: 'intro',
+            content: 'Actúa como un editor experto de documentos APA 7.',
+            priority: 1,
+        },
+        {
+            name: 'skillContext',
+            content: skillContext,
+            priority: 3,
+        },
+        {
+            name: 'commentContext',
+            content: commentContext ?? '',
+            priority: 3,
+        },
+        {
+            name: 'selectionCtx',
+            content: selectionCtx,
+            priority: 3,
+        },
+        {
+            name: 'longFormContext',
+            content: longFormContext,
+            priority: 3,
+        },
+        {
+            name: 'userInstruction',
+            content: `\nINSTRUCCIÓN DEL USUARIO:\n"${intentMessage || effectiveMessage}"\n\nPRIORIDAD OPERATIVA:\n- Obedece primero la intención literal del mensaje actual del usuario.\n- No redirijas la tarea a corrección de citas/referencias si el usuario no lo pidió explícitamente en este mensaje.\n`,
+            priority: 2,
+        },
+        {
+            name: 'document',
+            content: '\n' + docSection,
+            priority: 2,
+            maxChars: documentCharBudget,
+        },
+        {
+            name: 'documentToolContext',
+            content: documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : '',
+            priority: 4,
+        },
+        {
+            name: 'taskInstructions',
+            content: '\n\n' + buildTaskInstructions(agentRole, sectionInfo, editScope) + '\n\n',
+            priority: 2,
+        },
+        {
+            name: 'doiContext',
+            content: doiContext,
+            priority: 4,
+        },
+        {
+            name: 'verifyContext',
+            content: verifyContext,
+            priority: 4,
+        },
+        {
+            name: 'webContext',
+            content: webContext,
+            priority: 5,
+            maxChars: 40_000,
+        },
+        {
+            name: 'longFormDraftContext',
+            content: longFormDraftContext,
+            priority: 5,
+            maxChars: 60_000,
+        },
+    ], TOTAL_PROMPT_CHAR_BUDGET - staticSuffix.length);
 
     const basePrompt = dynamicPart + staticSuffix;
 

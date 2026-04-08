@@ -128,9 +128,14 @@ Responde solo con JSON.`;
 
 /**
  * Determina si una edición debe ser verificada.
- * Criterios: referencias scope, o muchas ops, y verificación habilitada en env.
+ * Activo por defecto. Desactivar con DISABLE_AI_VERIFICATION=true.
+ *
+ * Activa cuando:
+ * - editScope es 'references', 'introduction', 'conclusion' o 'abstract'
+ * - o hay 3 o más operaciones (cualquier scope)
  */
 export function shouldVerifyEdit(editScope: EditScope, opCount: number): boolean {
-    if (process.env.ENABLE_AI_VERIFICATION !== 'true') return false;
-    return editScope === 'references' || opCount > 5;
+    if (process.env.DISABLE_AI_VERIFICATION === 'true') return false;
+    const sensitiveScopes: EditScope[] = ['references', 'introduction', 'conclusion', 'abstract'];
+    return sensitiveScopes.includes(editScope) || opCount >= 3;
 }

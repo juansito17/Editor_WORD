@@ -39,7 +39,7 @@ import {
 } from '@/lib/llm';
 import type { LLMMessage } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
-import { loadSkills, findSkill } from '@/lib/skills';
+import { loadSkills, findSkill, selectSkillByTriggers } from '@/lib/skills';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import { verifyEditWithAi, shouldVerifyEdit } from '@/lib/editVerifier';
 import {
@@ -71,6 +71,7 @@ import {
     classifyTaskType,
     classifyTaskComplexity,
     buildVisibleTaskSteps,
+    getSkillComplexity,
 } from '@/lib/taskClassifier';
 
 export { buildSearchQueries, performWebSearch };
@@ -2368,7 +2369,7 @@ export async function POST(req: Request) {
 
             // Clasificar complejidad y determinar maxLoops dinámico
             // blockCount se pasa para aumentar loops en documentos grandes (necesitan más rondas de lectura)
-            const { complexity, maxLoops: dynamicMaxLoops } = classifyTaskComplexity(
+            let { complexity, maxLoops: dynamicMaxLoops } = classifyTaskComplexity(
                 effectiveMessage,
                 hasDocument,
                 editScope,
@@ -2769,6 +2770,13 @@ export async function POST(req: Request) {
                         skillContext += `\n\n${result}`;
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
+                        // Actualizar complexity según el skill activo (tabla formal en taskClassifier)
+                        const activatedSkillRole = call.name.replace(/^skill_/, '');
+                        const skillTier = getSkillComplexity(activatedSkillRole);
+                        if (skillTier) {
+                            complexity = skillTier;
+                            info(`[task] complexity actualizada por skill=${activatedSkillRole} → ${skillTier}`);
+                        }
                     }
                     // Registrar resultado para detección de bucles (QW-4: progress tracking por hash)
                     recordToolCallResults(loopDetectionState, [call], [result]);
@@ -2904,7 +2912,17 @@ export async function POST(req: Request) {
             const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
 
             // skillContext ya fue llenado por el planner si llamó un skill_ tool.
-            // Si no llamó ninguno, el editor usa sus instrucciones base.
+            // Si no llamó ninguno, usar auto-selección por triggers como fallback.
+            if (!skillContext) {
+                const allSkills = loadSkills();
+                const autoSkill = selectSkillByTriggers(effectiveMessage || message || '', allSkills);
+                if (autoSkill) {
+                    skillContext = `\n\n[SKILL AUTO-SELECCIONADO: ${autoSkill.metadata.name}]\n${autoSkill.body}`;
+                    const autoTier = getSkillComplexity(autoSkill.metadata.role);
+                    if (autoTier) complexity = autoTier;
+                    info(`[skill] auto-seleccionado por triggers: ${autoSkill.metadata.name} (${autoSkill.metadata.role})`);
+                }
+            }
             const agentRole: AgentRole = 'writer';
 
             // Contexto de comentario siendo resuelto (solo flujo SOLUCIONAR)
