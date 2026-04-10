@@ -73,9 +73,10 @@ async function invokeModel(
     zaiModels?: ZaiModelId[],
     codexToken?: string,
     codexModel?: string,
+    codexReasoningEffort?: string,
 ): Promise<string> {
     const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel });
+    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort });
     return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
 }
 
@@ -220,6 +221,7 @@ export async function POST(req: Request) {
         zaiModels,
         codexToken,
         codexModel,
+        codexReasoningEffort,
     } = await req.json() as {
         text?: string;
         provider?: AiProviderId;
@@ -240,6 +242,7 @@ export async function POST(req: Request) {
         zaiModels?: ZaiModelId[];
         codexToken?: string;
         codexModel?: string;
+        codexReasoningEffort?: string;
     };
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -296,6 +299,7 @@ export async function POST(req: Request) {
                         zaiModels,
                         codexToken,
                         codexModel,
+                        codexReasoningEffort,
                     );
 
                     let actorBlocks = null;
@@ -333,6 +337,7 @@ export async function POST(req: Request) {
                                     zaiModels,
                                     codexToken,
                                     codexModel,
+                                    codexReasoningEffort,
                                 );
 
                                 verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
@@ -394,6 +399,7 @@ export async function POST(req: Request) {
                                     zaiModels,
                                     codexToken,
                                     codexModel,
+                                    codexReasoningEffort,
                                     signal,
                                     userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
                                         'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
@@ -427,6 +433,7 @@ export async function POST(req: Request) {
                                     zaiModels,
                                     codexToken,
                                     codexModel,
+                                    codexReasoningEffort,
                                     signal,
                                     userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                                 }),
@@ -487,6 +494,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             zaiModels,
                             codexToken,
                             codexModel,
+                            codexReasoningEffort,
                         );
 
                         const cleaned = stripCodeFences(rawCommentResult);

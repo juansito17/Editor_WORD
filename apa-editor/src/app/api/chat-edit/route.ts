@@ -538,6 +538,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
     zaiModels?: ZaiModelId[];
     codexToken?: string;
     codexModel?: string;
+    codexReasoningEffort?: string;
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
     const plannerInstructions = plannerSkill?.body ?? [
@@ -579,6 +580,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
             zaiModels: params.zaiModels,
             codexToken: params.codexToken,
             codexModel: params.codexModel,
+            codexReasoningEffort: params.codexReasoningEffort,
         });
 
         const parsed = parseJsonObject(raw);
@@ -611,6 +613,7 @@ async function generateWithProvider(params: {
     zaiModels?: ZaiModelId[];
     codexToken?: string;
     codexModel?: string;
+    codexReasoningEffort?: string;
 }): Promise<string> {
     const llm = createProvider({
         type: params.provider,
@@ -624,6 +627,7 @@ async function generateWithProvider(params: {
         zaiModels: params.zaiModels,
         codexToken: params.codexToken,
         codexModel: params.codexModel,
+        codexReasoningEffort: params.codexReasoningEffort,
     });
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
 }
@@ -644,6 +648,7 @@ export async function runLongFormSubagents(params: {
     zaiModels?: ZaiModelId[];
     codexToken?: string;
     codexModel?: string;
+    codexReasoningEffort?: string;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -717,6 +722,7 @@ export async function runLongFormSubagents(params: {
                         zaiModels: params.zaiModels,
                         codexToken: params.codexToken,
                         codexModel: params.codexModel,
+                        codexReasoningEffort: params.codexReasoningEffort,
                     }),
                     timeoutMs,
                     `subagente ${section.agentName}`,
@@ -1442,6 +1448,7 @@ async function planToolCallsWithCodex(
     docTitle: string,
     codexToken: string,
     codexModel: string | undefined,
+    codexReasoningEffort: string | undefined,
     availableTools: ToolDeclaration[],
     toolContext: string = '',
     memoryContext: string = '',
@@ -1462,7 +1469,7 @@ async function planToolCallsWithCodex(
     try {
         info(`[planner] Codex model=${codexModel ?? 'default'}`);
         const { OpenAICodexProvider } = await import('@/lib/llm/providers/openai-codex');
-        const llm = new OpenAICodexProvider(codexToken, codexModel as any);
+        const llm = new OpenAICodexProvider(codexToken, codexModel as any, codexReasoningEffort as any);
         const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
         const start = raw.indexOf('[');
         const end = raw.lastIndexOf(']');
@@ -1502,6 +1509,7 @@ export async function planToolCalls(
         zaiApiKey?: string;
         codexToken?: string;
         codexModel?: string;
+        codexReasoningEffort?: string;
         disableEnrichment?: boolean;
         skills?: import('@/lib/skills').Skill[];
     },
@@ -1554,7 +1562,7 @@ export async function planToolCalls(
 
     if (options.provider === 'openai-codex' && options.codexToken) {
         const plannedCalls = await planToolCallsWithCodex(
-            message, docTitle, options.codexToken, options.codexModel, availableTools,
+            message, docTitle, options.codexToken, options.codexModel, options.codexReasoningEffort, availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills,
         );
@@ -2229,6 +2237,7 @@ export async function POST(req: Request) {
         webSearchApiKey,
         codexToken: bodyCodexToken,
         codexModel,
+        codexReasoningEffort,
     } = await req.json();
 
     // Resolver token Codex: prioridad request body → variable de entorno
@@ -2271,6 +2280,7 @@ export async function POST(req: Request) {
                     zaiModels,
                     codexToken,
                     codexModel,
+                    codexReasoningEffort,
                 });
 
             // Preparar historial: limita por turnos, estima tokens y resume si supera el presupuesto
@@ -2369,6 +2379,7 @@ export async function POST(req: Request) {
                 zaiModels,
                 codexToken,
                 codexModel,
+                codexReasoningEffort,
             });
 
             let toolContextStr = '';
@@ -2429,6 +2440,7 @@ export async function POST(req: Request) {
                     blockCount: blocks?.length,
                     codexToken,
                     codexModel,
+                    codexReasoningEffort,
                     disableEnrichment,
                     skills: loadedSkills,
                 }, toolContextStr + loopProgressNote);
@@ -2617,6 +2629,10 @@ export async function POST(req: Request) {
                             cliFallbackToApiEnabled,
                             claudeCodePath: claudeCodePath as string | undefined,
                             claudeCodeModel: claudeCodeModel as string | undefined,
+                            zaiModels,
+                            codexToken: codexToken as string | undefined,
+                            codexModel: codexModel as string | undefined,
+                            codexReasoningEffort: codexReasoningEffort as string | undefined,
                             userMessage: effectiveMessage,
                         });
                         logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
@@ -2692,6 +2708,7 @@ export async function POST(req: Request) {
                             claudeCodeModel: claudeCodeModel as string | undefined,
                             codexToken: codexToken as string | undefined,
                             codexModel: codexModel as string | undefined,
+                            codexReasoningEffort: codexReasoningEffort as string | undefined,
                             userMessage: effectiveMessage,
                             lookupContext,
                             disableEnrichment,
@@ -2923,6 +2940,7 @@ export async function POST(req: Request) {
                     zaiModels,
                     codexToken,
                     codexModel,
+                    codexReasoningEffort,
                 });
 
                 longFormDraftContext = [
@@ -3054,6 +3072,7 @@ export async function POST(req: Request) {
                 claudeCodeModel: claudeCodeModel as string | undefined,
                 codexToken,
                 codexModel,
+                codexReasoningEffort,
             });
             // Pasar historial como array nativo + prompt actual como último mensaje
             const editorMessages: LLMMessage[] = [

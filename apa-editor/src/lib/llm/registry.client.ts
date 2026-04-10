@@ -76,9 +76,9 @@ export const PROVIDER_UI_REGISTRY: ProviderUIDefinition[] = [
         id: 'openai-codex',
         label: 'GPT Codex',
         description: 'GPT Codex (ChatGPT backend)',
-        localStorageKeys: { codexToken: 'apa-codex-token', codexModel: 'apa-codex-model' },
+        localStorageKeys: { codexToken: 'apa-codex-token', codexModel: 'apa-codex-model', codexReasoningEffort: 'apa-codex-reasoning-effort' },
         defaults: {},
-        buildPayload: (config) => ({ codexToken: config.codexToken || undefined, codexModel: config.codexModel || undefined }),
+        buildPayload: (config) => ({ codexToken: config.codexToken || undefined, codexModel: config.codexModel || undefined, codexReasoningEffort: config.codexReasoningEffort || undefined }),
     },
 ];
 

@@ -35,6 +35,7 @@ import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeMo
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3-pro-preview' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
 type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash' | 'gemini-3.1-pro-preview';
+type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'very_high';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
@@ -65,6 +66,7 @@ const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
 ];
 
 const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
+const DEFAULT_CODEX_REASONING_EFFORT: CodexReasoningEffort = 'medium';
 
 interface Comment {
   id: string;
@@ -939,6 +941,13 @@ export default function Home() {
   const [codexModelInput, setCodexModelInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-model') ?? 'gpt-5.4';
     return 'gpt-5.4';
+  });
+  const [codexReasoningEffort, setCodexReasoningEffort] = useState<CodexReasoningEffort>(() => {
+    if (typeof window === 'undefined') return DEFAULT_CODEX_REASONING_EFFORT;
+    const stored = localStorage.getItem('apa-codex-reasoning-effort');
+    return stored === 'low' || stored === 'medium' || stored === 'high' || stored === 'very_high'
+      ? stored
+      : DEFAULT_CODEX_REASONING_EFFORT;
   });
   const [claudeEffortLevel, setClaudeEffortLevel] = useState<'low' | 'normal' | 'high'>(() => {
     if (typeof window === 'undefined') return 'low';
@@ -1880,6 +1889,7 @@ export default function Home() {
           webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
+          codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
           applyComments: autoStructureApplyComments && comments.filter(c => c.status === 'pending').length > 0,
           comments: autoStructureApplyComments ? comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, text: c.text, selection: c.selection })) : undefined,
           disableEvaluator: economyMode ? true : !useEvaluator,
@@ -2218,6 +2228,7 @@ ${baseMsg}` : ''}`
           webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
+          codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload ?? [],
           selectionContext: capturedSelection ?? undefined,
@@ -3578,6 +3589,27 @@ ${baseMsg}` : ''}`
                               <option value="o3">o3</option>
                             </select>
                             <p className="text-xs text-neutral-400">Modelos activos en el backend de ChatGPT (abril 2026). Los modelos GPT-4.1, o4-mini y codex-mini-latest fueron retirados en feb 2026.</p>
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-sm font-medium text-neutral-700" htmlFor="codex-reasoning-effort-input">
+                              Nivel de razonamiento
+                            </label>
+                            <select
+                              id="codex-reasoning-effort-input"
+                              value={codexReasoningEffort}
+                              onChange={e => {
+                                const value = e.target.value as CodexReasoningEffort;
+                                setCodexReasoningEffort(value);
+                                localStorage.setItem('apa-codex-reasoning-effort', value);
+                              }}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                            >
+                              <option value="low">Bajo</option>
+                              <option value="medium">Medio</option>
+                              <option value="high">Alto</option>
+                              <option value="very_high">Extremadamente alto</option>
+                            </select>
+                            <p className="text-xs text-neutral-400">Se envía como <span className="font-mono">reasoning.effort</span> al backend de GPT Codex.</p>
                           </div>
                           <div className="flex flex-col gap-1.5">
                             <label className="text-sm font-medium text-neutral-700" htmlFor="codex-token-input">

@@ -31,7 +31,10 @@ export type OpenAICodexModelId =
     | 'o3'                   // Reasoning puro
     | string;
 
+export type OpenAICodexReasoningEffort = 'low' | 'medium' | 'high' | 'very_high';
+
 export const DEFAULT_CODEX_MODEL: OpenAICodexModelId = 'gpt-5.4';
+export const DEFAULT_CODEX_REASONING_EFFORT: OpenAICodexReasoningEffort = 'medium';
 
 /**
  * Resuelve el token OAuth de Codex desde la config o las variables de entorno.
@@ -107,13 +110,16 @@ function buildCodexInput(
 export class OpenAICodexProvider implements LLMProvider {
     private readonly model: OpenAICodexModelId;
     private readonly token: string | undefined;
+    private readonly reasoningEffort: OpenAICodexReasoningEffort;
 
     constructor(
         tokenOverride?: string,
         model: OpenAICodexModelId = DEFAULT_CODEX_MODEL,
+        reasoningEffort: OpenAICodexReasoningEffort = DEFAULT_CODEX_REASONING_EFFORT,
     ) {
         this.token = resolveCodexToken(tokenOverride);
         this.model = model;
+        this.reasoningEffort = reasoningEffort;
     }
 
     async *stream(
@@ -141,6 +147,7 @@ export class OpenAICodexProvider implements LLMProvider {
             model: this.model as string,
             instructions: system?.trim() || 'You are a helpful assistant.',
             input: buildCodexInput(messages, _options?.images),
+            reasoning: { effort: this.reasoningEffort },
             stream: true,
             store: false, // Requerido explícitamente por el shim de Codex
         };
@@ -254,9 +261,11 @@ export const openaiCodexDefinition = {
     extractConfig: (body: Record<string, unknown>) => ({
         codexToken: body.codexToken,
         codexModel: body.codexModel,
+        codexReasoningEffort: body.codexReasoningEffort,
     }),
     instantiate: (config: Record<string, unknown>): LLMProvider => new OpenAICodexProvider(
         config.codexToken as string | undefined,
         config.codexModel as OpenAICodexModelId | undefined,
+        config.codexReasoningEffort as OpenAICodexReasoningEffort | undefined,
     ),
 };

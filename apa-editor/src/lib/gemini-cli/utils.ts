@@ -1,5 +1,5 @@
 import fs from "fs/promises"
-import { log, warn, error } from '../logger'
+import { log, warn, error as logError } from '../logger'
 import os from "os"
 import path from "path"
 import * as readline from "readline"
@@ -96,8 +96,8 @@ export class OAuthManager {
 		if (isExpired && credentials.refresh_token) {
 			try {
 				await this.authClient.refreshAccessToken()
-			} catch (error) {
-				error(`[GeminiCLI] Failed to refresh token:`, error)
+			} catch (refreshError) {
+				logError(`[GeminiCLI] Failed to refresh token:`, refreshError)
 			}
 		}
 
@@ -275,7 +275,7 @@ export async function* parseSSEStream(stream: Readable): AsyncGenerator<any> {
 			try {
 				yield JSON.parse(bufferedLines.join("\n"))
 			} catch (parseError) {
-				error("Error parsing JSON chunk:", parseError)
+				logError("Error parsing JSON chunk:", parseError)
 			}
 			bufferedLines = []
 		} else if (line.startsWith("data: ")) {
@@ -293,7 +293,7 @@ export async function* parseSSEStream(stream: Readable): AsyncGenerator<any> {
 		try {
 			yield JSON.parse(bufferedLines.join("\n"))
 		} catch (parseError) {
-			error("Error parsing final buffered content:", parseError)
+			logError("Error parsing final buffered content:", parseError)
 		}
 	}
 }

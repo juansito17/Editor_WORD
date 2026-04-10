@@ -3,8 +3,8 @@
  * Inspirado en el patrón ApiHandler de Cline.
  */
 
-export type { OpenAICodexModelId } from './providers/openai-codex';
-export { OPENAI_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, hasCodexToken } from './providers/openai-codex';
+export type { OpenAICodexModelId, OpenAICodexReasoningEffort } from './providers/openai-codex';
+export { OPENAI_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_CODEX_REASONING_EFFORT, hasCodexToken } from './providers/openai-codex';
 
 export interface LLMMessage {
     role: 'user' | 'assistant';
