@@ -11,7 +11,7 @@ import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildSearchQueries, buildWebSearchContext, generateSearchQueries, performWebSearch } from '../../../lib/searchService';
+import { buildSearchQueries, buildWebSearchContext, extractRelevantPassages, generateSearchQueries, performWebSearch, type SearchProgressEvent } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
 import { stripCodeFences, extractJsonObject, rescueTruncatedJson, sanitizeJsonControlChars, robustJsonParse } from '@/lib/jsonUtils';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
@@ -1707,7 +1707,42 @@ async function executeTool(
                 });
                 await send({ reasoning_step: searchStep });
             }
-            const { result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel);
+            const onSearchProgress = chain
+                ? async (event: SearchProgressEvent) => {
+                    if (event.type === 'query_start') {
+                        const step = addStep(chain, {
+                            phase: 'execute',
+                            label: `Buscando: "${event.query.slice(0, 60)}"`,
+                            detail: `Query ${event.index + 1} de ${event.total}`,
+                            toolName: 'web_search',
+                            status: 'running',
+                        });
+                        await send({ reasoning_step: step });
+                    } else if (event.type === 'query_done') {
+                        const step = addStep(chain, {
+                            phase: 'execute',
+                            label: `"${event.query.slice(0, 60)}"`,
+                            detail: `${event.sources} fuente${event.sources !== 1 ? 's' : ''} encontrada${event.sources !== 1 ? 's' : ''}`,
+                            toolName: 'web_search',
+                            status: 'completed',
+                        });
+                        await send({ reasoning_step: step });
+                    } else if (event.type === 'enriching') {
+                        try {
+                            const host = new URL(event.url).hostname;
+                            const step = addStep(chain, {
+                                phase: 'execute',
+                                label: `Leyendo fuente: ${host}`,
+                                detail: host,
+                                toolName: 'web_search',
+                                status: 'running',
+                            });
+                            await send({ reasoning_step: step });
+                        } catch { /* URL inválida, ignorar */ }
+                    }
+                }
+                : undefined;
+            const { result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel, onSearchProgress);
             await send({ status: 'thinking' });
             return buildWebSearchContext(result, mode);
         } catch (e) {
@@ -1784,26 +1819,6 @@ async function executeTool(
         }
 
         const { fetchUrlText } = await import('@/lib/referenceTools');
-
-        // Extrae párrafos/oraciones que contienen al menos una keyword de la query
-        const extractRelevantPassages = (text: string, q: string): string => {
-            const keywords = q.toLowerCase().split(/\s+/).filter(w => w.length > 3);
-            const sentences = text.split(/(?<=[.!?])\s+|\n+/).filter(s => s.trim().length > 30);
-            const scored = sentences.map(s => {
-                const sl = s.toLowerCase();
-                const hits = keywords.filter(k => sl.includes(k)).length;
-                return { s, hits };
-            });
-            const relevant = scored.filter(r => r.hits > 0).sort((a, b) => b.hits - a.hits);
-            if (relevant.length === 0) return text.slice(0, 1500) + (text.length > 1500 ? '\n[...sin coincidencias directas, mostrando inicio]' : '');
-            // Devuelve hasta 2000 chars de los pasajes más relevantes
-            let out = '';
-            for (const { s } of relevant) {
-                if (out.length + s.length > 2000) break;
-                out += s.trim() + '\n';
-            }
-            return out.trim();
-        };
 
         const results = await Promise.allSettled(
             urlsToFetch.map(async (url) => {
@@ -3085,16 +3100,26 @@ export async function POST(req: Request) {
             let sepEndIdx = -1;
 
             let pendingThought = '';
+            let thinkingStarted = false;
             for await (const text of messageStream) {
-                // Thinking tokens de Gemini/Claude — acumular y emitir como uno cuando llega contenido real
+                // Thinking tokens — emitir en tiempo real (streaming) como lo hace Claude Code
                 if (text.startsWith('\x00THOUGHT\x00')) {
-                    pendingThought += text.slice('\x00THOUGHT\x00'.length);
+                    const chunk = text.slice('\x00THOUGHT\x00'.length);
+                    pendingThought += chunk;
+                    // Primer chunk: señalizar inicio del pensamiento
+                    if (!thinkingStarted) {
+                        thinkingStarted = true;
+                        await send({ thinking_start: true });
+                    }
+                    // Emitir cada chunk en tiempo real para streaming del pensamiento
+                    await send({ thinking_delta: chunk });
                     continue;
                 }
-                // Primer token de contenido real: emitir el pensamiento acumulado
+                // Primer token de contenido real: finalizar bloque de pensamiento
                 if (pendingThought) {
-                    await send({ thought: pendingThought });
+                    await send({ thinking_end: pendingThought });
                     pendingThought = '';
+                    thinkingStarted = false;
                 }
                 buffer += text;
 

@@ -28,6 +28,34 @@ export type SearchContextResult = Awaited<ReturnType<typeof webSearch>> & {
     sourceExcerpts?: SourceExcerpt[];
 };
 
+export type SearchProgressEvent =
+    | { type: 'query_start'; query: string; index: number; total: number }
+    | { type: 'query_done'; query: string; index: number; sources: number }
+    | { type: 'enriching'; url: string }
+    | { type: 'provider_fallback'; from: string; to: string };
+
+// ── Domain tier policy ────────────────────────────────────────────────────────
+
+const ACADEMIC_DOMAINS = new Set([
+    'doi.org', 'pubmed.ncbi.nlm.nih.gov', 'scholar.google.com',
+    'jstor.org', 'sciencedirect.com', 'springer.com', 'wiley.com',
+    'tandfonline.com', 'apa.org', 'redalyc.org', 'scielo.org',
+    'dialnet.unirioja.es', 'researchgate.net', 'semanticscholar.org',
+    'worldcat.org', 'ncbi.nlm.nih.gov', 'arxiv.org', 'ssrn.com',
+    'eric.ed.gov', 'psycnet.apa.org', 'link.springer.com',
+    'dl.acm.org', 'ieeexplore.ieee.org', 'bdigital.unal.edu.co',
+    'repositorio.unal.edu.co',
+]);
+
+export function getDomainTier(url: string): 'academic' | 'general' | 'blocked' {
+    try {
+        const hostname = new URL(url).hostname.replace(/^www\./, '');
+        if (ACADEMIC_DOMAINS.has(hostname)) return 'academic';
+        if (hostname.endsWith('.edu') || hostname.endsWith('.gov') || hostname.endsWith('.edu.co')) return 'academic';
+        return 'general';
+    } catch { return 'blocked'; }
+}
+
 const SOURCE_EXCERPT_CACHE_TAG = 'web-source-excerpt-v1';
 const SOURCE_EXCERPT_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const sourceExcerptMemoryCache = new Map<string, SourceExcerptCacheEntry>();
@@ -244,36 +272,126 @@ function setCachedSourceExcerpt(entry: SourceExcerpt): void {
         cachedAt: Date.now(),
     };
 
+    // Cap memory cache at 200 entries — evict oldest 50 when exceeded
+    if (sourceExcerptMemoryCache.size >= 200) {
+        let evicted = 0;
+        for (const key of sourceExcerptMemoryCache.keys()) {
+            sourceExcerptMemoryCache.delete(key);
+            if (++evicted >= 50) break;
+        }
+    }
+
     sourceExcerptMemoryCache.set(cacheKey, cachedEntry);
     if (shouldUsePersistentExcerptCache()) {
         setToCache(cacheKey, cachedEntry);
     }
 }
 
-function summarizeFetchedSourceText(text: string): string {
-    return text
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 900);
+/**
+ * Extrae pasajes relevantes de un texto basándose en palabras clave de la query.
+ * Utilidad compartida también usada por fetch_reference_content en route.ts.
+ */
+export function extractRelevantPassages(text: string, query: string, maxChars = 2000): string {
+    const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 3);
+    const sentences = text.split(/(?<=[.!?])\s+|\n+/).filter(s => s.trim().length > 30);
+    const scored = sentences.map(s => {
+        const sl = s.toLowerCase();
+        const hits = keywords.filter(k => sl.includes(k)).length;
+        return { s, hits };
+    });
+    const relevant = scored.filter(r => r.hits > 0).sort((a, b) => b.hits - a.hits);
+    if (relevant.length === 0) {
+        return text.slice(0, maxChars) + (text.length > maxChars ? '\n[...sin coincidencias directas, mostrando inicio]' : '');
+    }
+    let out = '';
+    for (const { s } of relevant) {
+        if (out.length + s.length > maxChars) break;
+        out += s.trim() + '\n';
+    }
+    return out.trim();
 }
 
-async function enrichWebSearchResult(result: Awaited<ReturnType<typeof webSearch>>): Promise<SearchContextResult> {
+/**
+ * Extrae el fragmento más relevante de un texto para la query dada.
+ * Si hay API key Gemini disponible, usa LLM para extraer 2-4 oraciones citables.
+ * Fallback: scoring de palabras clave.
+ */
+async function extractRelevantExcerpt(text: string, query: string, apiKey?: string): Promise<string> {
+    const inputText = text.slice(0, 6000);
+
+    if (apiKey?.trim() && inputText.length > 1500) {
+        try {
+            const prompt = `Extrae 2-4 oraciones del siguiente texto que contengan la información más citable y académicamente relevante para la búsqueda: "${query}".
+
+Requisitos:
+- Copia las oraciones exactas del texto (no parafrasees)
+- Prioriza: autores, fechas, datos estadísticos, definiciones, conclusiones
+- Si no hay información relevante, devuelve las primeras 2 oraciones del texto
+
+TEXTO:
+${inputText}
+
+Responde SOLO con las oraciones seleccionadas, sin explicaciones.`;
+
+            const model = 'gemini-2.5-flash-lite';
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                    generationConfig: { temperature: 0, maxOutputTokens: 300 },
+                }),
+                signal: AbortSignal.timeout(4_000),
+            });
+
+            if (res.ok) {
+                const json = await res.json();
+                const extracted: string = json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+                if (extracted.trim().length > 50) {
+                    return extracted.trim().slice(0, 900);
+                }
+            }
+        } catch {
+            // silencioso — usar fallback
+        }
+    }
+
+    return extractRelevantPassages(inputText, query, 900);
+}
+
+async function enrichWebSearchResult(
+    result: Awaited<ReturnType<typeof webSearch>>,
+    query: string,
+    apiKey?: string,
+    onProgress?: (event: SearchProgressEvent) => void,
+): Promise<SearchContextResult> {
     const sourceCandidates = result.sources
         .filter(source => /^https?:\/\//i.test(source.uri ?? ''))
-        .slice(0, 2);
+        .filter(source => getDomainTier(source.uri) !== 'blocked')
+        .slice(0, 3);
 
     if (sourceCandidates.length === 0) {
         return result;
     }
 
     const settled = await Promise.allSettled(sourceCandidates.map(async source => {
+        const tier = getDomainTier(source.uri);
+        // 'general' sin API key: skip enrichment (sólo text del resultado ya es suficiente)
+        if (tier === 'general' && !apiKey?.trim()) return null;
+
         const cached = getCachedSourceExcerpt(source.uri);
         if (cached) {
             return cached;
         }
 
+        onProgress?.({ type: 'enriching', url: source.uri });
+
         const fetched = await fetchUrlText(source.uri);
-        const excerpt = summarizeFetchedSourceText(fetched.text);
+        if (!fetched.text?.trim()) return null;
+
+        const inputBudget = tier === 'academic' ? 8000 : 3000;
+        const excerpt = await extractRelevantExcerpt(fetched.text.slice(0, inputBudget), query, apiKey);
         if (!excerpt) return null;
 
         const entry = {
@@ -312,7 +430,12 @@ function normalizedToSearchContextResult(normalized: WebSearchNormalizedResult):
     };
 }
 
-export async function performWebSearch(queryOrQueries: string | string[], apiKey?: string, preferredModel?: WebSearchModelId): Promise<{ result: SearchContextResult; mode: 'google' | 'public' }> {
+export async function performWebSearch(
+    queryOrQueries: string | string[],
+    apiKey?: string,
+    preferredModel?: WebSearchModelId,
+    onProgress?: (event: SearchProgressEvent) => void,
+): Promise<{ result: SearchContextResult; mode: 'google' | 'public' }> {
     const queries = dedupeSearchQueries(Array.isArray(queryOrQueries) ? queryOrQueries : [queryOrQueries]);
     if (queries.length === 0) {
         throw new Error('La consulta de búsqueda no puede estar vacía.');
@@ -324,10 +447,12 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
     // Prioridad: Gemini → Serper/Brave → CrossRef
     if (hasGeminiKey) {
         info(`performWebSearch: mode=google queries=${queries.length}`);
-        const settled = await Promise.allSettled(queries.map(async query => ({
-            query,
-            result: await webSearch(query, apiKey, preferredModel),
-        })));
+        const settled = await Promise.allSettled(queries.map(async (query, i) => {
+            onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
+            const result = await webSearch(query, apiKey, preferredModel);
+            onProgress?.({ type: 'query_done', query, index: i, sources: result.sources.length });
+            return { query, result };
+        }));
 
         const quotaError = settled.find(
             s => s.status === 'rejected' && isGeminiQuotaExceededError(s.reason)
@@ -339,8 +464,9 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
                 .map(s => s.value);
 
             if (entries.length > 0) {
+                const primaryQuery = entries[0]?.query ?? queries[0] ?? '';
                 return {
-                    result: await enrichWebSearchResult(mergeWebSearchResults(entries)),
+                    result: await enrichWebSearchResult(mergeWebSearchResults(entries), primaryQuery, apiKey, onProgress),
                     mode: 'google',
                 };
             }
@@ -352,19 +478,23 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
     // Fallback: proveedor alternativo (Serper o Brave)
     if (alternativeProvider) {
         info(`performWebSearch: fallback provider=${alternativeProvider.name} queries=${queries.length}`);
+        onProgress?.({ type: 'provider_fallback', from: 'gemini', to: alternativeProvider.name });
         try {
             const altSettled = await Promise.allSettled(
-                queries.map(async query => ({
-                    query,
-                    result: normalizedToSearchContextResult(await searchWithAlternativeProvider(query)),
-                }))
+                queries.map(async (query, i) => {
+                    onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
+                    const result = normalizedToSearchContextResult(await searchWithAlternativeProvider(query));
+                    onProgress?.({ type: 'query_done', query, index: i, sources: result.sources.length });
+                    return { query, result };
+                })
             );
             const altEntries: Array<{ query: string; result: SearchContextResult }> = altSettled
                 .filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled')
                 .map(s => s.value);
             if (altEntries.length > 0) {
+                const primaryQuery = altEntries[0]?.query ?? queries[0] ?? '';
                 return {
-                    result: await enrichWebSearchResult(mergeWebSearchResults(altEntries)),
+                    result: await enrichWebSearchResult(mergeWebSearchResults(altEntries), primaryQuery, apiKey, onProgress),
                     mode: 'google',
                 };
             }
@@ -375,13 +505,16 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
 
     // Fallback final: CrossRef bibliográfico público
     info('performWebSearch: mode=public (CrossRef fallback)');
-    const publicEntries = await Promise.all(queries.map(async query => ({
-        query,
-        result: await publicReferenceSearch(query),
-    })));
+    onProgress?.({ type: 'provider_fallback', from: 'gemini', to: 'crossref' });
+    const publicEntries = await Promise.all(queries.map(async (query, i) => {
+        onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
+        const result = await publicReferenceSearch(query);
+        onProgress?.({ type: 'query_done', query, index: i, sources: result.sources.length });
+        return { query, result };
+    }));
 
     return {
-        result: await enrichWebSearchResult(mergeWebSearchResults(publicEntries)),
+        result: await enrichWebSearchResult(mergeWebSearchResults(publicEntries), queries[0] ?? '', apiKey, onProgress),
         mode: 'public',
     };
 }
@@ -418,5 +551,6 @@ export function buildWebSearchContext(result: SearchContextResult, mode: 'google
         excerpts,
         '',
         'REGLA CRÍTICA: Si el usuario pide referencias o fuentes, SOLO usa las URLs que aparecen en la lista de FUENTES REALES de arriba. NUNCA generes URLs que no estén en esa lista. Si una fuente no tiene URL verificada en la lista, omite la URL en la referencia.',
+        'FORMATO REQUERIDO: Si usas cualquier información de este contexto en tu respuesta, DEBES incluir al final una sección "**Fuentes:**" con los enlaces en formato Markdown: [Título](URL). Solo incluye URLs de la lista FUENTES REALES. No incluyas URLs que no aparezcan arriba.',
     ].filter(Boolean).join('\n');
 }

@@ -176,6 +176,8 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   thoughts?: string[];
+  /** Pensamiento en streaming — texto acumulándose en tiempo real antes de completarse */
+  thinkingStream?: string;
   selectionPreview?: string;
   images?: { name: string; data: string; mimeType: string }[];
   reasoningSteps?: ReasoningStep[];
@@ -2274,7 +2276,7 @@ ${baseMsg}` : ''}`
               finalExplanation = payload.explanation;
             }
 
-            // Pensamientos del agente (Agentic Loop)
+            // Pensamientos del agente (modo legado — acumulados)
             if (payload.thought && typeof payload.thought === 'string') {
               setChatThread(prev => {
                 const next = [...prev];
@@ -2285,6 +2287,43 @@ ${baseMsg}` : ''}`
                 return next;
               });
               scrollToBottom();
+            }
+
+            // Pensamiento en streaming tiempo real (∴ Thinking... estilo Claude Code)
+            if (payload.thinking_start) {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last?.role === 'assistant') {
+                  next[next.length - 1] = { ...last, thinkingStream: '' };
+                }
+                return next;
+              });
+            }
+            if (payload.thinking_delta && typeof payload.thinking_delta === 'string') {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last?.role === 'assistant') {
+                  next[next.length - 1] = { ...last, thinkingStream: (last.thinkingStream ?? '') + payload.thinking_delta };
+                }
+                return next;
+              });
+              scrollToBottom();
+            }
+            if (payload.thinking_end && typeof payload.thinking_end === 'string') {
+              setChatThread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last?.role === 'assistant') {
+                  next[next.length - 1] = {
+                    ...last,
+                    thinkingStream: undefined,
+                    thoughts: [...(last.thoughts || []), payload.thinking_end],
+                  };
+                }
+                return next;
+              });
             }
 
             // Paso de razonamiento estructurado
@@ -4565,19 +4604,36 @@ ${baseMsg}` : ''}`
                                     </div>
                                   )}
 
-                                  {/* ── Pensamientos colapsables ── */}
+                                  {/* ── Pensamiento en streaming (∴ Thinking... estilo Claude Code) ── */}
+                                  {msg.thinkingStream !== undefined && (
+                                    <div className="pt-1.5 border-t border-neutral-100 mt-1.5">
+                                      <div className="flex items-start gap-1.5 text-[11px] italic text-neutral-400">
+                                        <span className="shrink-0 font-semibold not-italic text-neutral-400">∴</span>
+                                        <div className="min-w-0">
+                                          <span>Pensando</span>
+                                          <span className="animate-pulse">…</span>
+                                          {msg.thinkingStream && (
+                                            <p className="mt-1 text-[10px] leading-relaxed text-neutral-400 font-mono whitespace-pre-wrap line-clamp-4 not-italic">
+                                              {msg.thinkingStream}
+                                            </p>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* ── Pensamientos completados — colapsables (∴ estilo Claude Code) ── */}
                                   {msg.thoughts && msg.thoughts.length > 0 && (
                                     <details className="pt-1.5 border-t border-neutral-100 mt-1.5 group">
-                                      <summary className="flex items-center gap-1.5 text-[11px] text-neutral-400 cursor-pointer select-none list-none hover:text-neutral-600 transition-colors">
-                                        <span className="opacity-60">💭</span>
-                                        <span>{msg.thoughts.length} pensamiento{msg.thoughts.length !== 1 ? 's' : ''}</span>
-                                        <span className="ml-auto text-[9px] group-open:rotate-180 transition-transform">▼</span>
+                                      <summary className="flex items-center gap-1.5 text-[11px] italic text-neutral-400 cursor-pointer select-none list-none hover:text-neutral-500 transition-colors">
+                                        <span className="shrink-0 font-semibold not-italic">∴</span>
+                                        <span>Pensamiento · {msg.thoughts.reduce((s, t) => s + t.length, 0).toLocaleString()} chars</span>
+                                        <span className="ml-auto text-[9px] not-italic group-open:rotate-180 transition-transform">▼</span>
                                       </summary>
-                                      <div className="mt-1.5 space-y-1 pl-1">
+                                      <div className="mt-1.5 pl-4 border-l-2 border-neutral-100">
                                         {msg.thoughts.map((t: string, tidx: number) => (
-                                          <p key={tidx} className="flex items-start gap-1.5 leading-relaxed text-neutral-500 text-[11px]">
-                                            <span className="shrink-0 opacity-40 mt-0.5">💭</span>
-                                            <span>{t}</span>
+                                          <p key={tidx} className="text-[10px] leading-relaxed text-neutral-400 font-mono whitespace-pre-wrap mt-1">
+                                            {t}
                                           </p>
                                         ))}
                                       </div>
