@@ -9,32 +9,48 @@ function sessionPath(id: string) {
   return path.join(DATA_DIR, `${id}.json`);
 }
 
+type SessionSummary = {
+  id: string;
+  title?: string;
+  docTitle?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  lastMessageAt?: number;
+  favorite?: boolean;
+  messageCount: number;
+  [key: string]: unknown;
+};
 
-function sessionSummary(session: any) {
-  const { chatThread, blocks, canvasHistory, checkpoints, rawContent, comments, ...meta } = session;
+type StoredSession = SessionSummary & {
+  chatThread?: unknown[];
+};
+
+
+function sessionSummary(session: StoredSession): SessionSummary {
+  const { chatThread, ...meta } = session;
   return {
     ...meta,
     messageCount: Array.isArray(chatThread) ? chatThread.length : 0,
   };
 }
 
-function readIndex(): any[] {
+function readIndex(): SessionSummary[] {
   try {
     const data = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8'));
-    return Array.isArray(data) ? data : [];
+    return Array.isArray(data) ? data as SessionSummary[] : [];
   } catch {
     return [];
   }
 }
 
-async function writeIndex(sessions: any[]) {
+async function writeIndex(sessions: SessionSummary[]) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   await fs.promises.writeFile(INDEX_FILE, JSON.stringify(sessions));
 }
 
-async function updateIndex(summary: any) {
+async function updateIndex(summary: SessionSummary) {
   const sessions = readIndex();
-  const idx = sessions.findIndex((s: any) => s.id === summary.id);
+  const idx = sessions.findIndex((s) => s.id === summary.id);
   if (idx >= 0) {
     sessions[idx] = summary;
   } else {
@@ -45,10 +61,10 @@ async function updateIndex(summary: any) {
 
 function removeFromIndex(id: string) {
   const sessions = readIndex();
-  writeIndex(sessions.filter((s: any) => s.id !== id));
+  writeIndex(sessions.filter((s) => s.id !== id));
 }
 
-function readSessionMeta(filePath: string): any | null {
+function readSessionMeta(filePath: string): SessionSummary | null {
   // Read only the first 2KB to extract metadata fields without parsing the full file
   try {
     const buf = Buffer.alloc(2048);
@@ -85,14 +101,14 @@ function readSessionMeta(filePath: string): any | null {
   }
 }
 
-function buildIndex(): any[] {
+function buildIndex(): SessionSummary[] {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith('.json') && f !== '_index.json');
     const summaries = files
       .map(f => readSessionMeta(path.join(DATA_DIR, f)))
-      .filter(Boolean)
-      .sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      .filter((summary): summary is SessionSummary => Boolean(summary))
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     writeIndex(summaries);
     return summaries;
   } catch {
@@ -100,15 +116,15 @@ function buildIndex(): any[] {
   }
 }
 
-function readAllSessions(): any[] {
+function readAllSessions(): SessionSummary[] {
   // If index doesn't exist yet, build it once from all session files (migration)
   if (!fs.existsSync(INDEX_FILE)) {
     return buildIndex();
   }
-  return readIndex().sort((a: any, b: any) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return readIndex().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
-async function writeSession(session: any) {
+async function writeSession(session: StoredSession) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   await fs.promises.writeFile(sessionPath(session.id), JSON.stringify(session));
 }
@@ -136,10 +152,10 @@ export async function GET(req: Request) {
 
 export async function PUT(req: Request) {
   try {
-    const sessions = await req.json();
+    const sessions = await req.json() as unknown;
     if (!Array.isArray(sessions)) return Response.json({ error: 'Expected array' }, { status: 400 });
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    await Promise.all(sessions.filter(s => s?.id).map(async session => {
+    await Promise.all(sessions.filter((s): s is StoredSession => Boolean((s as StoredSession | null)?.id)).map(async session => {
       await writeSession(session);
       await updateIndex(sessionSummary(session));
     }));
@@ -151,7 +167,7 @@ export async function PUT(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
-    const session = await req.json();
+    const session = await req.json() as StoredSession;
     if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
     await Promise.all([
       writeSession(session),

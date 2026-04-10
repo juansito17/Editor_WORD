@@ -452,7 +452,7 @@ export class GeminiCliClient {
 			} else if (block && typeof block === "object") {
 				try {
 					return total + JSON.stringify(block).length
-				} catch (e) {
+				} catch {
 					return total
 				}
 			}

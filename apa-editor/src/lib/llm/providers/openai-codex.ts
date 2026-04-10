@@ -31,10 +31,24 @@ export type OpenAICodexModelId =
     | 'o3'                   // Reasoning puro
     | string;
 
-export type OpenAICodexReasoningEffort = 'low' | 'medium' | 'high' | 'very_high';
+export type OpenAICodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
 export const DEFAULT_CODEX_MODEL: OpenAICodexModelId = 'gpt-5.4';
 export const DEFAULT_CODEX_REASONING_EFFORT: OpenAICodexReasoningEffort = 'medium';
+
+export function normalizeCodexReasoningEffort(value?: string): OpenAICodexReasoningEffort {
+    switch (value) {
+        case 'low':
+        case 'medium':
+        case 'high':
+        case 'xhigh':
+            return value;
+        case 'very_high':
+            return 'xhigh';
+        default:
+            return DEFAULT_CODEX_REASONING_EFFORT;
+    }
+}
 
 /**
  * Resuelve el token OAuth de Codex desde la config o las variables de entorno.
@@ -119,7 +133,7 @@ export class OpenAICodexProvider implements LLMProvider {
     ) {
         this.token = resolveCodexToken(tokenOverride);
         this.model = model;
-        this.reasoningEffort = reasoningEffort;
+        this.reasoningEffort = normalizeCodexReasoningEffort(reasoningEffort);
     }
 
     async *stream(
@@ -261,7 +275,9 @@ export const openaiCodexDefinition = {
     extractConfig: (body: Record<string, unknown>) => ({
         codexToken: body.codexToken,
         codexModel: body.codexModel,
-        codexReasoningEffort: body.codexReasoningEffort,
+        codexReasoningEffort: normalizeCodexReasoningEffort(
+            typeof body.codexReasoningEffort === 'string' ? body.codexReasoningEffort : undefined,
+        ),
     }),
     instantiate: (config: Record<string, unknown>): LLMProvider => new OpenAICodexProvider(
         config.codexToken as string | undefined,

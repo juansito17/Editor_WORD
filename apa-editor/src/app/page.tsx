@@ -22,20 +22,21 @@ function generateId(): string {
   });
 }
 import React, { useRef, useState, useEffect, useCallback } from 'react';
+import Image from 'next/image';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, Send, X, User, Bot, History, PlusCircle, Trash2, FilePlus, ChevronDown, Paperclip, Settings, Square, Undo2, Redo2, ImagePlus, Plus, Star } from 'lucide-react';
 import { motion } from 'framer-motion';
-import CommentSidebar, { CommentCard } from './CommentSidebar';
+import { CommentCard } from './CommentSidebar';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 
 type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3-pro-preview' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
 type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash' | 'gemini-3.1-pro-preview';
-type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'very_high';
+type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
@@ -275,7 +276,7 @@ function estimateBlockHeight(block: any): number {
   }
 }
 
-function paginateBlocks(blocks: any[]): any[][] {
+function _paginateBlocks(blocks: any[]): any[][] {
   const pages: any[][] = [[]];
   let currentH = 0;
   let referencesSectionStarted = false;
@@ -847,6 +848,7 @@ export default function Home() {
   const [canvasHistoryIndex, setCanvasHistoryIndex] = useState(-1);
   const canvasHistoryRef = useRef<CanvasRevision[]>([]);
   const canvasHistoryIndexRef = useRef(-1);
+  const commentsRef = useRef<Comment[]>([]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
@@ -945,7 +947,11 @@ export default function Home() {
   const [codexReasoningEffort, setCodexReasoningEffort] = useState<CodexReasoningEffort>(() => {
     if (typeof window === 'undefined') return DEFAULT_CODEX_REASONING_EFFORT;
     const stored = localStorage.getItem('apa-codex-reasoning-effort');
-    return stored === 'low' || stored === 'medium' || stored === 'high' || stored === 'very_high'
+    if (stored === 'very_high') {
+      localStorage.setItem('apa-codex-reasoning-effort', 'xhigh');
+      return 'xhigh';
+    }
+    return stored === 'low' || stored === 'medium' || stored === 'high' || stored === 'xhigh'
       ? stored
       : DEFAULT_CODEX_REASONING_EFFORT;
   });
@@ -1041,7 +1047,7 @@ export default function Home() {
   const canUndoCanvas = canvasHistoryIndex > 0;
   const canRedoCanvas = canvasHistoryIndex >= 0 && canvasHistoryIndex < canvasHistory.length - 1;
 
-  const syncCanvasHistoryState = (revisions: CanvasRevision[], index: number) => {
+  const syncCanvasHistoryState = useCallback((revisions: CanvasRevision[], index: number) => {
     canvasHistoryRef.current = revisions;
     canvasHistoryIndexRef.current = index;
     setCanvasHistory(revisions);
@@ -1053,7 +1059,7 @@ export default function Home() {
     } else {
       setResult(null);
     }
-  };
+  }, []);
 
   const resetCanvasHistory = (blocks: any[] | null | undefined, commentsInRow: Comment[], source: CanvasRevision['source'], summary: string) => {
     if (!blocks || blocks.length === 0) {
@@ -1063,12 +1069,12 @@ export default function Home() {
     syncCanvasHistoryState([createCanvasRevision(blocks as any[], commentsInRow, source, summary)], 0);
   };
 
-  const pushCanvasRevision = (blocks: any[], summary: string, commentsOverride?: Comment[]) => {
+  const pushCanvasRevision = useCallback((blocks: any[], summary: string, commentsOverride?: Comment[]) => {
     const currentRevisions = canvasHistoryRef.current;
     const currentIndex = canvasHistoryIndexRef.current;
     const truncated = currentIndex >= 0 ? currentRevisions.slice(0, currentIndex + 1) : [];
     const currentRevision = truncated[truncated.length - 1];
-    const commentsToStore = commentsOverride || comments;
+    const commentsToStore = commentsOverride || commentsRef.current;
 
     if (currentRevision && areBlocksEqual(currentRevision.blocks, blocks)) {
       syncCanvasHistoryState(truncated, truncated.length - 1);
@@ -1077,15 +1083,15 @@ export default function Home() {
 
     const nextRevisions = [...truncated, createCanvasRevision(blocks, commentsToStore, 'chat', summary)];
     syncCanvasHistoryState(nextRevisions, nextRevisions.length - 1);
-  };
+  }, [syncCanvasHistoryState]);
 
   // Reemplaza la revisión actual en lugar de agregar una nueva.
   // Usado por el generador de gráficas para que el undo salte directamente
   // al estado previo al chart-request, sin pasar por el estado intermedio.
-  const replaceCurrentRevision = (blocks: any[], summary: string, commentsOverride?: Comment[]) => {
+  const replaceCurrentRevision = useCallback((blocks: any[], summary: string, commentsOverride?: Comment[]) => {
     const currentRevisions = canvasHistoryRef.current;
     const currentIndex = canvasHistoryIndexRef.current;
-    const commentsToStore = commentsOverride || comments;
+    const commentsToStore = commentsOverride || commentsRef.current;
     if (currentIndex < 0) {
       pushCanvasRevision(blocks, summary, commentsToStore);
       return;
@@ -1093,7 +1099,7 @@ export default function Home() {
     const updated = [...currentRevisions];
     updated[currentIndex] = createCanvasRevision(blocks, commentsToStore, 'chat', summary);
     syncCanvasHistoryState(updated, currentIndex);
-  };
+  }, [pushCanvasRevision, syncCanvasHistoryState]);
 
   const moveCanvasHistory = (direction: 'undo' | 'redo') => {
     const delta = direction === 'undo' ? -1 : 1;
@@ -1364,6 +1370,10 @@ export default function Home() {
   }, [canvasHistory]);
 
   useEffect(() => {
+    commentsRef.current = comments;
+  }, [comments]);
+
+  useEffect(() => {
     canvasHistoryIndexRef.current = canvasHistoryIndex;
   }, [canvasHistoryIndex]);
 
@@ -1444,7 +1454,7 @@ export default function Home() {
         }
       }
 
-      replaceCurrentRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`, comments);
+      replaceCurrentRevision(newBlocks, `Gráfica${chartRequests.length > 1 ? 's' : ''} generada${chartRequests.length > 1 ? 's' : ''} con matplotlib`, commentsRef.current);
       setIsGeneratingChart(false);
       setChatThread(prev => {
         const next = [...prev];
@@ -1458,8 +1468,7 @@ export default function Home() {
     };
 
     resolve();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [result?.blocks]);
+  }, [replaceCurrentRevision, result?.blocks]);
 
   // Cargar sesiones guardadas al iniciar
   useEffect(() => {
@@ -1487,7 +1496,7 @@ export default function Home() {
 
   // Extrae base64 → /api/images y devuelve el objeto con refs
   // Usa un caché local (uploadedImageHashesRef) para no reenviar imágenes ya subidas
-  const extractImages = async (obj: any): Promise<any> => {
+  const extractImages = useCallback(async (obj: any): Promise<any> => {
     if (typeof obj === 'string') {
       const dataUriMatch = obj.match(/^data:([^;]+);base64,([\s\S]+)$/);
       if (dataUriMatch && obj.length > 2048) {
@@ -1525,26 +1534,26 @@ export default function Home() {
       return out;
     }
     return obj;
-  };
+  }, []);
 
-  const persistSession = async (session: any) => {
+  const persistSession = useCallback(async (session: any) => {
     try {
       const sessionForSave = await extractImages(session);
       const payload = JSON.stringify(sessionForSave);
       await fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: payload });
     } catch { /* too large or network error */ }
-  };
+  }, [extractImages]);
 
   // Ref para acceder a la sesión actual desde el listener de teclado
   const pendingSessionRef = useRef<any>(null);
 
   // Solo guardar checkpoints referenciados en el chatThread (evita acumular cientos de copias)
-  const pruneCheckpoints = (cps: Checkpoint[], thread: typeof chatThread) => {
+  const pruneCheckpoints = useCallback((cps: Checkpoint[], thread: typeof chatThread) => {
     const referencedIds = new Set(
       thread.flatMap(m => m.checkpoint?.id ? [m.checkpoint.id] : [])
     );
     return cps.filter(cp => referencedIds.has(cp.id));
-  };
+  }, []);
 
   // Caché de hashes de imágenes ya subidas al servidor en esta sesión del navegador
   // Evita reenviar la misma imagen base64 en cada auto-guardado
@@ -1583,7 +1592,7 @@ export default function Home() {
       saveSessionsTimerRef.current = setTimeout(() => persistSession(session), 1500);
       return updated;
     });
-  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, claudeCodeSessionId, persistSession, pruneCheckpoints]);
 
   // Ctrl+S / Cmd+S → guardar inmediatamente sin esperar el debounce
   useEffect(() => {
@@ -1600,7 +1609,7 @@ export default function Home() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [persistSession]);
 
   const createNewSession = (keepBlocks: boolean) => {
     setCurrentSessionId(generateId());
@@ -1936,7 +1945,7 @@ export default function Home() {
               resetCanvasHistory(newBlocks, updatedComments, 'auto-structure', 'Documento autoestructurado');
               setComments(updatedComments);
             }
-          } catch (e) {
+          } catch {
             // Ignore malformed lines
           }
         }
@@ -2451,7 +2460,7 @@ ${baseMsg}` : ''}`
                 .filter((b: any) => (b.type === 'Figure' || b.type === 'HeaderImage') &&
                   typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
                 .map((b: any) => b.metadata.src as string);
-              const newBlocks: any[] = payload.blocks.map((block: any, blockPos: number) => {
+              const newBlocks: any[] = payload.blocks.map((block: any) => {
                 if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
                   const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
                   if (attachedMatch && savedImgs?.length) {
@@ -3108,7 +3117,7 @@ ${baseMsg}` : ''}`
               </p>
             )}
             {fm.src
-              ? <img src={fm.src} alt={fm.title || 'Figura'} style={{ maxWidth: '100%', display: 'block', marginTop: 0, marginRight: 'auto', marginBottom: 0, marginLeft: 'auto' }} />
+              ? <Image src={fm.src} alt={fm.title || 'Figura'} width={624} height={351} unoptimized style={{ maxWidth: '100%', height: 'auto', display: 'block', marginTop: 0, marginRight: 'auto', marginBottom: 0, marginLeft: 'auto' }} />
               : isErrorFigure
                 ? <p style={{ ...base, textAlign: 'center', color: '#ef4444' }}>{fm.note}</p>
                 : <p style={{ ...base, textAlign: 'center', color: '#9ca3af', fontStyle: 'italic' }}>[Imagen no disponible]</p>
@@ -3607,7 +3616,7 @@ ${baseMsg}` : ''}`
                               <option value="low">Bajo</option>
                               <option value="medium">Medio</option>
                               <option value="high">Alto</option>
-                              <option value="very_high">Extremadamente alto</option>
+                              <option value="xhigh">Extremadamente alto</option>
                             </select>
                             <p className="text-xs text-neutral-400">Se envía como <span className="font-mono">reasoning.effort</span> al backend de GPT Codex.</p>
                           </div>
@@ -4166,9 +4175,12 @@ ${baseMsg}` : ''}`
                     if (!src || src.startsWith('__')) return null; // token sin resolver → no mostrar ícono roto
                     if (pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) return null;
                     return (
-                      <img
+                      <Image
                         src={src}
                         alt="Logo encabezado"
+                        width={96}
+                        height={46}
+                        unoptimized
                         style={{
                           position: 'absolute',
                           top: '0.35in',
@@ -4545,7 +4557,6 @@ ${baseMsg}` : ''}`
                                     // Si el mensaje ya terminó, todos los pasos se consideran completados
                                     const isDone = step.status === 'completed' || msgFinished;
                                     const isRunning = !msgFinished && step.status === 'running';
-                                    const isPending = !msgFinished && step.status === 'pending';
                                     const isError = step.outcome === 'failed';
                                     const isPartial = step.outcome === 'partial';
 
@@ -4642,7 +4653,7 @@ ${baseMsg}` : ''}`
                                       <div className="flex items-start gap-1.5 text-[11px] italic text-neutral-400">
                                         <span className="shrink-0 font-semibold not-italic text-neutral-400">∴</span>
                                         <div className="min-w-0">
-                                          <span>Pensando</span>
+                                          <span>Analizando</span>
                                           <span className="animate-pulse">…</span>
                                           {msg.thinkingStream && (
                                             <p className="mt-1 text-[10px] leading-relaxed text-neutral-400 font-mono whitespace-pre-wrap line-clamp-4 not-italic">
@@ -4659,7 +4670,7 @@ ${baseMsg}` : ''}`
                                     <details className="pt-1.5 border-t border-neutral-100 mt-1.5 group">
                                       <summary className="flex items-center gap-1.5 text-[11px] italic text-neutral-400 cursor-pointer select-none list-none hover:text-neutral-500 transition-colors">
                                         <span className="shrink-0 font-semibold not-italic">∴</span>
-                                        <span>Pensamiento · {msg.thoughts.reduce((s, t) => s + t.length, 0).toLocaleString()} chars</span>
+                                        <span>Detalle del análisis · {msg.thoughts.reduce((s, t) => s + t.length, 0).toLocaleString()} caracteres</span>
                                         <span className="ml-auto text-[9px] not-italic group-open:rotate-180 transition-transform">▼</span>
                                       </summary>
                                       <div className="mt-1.5 pl-4 border-l-2 border-neutral-100">
@@ -4680,7 +4691,7 @@ ${baseMsg}` : ''}`
                           <div className="leading-relaxed flex flex-col gap-1 text-xs">
                             <span className="flex items-center gap-1.5">
                               <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full shrink-0" />
-                              Pensando...
+                              Analizando...
                             </span>
                             {msg.thoughts && msg.thoughts.length > 0 && (
                               <p className="text-neutral-400 text-[11px] leading-snug mt-0.5 line-clamp-3">
@@ -4708,11 +4719,14 @@ ${baseMsg}` : ''}`
                             {msg.images && msg.images.length > 0 && (
                               <div className="flex flex-wrap gap-1.5 mb-2">
                                 {msg.images.map((img, idx) => (
-                                  <img
+                                  <Image
                                     key={idx}
                                     src={`data:${img.mimeType};base64,${img.data}`}
                                     alt={img.name}
                                     title={img.name}
+                                    width={80}
+                                    height={80}
+                                    unoptimized
                                     className="h-20 w-20 object-cover rounded-lg border border-blue-400/40"
                                   />
                                 ))}
@@ -4810,10 +4824,13 @@ ${baseMsg}` : ''}`
                     <div className="flex flex-wrap gap-1.5 mb-2">
                       {chatImageAttachment.map((img, i) => (
                         <div key={i} className="relative group">
-                          <img
+                          <Image
                             src={`data:${img.mimeType};base64,${img.data}`}
                             alt={img.name}
                             title={img.name}
+                            width={64}
+                            height={64}
+                            unoptimized
                             className="h-16 w-16 object-cover rounded-lg border border-blue-200"
                           />
                           <button

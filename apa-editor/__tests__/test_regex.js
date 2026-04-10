@@ -29,16 +29,16 @@ function findNarrativeAuthorCueStart(text, parenStart) {
 }
 
 console.log("\n--- citationCorrection findNarrativeCitationCandidates ---");
-let parenStart = text.indexOf('(1957)');
+const parenStart = text.indexOf('(1957)');
 if (parenStart !== -1) {
-    let cueStart = findNarrativeAuthorCueStart(text, parenStart);
-    let rawCue = text.slice(cueStart, parenStart).trim();
+    const cueStart = findNarrativeAuthorCueStart(text, parenStart);
+    const rawCue = text.slice(cueStart, parenStart).trim();
     console.log("Paren found at:", parenStart);
     console.log("Cue start:", cueStart);
     console.log("Raw Cue:", `"${rawCue}"`);
     
     // The issue in citationCorrection might be the cue length limit:
-    let cueWords = rawCue.split(/\s+/).filter(Boolean);
+    const cueWords = rawCue.split(/\s+/).filter(Boolean);
     console.log("Cue words count:", cueWords.length);
     if (cueWords.length > 10) {
         console.log("FAILED citationCorrection: cueWords.length > 10 (" + cueWords.length + ")");

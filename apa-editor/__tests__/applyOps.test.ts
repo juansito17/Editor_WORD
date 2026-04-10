@@ -148,8 +148,6 @@ describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)'
         // Esperado: [A, C, D-MODIFICADO, E]
         // Real con secuencial: [A, C, D, E-MODIFICADO] (modify toca E en lugar de D)
         const dBlock = result.find(b => b.text === 'D' || b.text === 'D-MODIFICADO');
-        const eBlock = result.find(b => b.text === 'E' || b.text === 'D-MODIFICADO');
-
         if (dBlock?.text === 'D-MODIFICADO') {
             // Correcto: D fue modificado
             expect(result).toHaveLength(4);
@@ -225,8 +223,6 @@ describe('Path legacy — riesgo cuando la IA devuelve blocks completos para un 
      * cuando `sectionInfo === null`.
      */
     it('DOCUMENTA: el path legacy blocks acepta cualquier número de bloques sin validación', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
-
         // Simular: documento original de 50 bloques
         const originalDoc = doc(50);
 

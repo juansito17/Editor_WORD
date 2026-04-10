@@ -1,8 +1,3 @@
-type ReferenceMetadata = {
-    author?: string;
-    year?: string;
-};
-
 type CitationReference = {
     author: string;
     year: string;
@@ -324,7 +319,7 @@ function formatParentheticalAuthor(ref: CitationReference, originalCue: string):
     return `${surnames[0]} et al.`;
 }
 
-function formatNarrativeAuthor(ref: CitationReference, originalCue: string): string {
+function _formatNarrativeAuthor(ref: CitationReference, originalCue: string): string {
     const prefixMatch = originalCue.match(/^(segun|según|de acuerdo con|according to)\s+(?:(la|el|los|las)\s+)?/i);
     const prefix = prefixMatch?.[0] ?? '';
     const authors = splitAuthors(ref.author);

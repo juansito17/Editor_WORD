@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { jsonrepair } from 'jsonrepair';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { findSkill } from './skills';
@@ -264,7 +265,6 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     });
 
     try {
-        const fs = require('fs');
         fs.writeFileSync('c:\\Users\\juanu\\Downloads\\Editor_WORD\\apa-editor\\DEBUG_BLOCKS.json', JSON.stringify({ inputBlocks: input.blocks, referencesNeedingReview }, null, 2));
     } catch { /* ignore */ }
 

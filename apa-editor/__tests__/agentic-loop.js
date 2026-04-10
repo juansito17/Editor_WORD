@@ -59,7 +59,7 @@ async function test() {
                         if (data.error) {
                             console.error("💥 ERROR DEVUELTO:", data.error);
                         }
-                    } catch (e) {
+                    } catch (_error) {
                         // fragmentos de json no parseables
                     }
                 }

@@ -12,7 +12,7 @@ if (!fs.existsSync(CACHE_DIR)) {
 }
 
 interface CacheData {
-    [hash: string]: any;
+    [hash: string]: unknown;
 }
 
 function loadCache(): CacheData {
@@ -40,12 +40,12 @@ export function generateHash(content: string, promptTag: string): string {
     return crypto.createHash('sha256').update(content + promptTag).digest('hex');
 }
 
-export function getFromCache(hash: string): any | null {
+export function getFromCache(hash: string): unknown | null {
     const cache = loadCache();
     return cache[hash] || null;
 }
 
-export function setToCache(hash: string, data: any) {
+export function setToCache(hash: string, data: unknown) {
     const cache = loadCache();
     cache[hash] = data;
     saveCache(cache);

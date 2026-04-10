@@ -2,19 +2,70 @@ import { NextResponse } from 'next/server';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
 
-function decodeHtmlEntities(text: string): string {
-    return text.replace(/&amp;/g, '&')
-               .replace(/&lt;/g, '<')
-               .replace(/&gt;/g, '>')
-               .replace(/&quot;/g, '"')
-               .replace(/&#39;/g, "'")
-               .replace(/&nbsp;/g, ' ');
+type ParsedBlock = {
+    type: string;
+    text?: string;
+    metadata?: Record<string, unknown>;
+};
+
+type ParsedComment = {
+    id: string;
+    text: string;
+    author: string;
+    date: string;
+    blockIndices: number[];
+    selection: string;
+    status: 'pending' | 'completed';
+};
+
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : 'Failed to parse DOCX';
 }
 
-function createBlock(tag: string, content: string): any {
+function countMojibakeSignals(text: string): number {
+    const matches = text.match(/(?:Ã.|Â.|â.|�)/g);
+    return matches ? matches.length : 0;
+}
+
+export function repairMojibake(text: string): string {
+    if (!text) return text;
+    const suspiciousScore = countMojibakeSignals(text);
+    if (suspiciousScore === 0) return text;
+
+    const repaired = Buffer.from(text, 'latin1').toString('utf8');
+    return countMojibakeSignals(repaired) < suspiciousScore ? repaired : text;
+}
+
+function normalizeApaNote(value: string): string {
+    return repairMojibake(value).replace(/^(?:Nota|Note)\.?\s*/i, '').trim();
+}
+
+function normalizeMetadataStrings(metadata?: Record<string, unknown>): Record<string, unknown> | undefined {
+    if (!metadata) return metadata;
+
+    return Object.fromEntries(
+        Object.entries(metadata).map(([key, value]) => {
+            if (typeof value !== 'string') return [key, value];
+            return [key, key === 'note' ? normalizeApaNote(value) : repairMojibake(value)];
+        })
+    );
+}
+
+function decodeHtmlEntities(text: string): string {
+    return repairMojibake(
+        text.replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+            .replace(/&nbsp;/g, ' ')
+    );
+}
+
+function createBlock(tag: string, content: string): ParsedBlock {
     // Headings don't need markdown bold/italic markers — their type implies formatting
     const isHeading = tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6';
-    const text = isHeading ? content.replace(/\*\*/g, '').replace(/\*/g, '').trim() : content;
+    const text = repairMojibake(isHeading ? content.replace(/\*\*/g, '').replace(/\*/g, '').trim() : content);
     if (tag === 'h1') return { type: 'Heading1', text };
     if (tag === 'h2') return { type: 'Heading2', text };
     if (tag === 'h3') return { type: 'Heading3', text };
@@ -24,8 +75,8 @@ function createBlock(tag: string, content: string): any {
     return { type: 'Paragraph', text: content };
 }
 
-function parseMammothHtmlToBlocks(html: string): any[] {
-    const blocks: any[] = [];
+function parseMammothHtmlToBlocks(html: string): ParsedBlock[] {
+    const blocks: ParsedBlock[] = [];
     const regex = /<hr\s*\/?>|<(h[1-6]|p|li|table)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi;
     let match;
 
@@ -110,7 +161,7 @@ function parseMammothHtmlToBlocks(html: string): any[] {
 
 // ── Structural normalization ──────────────────────────────────────────────────
 
-function normalizeCoverPage(blocks: any[]): any[] {
+function normalizeCoverPage(blocks: ParsedBlock[]): ParsedBlock[] {
     const firstPageBreakIdx = blocks.findIndex(b => b.type === 'PageBreak');
     if (firstPageBreakIdx === -1 || firstPageBreakIdx >= 20) return blocks;
     const cover = blocks.slice(0, firstPageBreakIdx).filter(b => b.text && b.text.trim());
@@ -120,7 +171,7 @@ function normalizeCoverPage(blocks: any[]): any[] {
     const titleMetadata = {
         title: getT(0),
         author: getT(1),
-        institution: getT(2),
+        affiliation: getT(2),
         course: getT(3),
         instructor: getT(4),
         date: getT(5),
@@ -128,7 +179,7 @@ function normalizeCoverPage(blocks: any[]): any[] {
     return [{ type: 'TitlePage', metadata: titleMetadata }, ...blocks.slice(firstPageBreakIdx)];
 }
 
-function mergeTableTitles(blocks: any[]): any[] {
+function mergeTableTitles(blocks: ParsedBlock[]): ParsedBlock[] {
     const result = [...blocks];
     for (let i = 0; i < result.length; i++) {
         if (result[i].type === 'Table' && i >= 1) {
@@ -221,7 +272,7 @@ function parseReferenceMetadata(text: string): Record<string, string> {
 
 const HEADING_TYPES = new Set(['Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5']);
 
-function classifySections(blocks: any[]): any[] {
+function classifySections(blocks: ParsedBlock[]): ParsedBlock[] {
     const result = [...blocks];
     let inReferences = false;
     let inAbstract = false;
@@ -270,7 +321,7 @@ function classifySections(blocks: any[]): any[] {
 
 // ── Comment marker cleanup ────────────────────────────────────────────────────
 
-function cleanCommentMarkers(blocks: any[]): any[] {
+function cleanCommentMarkers(blocks: ParsedBlock[]): ParsedBlock[] {
     return blocks.map(b => {
         const newB = { ...b };
         if (newB.text) {
@@ -295,7 +346,7 @@ function cleanCommentMarkers(blocks: any[]): any[] {
 
 // ── Full post-processing pipeline ─────────────────────────────────────────────
 
-function postProcessBlocks(blocks: any[]): any[] {
+function postProcessBlocks(blocks: ParsedBlock[]): ParsedBlock[] {
     let result = blocks;
     result = normalizeCoverPage(result);
     result = mergeTableTitles(result);
@@ -304,6 +355,11 @@ function postProcessBlocks(blocks: any[]): any[] {
     // and Word's embedded auto-page-breaks (lastRenderedPageBreak) create half-full pages in the
     // canvas. The canvas re-paginates the content via its own height-based algorithm.
     result = result.filter(b => b.type !== 'PageBreak');
+    result = result.map(block => ({
+        ...block,
+        text: typeof block.text === 'string' ? repairMojibake(block.text) : block.text,
+        metadata: normalizeMetadataStrings(block.metadata),
+    }));
     return result;
 }
 
@@ -362,8 +418,8 @@ export async function POST(req: Request) {
             ? await zip.file('word/comments.xml')!.async('string')
             : null;
 
-        let finalComments: any[] = [];
-        let blocks: any[] = [];
+        const finalComments: ParsedComment[] = [];
+        let blocks: ParsedBlock[] = [];
 
         if (documentXml) {
             // ── Step 1: Extract comments (if any) ────────────────────────────
@@ -458,7 +514,7 @@ export async function POST(req: Request) {
                 { buffer: workingBuffer },
                 {
                     styleMap: ["br[type='page'] => hr:fresh"],
-                    convertImage: mammoth.images.imgElement((image: any) =>
+                    convertImage: mammoth.images.imgElement((image: { contentType: string; read(format: 'base64'): Promise<string> }) =>
                         image.read('base64').then((data: string) => ({
                             src: `data:${image.contentType};base64,${data}`,
                         }))
@@ -518,11 +574,13 @@ export async function POST(req: Request) {
             }
         }
 
-        const rawText = (await mammoth.extractRawText({ buffer })).value;
+        const rawText = repairMojibake((await mammoth.extractRawText({ buffer })).value)
+            .replace(/\r\n/g, '\n')
+            .trim();
         return NextResponse.json({ text: rawText, blocks, comments: finalComments });
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Error parsing document:', error);
-        return NextResponse.json({ error: 'Failed to parse DOCX' }, { status: 500 });
+        return NextResponse.json({ error: getErrorMessage(error) }, { status: 500 });
     }
 }

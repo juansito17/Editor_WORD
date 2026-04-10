@@ -1,8 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('mammoth', () => ({
-    extractRawText: vi.fn(),
-    convertToHtml: vi.fn(),
+vi.mock('mammoth', () => {
+    const extractRawText = vi.fn();
+    const convertToHtml = vi.fn();
+    return {
+        default: { extractRawText, convertToHtml },
+        extractRawText,
+        convertToHtml,
+    };
+});
+
+vi.mock('jszip', () => ({
+    default: {
+        loadAsync: vi.fn().mockResolvedValue({
+            file: vi.fn().mockReturnValue(null),
+        }),
+    },
 }));
 
 describe('parse-document route', () => {
@@ -70,6 +83,12 @@ describe('parse-document route', () => {
         const payload = await response.json();
 
         expect(response.status).toBe(500);
-        expect(payload.error).toContain('Failed to parse DOCX');
+        expect(payload.error).toContain('parse failed');
+    });
+
+    it('should repair common UTF-8 mojibake sequences', async () => {
+        const { repairMojibake } = await import('../src/app/api/parse-document/route');
+        expect(repairMojibake('UrabÃ¡ y reseÃ±a histÃ³rica')).toBe('Urabá y reseña histórica');
+        expect(repairMojibake('Texto normal')).toBe('Texto normal');
     });
 });

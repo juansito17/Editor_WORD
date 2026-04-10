@@ -8,12 +8,11 @@ const MAX_HISTORY_TURNS = 10;
 const HISTORY_TOKEN_BUDGET = 40_000;
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
-import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildSearchQueries, buildWebSearchContext, extractRelevantPassages, generateSearchQueries, performWebSearch, type SearchProgressEvent } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
-import { stripCodeFences, extractJsonObject, rescueTruncatedJson, sanitizeJsonControlChars, robustJsonParse } from '@/lib/jsonUtils';
+import { extractJsonObject, sanitizeJsonControlChars, robustJsonParse } from '@/lib/jsonUtils';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { enforceParentheticalInTextCitations } from '@/lib/citationCorrection';
@@ -57,7 +56,6 @@ import {
     buildNoToolsUsedHint,
     clampPageCount,
     selectPromptVariant,
-    adaptiveDocumentBudget,
 } from '@/lib/prompts';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
 import {
@@ -589,14 +587,6 @@ async function inferLongFormSubagentPlanWithAi(params: {
         warn('inferLongFormSubagentPlanWithAi failed:', error);
         return null;
     }
-}
-
-async function collectGeneratedText(stream: AsyncGenerator<string>): Promise<string> {
-    let output = '';
-    for await (const chunk of stream) {
-        if (!chunk.startsWith('\x00THOUGHT\x00')) output += chunk;
-    }
-    return output.trim();
 }
 
 async function generateWithProvider(params: {
@@ -1928,7 +1918,7 @@ async function executeTool(
         const skills = loadSkills();
         const skill = skills.find(s => s.metadata.name === skillName);
         if (skill) {
-            await send({ status: 'thinking', thought: `Cargando instrucciones de la habilidad: ${skillName}` });
+            await send({ status: 'thinking', thought: `Preparando la habilidad: ${skillName}` });
             return `CONOCIMIENTO/INSTRUCCIONES ADICIONALES PARA LA HABILIDAD "${skillName}":\n${skill.body}`;
         }
         return `Error: La habilidad "${skillName}" no está instalada.`;
@@ -2332,10 +2322,10 @@ export async function POST(req: Request) {
             info(`[task] type=${taskType} editScope=${editScope} hasDocument=${hasDocument}`);
             const planStep = addStep(chain, {
                 phase: 'plan',
-                label: 'Analizando petición',
+                label: 'Analizando solicitud',
                 detail: hasDocument
                     ? editScope !== 'full' ? `Enfocado en: ${editScope}` : ''
-                    : 'Sin documento — modo consulta',
+                    : 'Sin documento, modo consulta',
             });
             await send({ reasoning_step: planStep });
 
@@ -2395,7 +2385,7 @@ export async function POST(req: Request) {
 
             // Clasificar complejidad y determinar maxLoops dinámico
             // blockCount se pasa para aumentar loops en documentos grandes (necesitan más rondas de lectura)
-            let { complexity, maxLoops: dynamicMaxLoops } = classifyTaskComplexity(
+            const initialComplexity = classifyTaskComplexity(
                 effectiveMessage,
                 hasDocument,
                 editScope,
@@ -2403,6 +2393,8 @@ export async function POST(req: Request) {
                 undefined,
                 blocks?.length,
             );
+            let complexity = initialComplexity.complexity;
+            const dynamicMaxLoops = initialComplexity.maxLoops;
             info(`[task] complexity=${complexity} maxLoops=${dynamicMaxLoops} blocks=${blocks?.length ?? 0}`);
 
             // Emitir el plan de tarea al frontend (pasos visibles antes del bucle)
@@ -2574,10 +2566,10 @@ export async function POST(req: Request) {
                         const d = typeof arg.doi === 'string' ? arg.doi.slice(0, 40) : '';
                         return { label: 'Resolver DOI', detail: d };
                     }
-                    if (name === 'correct_in_text_citations') return { label: 'Corregir citas', detail: 'formato APA 7 intratextual' };
-                    if (name === 'enforce_parenthetical_citations') return { label: 'Formato parentético', detail: 'convertir a (Autor, Año)' };
-                    if (name === 'audit_in_text_citations') return { label: 'Auditar citas', detail: 'detectar citas huérfanas' };
-                    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'lista bibliográfica APA 7' };
+                    if (name === 'correct_in_text_citations') return { label: 'Corregir citas en el texto', detail: 'Aplicando formato APA 7' };
+                    if (name === 'enforce_parenthetical_citations') return { label: 'Ajustar citas parentéticas', detail: 'Convirtiendo al formato (Autor, Año)' };
+                    if (name === 'audit_in_text_citations') return { label: 'Revisar citas en el texto', detail: 'Detectando citas huérfanas o inconsistentes' };
+                    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'Ajustando la bibliografía a APA 7' };
                     if (name === 'plan_long_form_writing') return { label: 'Planificar escritura', detail: 'estructura por secciones' };
                     if (name === 'search_document' || name === 'grep_search') {
                         const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
@@ -2585,7 +2577,7 @@ export async function POST(req: Request) {
                     }
                     if (name === 'read_blocks') {
                         const indices = Array.isArray(arg.block_indices) ? `bloques [${(arg.block_indices as number[]).slice(0, 4).join(', ')}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]` : '';
-                        return { label: 'Leer bloques', detail: indices };
+                        return { label: 'Leer contenido', detail: indices };
                     }
                     if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
                     if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
@@ -2594,7 +2586,7 @@ export async function POST(req: Request) {
                     if (name === 'edit_chart') return { label: 'Editar gráfica', detail: '' };
                     if (name.startsWith('skill_')) {
                         const skillName = name.replace('skill_', '').replace(/_/g, ' ');
-                        return { label: `Activar skill`, detail: skillName };
+                        return { label: 'Activar habilidad', detail: skillName };
                     }
                     return { label: name.replace(/_/g, ' '), detail: '' };
                 };
@@ -2616,7 +2608,7 @@ export async function POST(req: Request) {
                 for (const call of callsToRun) {
                     if (call.name === 'correct_in_text_citations') {
                         await markStep(call.name, 'running');
-                        const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas intratextuales', detail: 'Revisando formato APA 7 de citas in-text', toolName: call.name });
+                        const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas en el texto', detail: 'Revisando el formato APA 7 de las citas intratextuales', toolName: call.name });
                         await send({ status: 'reviewing_citations', reasoning_step: citStep });
                         const t0cit = Date.now();
                         citationCorrectionResult = await runCitationCorrectionWithAi({
@@ -2643,8 +2635,8 @@ export async function POST(req: Request) {
                     }
                     if (call.name === 'enforce_parenthetical_citations') {
                         await markStep(call.name, 'running');
-                        const parStep = addStep(chain, { phase: 'execute', label: 'Convirtiendo citas a formato parentético', detail: '(Autor, Año) según APA 7', toolName: call.name });
-                        await send({ status: 'reviewing_citations', thought: 'Convirtiendo citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
+                        const parStep = addStep(chain, { phase: 'execute', label: 'Ajustando citas parentéticas', detail: 'Aplicando el formato (Autor, Año) según APA 7', toolName: call.name });
+                        await send({ status: 'reviewing_citations', thought: 'Ajustando las citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
                         const t0par = Date.now();
                         parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
                         logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);

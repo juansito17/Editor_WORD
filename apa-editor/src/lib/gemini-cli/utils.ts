@@ -86,7 +86,7 @@ export class OAuthManager {
 		try {
 			const data = await fs.readFile(credPath, "utf8")
 			credentials = JSON.parse(data)
-		} catch (err) {
+		} catch {
 			throw new Error(`Failed to load OAuth credentials from ${credPath}. Please authenticate with 'gemini auth' first.`)
 		}
 

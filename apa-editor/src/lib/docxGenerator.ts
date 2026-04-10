@@ -753,7 +753,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
  * Parsea texto con marcadores markdown inline (*italic*, **bold**) y devuelve TextRuns.
  * Usado para ecuaciones donde las variables deben ir en cursiva y vectores en negrita.
  */
-function parseMarkdownRuns(
+function _parseMarkdownRuns(
     text: string,
     baseProps: { font: string; size: number; color?: string }
 ): TextRun[] {
@@ -1513,7 +1513,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                 return false;
             }
             return true;
-        }).map((block: any, _: number, arr: any[]) => ({ ...block, __originalIndex: blocks.indexOf(block) }))
+        }).map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }))
         : blocks.filter((b: any) => b.type !== 'HeaderImage').map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }));
 
     const originalRefHeading = blocks.find(isReferenceHeadingBlock);
@@ -1535,7 +1535,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
         let commentNum = 0;
         for (const c of docComments) {
             const ids: number[] = [];
-            for (const bi of c.blockIndices) {
+            for (const _bi of c.blockIndices) {
                 ids.push(commentNum);
                 wordCommentDefs.push({
                     id: commentNum,

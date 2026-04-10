@@ -4,7 +4,6 @@ import path from 'node:path';
 import {
     DEFAULT_GITHUB_COPILOT_MODEL,
     normalizeGitHubCopilotModel,
-    type GitHubCopilotModelId,
 } from './githubCopilotModels';
 
 const COPILOT_TOKEN_URL = 'https://api.github.com/copilot_internal/v2/token';
@@ -54,6 +53,29 @@ type CreateCopilotChatCompletionOptions = {
 type CopilotRequestInitResult = {
     urls: string[];
     init: RequestInit;
+};
+
+type CopilotError = Error & {
+    code?: string;
+};
+
+type CopilotToolCallPayload = {
+    function?: {
+        name?: unknown;
+        arguments?: unknown;
+    };
+};
+
+type CopilotCompletionPayload = {
+    choices?: Array<{
+        message?: {
+            content?: unknown;
+            tool_calls?: unknown;
+        };
+        delta?: {
+            content?: unknown;
+        };
+    }>;
 };
 
 function resolveCopilotTokenCachePath(env: NodeJS.ProcessEnv = process.env): string {
@@ -168,9 +190,9 @@ function buildCopilotCompletionError(status: number, detail: string, triedUrls: 
         return new Error(`GitHub Copilot devolvió 404 en completions. Se probaron estas rutas: ${triedUrls.join(', ')}.`);
     }
 
-    const err = new Error(`GitHub Copilot error ${status}: ${trimmedDetail || 'sin detalle'}`);
+    const err: CopilotError = new Error(`GitHub Copilot error ${status}: ${trimmedDetail || 'sin detalle'}`);
     if (trimmedDetail.includes('model_max_prompt_tokens_exceeded') || trimmedDetail.includes('exceeds the limit')) {
-        (err as any).code = 'model_max_prompt_tokens_exceeded';
+        err.code = 'model_max_prompt_tokens_exceeded';
     }
     return err;
 }
@@ -292,24 +314,25 @@ function extractTextPart(part: unknown): string {
     return '';
 }
 
-export function extractCopilotTextFromCompletion(payload: any): string {
+export function extractCopilotTextFromCompletion(payload: CopilotCompletionPayload): string {
     const content = payload?.choices?.[0]?.message?.content;
     if (typeof content === 'string') return content;
     if (Array.isArray(content)) return content.map(extractTextPart).join('');
     return '';
 }
 
-export function extractCopilotToolCalls(payload: any): Array<{ name: string; args: Record<string, unknown> }> {
+export function extractCopilotToolCalls(payload: CopilotCompletionPayload): Array<{ name: string; args: Record<string, unknown> }> {
     const toolCalls = payload?.choices?.[0]?.message?.tool_calls;
     if (!Array.isArray(toolCalls)) return [];
 
     return toolCalls
-        .map((toolCall: any) => {
-            const name = String(toolCall?.function?.name ?? '').trim();
+        .map((toolCall) => {
+            const call = toolCall as CopilotToolCallPayload;
+            const name = String(call.function?.name ?? '').trim();
             if (!name) return null;
 
             let args: Record<string, unknown> = {};
-            const rawArgs = toolCall?.function?.arguments;
+            const rawArgs = call.function?.arguments;
             if (typeof rawArgs === 'string' && rawArgs.trim()) {
                 try {
                     args = JSON.parse(rawArgs) as Record<string, unknown>;
@@ -350,21 +373,22 @@ async function createCopilotRequestInit(options: CreateCopilotChatCompletionOpti
     };
 }
 
-export async function createCopilotChatCompletion(options: CreateCopilotChatCompletionOptions): Promise<any> {
+export async function createCopilotChatCompletion(options: CreateCopilotChatCompletionOptions): Promise<CopilotCompletionPayload> {
     const { urls, init } = await createCopilotRequestInit(options, false);
 
     try {
         const response = await fetchCopilotCompletionResponse(urls, init);
-        return await response.json();
-    } catch (error: any) {
-        if (error.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
+        return await response.json() as CopilotCompletionPayload;
+    } catch (error: unknown) {
+        const copilotError = error as CopilotError;
+        if (copilotError.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
             // Fallback a modelo de alto contexto (gpt-4o tiene 128k context window en Copilot)
             const fallbackOptions = { ...options, model: 'gpt-4o' };
             const fallback = await createCopilotRequestInit(fallbackOptions, false);
             const fallbackResponse = await fetchCopilotCompletionResponse(fallback.urls, fallback.init);
-            return await fallbackResponse.json();
+            return await fallbackResponse.json() as CopilotCompletionPayload;
         }
-        throw error;
+        throw copilotError;
     }
 }
 
@@ -422,8 +446,9 @@ export async function* streamCopilotTextCompletion(options: {
     let response: Response;
     try {
         response = await fetchCopilotCompletionResponse(urls, init);
-    } catch (error: any) {
-        if (error.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
+    } catch (error: unknown) {
+        const copilotError = error as CopilotError;
+        if (copilotError.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
             const fallbackOptions = { ...baseOptions, model: 'gpt-4o' };
             const fallback = await createCopilotRequestInit(fallbackOptions, true);
             response = await fetchCopilotCompletionResponse(fallback.urls, fallback.init);
@@ -460,7 +485,7 @@ export async function* streamCopilotTextCompletion(options: {
                     if (data === '[DONE]') return;
 
                     try {
-                        const json = JSON.parse(data);
+                        const json = JSON.parse(data) as CopilotCompletionPayload;
                         const delta = json?.choices?.[0]?.delta?.content;
                         if (typeof delta === 'string' && delta) {
                             yield delta;

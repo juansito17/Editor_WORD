@@ -28,6 +28,55 @@ const ALLOWED_BLOCK_TYPES = new Set([
     'TableOfContents',
 ]);
 
+type ApaBlock = {
+    type: string;
+    text: string;
+    metadata: Record<string, unknown>;
+    commentIds?: string[];
+};
+
+type PendingComment = {
+    id: string;
+    text: string;
+    selection: string;
+};
+
+type CommentApplyResult = {
+    blocks?: unknown;
+    resolved_comment_ids?: unknown;
+};
+
+type FormatApaRequest = {
+    text?: string;
+    provider?: AiProviderId;
+    apiKey?: string;
+    githubToken?: string;
+    copilotModel?: string;
+    fallbackModels?: GeminiRestModelId[];
+    cliFallbackToApiEnabled?: boolean;
+    claudeCodePath?: string;
+    claudeCodeModel?: string;
+    applyComments?: boolean;
+    comments?: PendingComment[];
+    disableEnrichment?: boolean;
+    disableEvaluator?: boolean;
+    disableRefCorrection?: boolean;
+    disableCitationCorrection?: boolean;
+    chunkSize?: number;
+    zaiModels?: ZaiModelId[];
+    codexToken?: string;
+    codexModel?: string;
+    codexReasoningEffort?: string;
+};
+
+function getErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : 'Internal Server Error';
+}
+
+function withStatus(error: Error, status: number): Error & { status: number } {
+    return Object.assign(error, { status });
+}
+
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
     const raw = process.env[name];
@@ -42,8 +91,7 @@ function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T>, tim
         const timer = setTimeout(() => {
             controller.abort();
             const timeoutError = new Error(`${label} excedió el tiempo límite (${timeoutMs}ms).`);
-            (timeoutError as any).status = 408;
-            reject(timeoutError);
+            reject(withStatus(timeoutError, 408));
         }, timeoutMs);
 
         promiseFactory(controller.signal)
@@ -130,12 +178,12 @@ function extractJsonObject(raw: string): string {
     return cleaned.slice(start, end + 1);
 }
 
-function parseBlocksJson(raw: string): any[] {
+function parseBlocksJson(raw: string): ApaBlock[] {
     const parsed = JSON.parse(jsonrepair(extractJsonObject(raw))) as { blocks?: unknown };
     if (!Array.isArray(parsed.blocks)) {
         throw new Error('El JSON del modelo no contiene un arreglo blocks válido.');
     }
-    return parsed.blocks;
+    return normalizeApaBlocks(parsed.blocks);
 }
 
 function sanitizeMetadata(value: unknown): Record<string, unknown> {
@@ -145,13 +193,13 @@ function sanitizeMetadata(value: unknown): Record<string, unknown> {
     );
 }
 
-function normalizeBlockType(rawType: unknown, text: string): string {
+function normalizeBlockType(rawType: unknown, _text: string): string {
     const candidate = typeof rawType === 'string' ? rawType.trim() : '';
     if (ALLOWED_BLOCK_TYPES.has(candidate)) return candidate;
     return 'Paragraph';
 }
 
-function normalizeBlockText(type: string, text: string): string {
+function normalizeBlockText(_type: string, text: string): string {
     const normalized = text
         .replace(/\r\n/g, '\n')
         .replace(/<\/?(?:i|em|b|strong|u)\b[^>]*>/gi, '')
@@ -162,15 +210,16 @@ function normalizeBlockText(type: string, text: string): string {
     return normalized;
 }
 
-function normalizeApaBlocks(blocks: any[]): any[] {
-    const normalizedBlocks: any[] = [];
+function normalizeApaBlocks(blocks: unknown[]): ApaBlock[] {
+    const normalizedBlocks: ApaBlock[] = [];
 
     for (const block of blocks) {
         if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
+        const blockRecord = block as Record<string, unknown>;
 
-        const metadata = sanitizeMetadata(block.metadata);
-        const rawText = typeof block.text === 'string' ? block.text : '';
-        const type = normalizeBlockType(block.type, rawText);
+        const metadata = sanitizeMetadata(blockRecord.metadata);
+        const rawText = typeof blockRecord.text === 'string' ? blockRecord.text : '';
+        const type = normalizeBlockType(blockRecord.type, rawText);
         const text = normalizeBlockText(type, rawText);
 
         if (!text && !['TitlePage', 'Table', 'Figure', 'Reference'].includes(type)) continue;
@@ -181,21 +230,21 @@ function normalizeApaBlocks(blocks: any[]): any[] {
     return normalizedBlocks;
 }
 
-function getReviewedBlocks(review: unknown): any[] | null {
+function getReviewedBlocks(review: unknown): ApaBlock[] | null {
     if (!review || typeof review !== 'object' || !Array.isArray((review as { blocks?: unknown }).blocks)) {
         return null;
     }
 
-    return normalizeApaBlocks((review as { blocks: any[] }).blocks);
+    return normalizeApaBlocks((review as { blocks: unknown[] }).blocks);
 }
 
-function actorOutputPassesQuickCheck(blocks: any[]): boolean {
+function actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
     if (blocks.length < 2) return false;
     const htmlTagRe = /<\/?(?:div|span|p|br|h[1-6]|ul|ol|li|table|td|tr|th|strong|em|b|i|a)\b[^>]*>/i;
-    if (blocks.some((b: any) => typeof b.text === 'string' && htmlTagRe.test(b.text))) return false;
+    if (blocks.some((b) => htmlTagRe.test(b.text))) return false;
     const refTexts = blocks
-        .filter((b: any) => b.type === 'Reference' && typeof b.text === 'string')
-        .map((b: any) => b.text.trim().toLowerCase().slice(0, 80));
+        .filter((b) => b.type === 'Reference')
+        .map((b) => b.text.trim().toLowerCase().slice(0, 80));
     if (new Set(refTexts).size < refTexts.length) return false;
     return true;
 }
@@ -222,28 +271,7 @@ export async function POST(req: Request) {
         codexToken,
         codexModel,
         codexReasoningEffort,
-    } = await req.json() as {
-        text?: string;
-        provider?: AiProviderId;
-        apiKey?: string;
-        githubToken?: string;
-        copilotModel?: string;
-        fallbackModels?: GeminiRestModelId[];
-        cliFallbackToApiEnabled?: boolean;
-        claudeCodePath?: string;
-        claudeCodeModel?: string;
-        applyComments?: boolean;
-        comments?: Array<{ id: string; text: string; selection: string }>;
-        disableEnrichment?: boolean;
-        disableEvaluator?: boolean;
-        disableRefCorrection?: boolean;
-        disableCitationCorrection?: boolean;
-        chunkSize?: number;
-        zaiModels?: ZaiModelId[];
-        codexToken?: string;
-        codexModel?: string;
-        codexReasoningEffort?: string;
-    };
+    } = await req.json() as FormatApaRequest;
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
     const aiReviewTimeoutMs = parsePositiveIntEnv('FORMAT_APA_AI_REVIEW_TIMEOUT_MS', 90_000);
@@ -256,7 +284,7 @@ export async function POST(req: Request) {
     const stream = new ReadableStream({
         async start(controller) {
             const encoder = new TextEncoder();
-            const sendEvent = (payload: any) => {
+            const sendEvent = (payload: unknown) => {
                 controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
             };
 
@@ -264,7 +292,7 @@ export async function POST(req: Request) {
                 sendEvent({ status: "Cortando documento en pedazos seguros..." });
                 const effectiveChunkSize = (chunkSize === 3000 || chunkSize === 5000 || chunkSize === 7000) ? chunkSize : 3500;
                 const chunks = chunkText(normalizeListItems(text), effectiveChunkSize);
-                let allBlocks: any[] = [];
+                let allBlocks: ApaBlock[] = [];
 
                 for (let i = 0; i < chunks.length; i++) {
                     const currentTextChunk = chunks[i];
@@ -273,7 +301,7 @@ export async function POST(req: Request) {
                     const chunkHash = generateHash(currentTextChunk, "apa7-actor-evaluator-v2");
                     const cachedResult = getFromCache(chunkHash);
 
-                    if (cachedResult) {
+                    if (Array.isArray(cachedResult)) {
                         sendEvent({ status: `Caché hit en parte ${i + 1} de ${chunks.length}. Recuperando...` });
                         allBlocks = allBlocks.concat(normalizeApaBlocks(cachedResult));
                         continue;
@@ -304,7 +332,7 @@ export async function POST(req: Request) {
 
                     let actorBlocks = null;
                     try {
-                        actorBlocks = normalizeApaBlocks(parseBlocksJson(rawActorResult));
+                        actorBlocks = parseBlocksJson(rawActorResult);
                     } catch (e) {
                         console.error("Failed to parse Actor JSON at chunk " + i, {
                             error: e instanceof Error ? e.message : String(e),
@@ -340,7 +368,7 @@ export async function POST(req: Request) {
                                     codexReasoningEffort,
                                 );
 
-                                verifiedBlocksForChunk = normalizeApaBlocks(parseBlocksJson(verificationResult));
+                                verifiedBlocksForChunk = parseBlocksJson(verificationResult);
                             } catch (e) {
                                 // Fallback to actor blocks if verification fails
                                 warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
@@ -368,7 +396,7 @@ export async function POST(req: Request) {
                     if (!disableEnrichment) {
                         sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
                         finalBlocks = await withTimeout(
-                            (_signal) => Promise.all(allBlocks.map(async (block) => {
+                            () => Promise.all(allBlocks.map(async (block) => {
                                 if (block.type === 'Reference' && block.metadata) {
                                     return { ...block, metadata: await enrichReference(block.metadata) };
                                 }
@@ -457,8 +485,8 @@ export async function POST(req: Request) {
                 if (applyComments && pendingComments.length > 0) {
                     sendEvent({ status: `Aplicando ${pendingComments.length} corrección(es) de comentarios...` });
                     try {
-                        const commentsContext = pendingComments.map((c: any, i: number) => {
-                            const blockIdx = finalBlocks.findIndex((b: any) =>
+                        const commentsContext = pendingComments.map((c, i: number) => {
+                            const blockIdx = finalBlocks.findIndex((b) =>
                                 Array.isArray(b.commentIds) && b.commentIds.includes(c.id)
                             );
                             const blockRef = blockIdx >= 0 ? ` — Bloque índice ${blockIdx}` : '';
@@ -501,7 +529,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                         const start = cleaned.indexOf('{');
                         const end = cleaned.lastIndexOf('}');
                         if (start !== -1 && end > start) {
-                            const parsed = JSON.parse(jsonrepair(cleaned.slice(start, end + 1)));
+                            const parsed = JSON.parse(jsonrepair(cleaned.slice(start, end + 1))) as CommentApplyResult;
                             if (Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
                                 finalBlocks = normalizeApaBlocks(parsed.blocks);
                             }
@@ -518,9 +546,9 @@ Responde SOLO con un objeto JSON con esta forma exacta:
 
                 sendEvent({ status: 'Completado', blocks: finalBlocks, resolvedCommentIds: resolvedCommentIds.length > 0 ? resolvedCommentIds : undefined });
 
-            } catch (error: any) {
+            } catch (error: unknown) {
                 console.error('Error formatting APA:', error);
-                sendEvent({ error: error.message || 'Internal Server Error' });
+                sendEvent({ error: getErrorMessage(error) });
             } finally {
                 controller.close();
             }
