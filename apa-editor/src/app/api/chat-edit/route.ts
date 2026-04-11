@@ -303,9 +303,26 @@ function buildEffectiveMessage(message: string, history: { role: string; content
     return `${historyLines}\nUsuario: ${trimmed}`;
 }
 
+function scoreReferenceBlockForLookup(block: any): number {
+    const metadata = block?.metadata && typeof block.metadata === 'object' ? block.metadata : {};
+    const text = String(block?.text ?? '').trim();
+    let score = 0;
+    if (!metadata.author) score += 3;
+    if (!metadata.year || metadata.year === 'n.d.' || metadata.year === 's.f.') score += 3;
+    if (!metadata.url && !metadata.doi) score += 2;
+    if (!metadata.publisher && !metadata.journal) score += 1;
+    if (text.length < 160) score += 1;
+    if (!/\(\d{4}[a-z]?\)|s\.f\.|n\.d\./i.test(text)) score += 1;
+    return score;
+}
+
 function selectRelevantReferenceBlocks(_message: string, blocks: any[]): any[] {
-    // Siempre enviar todas las referencias — el AI decide cuáles son relevantes
-    return Array.isArray(blocks) ? blocks.filter(block => block?.type === 'Reference') : [];
+    const references = Array.isArray(blocks) ? blocks.filter(block => block?.type === 'Reference') : [];
+    // Priorizar solo las referencias con señales de que realmente necesitan lookup externo.
+    return references
+        .filter(block => scoreReferenceBlockForLookup(block) >= 4)
+        .sort((a, b) => scoreReferenceBlockForLookup(b) - scoreReferenceBlockForLookup(a))
+        .slice(0, 4);
 }
 
 async function buildPublicReferenceLookupContext(message: string, blocks: any[]): Promise<string> {
@@ -368,7 +385,7 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
         const referenceQueries = references
             .map(referenceBlock => String(referenceBlock.text ?? '').trim())
             .filter(Boolean)
-            .slice(0, 8);
+            .slice(0, 4);
 
         const contexts = await Promise.all(referenceQueries.map(async query => {
             try {
@@ -537,6 +554,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
     codexToken?: string;
     codexModel?: string;
     codexReasoningEffort?: string;
+    codexNativeWebSearchEnabled?: boolean;
+    codexNativeWebSearchMode?: 'cached' | 'live';
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
     const plannerInstructions = plannerSkill?.body ?? [
@@ -579,6 +598,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
             codexToken: params.codexToken,
             codexModel: params.codexModel,
             codexReasoningEffort: params.codexReasoningEffort,
+            codexNativeWebSearchEnabled: params.codexNativeWebSearchEnabled,
+            codexNativeWebSearchMode: params.codexNativeWebSearchMode,
         });
 
         const parsed = parseJsonObject(raw);
@@ -604,6 +625,8 @@ async function generateWithProvider(params: {
     codexToken?: string;
     codexModel?: string;
     codexReasoningEffort?: string;
+    codexNativeWebSearchEnabled?: boolean;
+    codexNativeWebSearchMode?: 'cached' | 'live';
 }): Promise<string> {
     const llm = createProvider({
         type: params.provider,
@@ -618,6 +641,8 @@ async function generateWithProvider(params: {
         codexToken: params.codexToken,
         codexModel: params.codexModel,
         codexReasoningEffort: params.codexReasoningEffort,
+        codexNativeWebSearchEnabled: params.codexNativeWebSearchEnabled,
+        codexNativeWebSearchMode: params.codexNativeWebSearchMode,
     });
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
 }
@@ -639,6 +664,8 @@ export async function runLongFormSubagents(params: {
     codexToken?: string;
     codexModel?: string;
     codexReasoningEffort?: string;
+    codexNativeWebSearchEnabled?: boolean;
+    codexNativeWebSearchMode?: 'cached' | 'live';
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -713,6 +740,8 @@ export async function runLongFormSubagents(params: {
                         codexToken: params.codexToken,
                         codexModel: params.codexModel,
                         codexReasoningEffort: params.codexReasoningEffort,
+                        codexNativeWebSearchEnabled: params.codexNativeWebSearchEnabled,
+                        codexNativeWebSearchMode: params.codexNativeWebSearchMode,
                     }),
                     timeoutMs,
                     `subagente ${section.agentName}`,
@@ -1101,12 +1130,19 @@ function loadBaseTools(): ToolDeclaration[] {
     }
 }
 
-function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider; apiKey?: string }): ToolDeclaration[] {
+function getAvailableToolDeclarations(options: {
+    provider?: ToolPlannerProvider;
+    apiKey?: string;
+    codexManagedWebSearchEnabled?: boolean;
+}): ToolDeclaration[] {
     const hasRestApiKey = Boolean(options.apiKey?.trim());
     const canUsePublicReferenceSearch = options.provider === 'github-copilot';
 
     const usesPublicSearchFallback = options.provider === 'gemini-cli' || options.provider === 'claude-code';
     const baseTools = loadBaseTools().filter(tool => {
+        if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
+            return false;
+        }
         if (tool.name === 'web_search' && !hasRestApiKey && !canUsePublicReferenceSearch && !usesPublicSearchFallback) {
             return false;
         }
@@ -1176,7 +1212,56 @@ function getAvailableToolDeclarations(options: { provider?: ToolPlannerProvider;
 
 function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
     if (!plannedCalls || plannedCalls.length === 0) return null;
-    return plannedCalls;
+    return plannedCalls.map(call => {
+        if (call.name !== 'read_blocks') return call;
+
+        const args = call.args ?? {};
+        const fromRaw = typeof args.from === 'number' ? args.from : Number(args.from);
+        const toRaw = typeof args.to === 'number' ? args.to : Number(args.to);
+        if (Number.isFinite(fromRaw)) {
+            const from = Math.max(0, Math.trunc(fromRaw));
+            const to = Number.isFinite(toRaw) ? Math.max(from, Math.trunc(toRaw)) : from + 29;
+            return { ...call, args: { ...args, from, to } };
+        }
+
+        if (Array.isArray(args.block_indices) && args.block_indices.length > 0) {
+            const numeric = (args.block_indices as unknown[])
+                .map(v => Number(v))
+                .filter(v => Number.isFinite(v))
+                .map(v => Math.max(0, Math.trunc(v)));
+            if (numeric.length > 0) {
+                const from = Math.min(...numeric);
+                const to = Math.max(...numeric);
+                return { ...call, args: { ...args, from, to } };
+            }
+        }
+
+        return { ...call, args: { ...args, from: 0, to: 29 } };
+    });
+}
+
+const PLANNER_REST_TIMEOUT_MS = 30_000;
+
+export function buildPlannerModelSequence(fallbackModels: GeminiRestModelId[]): GeminiRestModelId[] {
+    return Array.from(new Set(fallbackModels));
+}
+
+export function isRetryablePlannerRestError(error: unknown): boolean {
+    const status = (error as any)?.status ?? (error as any)?.response?.status;
+    const message = String((error as any)?.message ?? '').toLowerCase();
+
+    if (status === 408 || status === 429 || status === 503) return true;
+
+    return [
+        'timeout',
+        'aborted',
+        'rate limit',
+        'resource_exhausted',
+        'unavailable',
+        'network',
+        'econnreset',
+        'etimedout',
+    ].some(keyword => message.includes(keyword));
 }
 
 async function planToolCallsWithRest(
@@ -1184,7 +1269,7 @@ async function planToolCallsWithRest(
     docTitle: string,
     apiKey: string,
     availableTools: ToolDeclaration[],
-    primaryModel?: string,
+    fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     toolContext: string = '',
     memoryContext: string = '',
     executedTools: string[] = [],
@@ -1194,41 +1279,53 @@ async function planToolCallsWithRest(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
-    const modelId = primaryModel || 'gemini-2.5-flash-lite';
-    info(`[planner] REST model=${modelId}`);
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
+    const modelSequence = buildPlannerModelSequence(fallbackModels);
 
-    try {
-        const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
-                tools: [{ functionDeclarations: availableTools }],
-                toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-                generationConfig: { temperature: 0.0, maxOutputTokens: 1024 },
-            }),
-            signal: AbortSignal.timeout(20_000),
-        });
+    for (let index = 0; index < modelSequence.length; index++) {
+        const modelId = modelSequence[index];
+        const isLastModel = index === modelSequence.length - 1;
+        info(`[planner] REST model=${modelId}`);
 
-        if (!res.ok) {
-            warn(`planToolCalls: HTTP ${res.status}`);
-            return null;
+        try {
+            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
+                    tools: [{ functionDeclarations: availableTools }],
+                    toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+                    generationConfig: { temperature: 0.0, maxOutputTokens: 1024 },
+                }),
+                signal: AbortSignal.timeout(PLANNER_REST_TIMEOUT_MS),
+            });
+
+            if (!res.ok) {
+                warn(`planToolCalls: HTTP ${res.status} for ${modelId}`);
+                if (!isRetryablePlannerRestError({ status: res.status }) || isLastModel) {
+                    return null;
+                }
+                continue;
+            }
+
+            const json = await res.json();
+            const parts: any[] = json.candidates?.[0]?.content?.parts ?? [];
+            return parts
+                .filter((p: any) => p.functionCall)
+                .map((p: any) => ({
+                    name: p.functionCall.name as string,
+                    args: (p.functionCall.args ?? {}) as Record<string, unknown>,
+                }));
+        } catch (e) {
+            if (!isRetryablePlannerRestError(e) || isLastModel) {
+                warn('planToolCallsWithRest failed, skipping planner:', e);
+                return null;
+            }
+            warn(`planToolCallsWithRest failed for ${modelId}, trying next model:`, e);
         }
-
-        const json = await res.json();
-        const parts: any[] = json.candidates?.[0]?.content?.parts ?? [];
-        return parts
-            .filter((p: any) => p.functionCall)
-            .map((p: any) => ({
-                name: p.functionCall.name as string,
-                args: (p.functionCall.args ?? {}) as Record<string, unknown>,
-            }));
-    } catch (e) {
-        warn('planToolCallsWithRest failed, skipping planner:', e);
-        return null;
     }
+
+    return null;
 }
 
 async function planToolCallsWithCli(
@@ -1295,7 +1392,7 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels[0], toolContext, memoryContext, executedTools, docHeadings, blockCount, zaiModels);
+            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels, toolContext, memoryContext, executedTools, docHeadings, blockCount, zaiModels);
         }
         warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
@@ -1341,7 +1438,7 @@ async function planToolCallsWithCopilot(
             toolChoice: 'auto',
             temperature: 0,
             maxTokens: 256,
-            signal: AbortSignal.timeout(20_000),
+            signal: AbortSignal.timeout(PLANNER_REST_TIMEOUT_MS),
         });
 
         return extractCopilotToolCalls(payload);
@@ -1439,6 +1536,8 @@ async function planToolCallsWithCodex(
     codexToken: string,
     codexModel: string | undefined,
     codexReasoningEffort: string | undefined,
+    codexNativeWebSearchEnabled: boolean,
+    codexNativeWebSearchMode: 'cached' | 'live',
     availableTools: ToolDeclaration[],
     toolContext: string = '',
     memoryContext: string = '',
@@ -1456,27 +1555,48 @@ async function planToolCallsWithCodex(
         `Si no se necesita ninguna herramienta: []\n` +
         `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada más.`;
     const systemPrompt = 'Eres un planificador ESTÁTICO de herramientas. Tu única función es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni después, sin markdown.';
-    try {
-        info(`[planner] Codex model=${codexModel ?? 'default'}`);
-        const { OpenAICodexProvider } = await import('@/lib/llm/providers/openai-codex');
-        const llm = new OpenAICodexProvider(codexToken, codexModel as any, codexReasoningEffort as any);
-        const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
-        const start = raw.indexOf('[');
-        const end = raw.lastIndexOf(']');
-        if (start === -1 || end === -1 || end < start) return null;
-        let repaired: string;
+    const plannerAttempts = [
+        { reasoningEffort: codexReasoningEffort },
+        { reasoningEffort: 'low' as const },
+    ];
+
+    for (let attempt = 0; attempt < plannerAttempts.length; attempt++) {
         try {
-            repaired = jsonrepair(raw.slice(start, end + 1));
-        } catch {
-            try { repaired = jsonrepair(raw); } catch { return null; }
+            info(`[planner] Codex model=${codexModel ?? 'default'} attempt=${attempt + 1}/${plannerAttempts.length}`);
+            const { OpenAICodexProvider } = await import('@/lib/llm/providers/openai-codex');
+            const llm = new OpenAICodexProvider(
+                codexToken,
+                codexModel as any,
+                plannerAttempts[attempt]!.reasoningEffort as any,
+                codexNativeWebSearchEnabled,
+                codexNativeWebSearchMode,
+            );
+            const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
+            const start = raw.indexOf('[');
+            const end = raw.lastIndexOf(']');
+            if (start === -1 || end === -1 || end < start) return null;
+            let repaired: string;
+            try {
+                repaired = jsonrepair(raw.slice(start, end + 1));
+            } catch {
+                try { repaired = jsonrepair(raw); } catch { return null; }
+            }
+            const parsed = JSON.parse(repaired);
+            if (!Array.isArray(parsed)) return null;
+            return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+        } catch (e) {
+            const { getCodexFailureInfo } = await import('@/lib/llm/providers/openai-codex');
+            const failure = getCodexFailureInfo(e);
+            const isLastAttempt = attempt >= plannerAttempts.length - 1;
+            warn(`[planner] Codex failed kind=${failure.kind} retryable=${failure.retryable} attempt=${attempt + 1}/${plannerAttempts.length}: ${failure.message}`);
+            if (isLastAttempt || !failure.retryable) {
+                warn('planToolCallsWithCodex failed, skipping planner:', e);
+                return null;
+            }
+            await new Promise(resolve => setTimeout(resolve, 400));
         }
-        const parsed = JSON.parse(repaired);
-        if (!Array.isArray(parsed)) return null;
-        return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
-    } catch (e) {
-        warn('planToolCallsWithCodex failed, skipping planner:', e);
-        return null;
     }
+    return null;
 }
 
 export async function planToolCalls(
@@ -1500,6 +1620,9 @@ export async function planToolCalls(
         codexToken?: string;
         codexModel?: string;
         codexReasoningEffort?: string;
+        codexManagedWebSearchEnabled?: boolean;
+        codexNativeWebSearchEnabled?: boolean;
+        codexNativeWebSearchMode?: 'cached' | 'live';
         disableEnrichment?: boolean;
         skills?: import('@/lib/skills').Skill[];
     },
@@ -1552,7 +1675,14 @@ export async function planToolCalls(
 
     if (options.provider === 'openai-codex' && options.codexToken) {
         const plannedCalls = await planToolCallsWithCodex(
-            message, docTitle, options.codexToken, options.codexModel, options.codexReasoningEffort, availableTools,
+            message,
+            docTitle,
+            options.codexToken,
+            options.codexModel,
+            options.codexReasoningEffort,
+            options.codexNativeWebSearchEnabled === true,
+            options.codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
+            availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills,
         );
@@ -1562,7 +1692,7 @@ export async function planToolCalls(
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
         const plannedCalls = await planToolCallsWithRest(
-            message, docTitle, options.apiKey, availableTools, fallbackModels[0],
+            message, docTitle, options.apiKey, availableTools, fallbackModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
         );
@@ -1573,6 +1703,30 @@ export async function planToolCalls(
 }
 
 /** Registra métricas de ejecución de herramienta (fire-and-forget, patrón openclaw after_tool_call). */
+function formatReadBlocksArgsDetail(args?: any): string {
+    if (!args || typeof args !== 'object') return ' [range: 0-29]';
+
+    const fromRaw = typeof args.from === 'number' ? args.from : Number(args.from);
+    const toRaw = typeof args.to === 'number' ? args.to : Number(args.to);
+    if (Number.isFinite(fromRaw)) {
+        const from = Math.max(0, Math.trunc(fromRaw));
+        const to = Number.isFinite(toRaw) ? Math.max(from, Math.trunc(toRaw)) : from + 29;
+        return ` [range: ${from}-${to}]`;
+    }
+
+    if (Array.isArray(args.block_indices) && args.block_indices.length > 0) {
+        const numeric = args.block_indices
+            .map((v: unknown) => Number(v))
+            .filter((v: number) => Number.isFinite(v))
+            .map((v: number) => Math.max(0, Math.trunc(v)));
+        if (numeric.length > 0) {
+            return ` [range: ${Math.min(...numeric)}-${Math.max(...numeric)}]`;
+        }
+    }
+
+    return ' [range: 0-29]';
+}
+
 function logToolCall(toolName: string, durationMs: number, resultLen: number, args?: any, error?: string): void {
     let detail = '';
     if (args) {
@@ -1581,7 +1735,7 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
         } else if (toolName === 'web_search' || toolName === 'search_document') {
             detail = ` [query: "${args.query}"${args.type ? `, type: ${args.type}` : ''}]`;
         } else if (toolName === 'read_blocks') {
-            detail = ` [range: ${args.from}-${args.to}]`;
+            detail = formatReadBlocksArgsDetail(args);
         } else if (toolName === 'resolve_doi') {
             detail = ` [doi: ${args.doi}]`;
         } else if (toolName === 'web_fetch') {
@@ -1646,6 +1800,7 @@ async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         const regexStr = String(call.args.regex ?? '');
@@ -1688,6 +1843,9 @@ async function executeTool(
     }
 
     if (call.name === 'web_search') {
+        if (runtimeOptions?.provider === 'openai-codex' && runtimeOptions.codexManagedWebSearchEnabled === false) {
+            return 'Búsqueda web gestionada desactivada para Codex por configuración.';
+        }
         await send({ status: 'searching' });
         try {
             // Usar la query específica del planner si la proveyó; si no, generar queries con LLM
@@ -2228,6 +2386,9 @@ export async function POST(req: Request) {
         codexToken: bodyCodexToken,
         codexModel,
         codexReasoningEffort,
+        codexManagedWebSearchEnabled = true,
+        codexNativeWebSearchEnabled = false,
+        codexNativeWebSearchMode = 'cached',
     } = await req.json();
 
     // Resolver token Codex: prioridad request body → variable de entorno
@@ -2244,9 +2405,26 @@ export async function POST(req: Request) {
     const encoder = new TextEncoder();
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
+    let streamAborted = false;
+
+    const isStreamAbortError = (error: unknown): boolean => {
+        const message = String((error as any)?.message ?? error ?? '').toLowerCase();
+        return message.includes('responseaborted')
+            || message.includes('aborted')
+            || message.includes('invalid state: writablestream is closed');
+    };
 
     const send = async (data: object) => {
-        await writer.write(encoder.encode(sse(data)));
+        if (streamAborted) return;
+        try {
+            await writer.write(encoder.encode(sse(data)));
+        } catch (error) {
+            if (isStreamAbortError(error)) {
+                streamAborted = true;
+                throw error;
+            }
+            throw error;
+        }
     };
 
     // Ejecutar en background para poder devolver el stream inmediatamente
@@ -2271,6 +2449,8 @@ export async function POST(req: Request) {
                     codexToken,
                     codexModel,
                     codexReasoningEffort,
+                    codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                    codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                 });
 
             // Preparar historial: limita por turnos, estima tokens y resume si supera el presupuesto
@@ -2370,6 +2550,8 @@ export async function POST(req: Request) {
                 codexToken,
                 codexModel,
                 codexReasoningEffort,
+                codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
             });
 
             let toolContextStr = '';
@@ -2433,6 +2615,9 @@ export async function POST(req: Request) {
                     codexToken,
                     codexModel,
                     codexReasoningEffort,
+                    codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
+                    codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                    codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                     disableEnrichment,
                     skills: loadedSkills,
                 }, toolContextStr + loopProgressNote);
@@ -2498,6 +2683,12 @@ export async function POST(req: Request) {
                                 executedTools: executedToolNames,
                                 docHeadings,
                                 blockCount: blocks?.length,
+                                codexToken,
+                                codexModel,
+                                codexReasoningEffort,
+                                codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
+                                codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                                codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                                 skills: loadedSkills,
                             }, toolContextStr + hint);
                             const filteredRetry = (retriedCalls ?? []).filter(c => !executedToolNames.includes(c.name));
@@ -2551,6 +2742,22 @@ export async function POST(req: Request) {
                 // Genera label + detail para cada herramienta planificada
                 // label: nombre legible de la herramienta (mostrado como heading bold)
                 // detail: contexto del argumento (query, índices, url...) — mostrado como descripción
+                const formatReadBlocksDetail = (args?: Record<string, unknown>): string => {
+                    const arg = args ?? {};
+                    const from = typeof arg.from === 'number' ? arg.from : Number(arg.from);
+                    const toRaw = typeof arg.to === 'number' ? arg.to : Number(arg.to);
+                    const hasFrom = Number.isFinite(from);
+                    const hasTo = Number.isFinite(toRaw);
+                    if (hasFrom) {
+                        const to = hasTo ? toRaw : from;
+                        return `[${from}–${to}]`;
+                    }
+                    if (Array.isArray(arg.block_indices) && arg.block_indices.length > 0) {
+                        const values = (arg.block_indices as number[]).slice(0, 4).join(', ');
+                        return `bloques [${values}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]`;
+                    }
+                    return '';
+                };
                 const toolStepInfo = (name: string, args?: Record<string, unknown>): { label: string; detail: string } => {
                     const arg = args ?? {};
                     if (name === 'web_search') {
@@ -2575,10 +2782,7 @@ export async function POST(req: Request) {
                         const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
                         return { label: 'Buscar en documento', detail: q };
                     }
-                    if (name === 'read_blocks') {
-                        const indices = Array.isArray(arg.block_indices) ? `bloques [${(arg.block_indices as number[]).slice(0, 4).join(', ')}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]` : '';
-                        return { label: 'Leer contenido', detail: indices };
-                    }
+                    if (name === 'read_blocks') return { label: 'Leer contenido', detail: formatReadBlocksDetail(arg) };
                     if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
                     if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
                     if (name === 'edit_comments') return { label: 'Editar comentarios', detail: '' };
@@ -2590,24 +2794,25 @@ export async function POST(req: Request) {
                     }
                     return { label: name.replace(/_/g, ' '), detail: '' };
                 };
-                const plannedSteps: Map<string, ReasoningStep> = new Map();
+                const plannedSteps: Map<object, ReasoningStep> = new Map();
                 for (const call of callsToRun) {
                     const { label, detail } = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
                     const ps = addStep(chain, { phase: 'execute', label, toolName: call.name, status: 'pending', detail });
                     await send({ reasoning_step: ps });
-                    plannedSteps.set(call.name, ps);
+                    plannedSteps.set(call, ps);
                 }
                 let executedAny = false;
 
                 // Helper para transicionar el step pre-emitido de pending → running → done
-                const markStep = async (toolName: string, status: 'running' | 'completed') => {
-                    const ps = plannedSteps.get(toolName);
+                const markStep = async (callRef: object, status: 'running' | 'completed') => {
+                    const ps = plannedSteps.get(callRef);
                     if (ps) await send({ reasoning_step: { ...ps, status, outcome: status === 'completed' ? 'ok' as const : undefined } });
                 };
 
                 for (const call of callsToRun) {
+                    try {
                     if (call.name === 'correct_in_text_citations') {
-                        await markStep(call.name, 'running');
+                        await markStep(call, 'running');
                         const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas en el texto', detail: 'Revisando el formato APA 7 de las citas intratextuales', toolName: call.name });
                         await send({ status: 'reviewing_citations', reasoning_step: citStep });
                         const t0cit = Date.now();
@@ -2630,11 +2835,11 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                         continue;
                     }
                     if (call.name === 'enforce_parenthetical_citations') {
-                        await markStep(call.name, 'running');
+                        await markStep(call, 'running');
                         const parStep = addStep(chain, { phase: 'execute', label: 'Ajustando citas parentéticas', detail: 'Aplicando el formato (Autor, Año) según APA 7', toolName: call.name });
                         await send({ status: 'reviewing_citations', thought: 'Ajustando las citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
                         const t0par = Date.now();
@@ -2642,11 +2847,11 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                         continue;
                     }
                     if (call.name === 'audit_in_text_citations') {
-                        await markStep(call.name, 'running');
+                        await markStep(call, 'running');
                         const auditStep = addStep(chain, { phase: 'execute', label: 'Auditando consistencia de citas', detail: 'Revisando coherencia de todas las citas intratextuales', toolName: call.name });
                         await send({ status: 'auditing_citations', reasoning_step: auditStep });
                         const t0audit = Date.now();
@@ -2665,28 +2870,34 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0audit, 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                         continue;
                     }
                     if (call.name === 'correct_references') {
                         // Actualizar el planned step con el detail correcto según modo de enriquecimiento
                         // disableEnrichment = CrossRef/DOI deshabilitado. La búsqueda web (web_search) es independiente.
-                        const hasWebKey = !!effectiveApiKey?.trim();
+                        const allowManagedWebSearch = !(provider === 'openai-codex' && codexManagedWebSearchEnabled === false);
+                        const hasWebKey = allowManagedWebSearch && !!effectiveApiKey?.trim();
                         const refDetail = disableEnrichment
                             ? hasWebKey ? 'búsqueda web · sin Crossref' : 'solo contexto local del documento'
                             : 'búsqueda web + Crossref';
-                        const refPlanned = plannedSteps.get(call.name);
+                        const refPlanned = plannedSteps.get(call);
                         if (refPlanned) {
                             const updated = { ...refPlanned, detail: refDetail };
-                            plannedSteps.set(call.name, updated);
+                            plannedSteps.set(call, updated);
                             await send({ reasoning_step: { ...updated, status: 'running' } });
                         } else {
-                            await markStep(call.name, 'running');
+                            await markStep(call, 'running');
                         }
                         // Emitir status 'searching' si hay búsqueda web activa (con o sin Crossref)
                         if (hasWebKey) await send({ status: 'searching' });
                         const t0ref = Date.now();
-                        const lookupContext = await buildReferenceLookupContext(effectiveMessage, blocks ?? [], effectiveApiKey, disableEnrichment);
+                        const lookupContext = await buildReferenceLookupContext(
+                            effectiveMessage,
+                            blocks ?? [],
+                            hasWebKey ? effectiveApiKey : undefined,
+                            disableEnrichment,
+                        );
                         await send({ status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
                             blocks: blocks ?? [],
@@ -2708,11 +2919,11 @@ export async function POST(req: Request) {
                         logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
                         executedToolNames.push(call.name);
                         executedAny = true;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                         continue;
                     }
                     if (call.name === 'resolve_comments') {
-                        await markStep(call.name, 'running');
+                        await markStep(call, 'running');
                         // En flujo SOLUCIONAR ya existe commentContext específico — no duplicar con todos los comentarios
                         if (!solvingComment) {
                             const compressed: { id: string; t: string; b: number[] }[] = Array.isArray(compressedComments) ? compressedComments : [];
@@ -2729,29 +2940,40 @@ export async function POST(req: Request) {
                     }
                     // Actualizar el planned step con detalle dinámico y transicionar a 'running'
                     // (en lugar de crear un segundo step duplicado)
-                    let plannedStep = plannedSteps.get(call.name);
+                    let plannedStep = plannedSteps.get(call);
                     if (call.name === 'search_document' || call.name === 'grep_search') {
                         const sqQuery = String(call.args.query ?? call.args.regex ?? '');
                         const dynamicDetail = `"${sqQuery.slice(0, 50)}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`;
                         if (plannedStep) {
                             // Actualizar el Map con el detail dinámico para que markStep('completed') lo preserva
                             plannedStep = { ...plannedStep, detail: dynamicDetail };
-                            plannedSteps.set(call.name, plannedStep);
+                            plannedSteps.set(call, plannedStep);
                             await send({ reasoning_step: { ...plannedStep, status: 'running' } });
                         }
                     } else if (call.name === 'read_blocks') {
-                        const dynamicDetail = `[${call.args.from ?? 0}–${call.args.to ?? '?'}]`;
+                        const dynamicDetail = formatReadBlocksDetail(call.args as Record<string, unknown> | undefined);
                         if (plannedStep) {
                             plannedStep = { ...plannedStep, detail: dynamicDetail };
-                            plannedSteps.set(call.name, plannedStep);
+                            plannedSteps.set(call, plannedStep);
                             await send({ reasoning_step: { ...plannedStep, status: 'running' } });
                         }
                     } else {
-                        await markStep(call.name, 'running');
+                        await markStep(call, 'running');
                     }
                     const toolExecStep = plannedStep ?? addStep(chain, { phase: 'execute', label: call.name, detail: '', toolName: call.name, status: 'running' });
                     const toolStartMs = Date.now();
-                    const rawResult = await executeTool(call, blocks ?? [], effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle, chain, disableEnrichment);
+                    const rawResult = await executeTool(
+                        call,
+                        blocks ?? [],
+                        effectiveApiKey,
+                        webSearchPrimaryModel as WebSearchModelId | undefined,
+                        send,
+                        effectiveMessage,
+                        docTitle,
+                        chain,
+                        disableEnrichment,
+                        { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled) },
+                    );
                     if (!rawResult) {
                         logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
                         finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
@@ -2811,20 +3033,20 @@ export async function POST(req: Request) {
                     }
                     if (call.name === 'web_search') {
                         webContext += `\n\n${result}`;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                     } else if (call.name === 'verify_links') {
                         verifyContext += `\n\n${result}`;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                     } else if (call.name === 'resolve_doi') {
                         doiContext += `\n\n${result}`;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                     } else if (call.name === 'plan_long_form_writing') {
                         longFormContext += `\n\n${result}`;
                         longFormToolApplied = true;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                     } else if (call.name === 'add_comments' || call.name === 'edit_comments') {
                         skillContext += `\n\n${result}`;
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                     } else if (call.name.startsWith('skill_')) {
                         skillContext += `\n\n${result}`;
                         // Actualizar complexity según el skill activo (tabla formal en taskClassifier)
@@ -2834,14 +3056,26 @@ export async function POST(req: Request) {
                             complexity = skillTier;
                             info(`[task] complexity actualizada por skill=${activatedSkillRole} → ${skillTier}`);
                         }
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                     } else {
                         // search_document, grep_search, read_blocks, etc.
-                        await markStep(call.name, 'completed');
+                        await markStep(call, 'completed');
                     }
                     // Registrar resultado para detección de bucles (QW-4: progress tracking por hash)
                     recordToolCallResults(loopDetectionState, [call], [result]);
                     executedAny = true;
+                    } catch (toolErr) {
+                        const detail = String((toolErr as any)?.message ?? toolErr ?? 'error desconocido');
+                        warn(`[tool] ${call.name} failed: ${detail}`);
+                        logToolCall(call.name, 0, 0, call.args, detail);
+                        toolContextStr += `\n\n[HERRAMIENTA ${call.name} FALLÓ]: ${detail}`;
+                        recordToolCallResults(loopDetectionState, [call], [`ERROR: ${detail}`]);
+                        const planned = plannedSteps.get(call);
+                        if (planned) {
+                            await send({ reasoning_step: { ...planned, status: 'completed' } });
+                        }
+                        await send({ status: 'thinking' });
+                    }
                 }
 
                 // AR-3: detectar rondas sin progreso real (checkNoProgressWarning analiza hashes)
@@ -2888,8 +3122,30 @@ export async function POST(req: Request) {
                     // Leer primeros 5 bloques (estructura/encabezados) + últimos 10 (punto de inserción)
                     const tailFrom = Math.max(0, blocks.length - 10);
                     const [headResult, tailResult] = await Promise.all([
-                        executeTool({ name: 'read_blocks', args: { from: 0, to: Math.min(4, blocks.length - 1) } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle),
-                        executeTool({ name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } }, blocks, effectiveApiKey, webSearchPrimaryModel as WebSearchModelId | undefined, send, effectiveMessage, docTitle),
+                        executeTool(
+                            { name: 'read_blocks', args: { from: 0, to: Math.min(4, blocks.length - 1) } },
+                            blocks,
+                            effectiveApiKey,
+                            webSearchPrimaryModel as WebSearchModelId | undefined,
+                            send,
+                            effectiveMessage,
+                            docTitle,
+                            undefined,
+                            false,
+                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled) },
+                        ),
+                        executeTool(
+                            { name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } },
+                            blocks,
+                            effectiveApiKey,
+                            webSearchPrimaryModel as WebSearchModelId | undefined,
+                            send,
+                            effectiveMessage,
+                            docTitle,
+                            undefined,
+                            false,
+                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled) },
+                        ),
                     ]);
                     const fmt = (result: string, label: string) => [
                         `━━━ HERRAMIENTA: read_blocks ━━━`,
@@ -2952,27 +3208,27 @@ export async function POST(req: Request) {
                 const explanation = modCount > 0
                     ? `Convertí las citas intratextuales al formato parentético APA 7 (Autor, Año). Bloques modificados: ${modCount}.`
                     : 'Revisé las citas intratextuales y ya estaban en formato parentético APA 7.';
-                const parReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: modCount > 0 ? `${modCount} bloque${modCount !== 1 ? 's' : ''} con citas corregido${modCount !== 1 ? 's' : ''}` : 'Citas ya en formato correcto', outcome: 'ok' });
+                const parReflect = addStep(chain, { phase: 'reflect', label: 'Citas parentéticas revisadas', detail: modCount > 0 ? `${modCount} bloque${modCount !== 1 ? 's' : ''} con citas corregido${modCount !== 1 ? 's' : ''}` : 'Citas ya en formato correcto', outcome: 'ok' });
                 await send({ reasoning_step: parReflect, blocks: parentheticalCitationResult.blocks, explanation, citationReview: parentheticalCitationResult });
                 return;
             }
 
             if (citationCorrectionResult) {
                 const citCount = citationCorrectionResult.blocks?.length ?? 0;
-                const citReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: `Citas APA 7 corregidas · ${citCount} bloque${citCount !== 1 ? 's' : ''}`, outcome: 'ok' });
+                const citReflect = addStep(chain, { phase: 'reflect', label: 'Citas en el texto corregidas', detail: `Citas APA 7 corregidas · ${citCount} bloque${citCount !== 1 ? 's' : ''}`, outcome: 'ok' });
                 await send({ reasoning_step: citReflect, blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
                 return;
             }
 
             if (citationAuditResult) {
-                const auditReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: `Auditoría completada · ${citationAuditResult.issues?.length ?? 0} problemas encontrados`, outcome: 'ok' });
+                const auditReflect = addStep(chain, { phase: 'reflect', label: 'Auditoría completada', detail: `${citationAuditResult.issues?.length ?? 0} problema${(citationAuditResult.issues?.length ?? 0) !== 1 ? 's' : ''} encontrado${(citationAuditResult.issues?.length ?? 0) !== 1 ? 's' : ''}`, outcome: 'ok' });
                 await send({ reasoning_step: auditReflect, explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
                 return;
             }
 
             if (referenceCorrectionResult) {
                 const refCount = referenceCorrectionResult.blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
-                const refReflect = addStep(chain, { phase: 'reflect', label: 'Listo', detail: `${refCount} referencia${refCount !== 1 ? 's' : ''} corregida${refCount !== 1 ? 's' : ''}`, outcome: 'ok' });
+                const refReflect = addStep(chain, { phase: 'reflect', label: 'Referencias corregidas', detail: `${refCount} referencia${refCount !== 1 ? 's' : ''} corregida${refCount !== 1 ? 's' : ''}`, outcome: 'ok' });
                 await send({ reasoning_step: refReflect, blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
                 return;
             }
@@ -3065,6 +3321,8 @@ export async function POST(req: Request) {
                 codexToken,
                 codexModel,
                 codexReasoningEffort,
+                codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
             });
             // Pasar historial como array nativo + prompt actual como último mensaje
             const editorMessages: LLMMessage[] = [
@@ -3431,7 +3689,7 @@ export async function POST(req: Request) {
                     : 'Respuesta generada sin modificar el documento';
                 const reflectStep = addStep(chain, {
                     phase: 'reflect',
-                    label: 'Listo',
+                    label: finalBlocks ? 'Cambios aplicados' : 'Sin cambios necesarios',
                     detail: reflectDetail,
                     outcome: 'ok',
                 });
@@ -3478,10 +3736,16 @@ export async function POST(req: Request) {
 
         } catch (err: any) {
             console.error('Error in chat-edit:', err);
+            if (isStreamAbortError(err) || streamAborted) {
+                streamAborted = true;
+                return;
+            }
             const kind = classifyError(err);
             if (kind === 'rate_limit') {
                 const errorMessage = String(err?.message ?? '');
-                let waitSec = 15;
+                let waitSec = typeof err?.retryAfter === 'number'
+                    ? Math.max(1, Math.ceil(err.retryAfter))
+                    : 15;
                 for (let i = 0; i < errorMessage.length; i++) {
                     if (errorMessage[i] < '0' || errorMessage[i] > '9') continue;
                     let j = i;
@@ -3492,12 +3756,24 @@ export async function POST(req: Request) {
                     }
                     i = j;
                 }
-                await send({ error: 'rate_limit', waitSeconds: waitSec });
+                try {
+                    await send({ error: 'rate_limit', waitSeconds: waitSec });
+                } catch (sendError) {
+                    if (!isStreamAbortError(sendError)) throw sendError;
+                    streamAborted = true;
+                }
             } else {
-                await send({ error: err.message ?? 'Error interno del servidor.' });
+                try {
+                    await send({ error: err.message ?? 'Error interno del servidor.' });
+                } catch (sendError) {
+                    if (!isStreamAbortError(sendError)) throw sendError;
+                    streamAborted = true;
+                }
             }
         } finally {
-            try { await writer.close(); } catch { /* ya cerrado por abort */ }
+            if (!streamAborted) {
+                try { await writer.close(); } catch { /* ya cerrado por abort */ }
+            }
         }
     })();
 

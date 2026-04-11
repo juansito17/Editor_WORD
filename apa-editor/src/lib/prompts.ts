@@ -303,7 +303,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
 
     // Instrucción explícita para docs grandes/medianos
     const lazyNote = blockCount && blockCount > LAZY_DOC_THRESHOLD
-        ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. Puedes llamar estas herramientas MÚLTIPLES VECES con distintos rangos — por ejemplo read_blocks(0,20), read_blocks(20,40), etc. — hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
+        ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. read_blocks tiene un LÍMITE ESTRICTO de 30 bloques por llamada, así que divide cualquier lectura amplia en ventanas consecutivas de máximo 30 bloques (por ejemplo read_blocks(0,29), read_blocks(30,59), etc.) hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
         : '';
     return (
         `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${enrichmentNote}${lazyNote}${executedNote}${readRangesNote}` +
@@ -317,12 +317,13 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
         `- Nunca llames más de una skill a la vez.\n` +
         `- Si ya cargaste una skill y sus instrucciones piden leer datos del documento (ATENCIÓN PLANNER): ejecuta las herramientas de lectura indicadas (search_document, read_blocks) en la siguiente ronda antes de pasar a generación. search_document y read_blocks son repetibles con distintos argumentos.\n` +
+        `- Si la tarea es correct_references, NO dispares búsquedas web para toda la bibliografía: consulta solo las referencias realmente incompletas o ambiguas y limita el lookup a un pequeño subconjunto priorizado.\n` +
         `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +
         `- grep_search(regex, type?, case_insensitive?): busca contenido en los bloques evaluando una Expresión Regular ('regex'). Devuelve los bloques que coinciden. ¡ESTA ES LA MEJOR FORMA DE LOCALIZAR CONTENIDO!\n` +
         `- search_document(query, type?, context_radius?, full_json?): búsqueda simple por substring. Usa full_json=true para obtener el JSON completo del bloque antes de editarlo.\n` +
-        `- read_blocks(from, to): lee un rango exacto de bloques (LÍMITE ESTRICTO: máx 30). NUNCA leas a ciegas sin haber localizado la posición antes mediante grep_search.\n\n` +
+        `- read_blocks(from, to): lee un rango exacto de bloques (LÍMITE ESTRICTO: máx 30 por llamada). Divide lecturas grandes en ventanas consecutivas de 30 bloques o menos. NUNCA leas a ciegas sin haber localizado la posición antes mediante grep_search.\n\n` +
         `ESTRATEGIA DE LECTURA (seguir en orden):\n` +
         `1. PRIMERO usa grep_search para localizar los bloques exactos utilizando patrones o regex de manera instantánea.\n` +
         `2. Si requieres el JSON completo para editar y grep_search solo entregó un fragmento, usa read_blocks con ese índice exacto encontrado en el paso 1.\n` +

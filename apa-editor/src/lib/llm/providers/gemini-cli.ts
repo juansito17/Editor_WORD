@@ -11,6 +11,7 @@ export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
 } {
     const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter(
         (m): m is GeminiCliModelId =>
+            m !== 'gemma-4-31b-it' &&
             m !== 'gemini-3.1-pro-preview' && m !== 'gemini-3.1-flash-lite-preview',
     );
     const normalized: GeminiCliModelId[] =

@@ -506,12 +506,28 @@ export async function performWebSearch(
     // Fallback final: CrossRef bibliográfico público
     info('performWebSearch: mode=public (CrossRef fallback)');
     onProgress?.({ type: 'provider_fallback', from: 'gemini', to: 'crossref' });
-    const publicEntries = await Promise.all(queries.map(async (query, i) => {
+    const publicSettled = await Promise.allSettled(queries.map(async (query, i) => {
         onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
         const result = await publicReferenceSearch(query);
         onProgress?.({ type: 'query_done', query, index: i, sources: result.sources.length });
         return { query, result };
     }));
+
+    const publicEntries: Array<{ query: string; result: SearchContextResult }> = publicSettled
+        .filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled')
+        .map(s => s.value);
+
+    if (publicEntries.length === 0) {
+        const failed = publicSettled.length;
+        warn(`performWebSearch: CrossRef fallback failed for all queries (${failed}). Returning empty context.`);
+        return {
+            result: {
+                text: 'No se pudo completar la búsqueda externa en este momento. Continúa con contexto local del documento.',
+                sources: [],
+            },
+            mode: 'public',
+        };
+    }
 
     return {
         result: await enrichWebSearchResult(mergeWebSearchResults(publicEntries), queries[0] ?? '', apiKey, onProgress),

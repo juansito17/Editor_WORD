@@ -180,7 +180,7 @@ export class GeminiCliClient {
 			try {
 				yield* withRetry(
 					() => this._createMessageInternal(systemPrompt, messages, tools, signal, modelId),
-					{ maxRetries, baseDelay: 2000, maxDelay: 10000 },
+					{ maxRetries, baseDelay: 2000, maxDelay: 10000, skipRateLimitRetries: true },
 				)
 				return
 			} catch (error) {

@@ -63,7 +63,8 @@ export type GeminiRestModelId =
     | 'gemini-3-flash-preview'
     | 'gemini-3-pro-preview'
     | 'gemini-3.1-pro-preview'
-    | 'gemini-3.1-flash-lite-preview';
+    | 'gemini-3.1-flash-lite-preview'
+    | 'gemma-4-31b-it';
 
 export type ZaiModelId =
     | 'glm-5'
@@ -85,6 +86,7 @@ export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3-pro-preview',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite-preview',
+    'gemma-4-31b-it',
 ];
 
 export const DEFAULT_ZAI_MODELS: ZaiModelId[] = [

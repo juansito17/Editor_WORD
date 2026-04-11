@@ -34,11 +34,26 @@ import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3-pro-preview' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash';
+type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3-pro-preview' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash' | 'gemma-4-31b-it';
 type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash' | 'gemini-3.1-pro-preview';
 type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-3-flash-preview',
+  'gemini-3-pro-preview',
+  'gemini-3.1-pro-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemma-4-31b-it',
+];
+
+const GEMINI_CLI_MODEL_OPTIONS: GeminiRestModelId[] = GEMINI_REST_MODEL_OPTIONS.filter(
+  model => model !== 'gemma-4-31b-it',
+);
+
+const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
@@ -56,6 +71,7 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
   'gemini-3-pro-preview',
   'gemini-3.1-pro-preview',
   'gemini-3.1-flash-lite-preview',
+  'gemma-4-31b-it',
 ];
 
 const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
@@ -142,7 +158,7 @@ function parsePipeTableRows(text: string): string[][] | null {
 }
 
 function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
-  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite' || model === 'gemini-3.1-flash-lite-preview' || model === 'gemini-2.5-flash';
+  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite' || model === 'gemini-3.1-flash-lite-preview' || model === 'gemini-2.5-flash' || model === 'gemini-3.1-pro-preview';
 }
 
 interface ReasoningStep {
@@ -187,6 +203,47 @@ interface ChatMessage {
   taskPlan?: TaskPlan;
   verificationResult?: VerificationResult;
   checkpoint?: { id: string; label: string };
+}
+
+type DisplayStepState = 'running' | 'pending' | 'completed' | 'failed';
+
+function getDisplayStepState(step: ReasoningStep, msgFinished: boolean): DisplayStepState {
+  if (msgFinished) return step.outcome === 'failed' ? 'failed' : 'completed';
+  if (step.outcome === 'failed' || step.status === 'failed') return 'failed';
+  if (step.status === 'completed') return 'completed';
+  if (step.status === 'running') return 'running';
+  return 'pending';
+}
+
+function getProcessSummary(steps: ReasoningStep[], msgFinished: boolean, taskPlan?: TaskPlan) {
+  const counts = { running: 0, pending: 0, completed: 0, failed: 0 };
+  for (const step of steps) {
+    counts[getDisplayStepState(step, msgFinished)] += 1;
+  }
+
+  const activeStep = !msgFinished ? steps.find(step => getDisplayStepState(step, false) === 'running') : undefined;
+  const queuedCount = counts.pending;
+  const totalCount = steps.length;
+  const completedCount = counts.completed + counts.failed;
+  const planCount = taskPlan?.steps?.length ?? 0;
+
+  const headerLabel = activeStep
+    ? activeStep.label
+    : queuedCount > 0
+      ? `Preparando ${queuedCount} paso${queuedCount !== 1 ? 's' : ''}`
+      : totalCount > 0
+        ? `${completedCount} de ${totalCount} pasos completados`
+        : planCount > 0
+          ? `Plan previsto: ${planCount} paso${planCount !== 1 ? 's' : ''}`
+          : 'Ver proceso';
+
+  return {
+    counts,
+    activeStep,
+    headerLabel,
+    totalCount,
+    completedCount,
+  };
 }
 
 interface Checkpoint {
@@ -955,6 +1012,14 @@ export default function Home() {
       ? stored
       : DEFAULT_CODEX_REASONING_EFFORT;
   });
+  const [codexManagedWebSearchEnabled, setCodexManagedWebSearchEnabled] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-managed-web-search') !== 'false';
+    return true;
+  });
+  const [codexNativeWebSearchEnabled, setCodexNativeWebSearchEnabled] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-native-web-search') === 'true';
+    return false;
+  });
   const [claudeEffortLevel, setClaudeEffortLevel] = useState<'low' | 'normal' | 'high'>(() => {
     if (typeof window === 'undefined') return 'low';
     return (localStorage.getItem('apa-claude-effort-level') as 'low' | 'normal' | 'high') ?? 'low';
@@ -1003,16 +1068,16 @@ export default function Home() {
     return false;
   });
   const [geminiCliFallbackModels, setGeminiCliFallbackModels] = useState<GeminiRestModelId[]>(() => {
-    if (typeof window === 'undefined') return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+    if (typeof window === 'undefined') return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
     try {
       const stored = localStorage.getItem('apa-gemini-cli-fallback-models') ?? localStorage.getItem('apa-gemini-api-fallback-models');
-      if (!stored) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      if (!stored) return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
       const parsed = JSON.parse(stored);
-      if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_REST_MODEL_OPTIONS.includes(value));
-      return filtered.length > 0 ? Array.from(new Set(filtered)) : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
+      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_CLI_MODEL_OPTIONS.includes(value));
+      return filtered.length > 0 ? Array.from(new Set(filtered)) : [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
     } catch {
-      return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
     }
   });
   const [geminiApiFallbackModels, setGeminiApiFallbackModels] = useState<GeminiRestModelId[]>(() => {
@@ -1022,7 +1087,7 @@ export default function Home() {
       if (!stored) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
       const parsed = JSON.parse(stored);
       if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_REST_MODEL_OPTIONS.includes(value));
+      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_CLI_MODEL_OPTIONS.includes(value));
       return filtered.length > 0 ? Array.from(new Set(filtered)) : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
     } catch {
       return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
@@ -1163,6 +1228,8 @@ export default function Home() {
     localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
     localStorage.setItem('apa-gemini-api-fallback-models', JSON.stringify(geminiApiFallbackModels));
     localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
+    localStorage.setItem('apa-codex-managed-web-search', codexManagedWebSearchEnabled ? 'true' : 'false');
+    localStorage.setItem('apa-codex-native-web-search', codexNativeWebSearchEnabled ? 'true' : 'false');
     localStorage.setItem('apa-zai-model', zaiModel);
     localStorage.setItem('apa-zai-api-key', zaiApiKeyInput.trim());
     setApiKeySaved(true);
@@ -1899,6 +1966,9 @@ export default function Home() {
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
+          codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? codexManagedWebSearchEnabled : undefined,
+          codexNativeWebSearchEnabled: aiProvider === 'openai-codex' ? codexNativeWebSearchEnabled : undefined,
+          codexNativeWebSearchMode: aiProvider === 'openai-codex' ? 'cached' : undefined,
           applyComments: autoStructureApplyComments && comments.filter(c => c.status === 'pending').length > 0,
           comments: autoStructureApplyComments ? comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, text: c.text, selection: c.selection })) : undefined,
           disableEvaluator: economyMode ? true : !useEvaluator,
@@ -2238,6 +2308,9 @@ ${baseMsg}` : ''}`
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
+          codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? codexManagedWebSearchEnabled : undefined,
+          codexNativeWebSearchEnabled: aiProvider === 'openai-codex' ? codexNativeWebSearchEnabled : undefined,
+          codexNativeWebSearchMode: aiProvider === 'openai-codex' ? 'cached' : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
           chatImage: imageToUpload ?? [],
           selectionContext: capturedSelection ?? undefined,
@@ -3638,6 +3711,30 @@ ${baseMsg}` : ''}`
                               También se puede configurar via <span className="font-mono bg-neutral-100 px-1 rounded">OPENAI_CODEX_TOKEN</span> en el servidor.
                             </p>
                           </div>
+                          <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
+                            <div>
+                              <p className="text-sm font-medium">Búsqueda web gestionada (Editor)</p>
+                              <p className="text-xs text-neutral-500">Permite usar la herramienta web_search del editor (Google/CrossRef) cuando Codex la pida.</p>
+                            </div>
+                            <button
+                              onClick={() => setCodexManagedWebSearchEnabled(v => !v)}
+                              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${codexManagedWebSearchEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                            >
+                              <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${codexManagedWebSearchEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                            </button>
+                          </div>
+                          <div className="flex items-center justify-between p-3 rounded-xl border border-neutral-200">
+                            <div>
+                              <p className="text-sm font-medium">Búsqueda web nativa (Codex)</p>
+                              <p className="text-xs text-neutral-500">Inyecta el tool nativo web_search en el payload de Codex (modo cached).</p>
+                            </div>
+                            <button
+                              onClick={() => setCodexNativeWebSearchEnabled(v => !v)}
+                              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${codexNativeWebSearchEnabled ? 'bg-blue-600' : 'bg-neutral-300'}`}
+                            >
+                              <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${codexNativeWebSearchEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
+                            </button>
+                          </div>
                         </>
                       )}
 
@@ -3721,7 +3818,7 @@ ${baseMsg}` : ''}`
                                 onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)}
                                 className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
                               >
-                                {GEMINI_REST_MODEL_OPTIONS
+                                {GEMINI_CLI_MODEL_OPTIONS
                                   .map(model => (
                                     <option key={model} value={model}>{model}</option>
                                   ))}
@@ -3752,7 +3849,7 @@ ${baseMsg}` : ''}`
                     {settingsSectionsOpen.fallback && (
                       <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100">
                         <p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad. El primero queda como prioridad principal.</p>
-                        {GEMINI_REST_MODEL_OPTIONS
+                        {GEMINI_CLI_MODEL_OPTIONS
                           .map(model => (
                             <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all">
                               <input
@@ -4515,18 +4612,29 @@ ${baseMsg}` : ''}`
                             msg.content !== '__thinking__' && msg.content !== '__searching__' &&
                             msg.content !== '__checkpoint__';
                           // Si el mensaje terminó, ningún paso sigue "corriendo" aunque no se haya marcado
-                          const hasRunning = !msgFinished && steps.some(s => s.status === 'running' || s.status === 'pending');
-                          const doneCount = msgFinished ? steps.length : steps.filter(s => s.status === 'completed').length;
-                          const totalCount = steps.length;
+                          const { counts, activeStep, headerLabel, totalCount } = getProcessSummary(steps, msgFinished, msg.taskPlan);
+                          const hasRunning = counts.running > 0;
+                          const hasPending = counts.pending > 0;
+                          const hasFailures = counts.failed > 0;
+                          const processTone = hasFailures
+                            ? 'text-amber-700'
+                            : hasRunning
+                              ? 'text-blue-600'
+                              : hasPending
+                                ? 'text-sky-600'
+                                : 'text-neutral-600';
 
-                          // Cabecera dinámica: muestra el paso activo mientras corre, o resumen cuando termina
-                          const activeStep = steps.find(s => s.status === 'running');
-                          const headerLabel = hasRunning && activeStep
-                            ? activeStep.label
-                            : totalCount > 0
-                              ? `${doneCount} paso${doneCount !== 1 ? 's' : ''} ejecutado${doneCount !== 1 ? 's' : ''}`
-                              : 'Ver proceso';
-
+                          const sortedSteps = [...steps].sort((a, b) => {
+                            const order: Record<DisplayStepState, number> = {
+                              running: 0,
+                              pending: 1,
+                              failed: 2,
+                              completed: 3,
+                            };
+                            const stateDiff = order[getDisplayStepState(a, msgFinished)] - order[getDisplayStepState(b, msgFinished)];
+                            if (stateDiff !== 0) return stateDiff;
+                            return a.stepIndex - b.stepIndex;
+                          });
                           return (
                             <div className="mb-2 rounded-lg border border-neutral-200 text-xs overflow-hidden font-mono">
                               {/* ── Cabecera colapsable ── */}
@@ -4539,25 +4647,67 @@ ${baseMsg}` : ''}`
                                 className="w-full cursor-pointer select-none px-3 py-1.5 font-medium text-neutral-500 flex items-center justify-between gap-1.5 hover:bg-neutral-100 transition-colors bg-neutral-50"
                               >
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  {hasRunning ? (
+                                  {hasFailures ? (
+                                    <span className="shrink-0 text-amber-500 text-[11px]">!</span>
+                                  ) : hasRunning ? (
                                     <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+                                  ) : hasPending ? (
+                                    <span className="shrink-0 text-sky-500 text-[11px]">○</span>
                                   ) : (
                                     <span className="shrink-0 text-emerald-500 text-[11px]">✓</span>
                                   )}
-                                  <span className={`truncate ${hasRunning ? 'text-blue-600' : 'text-neutral-500'}`}>{headerLabel}</span>
+                                  <div className="min-w-0">
+                                    <div className={`truncate ${processTone}`}>{headerLabel}</div>
+                                    {(activeStep?.detail || totalCount > 0 || (msg.taskPlan?.steps?.length ?? 0) > 0) && (
+                                      <div className="truncate text-[10px] text-neutral-400">
+                                        {activeStep?.detail
+                                          ? activeStep.detail
+                                          : totalCount > 0
+                                            ? `${counts.completed} completado${counts.completed !== 1 ? 's' : ''} · ${counts.pending} pendiente${counts.pending !== 1 ? 's' : ''}${counts.failed > 0 ? ` · ${counts.failed} con alerta` : ''}`
+                                            : `${msg.taskPlan?.steps?.length ?? 0} paso${(msg.taskPlan?.steps?.length ?? 0) !== 1 ? 's' : ''} planificado${(msg.taskPlan?.steps?.length ?? 0) !== 1 ? 's' : ''}`}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                                 <span className={`shrink-0 transition-transform duration-200 text-neutral-400 text-[10px] ${isOpen ? 'rotate-180' : ''}`}>▼</span>
                               </button>
 
                               {isOpen && (
                                 <div className="px-2.5 pb-2.5 pt-2 border-t border-neutral-100 space-y-0.5">
+                                  {msg.taskPlan && (
+                                    <div className="mb-2 rounded-md border border-neutral-100 bg-neutral-50 px-2 py-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-500">
+                                        <span className="font-semibold uppercase tracking-wide text-neutral-400">Plan</span>
+                                        <span>{msg.taskPlan.steps.length} paso{msg.taskPlan.steps.length !== 1 ? 's' : ''}</span>
+                                        <span>·</span>
+                                        <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteración estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
+                                        {msg.taskPlan.selectedSkills.length > 0 && (
+                                          <>
+                                            <span>·</span>
+                                            <span>{msg.taskPlan.selectedSkills.length} habilidad{msg.taskPlan.selectedSkills.length !== 1 ? 'es' : ''}</span>
+                                          </>
+                                        )}
+                                      </div>
+                                      {msg.taskPlan.steps.length > 0 && (
+                                        <div className="mt-1 flex flex-wrap gap-1">
+                                          {msg.taskPlan.steps.slice(0, 6).map((planStep, planIdx) => (
+                                            <span key={planIdx} className="rounded bg-white px-1.5 py-0.5 text-[10px] text-neutral-500 border border-neutral-200">
+                                              {planStep}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
 
                                   {/* ── Lista de pasos estilo TaskListV2 de Claude Code ── */}
-                                  {steps.map((step: ReasoningStep, idx: number) => {
+                                  {sortedSteps.map((step: ReasoningStep, idx: number) => {
                                     // Si el mensaje ya terminó, todos los pasos se consideran completados
-                                    const isDone = step.status === 'completed' || msgFinished;
-                                    const isRunning = !msgFinished && step.status === 'running';
-                                    const isError = step.outcome === 'failed';
+                                    const displayState = getDisplayStepState(step, msgFinished);
+                                    const isDone = displayState === 'completed';
+                                    const isRunning = displayState === 'running';
+                                    const isPending = displayState === 'pending';
+                                    const isError = displayState === 'failed';
                                     const isPartial = step.outcome === 'partial';
 
                                     // Icono de estado (igual que Claude Code TaskListV2)
@@ -4568,29 +4718,33 @@ ${baseMsg}` : ''}`
                                       : '▫';
 
                                     // Color del icono
-                                    const iconColor = isDone
-                                      ? isError ? 'text-red-500' : isPartial ? 'text-amber-500' : 'text-emerald-500'
-                                      : isRunning ? 'text-blue-400'
-                                      : 'text-neutral-300';
+                                    const iconColor = isError
+                                      ? 'text-red-500'
+                                      : isDone
+                                        ? isPartial ? 'text-amber-500' : 'text-emerald-500'
+                                        : isRunning ? 'text-blue-400'
+                                        : 'text-sky-400';
 
                                     // Estilo del label
-                                    const labelStyle = isDone
-                                      ? 'text-neutral-400 line-through decoration-neutral-300'
-                                      : isRunning
-                                        ? 'text-neutral-800 font-semibold'
-                                        : 'text-neutral-400';
+                                    const labelStyle = isError
+                                      ? 'text-red-700'
+                                      : isDone
+                                        ? 'text-neutral-400 line-through decoration-neutral-300'
+                                        : isRunning
+                                          ? 'text-neutral-800 font-semibold'
+                                          : 'text-neutral-500';
 
                                     // Etiqueta de fase (solo para pasos no-execute)
                                     const phaseTag: Record<string, string> = {
                                       plan: 'planificar',
-                                      skill_route: 'skill',
+                                      skill_route: 'habilidad',
                                       verify: 'verificar',
                                       reflect: 'revisar',
                                     };
                                     const tag = phaseTag[step.phase];
 
                                     return (
-                                      <div key={idx} className={`flex items-start gap-2 py-0.5 px-1 rounded transition-colors ${isRunning ? 'bg-blue-50/60' : ''}`}>
+                                      <div key={idx} className={`flex items-start gap-2 py-0.5 px-1 rounded transition-colors ${isRunning ? 'bg-blue-50/60' : isPending ? 'bg-sky-50/40' : ''}`}>
                                         {/* Icono de estado */}
                                         <span className={`shrink-0 w-3.5 text-center mt-[1px] ${iconColor}`}>
                                           {isRunning ? (
@@ -4610,11 +4764,13 @@ ${baseMsg}` : ''}`
                                             {/* Detalle del argumento: visible siempre que exista, distinto del label */}
                                             {step.detail && step.detail !== step.label && (
                                               <span className={`text-[10px] font-mono rounded px-1 py-0 ${
-                                                isRunning
-                                                  ? 'text-blue-700 bg-blue-100'
-                                                  : isDone
-                                                    ? 'text-neutral-500 bg-neutral-100'
-                                                    : 'text-neutral-400 bg-neutral-50'
+                                                isError
+                                                  ? 'text-red-700 bg-red-50'
+                                                  : isRunning
+                                                    ? 'text-blue-700 bg-blue-100'
+                                                    : isDone
+                                                      ? 'text-neutral-500 bg-neutral-100'
+                                                      : 'text-sky-700 bg-sky-50'
                                               }`}>
                                                 {step.detail}
                                               </span>
@@ -4715,7 +4871,7 @@ ${baseMsg}` : ''}`
                             Generando gráfica con Python/matplotlib…
                           </p>
                         ) : msg.role === 'user' ? (
-                          <div className="leading-relaxed">
+                          <div className="leading-relaxed break-words min-w-0">
                             {msg.images && msg.images.length > 0 && (
                               <div className="flex flex-wrap gap-1.5 mb-2">
                                 {msg.images.map((img, idx) => (
@@ -4747,16 +4903,17 @@ ${baseMsg}` : ''}`
                             )}
                           </div>
                         ) : (
-                          <div className="leading-relaxed">
+                          <div className="leading-relaxed break-words min-w-0">
                             <ReactMarkdown
                               remarkPlugins={[remarkGfm]}
                               components={{
-                                p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-relaxed">{children}</p>,
+                                a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline break-all">{children}</a>,
+                                p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-relaxed break-words">{children}</p>,
                                 strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
                                 em: ({ children }) => <em className="italic">{children}</em>,
                                 ul: ({ children }) => <ul className="list-disc pl-4 mb-1.5 space-y-0.5">{children}</ul>,
                                 ol: ({ children }) => <ol className="list-decimal pl-4 mb-1.5 space-y-0.5">{children}</ol>,
-                                li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+                                li: ({ children }) => <li className="leading-relaxed break-words">{children}</li>,
                                 code: ({ children }) => <code className="bg-neutral-100 text-neutral-700 text-[11px] px-1 py-0.5 rounded font-mono">{children}</code>,
                                 blockquote: ({ children }) => <blockquote className="border-l-2 border-neutral-300 pl-2 italic opacity-75 my-1">{children}</blockquote>,
                                 h1: ({ children }) => <p className="font-bold text-sm mb-1">{children}</p>,

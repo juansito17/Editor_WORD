@@ -283,11 +283,23 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   const res = await fetch(url, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (compatible; APA-Editor/1.0)',
-      'Accept': 'text/html,application/xhtml+xml,*/*',
+      'Accept': 'text/html,application/xhtml+xml,application/pdf,*/*',
     },
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(15_000), // Slightly longer for large PDFs
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} al acceder a ${url}`);
+
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.toLowerCase().includes('application/pdf') || url.toLowerCase().split('?')[0].endsWith('.pdf')) {
+      try {
+          const arrayBuffer = await res.arrayBuffer();
+          // Import dynamic `extractPdfText` to avoid circular references if any, but it's in the same file!
+          const text = await extractPdfText(Buffer.from(arrayBuffer), 20);
+          return { text: text.trim() ? text : 'PDF no extraíble', title: url.split('/').pop() || url };
+      } catch (e: any) {
+          throw new Error('No se pudo extraer texto del PDF: ' + e.message);
+      }
+  }
 
   const html = await res.text();
 
@@ -636,8 +648,17 @@ export async function verifyUrls(urls: string[]): Promise<UrlVerification[]> {
 /** Extrae texto de un Buffer de PDF usando pdfjs-dist (sin worker, modo legado) */
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
   // Importación dinámica para evitar problemas de SSR
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs' as any);
-  const pdf = await getDocument({ data: new Uint8Array(buffer), disableWorker: true }).promise;
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs' as any);
+  
+  // Truco crítico para Next.js (Turbopack): Forzar la trazabilidad del worker
+  // para que Next.js detecte y empaquete el archivo pdf.worker.mjs
+  await import('pdfjs-dist/legacy/build/pdf.worker.mjs' as any);
+
+  const pdf = await pdfjs.getDocument({ 
+      data: new Uint8Array(buffer), 
+      disableWorker: true,
+      useSystemFonts: true 
+  }).promise;
 
   const pagesToRead = Math.min(pdf.numPages, maxPages);
   const parts: string[] = [];

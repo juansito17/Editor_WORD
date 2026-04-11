@@ -50,6 +50,7 @@ export class GeminiRestProvider implements LLMProvider {
 
         for (const model of this.fallbackModels) {
             const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?key=${apiKey}&alt=sse`;
+            const supportsThinkingBudget = model !== 'gemma-4-31b-it';
 
             const res = await fetch(endpoint, {
                 method: 'POST',
@@ -60,7 +61,7 @@ export class GeminiRestProvider implements LLMProvider {
                     generationConfig: {
                         temperature: 0.3,
                         maxOutputTokens: 32768,
-                        ...(options?.thinkingBudget && options.thinkingBudget > 0
+                        ...(supportsThinkingBudget && options?.thinkingBudget && options.thinkingBudget > 0
                             ? { thinkingConfig: { thinkingBudget: options.thinkingBudget, includeThoughts: true } }
                             : {}),
                     },

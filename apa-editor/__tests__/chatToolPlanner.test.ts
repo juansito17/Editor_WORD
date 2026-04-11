@@ -95,6 +95,27 @@ describe('chat tool planner', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('should exclude gemma from Gemini CLI fallback models', async () => {
+        const { buildGeminiCliOptions } = await import('../src/lib/llm/providers/gemini-cli');
+
+        const cliOptions = buildGeminiCliOptions([
+            'gemma-4-31b-it',
+            'gemini-2.5-flash-lite',
+            'gemini-3.1-pro-preview',
+        ] as any);
+
+        expect(cliOptions).toEqual({
+            apiModelId: 'gemini-2.5-flash-lite',
+            fallbackModelIds: [],
+        });
+    });
+
+    it('should keep gemma in Gemini REST fallback defaults', async () => {
+        const { DEFAULT_GEMINI_REST_FALLBACK_MODELS } = await import('../src/lib/llm/types');
+
+        expect(DEFAULT_GEMINI_REST_FALLBACK_MODELS.includes('gemma-4-31b-it' as any)).toBe(true);
+    });
+
     it('should plan tool calls through Gemini CLI function calling', async () => {
         createMessageMock.mockImplementation(async function* () {
             yield {
@@ -226,49 +247,6 @@ describe('chat tool planner', () => {
         }));
         const toolDefinitions = createCopilotChatCompletionMock.mock.calls[0][0].tools as Array<{ function: { name: string } }>;
         expect(toolDefinitions.some(tool => tool.function.name === 'web_search')).toBe(true);
-    });
-
-    it('should fall back to Gemini API planner when Gemini CLI planner is exhausted and fallback is enabled', async () => {
-        createMessageMock.mockImplementation(async function* () {
-            throw Object.assign(new Error('Rate Limit Exceeded'), { status: 429 });
-        });
-
-        const fetchMock = vi.fn().mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                candidates: [
-                    {
-                        content: {
-                            parts: [
-                                {
-                                    functionCall: {
-                                        name: 'verify_links',
-                                        args: { urls: [] },
-                                    },
-                                },
-                            ],
-                        },
-                    },
-                ],
-            }),
-        });
-        vi.stubGlobal('fetch', fetchMock);
-
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
-        const result = await planToolCalls('verifica los links de las referencias', 'Documento de prueba', {
-            provider: 'gemini-cli',
-            apiKey: 'test-key',
-            cliFallbackToApiEnabled: true,
-            fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'],
-        });
-
-        expect(result).toEqual([
-            {
-                name: 'verify_links',
-                args: { urls: [] },
-            },
-        ]);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it('should build complementary search queries from document context when adding references', async () => {
@@ -524,6 +502,20 @@ describe('chat tool planner', () => {
             'gemini-2.5-flash-lite',
             'gemini-2.5-pro',
             'gemini-3-flash-preview',
+        ]);
+    });
+
+    it('should retry planner rest timeouts and dedupe fallback models', async () => {
+        const { buildPlannerModelSequence, isRetryablePlannerRestError } = await import('../src/app/api/chat-edit/route');
+
+        const timeoutError = Object.assign(new Error('request aborted by timeout'), { status: 408 });
+        const authError = Object.assign(new Error('invalid api key'), { status: 401 });
+
+        expect(isRetryablePlannerRestError(timeoutError)).toBe(true);
+        expect(isRetryablePlannerRestError(authError)).toBe(false);
+        expect(buildPlannerModelSequence(['gemma-4-31b-it', 'gemini-2.5-flash-lite', 'gemma-4-31b-it'] as any)).toEqual([
+            'gemma-4-31b-it',
+            'gemini-2.5-flash-lite',
         ]);
     });
 

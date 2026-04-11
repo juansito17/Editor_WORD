@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { handleApiError } from '../src/lib/gemini-cli/utils';
+import { handleApiError, withRetry } from '../src/lib/gemini-cli/utils';
 import { __resetGeminiCliModelCooldowns, __setGeminiCliModelCooldown, GeminiCliClient } from '../src/lib/gemini-cli/index';
 
 afterEach(() => {
@@ -56,6 +56,54 @@ describe('gemini-cli utils', () => {
             expect(error.status).toBe(429);
             expect(error.retryAfter).toBeGreaterThan(0);
             expect(String(error.message)).toContain('en enfriamiento');
+        }
+    });
+
+    it('should parse RetryInfo retryDelay for 503 responses', () => {
+        const originalError: any = new Error('service unavailable');
+        originalError.response = {
+            status: 503,
+            headers: {},
+            data: {
+                error: {
+                    message: 'Service temporarily unavailable',
+                    details: [
+                        {
+                            '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                            retryDelay: '42s',
+                        },
+                    ],
+                },
+            },
+        };
+
+        try {
+            handleApiError(originalError);
+            throw new Error('handleApiError should have thrown');
+        } catch (error: any) {
+            expect(error.status).toBe(503);
+            expect(error.retryAfter).toBe(42);
+        }
+    });
+
+    it('should skip retries on rate limit when configured', async () => {
+        let attempts = 0;
+        const failingGenerator = () => (async function* () {
+            attempts += 1;
+            const err: any = new Error('Rate limit');
+            err.status = 429;
+            throw err;
+            yield 'never';
+        })();
+
+        try {
+            for await (const _chunk of withRetry(failingGenerator, { maxRetries: 3, skipRateLimitRetries: true })) {
+                void _chunk;
+            }
+            throw new Error('withRetry should have thrown');
+        } catch (error: any) {
+            expect(error.status).toBe(429);
+            expect(attempts).toBe(1);
         }
     });
 });

@@ -27,10 +27,15 @@ type StoredSession = SessionSummary & {
 
 
 function sessionSummary(session: StoredSession): SessionSummary {
-  const { chatThread, ...meta } = session;
   return {
-    ...meta,
-    messageCount: Array.isArray(chatThread) ? chatThread.length : 0,
+    id: session.id,
+    title: session.title,
+    docTitle: session.docTitle,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    lastMessageAt: session.lastMessageAt,
+    favorite: session.favorite,
+    messageCount: Array.isArray(session.chatThread) ? session.chatThread.length : 0,
   };
 }
 
@@ -65,27 +70,31 @@ function removeFromIndex(id: string) {
 }
 
 function readSessionMeta(filePath: string): SessionSummary | null {
-  // Read only the first 2KB to extract metadata fields without parsing the full file
   try {
-    const buf = Buffer.alloc(2048);
     const fd = fs.openSync(filePath, 'r');
-    const bytesRead = fs.readSync(fd, buf, 0, 2048, 0);
+    const readSize = 16384;
+    const buf = Buffer.alloc(readSize);
+    const bytesRead = fs.readSync(fd, buf, 0, readSize, 0);
     fs.closeSync(fd);
+    
     const chunk = buf.subarray(0, bytesRead).toString('utf8');
+    
     const extractStr = (key: string): string | undefined => {
-      const m = chunk.match(new RegExp(`"${key}":\\s*"([^"]*?)"`));
+      const m = chunk.match(new RegExp(`"${key}"\\s*:\\s*"([^"]*?)"`));
       return m ? m[1] : undefined;
     };
     const extractNum = (key: string): number | undefined => {
-      const m = chunk.match(new RegExp(`"${key}":\\s*(\\d+)`));
+      const m = chunk.match(new RegExp(`"${key}"\\s*:\\s*(\\d+)`));
       return m ? Number(m[1]) : undefined;
     };
     const extractBool = (key: string): boolean | undefined => {
-      const m = chunk.match(new RegExp(`"${key}":\\s*(true|false)`));
+      const m = chunk.match(new RegExp(`"${key}"\\s*:\\s*(true|false)`));
       return m ? m[1] === 'true' : undefined;
     };
+
     const id = extractStr('id');
     if (!id) return null;
+
     return {
       id,
       title: extractStr('title'),

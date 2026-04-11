@@ -366,7 +366,7 @@ export function handleApiError(error: any): never {
 		let message = error.message
 		const responseHeaders = (error as any)?.response?.headers
 		const requestedModel = (error as any)?.requestedModel
-		const retryAfterSeconds = extractRateLimitResetSeconds(error)
+		const retryAfterSeconds = extractSuggestedRetryAfterSeconds(error)
 		const rateLimitModel = extractRateLimitModel(error)
 
 		switch (status) {
@@ -447,6 +447,55 @@ function extractRateLimitResetSeconds(error: any): number | undefined {
 	return undefined
 }
 
+function parseDurationToSeconds(duration: string): number | undefined {
+	const value = String(duration ?? "").trim()
+	const match = value.match(/^(\d+(?:\.\d+)?)(ms|s)$/i)
+	if (!match) return undefined
+	const amount = Number.parseFloat(match[1])
+	if (!Number.isFinite(amount) || amount < 0) return undefined
+	const unit = match[2].toLowerCase()
+	if (unit === "ms") return amount / 1000
+	return amount
+}
+
+function extractRetryInfoSeconds(error: any): number | undefined {
+	const details = error?.response?.data?.error?.details
+	if (!Array.isArray(details)) return undefined
+
+	for (const detail of details) {
+		if (detail?.["@type"] !== "type.googleapis.com/google.rpc.RetryInfo") continue
+		const retryDelay = detail?.retryDelay
+		if (typeof retryDelay === "string") {
+			const parsed = parseDurationToSeconds(retryDelay)
+			if (typeof parsed === "number") return Math.ceil(parsed)
+		}
+	}
+
+	return undefined
+}
+
+function extractMessageRetrySeconds(error: any): number | undefined {
+	const candidates = [error?.response?.data?.error?.message, error?.message]
+	for (const candidate of candidates) {
+		const message = String(candidate ?? "")
+		const retryInMatch = message.match(/please retry in\s+(\d+(?:\.\d+)?)(ms|s)/i)
+		if (retryInMatch) {
+			const amount = Number.parseFloat(retryInMatch[1])
+			const unit = retryInMatch[2].toLowerCase()
+			if (Number.isFinite(amount) && amount >= 0) {
+				return Math.ceil(unit === "ms" ? amount / 1000 : amount)
+			}
+		}
+	}
+	return undefined
+}
+
+function extractSuggestedRetryAfterSeconds(error: any): number | undefined {
+	return extractRetryInfoSeconds(error)
+		?? extractRateLimitResetSeconds(error)
+		?? extractMessageRetrySeconds(error)
+}
+
 function extractRateLimitModel(error: any): string | undefined {
 	const details = error?.response?.data?.error?.details
 	if (!Array.isArray(details)) {
@@ -470,6 +519,7 @@ export interface RetryOptions {
 	baseDelay?: number
 	maxDelay?: number
 	retryAllErrors?: boolean
+	skipRateLimitRetries?: boolean
 }
 
 export async function* withRetry<T>(
@@ -480,6 +530,8 @@ export async function* withRetry<T>(
 	const baseDelay = options.baseDelay ?? 1_000
 	const maxDelay = options.maxDelay ?? 10_000
 	const retryAllErrors = options.retryAllErrors ?? false
+	const skipRateLimitRetries = options.skipRateLimitRetries ?? false
+	const maxRetryDelayMs = 5 * 60 * 1000
 
 	for (let attempt = 0; attempt < maxRetries; attempt++) {
 		try {
@@ -494,6 +546,10 @@ export async function* withRetry<T>(
 			const isRetryable = isRateLimit || isServerError || isNetworkError
 			const isLastAttempt = attempt === maxRetries - 1
 
+			if (isRateLimit && skipRateLimitRetries) {
+				throw error
+			}
+
 			if ((!isRetryable && !retryAllErrors) || isLastAttempt) {
 				throw error
 			}
@@ -504,17 +560,25 @@ export async function* withRetry<T>(
 				error.headers?.["ratelimit-reset"] ||
 				error.retryAfter
 
-			let delay: number
-			if (retryAfter) {
-				const retryValue = parseInt(retryAfter, 10)
-				if (retryValue > Date.now() / 1000) {
-					delay = retryValue * 1000 - Date.now()
-				} else {
-					delay = retryValue * 1000
+			const backoffDelay = Math.min(maxDelay, baseDelay * 2 ** attempt)
+			let delay = backoffDelay
+			if (retryAfter !== undefined && retryAfter !== null) {
+				const retryValue = Number.parseFloat(String(retryAfter))
+				if (Number.isFinite(retryValue) && retryValue > 0) {
+					const retryDelayMs = retryValue > Date.now() / 1000
+						? Math.max(0, retryValue * 1000 - Date.now())
+						: retryValue * 1000
+					delay = Math.max(backoffDelay, retryDelayMs)
 				}
-			} else {
-				delay = Math.min(maxDelay, baseDelay * 2 ** attempt)
 			}
+
+			if (delay > maxRetryDelayMs) {
+				warn(`[Retry] Suggested delay ${Math.round(delay)}ms is too high. Stopping retries early.`)
+				throw error
+			}
+
+			const jitter = delay * 0.2 * Math.random()
+			delay = Math.round(delay + jitter)
 
 			warn(`[Retry] Attempt ${attempt + 1} failed. Retrying in ${delay}ms...`, error.message)
 			await new Promise((resolve) => setTimeout(resolve, delay))
