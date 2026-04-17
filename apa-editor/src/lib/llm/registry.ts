@@ -35,6 +35,7 @@ import { githubCopilotDefinition } from './providers/github-copilot';
 import { claudeCodeDefinition } from './providers/claude-code';
 import { zaiDefinition } from './providers/zai';
 import { openaiCodexDefinition } from './providers/openai-codex';
+import { ollamaDefinition } from './providers/ollama';
 
 /**
  * Array central de providers disponibles.
@@ -47,6 +48,7 @@ export const PROVIDER_REGISTRY: ProviderDefinition[] = [
     claudeCodeDefinition,
     zaiDefinition,
     openaiCodexDefinition,
+    ollamaDefinition,
 ];
 
 /**
@@ -60,6 +62,7 @@ export const PROVIDER_IDS = [
     'claude-code',
     'zai',
     'openai-codex',
+    'ollama',
 ] as const;
 
 export type AiProviderId = typeof PROVIDER_IDS[number];

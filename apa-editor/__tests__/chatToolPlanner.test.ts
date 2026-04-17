@@ -95,6 +95,56 @@ describe('chat tool planner', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('should plan tool calls through Ollama and not fallback to Gemini REST', async () => {
+        const ndjson = [
+            JSON.stringify({
+                model: 'glm-5:cloud',
+                created_at: new Date().toISOString(),
+                message: {
+                    role: 'assistant',
+                    content: '[{"name":"read_blocks","args":{"from":10,"to":12}}]',
+                },
+                done: false,
+            }),
+            JSON.stringify({
+                model: 'glm-5:cloud',
+                created_at: new Date().toISOString(),
+                message: { role: 'assistant', content: '' },
+                done: true,
+            }),
+        ].join('\n');
+
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(new TextEncoder().encode(ndjson));
+                controller.close();
+            },
+        });
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            body: stream,
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls('lee el rango relevante del documento', 'Documento de prueba', {
+            provider: 'ollama',
+            apiKey: 'test-key',
+            ollamaBaseUrl: 'http://127.0.0.1:11434',
+            ollamaModelId: 'glm-5:cloud',
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'read_blocks',
+                args: { from: 10, to: 12 },
+            },
+        ]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0][0])).toContain('/api/chat');
+        expect(String(fetchMock.mock.calls[0][0])).not.toContain('generativelanguage.googleapis.com');
+    });
+
     it('should exclude gemma from Gemini CLI fallback models', async () => {
         const { buildGeminiCliOptions } = await import('../src/lib/llm/providers/gemini-cli');
 
@@ -215,6 +265,36 @@ describe('chat tool planner', () => {
         });
 
         expect(result).toBeNull();
+    });
+
+    it('should fall back to version-history heuristics for restore requests when the planner returns no tools', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                candidates: [
+                    {
+                        content: {
+                            parts: [],
+                        },
+                    },
+                ],
+            }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls('Le quitaste las url que tenía antes, colócalas de nuevo', '', {
+            provider: 'gemini-api',
+            apiKey: 'test-key',
+            sessionId: 'session-restore',
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'read_version_blocks',
+                args: { type: 'Reference', limit: 20 },
+            },
+        ]);
     });
 
     it('should plan tool calls through GitHub Copilot', async () => {

@@ -26,5 +26,14 @@ export function createProvider(typeOrConfig: string | undefined | LLMProviderCon
         return getProvider(typeOrConfig).instantiate(config ?? {});
     }
     // Legacy: primer argumento es el objeto config
-    return getProvider(typeOrConfig.type).instantiate(typeOrConfig as Record<string, unknown>);
+    // Normalizamos usando extractConfig para compatibilidad con claves del request body
+    // (ej: ollamaModelId -> modelId) sin romper callers que ya pasan claves internas.
+    const provider = getProvider(typeOrConfig.type);
+    const legacyConfig = typeOrConfig as Record<string, unknown>;
+    const extracted = provider.extractConfig(legacyConfig);
+    const normalized: Record<string, unknown> = { ...legacyConfig };
+    for (const [key, value] of Object.entries(extracted)) {
+        if (value !== undefined) normalized[key] = value;
+    }
+    return provider.instantiate(normalized);
 }

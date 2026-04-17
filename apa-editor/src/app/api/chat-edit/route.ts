@@ -23,7 +23,7 @@ import {
     markLongFormSectionFailed,
     markLongFormSectionStarted,
 } from '@/lib/subagentRuntime';
-import { snapshotVersion } from '@/lib/documentVersionStore';
+import { snapshotVersion, listVersions, restoreVersion } from '@/lib/documentVersionStore';
 import {
     createCopilotChatCompletion,
     extractCopilotToolCalls,
@@ -106,13 +106,21 @@ function buildCommentResolutionContext(
 function classifyError(err: any): 'rate_limit' | 'auth' | 'auth_permanent' | 'billing' | 'context_overflow' | 'timeout' | 'unknown' {
     const msg = String(err?.message ?? '').toLowerCase();
     const status = err?.status ?? 0;
+    const name = String(err?.name ?? '').toLowerCase();
+    const code = Number(err?.code ?? 0);
     if (status === 429 || msg.includes('429') || ['quota', 'rate limit', 'resource_exhausted'].some(k => msg.includes(k))) return 'rate_limit';
     if (status === 402 || ['billing', 'payment required', 'insufficient quota'].some(k => msg.includes(k))) return 'billing';
     if ((status === 403 && ['api_key_invalid', 'permission_denied', 'invalid api key'].some(k => msg.includes(k.toLowerCase()))) ||
         msg.includes('api_key_invalid')) return 'auth_permanent';
     if (status === 401 || status === 403 || ['invalid api key', 'permission'].some(k => msg.includes(k))) return 'auth';
     if (['context length', 'token limit', 'too many tokens', 'context window', 'maximum context'].some(k => msg.includes(k))) return 'context_overflow';
-    if (status === 408 || ['timeout', 'aborted'].some(k => msg.includes(k))) return 'timeout';
+    if (
+        status === 408
+        || code === 23
+        || name.includes('timeouterror')
+        || name === 'aborterror'
+        || ['timeout', 'timed out', 'aborted'].some(k => msg.includes(k))
+    ) return 'timeout';
     return 'unknown';
 }
 
@@ -301,6 +309,48 @@ function buildEffectiveMessage(message: string, history: { role: string; content
     }).join('\n');
 
     return `${historyLines}\nUsuario: ${trimmed}`;
+}
+
+function isHistoryRestoreRequest(message: string): boolean {
+    const normalized = message.toLowerCase();
+    return [
+        /restaur/,
+        /recuper/,
+        /vuelve? a poner/,
+        /deja(?:r)? .*como estaba/,
+        /deja(?:r)? .*que estaba/,
+        /ten[ií]a antes/,
+        /versi[oó]n anterior/,
+        /historial/,
+    ].some(pattern => pattern.test(normalized));
+}
+
+function isReferenceRestoreRequest(message: string): boolean {
+    const normalized = message.toLowerCase();
+    return isHistoryRestoreRequest(normalized) && /(referenc|bibliograf|url|doi|enlace|link)/.test(normalized);
+}
+
+function buildHeuristicToolPlan(
+    message: string,
+    options: { sessionId?: string; availableToolNames?: Set<string> },
+): ToolCall[] | null {
+    if (!options.sessionId || !isHistoryRestoreRequest(message)) return null;
+
+    const toolNames = options.availableToolNames ?? new Set<string>();
+    if (toolNames.has('read_version_blocks')) {
+        return [{
+            name: 'read_version_blocks',
+            args: isReferenceRestoreRequest(message)
+                ? { type: 'Reference', limit: 20 }
+                : { limit: 20 },
+        }];
+    }
+
+    if (toolNames.has('list_document_versions')) {
+        return [{ name: 'list_document_versions', args: {} }];
+    }
+
+    return null;
 }
 
 function scoreReferenceBlockForLookup(block: any): number {
@@ -559,6 +609,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
     codexNativeWebSearchMode?: 'cached' | 'live';
     codexNativeWebSearchAllowedDomains?: string[];
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
+    ollamaBaseUrl?: string;
+    ollamaModelId?: string;
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
     const plannerInstructions = plannerSkill?.body ?? [
@@ -606,6 +658,8 @@ async function inferLongFormSubagentPlanWithAi(params: {
             codexNativeWebSearchMode: params.codexNativeWebSearchMode,
             codexNativeWebSearchAllowedDomains: params.codexNativeWebSearchAllowedDomains,
             codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
+            ollamaBaseUrl: params.ollamaBaseUrl,
+            ollamaModelId: params.ollamaModelId,
         });
 
         const parsed = parseJsonObject(raw);
@@ -636,6 +690,8 @@ async function generateWithProvider(params: {
     codexNativeWebSearchMode?: 'cached' | 'live';
     codexNativeWebSearchAllowedDomains?: string[];
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
+    ollamaBaseUrl?: string;
+    ollamaModelId?: string;
 }): Promise<string> {
     const llm = createProvider({
         type: params.provider,
@@ -655,6 +711,8 @@ async function generateWithProvider(params: {
         codexNativeWebSearchMode: params.codexNativeWebSearchMode,
         codexNativeWebSearchAllowedDomains: params.codexNativeWebSearchAllowedDomains,
         codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
+        ollamaBaseUrl: params.ollamaBaseUrl,
+        ollamaModelId: params.ollamaModelId,
     });
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
 }
@@ -681,6 +739,8 @@ export async function runLongFormSubagents(params: {
     codexNativeWebSearchMode?: 'cached' | 'live';
     codexNativeWebSearchAllowedDomains?: string[];
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
+    ollamaBaseUrl?: string;
+    ollamaModelId?: string;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -760,6 +820,8 @@ export async function runLongFormSubagents(params: {
                         codexNativeWebSearchMode: params.codexNativeWebSearchMode,
                         codexNativeWebSearchAllowedDomains: params.codexNativeWebSearchAllowedDomains,
                         codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
+                        ollamaBaseUrl: params.ollamaBaseUrl,
+                        ollamaModelId: params.ollamaModelId,
                     }),
                     timeoutMs,
                     `subagente ${section.agentName}`,
@@ -1152,6 +1214,7 @@ function getAvailableToolDeclarations(options: {
     provider?: ToolPlannerProvider;
     apiKey?: string;
     codexManagedWebSearchEnabled?: boolean;
+    sessionId?: string;
 }): ToolDeclaration[] {
     const hasRestApiKey = Boolean(options.apiKey?.trim());
     const canUsePublicReferenceSearch = options.provider === 'github-copilot';
@@ -1223,8 +1286,30 @@ function getAvailableToolDeclarations(options: {
             },
         },
     };
+    const versionTools: ToolDeclaration[] = options.sessionId
+        ? [
+            {
+                name: 'list_document_versions',
+                description: 'Lista las versiones recientes guardadas del documento actual. Úsala cuando el usuario pida recuperar, restaurar o volver a una versión anterior, o cuando diga que algo antes estaba mejor y quiere ese contenido exacto.',
+                parameters: { type: 'object', properties: {} },
+            },
+            {
+                name: 'read_version_blocks',
+                description: 'Lee bloques de una versión anterior del documento. Si no envías versionId, usa la versión previa más reciente. Puedes filtrar por type y/o query para recuperar exactamente referencias, párrafos o bloques que existían antes. Úsala cuando el usuario diga "deja las que estaban", "vuelve a poner eso" o pida restaurar URLs o referencias anteriores.',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        versionId: { type: 'string', description: 'ID de la versión a leer. Opcional; por defecto usa la más reciente.' },
+                        type: { type: 'string', description: 'Filtrar por tipo de bloque, por ejemplo Reference o Paragraph. Opcional.' },
+                        query: { type: 'string', description: 'Texto a buscar dentro de los bloques de esa versión. Opcional.' },
+                        limit: { type: 'number', description: 'Máximo de bloques a devolver. Por defecto 10, máximo 20.' },
+                    },
+                },
+            },
+        ]
+        : [];
 
-    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool];
+    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool, ...versionTools];
 }
 
 
@@ -1256,6 +1341,27 @@ function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): Too
 
         return { ...call, args: { ...args, from: 0, to: 29 } };
     });
+}
+
+function parsePlannedCallsFromJson(raw: string): ToolCall[] | null {
+    const trimmed = raw.trim();
+    const start = trimmed.indexOf('[');
+    const end = trimmed.lastIndexOf(']');
+    if (start === -1 || end === -1 || end < start) return null;
+
+    try {
+        const parsed = JSON.parse(jsonrepair(trimmed.slice(start, end + 1)));
+        if (!Array.isArray(parsed)) return null;
+
+        return parsed
+            .filter((entry: any) => entry?.name)
+            .map((entry: any) => ({
+                name: String(entry.name),
+                args: toPlainObject(entry.args) ?? {},
+            }));
+    } catch {
+        return null;
+    }
 }
 
 const PLANNER_REST_TIMEOUT_MS = 30_000;
@@ -1620,6 +1726,43 @@ async function planToolCallsWithCodex(
     return null;
 }
 
+async function planToolCallsWithOllama(
+    message: string,
+    docTitle: string,
+    availableTools: ToolDeclaration[],
+    ollamaBaseUrl?: string,
+    ollamaModelId?: string,
+    toolContext: string = '',
+    memoryContext: string = '',
+    executedTools: string[] = [],
+    docHeadings: string[] = [],
+    blockCount?: number,
+    disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
+): Promise<ToolCall[] | null> {
+    const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
+        `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
+        `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningÃºn texto antes ni despuÃ©s, sin markdown.\n` +
+        `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
+        `Si no se necesita ninguna herramienta: []\n` +
+        `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada mÃ¡s.`;
+    const systemPrompt = 'Eres un planificador ESTÃTICO de herramientas. Tu Ãºnica funciÃ³n es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni despuÃ©s, sin markdown.';
+
+    try {
+        info(`[planner] Ollama model=${ollamaModelId?.trim() || 'default'}`);
+        const llm = createProvider('ollama', {
+            baseUrl: ollamaBaseUrl,
+            modelId: ollamaModelId,
+        });
+        const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
+        return parsePlannedCallsFromJson(raw);
+    } catch (e) {
+        warn('planToolCallsWithOllama failed, skipping planner:', e);
+        return null;
+    }
+}
+
 export async function planToolCalls(
     message: string,
     docTitle: string,
@@ -1646,11 +1789,22 @@ export async function planToolCalls(
         codexNativeWebSearchMode?: 'cached' | 'live';
         disableEnrichment?: boolean;
         skills?: import('@/lib/skills').Skill[];
+        ollamaBaseUrl?: string;
+        ollamaModelId?: string;
+        sessionId?: string;
     },
     toolContext: string = '',
 ): Promise<ToolCall[] | null> {
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
+    const normalizeWithHeuristic = (plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null => {
+        const normalized = normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        if (normalized && normalized.length > 0) return normalized;
+        return buildHeuristicToolPlan(message, {
+            sessionId: options.sessionId,
+            availableToolNames: availableToolNamesSet,
+        });
+    };
     const memoryContext = options.memoryContext ?? '';
     const executedTools = options.executedTools ?? [];
     const docHeadings = options.docHeadings ?? [];
@@ -1663,7 +1817,7 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        return normalizeWithHeuristic(plannedCalls);
     }
 
     if (options.provider === 'gemini-cli') {
@@ -1673,7 +1827,7 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        return normalizeWithHeuristic(plannedCalls);
     }
 
     if (options.provider === 'claude-code') {
@@ -1682,7 +1836,7 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        return normalizeWithHeuristic(plannedCalls);
     }
 
     if (options.provider === 'zai' && (options.zaiApiKey || options.apiKey)) {
@@ -1691,7 +1845,7 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        return normalizeWithHeuristic(plannedCalls);
     }
 
     if (options.provider === 'openai-codex' && options.codexToken) {
@@ -1707,7 +1861,25 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        return normalizeWithHeuristic(plannedCalls);
+    }
+
+    if (options.provider === 'ollama') {
+        const plannedCalls = await planToolCallsWithOllama(
+            message,
+            docTitle,
+            availableTools,
+            options.ollamaBaseUrl,
+            options.ollamaModelId,
+            toolContext,
+            memoryContext,
+            executedTools,
+            docHeadings,
+            blockCount,
+            Boolean(options.disableEnrichment),
+            skills,
+        );
+        return normalizeWithHeuristic(plannedCalls);
     }
 
     if (options.apiKey) {
@@ -1717,10 +1889,13 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
         );
-        return normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        return normalizeWithHeuristic(plannedCalls);
     }
 
-    return null;
+    return buildHeuristicToolPlan(message, {
+        sessionId: options.sessionId,
+        availableToolNames: availableToolNamesSet,
+    });
 }
 
 /** Registra métricas de ejecución de herramienta (fire-and-forget, patrón openclaw after_tool_call). */
@@ -1761,6 +1936,10 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
             detail = ` [doi: ${args.doi}]`;
         } else if (toolName === 'web_fetch') {
             detail = ` [url: ${args.url}]`;
+        } else if (toolName === 'list_document_versions') {
+            detail = ' [historial]';
+        } else if (toolName === 'read_version_blocks') {
+            detail = ` [version: ${args.versionId ?? 'latest'}${args.type ? `, type: ${args.type}` : ''}${args.query ? `, query: "${args.query}"` : ''}]`;
         } else if (toolName === 'fetch_reference_content') {
             detail = ` [query: "${args.query}", urls: ${Array.isArray(args.urls) ? args.urls.length : 'all'}]`;
         } else if (typeof args === 'object' && Object.keys(args).length > 0) {
@@ -1786,6 +1965,7 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
 const TOOL_RESULT_LIMITS: Record<string, number> = {
     web_search:      12_000,
     read_blocks:     20_000,
+    read_version_blocks: 20_000,
     search_document:  8_000,
     resolve_doi:      6_000,
     verify_links:              6_000,
@@ -1821,7 +2001,7 @@ async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
-    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean },
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         const regexStr = String(call.args.regex ?? '');
@@ -2090,6 +2270,69 @@ async function executeTool(
         });
         await send({ thought: `Planificando redacción extensa para ${Math.round(requestedPages)} página(s).` });
         return context;
+    }
+
+    if (call.name === 'list_document_versions') {
+        const sessionId = runtimeOptions?.sessionId?.trim();
+        if (!sessionId) return 'No hay sessionId activo; no se puede consultar el historial de versiones.';
+        const versions = listVersions(sessionId);
+        if (versions.length === 0) return 'No hay versiones guardadas para este documento todavía.';
+        return [
+            'VERSIONES RECIENTES DEL DOCUMENTO:',
+            ...versions.map(version => `- id: ${version.id} | fecha: ${new Date(version.timestamp).toISOString()} | bloques: ${version.blockCount} | origen: ${version.messageSnippet}`),
+            '',
+            'INSTRUCCIÓN: si el usuario quiere recuperar contenido exacto de una versión anterior, usa read_version_blocks con el versionId adecuado.',
+        ].join('\n');
+    }
+
+    if (call.name === 'read_version_blocks') {
+        const sessionId = runtimeOptions?.sessionId?.trim();
+        if (!sessionId) return 'No hay sessionId activo; no se puede leer el historial de versiones.';
+        const versions = listVersions(sessionId);
+        if (versions.length === 0) return 'No hay versiones guardadas para este documento todavía.';
+
+        const requestedVersionId = String(call.args.versionId ?? '').trim();
+        const targetVersion = requestedVersionId
+            ? versions.find(version => version.id === requestedVersionId)
+            : versions[0];
+        if (!targetVersion) return `No existe una versión con id ${requestedVersionId}.`;
+
+        const restoredBlocks = restoreVersion(sessionId, targetVersion.id);
+        if (!Array.isArray(restoredBlocks) || restoredBlocks.length === 0) {
+            return `No se pudieron recuperar los bloques de la versión ${targetVersion.id}.`;
+        }
+
+        const typeFilter = String(call.args.type ?? '').trim();
+        const query = String(call.args.query ?? '').trim().toLowerCase();
+        const requestedLimit = Number(call.args.limit ?? 10);
+        const limit = Number.isFinite(requestedLimit)
+            ? Math.min(20, Math.max(1, Math.trunc(requestedLimit)))
+            : 10;
+
+        const filtered = restoredBlocks
+            .map((block, index) => ({ block, index }))
+            .filter(({ block }) => !typeFilter || String(block?.type ?? '') === typeFilter)
+            .filter(({ block }) => {
+                if (!query) return true;
+                return JSON.stringify(block).toLowerCase().includes(query);
+            })
+            .slice(0, limit)
+            .map(({ block, index }) => ({ index, ...sanitizeBlockSrcsForAI([{ ...block, _index: index }])[0] }));
+
+        if (filtered.length === 0) {
+            return `La versión ${targetVersion.id} no tiene bloques que coincidan con los filtros solicitados.`;
+        }
+
+        return [
+            `BLOQUES RECUPERADOS DE LA VERSIÓN ${targetVersion.id}:`,
+            `Fecha: ${new Date(targetVersion.timestamp).toISOString()}`,
+            `Origen: ${targetVersion.messageSnippet}`,
+            `Bloques devueltos: ${filtered.length}`,
+            '',
+            JSON.stringify(filtered),
+            '',
+            'INSTRUCCIÓN: si el usuario pidió restaurar contenido anterior, reutiliza estos bloques o su texto exacto en lugar de reconstruirlo de memoria.',
+        ].join('\n');
     }
 
     if (call.name.startsWith('skill_')) {
@@ -2414,6 +2657,8 @@ export async function POST(req: Request) {
         codexNativeWebSearchMode = 'cached',
         codexNativeWebSearchAllowedDomains,
         codexNativeWebSearchContextSize,
+        ollamaBaseUrl,
+        ollamaModelId,
     } = await req.json();
 
     // Resolver token Codex: prioridad request body → variable de entorno
@@ -2580,6 +2825,8 @@ export async function POST(req: Request) {
                 codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                 codexNativeWebSearchAllowedDomains: Array.isArray(codexNativeWebSearchAllowedDomains) ? codexNativeWebSearchAllowedDomains.filter((item: unknown): item is string => typeof item === 'string') : undefined,
                 codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
+                ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
             });
 
             let toolContextStr = '';
@@ -2648,10 +2895,13 @@ export async function POST(req: Request) {
                     codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                     disableEnrichment,
                     skills: loadedSkills,
+                    ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                    ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                    sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                 }, toolContextStr + loopProgressNote);
 
                 // Filtrar herramientas ya ejecutadas — web_search y search_document pueden repetirse con queries/tipos distintos
-                const repeatable = new Set(['web_search', 'search_document', 'read_blocks']);
+                const repeatable = new Set(['web_search', 'search_document', 'read_blocks', 'list_document_versions', 'read_version_blocks']);
                 let callsToRun = (currentToolCalls ?? []).filter(c => repeatable.has(c.name) || !executedToolNames.includes(c.name));
 
                 // Patrón Cline: si el planner planificó search_document y read_blocks en la misma ronda,
@@ -2718,6 +2968,9 @@ export async function POST(req: Request) {
                                 codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
                                 codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                                 skills: loadedSkills,
+                                ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                                ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                                sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                             }, toolContextStr + hint);
                             const filteredRetry = (retriedCalls ?? []).filter(c => !executedToolNames.includes(c.name));
                             if (filteredRetry.length > 0) {
@@ -2806,6 +3059,8 @@ export async function POST(req: Request) {
                     if (name === 'audit_in_text_citations') return { label: 'Revisar citas en el texto', detail: 'Detectando citas huérfanas o inconsistentes' };
                     if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'Ajustando la bibliografía a APA 7' };
                     if (name === 'plan_long_form_writing') return { label: 'Planificar escritura', detail: 'estructura por secciones' };
+                    if (name === 'list_document_versions') return { label: 'Consultar historial', detail: 'Versiones recientes' };
+                    if (name === 'read_version_blocks') return { label: 'Leer historial', detail: 'Contenido anterior del documento' };
                     if (name === 'search_document' || name === 'grep_search') {
                         const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
                         return { label: 'Buscar en documento', detail: q };
@@ -2855,6 +3110,8 @@ export async function POST(req: Request) {
                     codexNativeWebSearchMode: normalizedCodexNativeWebSearchMode,
                     codexNativeWebSearchAllowedDomains: Array.isArray(codexNativeWebSearchAllowedDomains) ? codexNativeWebSearchAllowedDomains.filter((item: unknown): item is string => typeof item === 'string') : undefined,
                     codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
+                    ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                    ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                 };
 
                 for (const call of callsToRun) {
@@ -2992,7 +3249,7 @@ export async function POST(req: Request) {
                         docTitle,
                         chain,
                         disableEnrichment,
-                        { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled) },
+                        { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), sessionId: typeof sessionId === 'string' ? sessionId : undefined },
                     );
                     if (!rawResult) {
                         logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
@@ -3214,6 +3471,8 @@ export async function POST(req: Request) {
                     codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                     codexNativeWebSearchAllowedDomains: Array.isArray(codexNativeWebSearchAllowedDomains) ? codexNativeWebSearchAllowedDomains.filter((item: unknown): item is string => typeof item === 'string') : undefined,
                     codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
+                    ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                    ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                 });
 
                 longFormDraftContext = [
@@ -3348,6 +3607,8 @@ export async function POST(req: Request) {
                 codexReasoningEffort,
                 codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
                 codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
+                ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
             });
             // Pasar historial como array nativo + prompt actual como último mensaje
             const editorMessages: LLMMessage[] = [
@@ -3774,12 +4035,16 @@ export async function POST(req: Request) {
             } // end generationLoop while
 
         } catch (err: any) {
-            console.error('Error in chat-edit:', err);
             if (isStreamAbortError(err) || streamAborted) {
                 streamAborted = true;
                 return;
             }
             const kind = classifyError(err);
+            if (kind === 'timeout') {
+                warn('Timeout in chat-edit:', err);
+            } else {
+                console.error('Error in chat-edit:', err);
+            }
             if (kind === 'rate_limit') {
                 const errorMessage = String(err?.message ?? '');
                 let waitSec = typeof err?.retryAfter === 'number'
@@ -3797,6 +4062,16 @@ export async function POST(req: Request) {
                 }
                 try {
                     await send({ error: 'rate_limit', waitSeconds: waitSec });
+                } catch (sendError) {
+                    if (!isStreamAbortError(sendError)) throw sendError;
+                    streamAborted = true;
+                }
+            } else if (kind === 'timeout') {
+                try {
+                    await send({
+                        error: 'timeout',
+                        message: 'La solicitud tardó demasiado. Intenta de nuevo o reduce el alcance del pedido.',
+                    });
                 } catch (sendError) {
                     if (!isStreamAbortError(sendError)) throw sendError;
                     streamAborted = true;

@@ -1,5 +1,7 @@
 export type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } from './types';
 export { DEFAULT_GEMINI_REST_FALLBACK_MODELS, normalizeGeminiRestFallbackModels, messagesToPrompt, collectStream } from './types';
+export { OLLAMA_DEFAULT_BASE_URL, OLLAMA_DEFAULT_MODEL, OLLAMA_SUGGESTED_MODELS } from './types';
+export { fetchOllamaModels } from './providers/ollama';
 export { createProvider } from './factory';
 export type { LLMProviderConfig } from './factory';
 export { buildGeminiCliOptions, canFallbackFromCliToApi } from './providers/gemini-cli';

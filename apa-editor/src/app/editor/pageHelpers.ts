@@ -67,6 +67,21 @@ export const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-fl
 export const DEFAULT_CODEX_REASONING_EFFORT: CodexReasoningEffort = 'medium';
 export const DEFAULT_CODEX_TEXT_VERBOSITY: CodexTextVerbosity = 'medium';
 
+export function buildOllamaModelOptions(currentModel: string, discoveredModels: string[]): string[] {
+  const normalizedCurrent = currentModel.trim();
+  const normalizedDiscovered = Array.from(
+    new Set(
+      discoveredModels
+        .map(model => model.trim())
+        .filter(Boolean),
+    ),
+  );
+
+  if (!normalizedCurrent) return normalizedDiscovered;
+  if (normalizedDiscovered.includes(normalizedCurrent)) return normalizedDiscovered;
+  return [normalizedCurrent, ...normalizedDiscovered];
+}
+
 export interface Comment {
   id: string;
   text: string;

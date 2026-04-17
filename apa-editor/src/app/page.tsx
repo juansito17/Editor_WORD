@@ -374,7 +374,7 @@ export default function Home() {
 
   // • Settings •
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  type AiProvider = import('@/lib/llm').AiProviderId;
+  type AiProvider = import('@/lib/llm/registry').AiProviderId;
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
     if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
     return 'gemini-api';
@@ -423,6 +423,14 @@ export default function Home() {
   const [zaiApiKeyInput, setZaiApiKeyInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-zai-api-key') ?? '';
     return '';
+  });
+  const [ollamaBaseUrl, setOllamaBaseUrl] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-ollama-base-url') ?? 'http://127.0.0.1:11434';
+    return 'http://127.0.0.1:11434';
+  });
+  const [ollamaModelInput, setOllamaModelInput] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-ollama-model') ?? 'llama3.3';
+    return 'llama3.3';
   });
   const [codexTokenInput, setCodexTokenInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-token') ?? '';
@@ -563,6 +571,16 @@ export default function Home() {
   const canUndoCanvas = canvasHistoryIndex > 0;
   const canRedoCanvas = canvasHistoryIndex >= 0 && canvasHistoryIndex < canvasHistory.length - 1;
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem('apa-ollama-base-url', ollamaBaseUrl.trim());
+  }, [ollamaBaseUrl]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    localStorage.setItem('apa-ollama-model', ollamaModelInput.trim());
+  }, [ollamaModelInput]);
+
   const syncCanvasHistoryState = useCallback((revisions: CanvasRevision[], index: number) => {
     canvasHistoryRef.current = revisions;
     canvasHistoryIndexRef.current = index;
@@ -687,6 +705,8 @@ export default function Home() {
     localStorage.setItem('apa-codex-native-web-search-domains', codexNativeWebSearchAllowedDomainsInput);
     localStorage.setItem('apa-zai-model', zaiModel);
     localStorage.setItem('apa-zai-api-key', zaiApiKeyInput.trim());
+    localStorage.setItem('apa-ollama-base-url', ollamaBaseUrl.trim());
+    localStorage.setItem('apa-ollama-model', ollamaModelInput.trim());
     setApiKeySaved(true);
     setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
   };
@@ -748,6 +768,7 @@ export default function Home() {
     if (aiProvider === 'github-copilot') return getAuxiliaryApiKey();
     if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
     if (aiProvider === 'zai') return localStorage.getItem('apa-zai-api-key')?.trim() || undefined;
+    if (aiProvider === 'ollama') return 'ollama-local'; // Ollama no usa key real, pero previene errores de validación
     // Para otros proveedores (claude-code, etc.): enviar la key auxiliar si está configurada,
     // ya que la búsqueda web siempre requiere Gemini API key independientemente del proveedor principal.
     const auxKey = getAuxiliaryApiKey();
@@ -1122,7 +1143,7 @@ export default function Home() {
       const idx = prev.findIndex(s => s.id === currentSessionId);
       const updated = idx >= 0
         ? prev.map(s => s.id === currentSessionId ? session : s)
-        : [session, ...prev].slice(0, 50);
+        : [session, ...prev];
       pendingSessionRef.current = session;
       if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
       saveSessionsTimerRef.current = setTimeout(() => persistSession(session), 1500);
@@ -1477,7 +1498,9 @@ export default function Home() {
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
-          webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
+          ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
+          ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
+          webSearchApiKey: (aiProvider === 'zai' || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
@@ -1823,7 +1846,9 @@ ${baseMsg}` : ''}`
           claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
           codexSessionId: aiProvider === 'openai-codex' ? codexSessionId : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
-          webSearchApiKey: aiProvider === 'zai' ? getAuxiliaryApiKey() || undefined : undefined,
+          ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
+          ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
+          webSearchApiKey: (aiProvider === 'zai' || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
@@ -1868,6 +1893,19 @@ ${baseMsg}` : ''}`
             if (payload.error === 'rate_limit') {
               const wait = payload.waitSeconds ?? 15;
               const msg = `⚠️ Límite de velocidad alcanzado. Por favor espera unos ${wait} segundos e intenta de nuevo.`;
+              setChatthread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                next[next.length - 1] = { role: 'assistant', content: msg, thoughts: last?.thoughts };
+                return next;
+              });
+              break;
+            }
+
+            if (payload.error === 'timeout') {
+              const msg = typeof payload.message === 'string'
+                ? `⚠️ ${payload.message}`
+                : '⚠️ La solicitud tardó demasiado. Intenta de nuevo o reduce el alcance del pedido.';
               setChatthread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
@@ -2427,6 +2465,10 @@ ${baseMsg}` : ''}`
         setZaiModel={setZaiModel}
         zaiApiKeyInput={zaiApiKeyInput}
         setZaiApiKeyInput={setZaiApiKeyInput}
+        ollamaBaseUrl={ollamaBaseUrl}
+        setOllamaBaseUrl={setOllamaBaseUrl}
+        ollamaModelInput={ollamaModelInput}
+        setOllamaModelInput={setOllamaModelInput}
         codexModelInput={codexModelInput}
         setCodexModelInput={setCodexModelInput}
         codexReasoningEffort={codexReasoningEffort}

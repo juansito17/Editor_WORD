@@ -1,0 +1,317 @@
+/**
+ * ollama.ts — Proveedor Ollama para el APA Editor.
+ *
+ * Portado desde OpenClaw (extensions/ollama/src/stream.ts).
+ * Usa la API nativa de Ollama (/api/chat), no el endpoint /v1 OpenAI-compatible,
+ * lo que garantiza tool-calling correcto y streaming NDJSON estable.
+ *
+ * No requiere API key real — use "ollama-local" o cualquier valor como placeholder.
+ * URL por defecto: http://127.0.0.1:11434
+ */
+
+import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
+import { collectStream } from '../types';
+import { log, warn } from '../../logger';
+
+// ── Constantes ────────────────────────────────────────────────────────────────
+
+export const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434';
+export const OLLAMA_DEFAULT_MODEL = 'llama3.3';
+// Fallback num_ctx sólo para modelos locales que no declaran su propia ventana.
+// Los modelos cloud o con ventana propia no deben usar este valor.
+export const OLLAMA_LOCAL_CONTEXT_WINDOW = 256000;
+export const OLLAMA_DEFAULT_MAX_TOKENS = 8192;
+
+// ── Tipos internos de Ollama ───────────────────────────────────────────────────
+
+interface OllamaChatMessage {
+    role: 'system' | 'user' | 'assistant' | 'tool';
+    content: string;
+    images?: string[];
+    tool_calls?: OllamaToolCall[];
+    tool_name?: string;
+}
+
+interface OllamaToolCall {
+    function: {
+        name: string;
+        arguments: Record<string, unknown>;
+    };
+}
+
+interface OllamaChatRequest {
+    model: string;
+    messages: OllamaChatMessage[];
+    stream: boolean;
+    think?: boolean;
+    options?: Record<string, unknown>;
+}
+
+interface OllamaChatResponse {
+    model: string;
+    created_at: string;
+    message: {
+        role: 'assistant';
+        content: string;
+        thinking?: string;
+        reasoning?: string;
+        tool_calls?: OllamaToolCall[];
+    };
+    done: boolean;
+    done_reason?: string;
+    prompt_eval_count?: number;
+    eval_count?: number;
+}
+
+// ── Tag API (para descubrimiento de modelos) ──────────────────────────────────
+
+export interface OllamaTagModel {
+    name: string;
+    modified_at?: string;
+    size?: number;
+    digest?: string;
+    details?: {
+        family?: string;
+        parameter_size?: string;
+    };
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function resolveOllamaChatUrl(baseUrl: string): string {
+    const trimmed = baseUrl.trim().replace(/\/+$/, '');
+    // Strip /v1 suffix if someone mistakenly uses the OpenAI-compat URL
+    const normalizedBase = trimmed.replace(/\/v1$/i, '');
+    return `${normalizedBase || OLLAMA_DEFAULT_BASE_URL}/api/chat`;
+}
+
+function resolveOllamaTagsUrl(baseUrl: string): string {
+    const trimmed = baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/i, '');
+    return `${trimmed || OLLAMA_DEFAULT_BASE_URL}/api/tags`;
+}
+
+/** Heurística: modelos con nombres que sugieren razonamiento. */
+function isReasoningModel(modelId: string): boolean {
+    return /r1|reasoning|think|reason/i.test(modelId);
+}
+
+/** Convierte LLMMessage[] al formato de Ollama. */
+function convertToOllamaMessages(
+    messages: LLMMessage[],
+    system?: string,
+): OllamaChatMessage[] {
+    const result: OllamaChatMessage[] = [];
+
+    if (system) {
+        result.push({ role: 'system', content: system });
+    }
+
+    for (const msg of messages) {
+        if (msg.role === 'user') {
+            result.push({ role: 'user', content: msg.content });
+        } else if (msg.role === 'assistant') {
+            result.push({ role: 'assistant', content: msg.content });
+        }
+    }
+
+    return result;
+}
+
+/** Parsea el stream NDJSON de Ollama. */
+async function* parseNdjsonStream(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+): AsyncGenerator<OllamaChatResponse> {
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+                yield JSON.parse(trimmed) as OllamaChatResponse;
+            } catch {
+                warn(`[Ollama] Línea NDJSON malformada omitida: ${trimmed.slice(0, 80)}`);
+            }
+        }
+    }
+
+    // Flush remaining buffer
+    if (buffer.trim()) {
+        try {
+            yield JSON.parse(buffer.trim()) as OllamaChatResponse;
+        } catch {
+            // ignore trailing malformed data
+        }
+    }
+}
+
+// ── Descubrimiento de modelos ─────────────────────────────────────────────────
+
+/**
+ * Consulta /api/tags para listar los modelos disponibles en el servidor Ollama.
+ * Retorna un array vacío si no se puede conectar (silencioso).
+ */
+export async function fetchOllamaModels(baseUrl: string): Promise<OllamaTagModel[]> {
+    try {
+        const url = resolveOllamaTagsUrl(baseUrl);
+        const res = await fetch(url, {
+            signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) return [];
+        const data = (await res.json()) as { models?: OllamaTagModel[] };
+        return (data.models ?? []).filter(m => m.name);
+    } catch {
+        return [];
+    }
+}
+
+// ── Clase OllamaProvider ──────────────────────────────────────────────────────
+
+export class OllamaProvider implements LLMProvider {
+    private readonly baseUrl: string;
+    private readonly modelId: string;
+
+    constructor(
+        baseUrl: string = OLLAMA_DEFAULT_BASE_URL,
+        modelId: string = OLLAMA_DEFAULT_MODEL,
+    ) {
+        this.baseUrl = baseUrl.trim().replace(/\/+$/, '');
+        this.modelId = modelId.trim() || OLLAMA_DEFAULT_MODEL;
+    }
+
+    async *stream(
+        system: string,
+        messages: LLMMessage[],
+        options?: LLMStreamOptions,
+    ): AsyncGenerator<string> {
+        const chatUrl = resolveOllamaChatUrl(this.baseUrl);
+        const ollamaMessages = convertToOllamaMessages(messages, system);
+        const isReasoning = isReasoningModel(this.modelId);
+
+        const ollamaOptions: Record<string, unknown> = {};
+        // Aplicar num_ctx sólo si el caller lo especifica explícitamente.
+        // Si no se pasa, Ollama usará la ventana de contexto propia del modelo
+        // (correcto para modelos cloud o modelos locales con ventanas grandes).
+        if (typeof options?.contextWindow === 'number' && options.contextWindow > 0) {
+            ollamaOptions.num_ctx = options.contextWindow;
+        }
+        if (typeof options?.thinkingBudget === 'number' && options.thinkingBudget > 0) {
+            // Ollama soporta thinking nativo para modelos compatibles
+        }
+
+        const body: OllamaChatRequest = {
+            model: this.modelId,
+            messages: ollamaMessages,
+            stream: true,
+            options: ollamaOptions,
+        };
+
+        // Activar thinking nativo si el modelo lo soporta y hay presupuesto
+        if (isReasoning && options?.thinkingBudget && options.thinkingBudget > 0) {
+            body.think = true;
+        } else if (options?.thinkingBudget === 0) {
+            body.think = false;
+        }
+
+        log(`[Ollama] POST ${chatUrl} modelo=${this.modelId}`);
+
+        const res = await fetch(chatUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: options?.signal ?? AbortSignal.timeout(180_000),
+        });
+
+        if (!res.ok || !res.body) {
+            const detail = await res.text().catch(() => '');
+            const lowerDetail = detail.toLowerCase();
+            if (res.status === 404) {
+                throw new Error(
+                    `Ollama: modelo "${this.modelId}" no encontrado. Ejecuta: ollama pull ${this.modelId}`,
+                );
+            }
+            if (res.status === 503 || res.status === 502) {
+                throw new Error(
+                    `Ollama: servidor no disponible en ${this.baseUrl}. ¿Está corriendo ollama serve?`,
+                );
+            }
+            if (res.status === 500 && lowerDetail.includes('requires more system memory')) {
+                throw new Error(
+                    `Ollama: el modelo "${this.modelId}" requiere mas memoria RAM de la disponible. Prueba un modelo mas liviano (ej: qwen2.5:3b, gemma3:4b, phi3:mini).`,
+                );
+            }
+            throw new Error(`Ollama error ${res.status}: ${detail.slice(0, 200)}`);
+        }
+
+        const reader = res.body.getReader();
+        let accumulatedThinking = '';
+        let thinkingStarted = false;
+        let thinkingFinished = false;
+
+        for await (const chunk of parseNdjsonStream(reader)) {
+            // Manejar bloque de pensamiento (thinking/reasoning)
+            const thinkingDelta = chunk.message?.thinking ?? chunk.message?.reasoning;
+            if (thinkingDelta) {
+                if (!thinkingStarted) {
+                    thinkingStarted = true;
+                }
+                accumulatedThinking += thinkingDelta;
+                yield `\x00THOUGHT\x00${thinkingDelta}`;
+            }
+
+            // Manejar texto de respuesta
+            const textDelta = chunk.message?.content;
+            if (textDelta) {
+                // Si había thinking activo y ahora viene texto, el thinking terminó
+                if (thinkingStarted && !thinkingFinished) {
+                    thinkingFinished = true;
+                }
+                yield textDelta;
+            }
+
+            // Fin del stream
+            if (chunk.done) {
+                break;
+            }
+        }
+    }
+
+    async complete(
+        system: string,
+        messages: LLMMessage[],
+        options?: LLMStreamOptions,
+    ): Promise<string> {
+        return collectStream(this.stream(system, messages, options));
+    }
+
+    getBaseUrl(): string {
+        return this.baseUrl;
+    }
+
+    getModelId(): string {
+        return this.modelId;
+    }
+}
+
+// ── Definition para el registry ────────────────────────────────────────────────
+
+export const ollamaDefinition = {
+    id: 'ollama' as const,
+    label: 'Ollama (local/cloud)',
+    extractConfig: (body: Record<string, unknown>) => ({
+        baseUrl: body.ollamaBaseUrl,
+        modelId: body.ollamaModelId,
+    }),
+    instantiate: (config: Record<string, unknown>): LLMProvider =>
+        new OllamaProvider(
+            typeof config.baseUrl === 'string' ? config.baseUrl : OLLAMA_DEFAULT_BASE_URL,
+            typeof config.modelId === 'string' ? config.modelId : OLLAMA_DEFAULT_MODEL,
+        ),
+};

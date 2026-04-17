@@ -49,6 +49,8 @@ vi.mock('@/lib/claude-code', () => ({
 
 vi.mock('@/lib/documentVersionStore', () => ({
     snapshotVersion: vi.fn().mockReturnValue(null),
+    listVersions: vi.fn(),
+    restoreVersion: vi.fn(),
 }));
 
 // ── Helper ────────────────────────────────────────────────────────────────────
@@ -310,5 +312,91 @@ describe('executeTool — get_document_stats', () => {
         expect(result).toContain('Páginas estimadas');
         // Al menos 1 página
         expect(result).toMatch(/Páginas estimadas: ~\d+/);
+    });
+});
+
+describe('executeTool — version history tools', () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('lista las versiones recientes del documento', async () => {
+        const versionStore = await import('@/lib/documentVersionStore');
+        vi.mocked(versionStore.listVersions).mockReturnValue([
+            {
+                id: 'v2',
+                timestamp: Date.parse('2026-04-17T14:00:00.000Z'),
+                messageSnippet: 'corrige referencias',
+                blockCount: 120,
+                checksum: 'abc123',
+            },
+        ] as any);
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const result = await executeToolForTest(
+            { name: 'list_document_versions', args: {} },
+            [],
+            undefined,
+            undefined,
+            noopSend,
+            '',
+            '',
+            undefined,
+            false,
+            { sessionId: 'session-1' },
+        );
+
+        expect(result).toContain('VERSIONES RECIENTES');
+        expect(result).toContain('v2');
+        expect(result).toContain('corrige referencias');
+    });
+
+    it('lee bloques de una versión anterior filtrando referencias', async () => {
+        const versionStore = await import('@/lib/documentVersionStore');
+        vi.mocked(versionStore.listVersions).mockReturnValue([
+            {
+                id: 'v-prev',
+                timestamp: Date.parse('2026-04-17T13:50:00.000Z'),
+                messageSnippet: 'estado antes del cambio',
+                blockCount: 3,
+                checksum: 'def456',
+            },
+        ] as any);
+        vi.mocked(versionStore.restoreVersion).mockReturnValue([
+            { type: 'Paragraph', text: 'Texto normal.' },
+            {
+                type: 'Reference',
+                text: 'Laudon, K. C., & Traver, C. G. (2021). *E-commerce*. Pearson. https://books.google.com/example',
+                metadata: { author: 'Laudon, K. C., Traver, C. G.', year: '2021' },
+            },
+            {
+                type: 'Reference',
+                text: 'Linares Giraldo, M. et al. (2023). Impacto... https://doi.org/10.58763/rc202320',
+                metadata: { author: 'Linares Giraldo, M.', year: '2023' },
+            },
+        ]);
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const result = await executeToolForTest(
+            { name: 'read_version_blocks', args: { type: 'Reference', query: 'laudon', limit: 5 } },
+            [],
+            undefined,
+            undefined,
+            noopSend,
+            '',
+            '',
+            undefined,
+            false,
+            { sessionId: 'session-1' },
+        );
+
+        expect(result).toContain('BLOQUES RECUPERADOS');
+        expect(result).toContain('Laudon, K. C., & Traver, C. G.');
+        expect(result).toContain('https://books.google.com/example');
+        expect(result).not.toContain('Linares Giraldo');
     });
 });

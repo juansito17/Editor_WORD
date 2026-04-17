@@ -38,6 +38,8 @@ type InvokeReferenceAiInput = {
     codexNativeWebSearchMode?: 'cached' | 'live';
     codexNativeWebSearchAllowedDomains?: string[];
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
+    ollamaBaseUrl?: string;
+    ollamaModelId?: string;
     disableEnrichment?: boolean;
     signal?: AbortSignal;
 };
@@ -183,6 +185,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'No toques bloques que no sean Reference.',
         'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
+        'Si un bloque ya contiene una URL o DOI visible/válido, consérvalo por defecto. Solo sustitúyelo si el usuario pidió explícitamente cambiarlo o si el contexto externo verificado aporta una URL/DOI exacto para esa misma fuente.',
         'EXCEPCIÓN CRÍTICA PARA URLs SOLITARIAS: Si el texto del bloque es casi exclusivamente una URL (ej. https://who.int/news/...) DEBES construir una cita APA 7 de página web. Para ello, APLICA INFERENCIA LÓGICA LOCAL: extrae el nombre de la organización a partir del dominio (ej. who.int -> World Health Organization) y extrae el título a partir del final de la ruta de la URL. Pon el año como (s.f.) si no es evidente. ¡ESTO ES OBLIGATORIO Y NO SE CONSIDERA "INVENTAR DATOS"! Jamás devuelvas la URL cruda sin intentar esta inferencia.',
         'Títulos de artículos, capítulos y libros en sentence case (solo primera palabra y nombres propios en mayúscula). Los nombres de revistas sí van en Title Case.',
         'DOIs siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx" ni otro formato abreviado.',
@@ -219,7 +222,7 @@ const REFERENCE_SYSTEM_PROMPT = 'Eres un asistente experto en APA 7. Debes devol
 
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
     const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext, input.disableEnrichment);
-    const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize });
+    const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId });
     return llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: prompt }], { signal: input.signal });
 }
 
@@ -229,7 +232,7 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
     } catch (parseError) {
         const repairPrompt = buildRepairPrompt(raw);
         try {
-            const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize });
+            const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId });
             const repairedRaw = await llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: repairPrompt }], { signal: input.signal });
             return parseAiJson<T>(repairedRaw);
         } catch {
@@ -282,9 +285,9 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     }
 
     // Temporarily promote bare URL Paragraph and ListItem blocks to Reference type so the AI processes them
-    const blocksForAi = input.blocks.map(b => {
+    const blocksForAi = input.blocks.map((b, index) => {
         if ((b?.type === 'Paragraph' || b?.type === 'ListItem') && isBareReferenceCandidate(b)) {
-            return { ...b, type: 'Reference', metadata: b.metadata ?? {} };
+            return { ...b, originalIndex: index, type: 'Reference', metadata: b.metadata ?? {} };
         }
         return b;
     });

@@ -1,7 +1,10 @@
-import React from 'react';
-import { CheckCircle, ChevronDown, Loader2, X } from 'lucide-react';
-import { type AiProviderId } from '@/lib/llm';
+import React, { useState } from 'react';
+import { CheckCircle, ChevronDown, Loader2, RefreshCw, X } from 'lucide-react';
+import { type AiProviderId } from '@/lib/llm/registry';
+import { fetchOllamaModels } from '@/lib/llm/providers/ollama';
+import { OLLAMA_DEFAULT_BASE_URL, OLLAMA_DEFAULT_MODEL, OLLAMA_SUGGESTED_MODELS } from '@/lib/llm/types';
 import {
+  buildOllamaModelOptions,
   GEMINI_CLI_MODEL_OPTIONS,
   GEMINI_REST_MODEL_OPTIONS,
   WEB_SEARCH_MODEL_OPTIONS,
@@ -64,6 +67,10 @@ interface SettingsModalProps {
   setZaiModel: StringSetter;
   zaiApiKeyInput: string;
   setZaiApiKeyInput: StringSetter;
+  ollamaBaseUrl: string;
+  setOllamaBaseUrl: StringSetter;
+  ollamaModelInput: string;
+  setOllamaModelInput: StringSetter;
   codexModelInput: string;
   setCodexModelInput: StringSetter;
   codexReasoningEffort: CodexReasoningEffort;
@@ -178,6 +185,10 @@ export function SettingsModal(props: SettingsModalProps) {
     setZaiModel,
     zaiApiKeyInput,
     setZaiApiKeyInput,
+    ollamaBaseUrl,
+    setOllamaBaseUrl,
+    ollamaModelInput,
+    setOllamaModelInput,
     codexModelInput,
     setCodexModelInput,
     codexReasoningEffort,
@@ -227,8 +238,6 @@ export function SettingsModal(props: SettingsModalProps) {
     cacheActionMessage,
   } = props;
 
-  if (!isOpen) return null;
-
   const providerLabel =
     aiProvider === 'gemini-api'
       ? 'Gemini API oficial'
@@ -238,7 +247,52 @@ export function SettingsModal(props: SettingsModalProps) {
           ? 'Claude Code (CLI local)'
           : aiProvider === 'openai-codex'
             ? 'GPT Codex (ChatGPT backend)'
-            : 'GitHub Copilot (VS Code / OpenAI-compatible)';
+            : aiProvider === 'ollama'
+              ? 'Ollama (local/cloud)'
+              : 'GitHub Copilot (VS Code / OpenAI-compatible)';
+
+  // Estado local para el descubrimiento de modelos Ollama
+  const [ollamaDiscovering, setOllamaDiscovering] = useState(false);
+  const [ollamaDiscoveredModels, setOllamaDiscoveredModels] = useState<string[]>([]);
+  const [ollamaDiscoverError, setOllamaDiscoverError] = useState<string | null>(null);
+  const ollamaModelOptions = buildOllamaModelOptions(ollamaModelInput, ollamaDiscoveredModels);
+
+  const updateOllamaBaseUrl = (value: string) => {
+    setOllamaBaseUrl(value);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('apa-ollama-base-url', value.trim());
+    }
+  };
+
+  const updateOllamaModel = (value: string) => {
+    setOllamaModelInput(value);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('apa-ollama-model', value.trim());
+    }
+  };
+
+  const handleDiscoverOllamaModels = async () => {
+    setOllamaDiscovering(true);
+    setOllamaDiscoverError(null);
+    try {
+      const models = await fetchOllamaModels(ollamaBaseUrl || OLLAMA_DEFAULT_BASE_URL);
+      const discoveredNames = Array.from(new Set(models.map(model => model.name.trim()).filter(Boolean)));
+      if (discoveredNames.length === 0) {
+        setOllamaDiscoverError('No se encontraron modelos. ¿Está corriendo ollama serve?');
+      } else {
+        setOllamaDiscoveredModels(discoveredNames);
+        if (!ollamaModelInput.trim()) {
+          updateOllamaModel(discoveredNames[0]);
+        }
+      }
+    } catch {
+      setOllamaDiscoverError('Error al conectar con Ollama.');
+    } finally {
+      setOllamaDiscovering(false);
+    }
+  };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-[2px] px-4 py-6">
@@ -272,6 +326,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     ['claude-code', 'Claude Code (CLI local)', 'Usa la instalación local de Claude Code.'],
                     ['zai', 'Zhipu AI (GLM-5)', 'Usa los modelos GLM-5/GLM-4 de Zhipu AI.'],
                     ['openai-codex', 'GPT Codex', 'Usa el backend de ChatGPT (chatgpt.com).'],
+                    ['ollama', 'Ollama (local/cloud)', 'Modelos locales o cloud: llama, gemma, deepseek y más. Sin API key.'],
                   ].map(([value, title, description], index) => (
                     <label key={value} className={`flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all ${index === 0 ? 'mt-3' : ''}`}>
                       <input
@@ -364,6 +419,73 @@ export function SettingsModal(props: SettingsModalProps) {
                     </>
                   )}
 
+                  {aiProvider === 'ollama' && (
+                    <>
+                      <div className="flex flex-col gap-1.5 mt-3">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="ollama-base-url-input">URL del servidor Ollama</label>
+                        <input
+                          id="ollama-base-url-input"
+                          type="text"
+                          value={ollamaBaseUrl}
+                          onChange={e => updateOllamaBaseUrl(e.target.value)}
+                          placeholder={OLLAMA_DEFAULT_BASE_URL}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        />
+                        <p className="text-xs text-neutral-500">Usa la URL nativa (sin <code className="bg-neutral-100 px-1 rounded">/v1</code>). Ej: <code className="bg-neutral-100 px-1 rounded">http://127.0.0.1:11434</code></p>
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="ollama-model-input">Modelo</label>
+                          <button
+                            type="button"
+                            onClick={handleDiscoverOllamaModels}
+                            disabled={ollamaDiscovering}
+                            className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 disabled:opacity-50"
+                          >
+                            {ollamaDiscovering
+                              ? <Loader2 className="w-3 h-3 animate-spin" />
+                              : <RefreshCw className="w-3 h-3" />}
+                            Detectar modelos
+                          </button>
+                        </div>
+                        <input
+                          id="ollama-model-input"
+                          type="text"
+                          value={ollamaModelInput}
+                          onChange={e => updateOllamaModel(e.target.value)}
+                          placeholder={OLLAMA_DEFAULT_MODEL}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        />
+                        {ollamaDiscoveredModels.length > 0 && (
+                          <div className="space-y-1">
+                            <label className="text-xs text-neutral-500" htmlFor="ollama-detected-models">
+                              Modelos detectados
+                            </label>
+                            <select
+                              id="ollama-detected-models"
+                              value={ollamaModelOptions.includes(ollamaModelInput) ? ollamaModelInput : ''}
+                              onChange={e => updateOllamaModel(e.target.value)}
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                            >
+                              <option value="" disabled>Selecciona un modelo detectado</option>
+                              {ollamaModelOptions.map(model => <option key={model} value={model}>{model}</option>)}
+                            </select>
+                          </div>
+                        )}
+                        {ollamaDiscoverError && <p className="text-xs text-red-500">{ollamaDiscoverError}</p>}
+                        {ollamaDiscoveredModels.length === 0 && !ollamaDiscoverError && (
+                          <p className="text-xs text-neutral-500">
+                            Modelos sugeridos: {OLLAMA_SUGGESTED_MODELS.slice(0, 4).join(', ')}…
+                            Instala con <code className="bg-neutral-100 px-1 rounded">ollama pull llama3.3</code>
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-xs text-blue-800">
+                        Sin API key — cualquier valor sirve. Asegúrate de que <code className="font-mono">ollama serve</code> esté corriendo.
+                      </div>
+                    </>
+                  )}
+
                   {aiProvider === 'openai-codex' && (
                     <>
                       <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">Modelo Codex</label><select id="codex-model-input" value={codexModelInput} onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="gpt-5.4">gpt-5.4</option><option value="gpt-5.4-mini">gpt-5.4-mini</option><option value="gpt-5.3-codex">gpt-5.3-codex</option><option value="gpt-5.3-codex-spark">gpt-5.3-codex-spark</option><option value="gpt-5.2-codex">gpt-5.2-codex</option><option value="gpt-5.2">gpt-5.2</option><option value="gpt-5.1-codex-max">gpt-5.1-codex-max</option><option value="gpt-5.1-codex-mini">gpt-5.1-codex-mini</option><option value="gpt-5.3">gpt-5.3</option><option value="o3">o3</option></select></div>
@@ -380,10 +502,10 @@ export function SettingsModal(props: SettingsModalProps) {
                     </>
                   )}
 
-                  {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                  {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
                     <>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">{aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key para búsqueda web (Google AI Studio)'}</label><input id="api-key-input" type="password" value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} placeholder="AIzaSy..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
-                      {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex') && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">Modelo auxiliar para búsquedas web (Google)</label><select id="web-search-primary-model" value={webSearchPrimaryModel} onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{WEB_SEARCH_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
+                      {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || aiProvider === 'ollama') && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">Modelo auxiliar para búsquedas web (Google)</label><select id="web-search-primary-model" value={webSearchPrimaryModel} onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{WEB_SEARCH_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
                       {aiProvider === 'gemini-api' && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="gemini-api-primary-model">Modelo principal de Gemini API (global)</label><select id="gemini-api-primary-model" value={getGeminiApiPrimaryModel()} onChange={e => setGeminiApiPrimaryModel(e.target.value as GeminiRestModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{GEMINI_REST_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
                       {aiProvider === 'gemini-cli' && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="gemini-cli-primary-model">Modelo principal de Gemini CLI (global)</label><select id="gemini-cli-primary-model" value={getGeminiCliPrimaryModel()} onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{GEMINI_CLI_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
                     </>

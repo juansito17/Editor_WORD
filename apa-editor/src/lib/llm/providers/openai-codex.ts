@@ -194,6 +194,10 @@ function isCodexControlChunk(chunk: string): boolean {
     return chunk.startsWith(CONTROL_CHUNK_PREFIX);
 }
 
+function isInvalidCodexReplayError(_errorText: string): boolean {
+    return false;
+}
+
 async function collectCodexStream(gen: AsyncGenerator<string>): Promise<string> {
     const parts: string[] = [];
     for await (const chunk of gen) {
@@ -364,7 +368,6 @@ export class OpenAICodexProvider implements LLMProvider {
             stream: true,
             store: false, // Requerido explícitamente por el shim de Codex
         };
-
         let finalTools: unknown[] = [];
         if (Array.isArray((_options as any)?.tools)) {
             finalTools = (_options as any).tools.map((t: any) => {
@@ -425,6 +428,19 @@ export class OpenAICodexProvider implements LLMProvider {
                 }
 
                 const errorText = await response.text();
+                if (
+                    (response.status === 400 || response.status === 404 || response.status === 422) &&
+                    usePreviousResponseId &&
+                    !resumeFallbackApplied &&
+                    isInvalidCodexReplayError(errorText)
+                ) {
+                    warn('[Codex Provider] previous_response_id inválido/expirado; reintentando sin continuidad y con contexto completo');
+                    body.input = fullInput;
+                    delete body.previous_response_id;
+                    usePreviousResponseId = false;
+                    resumeFallbackApplied = true;
+                    continue;
+                }
                 const err = buildCodexError(`Codex API error [${response.status}]: ${errorText || '(no body)'}`, response.status);
                 
                 const kind = (err as any).codexFailureKind;

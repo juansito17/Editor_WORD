@@ -44,6 +44,12 @@ export interface LLMStreamOptions {
     codexTextVerbosity?: OpenAICodexTextVerbosity;
     /** AbortSignal para cancelar la petición en curso */
     signal?: AbortSignal;
+    /**
+     * Ollama: ventana de contexto a usar (num_ctx).
+     * Si no se pasa, Ollama usará la ventana por defecto del modelo
+     * (recomendado para modelos cloud o modelos de gran contexto).
+     */
+    contextWindow?: number;
 }
 
 export type ZaiEndpointId =
@@ -103,6 +109,22 @@ export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite-preview',
     'gemma-4-31b-it',
+];
+
+export const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434';
+export const OLLAMA_DEFAULT_MODEL = 'llama3.3';
+
+/** IDs de modelos sugeridos para Ollama. El tipo es string porque Ollama permite cualquier nombre. */
+export type OllamaModelId = string;
+
+export const OLLAMA_SUGGESTED_MODELS: string[] = [
+    'llama3.3',
+    'gemma4',
+    'gemma3:27b',
+    'deepseek-r1:32b',
+    'qwen2.5-coder:32b',
+    'mistral',
+    'phi4',
 ];
 
 export const DEFAULT_ZAI_MODELS: ZaiModelId[] = [
