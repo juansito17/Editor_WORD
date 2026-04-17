@@ -338,6 +338,7 @@ export class OpenAICodexProvider implements LLMProvider {
         messages: LLMMessage[],
         _options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
+        const includeThoughts = _options?.includeThoughts !== false;
         if (this.tokens.length === 0) {
             throw new Error(
                 'OpenAI Codex: no OAuth token disponible. ' +
@@ -368,6 +369,9 @@ export class OpenAICodexProvider implements LLMProvider {
             stream: true,
             store: false, // Requerido explícitamente por el shim de Codex
         };
+        const fullInput = body.input;
+        let usePreviousResponseId = false;
+        let resumeFallbackApplied = false;
         let finalTools: unknown[] = [];
         if (Array.isArray((_options as any)?.tools)) {
             finalTools = (_options as any).tools.map((t: any) => {
@@ -531,7 +535,7 @@ export class OpenAICodexProvider implements LLMProvider {
                         }
                     } else if (type === 'response.reasoning_summary_text.delta') {
                         const delta = event.delta;
-                        if (typeof delta === 'string' && delta) {
+                        if (includeThoughts && typeof delta === 'string' && delta) {
                             yield `${THOUGHT_CHUNK_PREFIX}${delta}`;
                         }
                     } else if (type === 'error') {

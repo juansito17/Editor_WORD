@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   Bot,
+  ChevronDown,
   FilePlus,
   ImagePlus,
   Loader2,
@@ -275,10 +276,19 @@ export function AssistantSidebar({
                         {msg.role === 'user' ? 'Tú' : 'IA'}
                       </span>
                     </div>
-                    {(msg.reasoningSteps && msg.reasoningSteps.length > 0) || (msg.thoughts && msg.thoughts.length > 0)
+                    {(msg.reasoningSteps && msg.reasoningSteps.length > 0) || (msg.thoughts && msg.thoughts.length > 0) || (msg.thinkingStream && msg.content === '__thinking__')
                       ? <MessageProcessCard index={i} msg={msg} expandedThoughts={expandedThoughts} setExpandedThoughts={setExpandedThoughts} />
                       : null}
                     <MessageBody msg={msg} />
+                    {msg.role === 'assistant' && msg.costInfo && (
+                      <div className="mt-1.5 pt-1.5 border-t border-neutral-100 text-[10px] text-neutral-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span>💰 ${msg.costInfo.totalCost.toFixed(6)} USD</span>
+                        <span className="text-neutral-300">•</span>
+                        <span>{msg.costInfo.inputTokens.toLocaleString()} entrada + {msg.costInfo.outputTokens.toLocaleString()} salida</span>
+                        <span className="text-neutral-300">•</span>
+                        <span className="truncate max-w-[120px]" title={msg.costInfo.model}>{msg.costInfo.model}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -582,18 +592,7 @@ function MessageProcessCard({
           )}
 
           {msg.thinkingStream && msg.content === '__thinking__' && (
-            <div className="rounded-md border border-neutral-100 bg-white px-2 py-1.5">
-              <div className="flex items-start gap-2 text-[10px] italic text-neutral-400">
-                <span className="shrink-0 font-semibold not-italic">...</span>
-                <div className="min-w-0">
-                  <span>Analizando</span>
-                  <span className="animate-pulse">...</span>
-                  <p className="mt-1 text-[10px] leading-relaxed text-neutral-400 font-mono whitespace-pre-wrap line-clamp-4 not-italic">
-                    {msg.thinkingStream}
-                  </p>
-                </div>
-              </div>
-            </div>
+            <ThinkingStreamPanel text={msg.thinkingStream} isActive />
           )}
 
           {msg.thoughts && msg.thoughts.length > 0 && (
@@ -611,6 +610,58 @@ function MessageProcessCard({
                 ))}
               </div>
             </details>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Panel colapsable que muestra el pensamiento del modelo en streaming (tiempo real). */
+function ThinkingStreamPanel({ text, isActive }: { text: string; isActive: boolean }) {
+  const [collapsed, setCollapsed] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const prevLenRef = useRef(0);
+
+  // Auto-scroll cuando llega nuevo texto
+  useEffect(() => {
+    if (text.length > prevLenRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+    prevLenRef.current = text.length;
+  }, [text]);
+
+  const charCount = text.length;
+
+  return (
+    <div className="rounded-md border border-indigo-100 bg-indigo-50/40 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setCollapsed(c => !c)}
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[10px] font-medium text-indigo-600 hover:bg-indigo-50 transition-colors select-none"
+      >
+        {isActive ? (
+          <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin" />
+        ) : (
+          <span className="shrink-0 text-emerald-500 text-[12px]">✓</span>
+        )}
+        <span className="flex-1 text-left truncate">
+          {isActive ? 'Pensando...' : 'Pensamiento completado'}
+        </span>
+        <span className="text-indigo-300 text-[9px] tabular-nums">{charCount.toLocaleString()} car.</span>
+        <ChevronDown
+          className={`w-3 h-3 text-indigo-400 transition-transform duration-200 ${collapsed ? '' : 'rotate-180'}`}
+        />
+      </button>
+
+      {!collapsed && (
+        <div
+          ref={scrollRef}
+          className="max-h-48 overflow-y-auto px-2.5 pb-2 text-[10px] leading-relaxed text-neutral-500 font-mono whitespace-pre-wrap break-words border-t border-indigo-100"
+        >
+          {repairVisibleText(text)}
+          {isActive && (
+            <span className="inline-block w-1.5 h-3 bg-indigo-400 animate-pulse ml-0.5 align-middle" />
           )}
         </div>
       )}

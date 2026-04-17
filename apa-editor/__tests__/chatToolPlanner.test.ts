@@ -23,6 +23,12 @@ vi.mock('@/lib/referenceTools', () => ({
     resolveDoi: vi.fn(),
     buildApaFromCrossRef: vi.fn(),
     searchCrossRefByBibliographicQuery: vi.fn(),
+    isGeminiSearchCooldownActive: vi.fn(() => false),
+    isGeminiQuotaExceededError: vi.fn((error: unknown) => {
+        const status = (error as any)?.status;
+        const message = String((error as any)?.message ?? '').toLowerCase();
+        return status === 429 && /quota|billing|plan/.test(message);
+    }),
 }));
 
 vi.mock('@/lib/embeddingCache', () => ({
@@ -51,6 +57,10 @@ describe('chat tool planner', () => {
         createCopilotChatCompletionMock.mockReset();
         extractCopilotToolCallsMock.mockReset();
         clientOptionsMock.length = 0;
+        vi.stubEnv('VERBOSE', 'true');
+        vi.stubEnv('GEMINI_API_KEY', '');
+        vi.stubEnv('GEMINI_API_KEYS', '');
+        vi.stubEnv('GOOGLE_API_KEY', '');
     });
 
     afterEach(() => {
@@ -93,6 +103,123 @@ describe('chat tool planner', () => {
             },
         ]);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+            headers: expect.objectContaining({ 'x-goog-api-key': 'test-key' }),
+        }));
+    });
+
+    it('should sanitize Gemini planner tool schemas before sending function declarations', async () => {
+        const { normalizeGeminiPlannerTools } = await import('../src/app/api/chat-edit/route');
+
+        const normalized = normalizeGeminiPlannerTools([
+            {
+                name: 'test_tool',
+                description: 'Tool with Gemini-incompatible schema keywords',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        selection: {
+                            anyOf: [
+                                { const: 'before', type: 'string' },
+                                { const: 'after', type: 'string' },
+                            ],
+                        },
+                        payload: { $ref: '#/$defs/payload' },
+                    },
+                    required: ['selection', 'missing'],
+                    $defs: {
+                        payload: {
+                            type: 'object',
+                            properties: {
+                                text: { type: 'string', minLength: 1 },
+                            },
+                            required: ['text'],
+                        },
+                    },
+                } as any,
+            },
+        ] as any);
+
+        expect(normalized).toEqual([
+            {
+                name: 'test_tool',
+                description: 'Tool with Gemini-incompatible schema keywords',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        selection: { type: 'string', enum: ['before', 'after'] },
+                        payload: {
+                            type: 'object',
+                            properties: {
+                                text: { type: 'string' },
+                            },
+                            required: ['text'],
+                        },
+                    },
+                    required: ['selection'],
+                },
+            },
+        ]);
+    });
+
+    it('should sanitize Gemini REST messages and keep image-only trailing user turns', async () => {
+        const { buildGeminiContents, buildGeminiThinkingConfig } = await import('../src/lib/llm/providers/gemini-rest');
+
+        const contents = buildGeminiContents(
+            [
+                { role: 'assistant', content: '  resumen previo  ' },
+                { role: 'assistant', content: '   ' },
+                { role: 'user', content: 'Consulta principal' },
+                { role: 'user', content: 'Complemento' },
+                { role: 'assistant', content: 'Respuesta parcial' },
+            ],
+            [{ data: 'abc123', mimeType: 'image/png' }],
+        );
+
+        expect(contents).toEqual([
+            {
+                role: 'user',
+                parts: [{ text: 'resumen previo' }],
+            },
+            {
+                role: 'user',
+                parts: [{ text: 'Consulta principal\n\nComplemento' }],
+            },
+            {
+                role: 'model',
+                parts: [{ text: 'Respuesta parcial' }],
+            },
+            {
+                role: 'user',
+                parts: [{ inlineData: { data: 'abc123', mimeType: 'image/png' } }],
+            },
+        ]);
+
+        expect(buildGeminiThinkingConfig('gemma-4-31b-it', 2048)).toEqual({ thinkingLevel: 'MINIMAL' });
+        expect(buildGeminiThinkingConfig('gemma-4-31b-it', 8192)).toEqual({ thinkingLevel: 'HIGH' });
+        expect(buildGeminiThinkingConfig('gemini-2.5-flash', 2048)).toEqual({
+            thinkingBudget: 2048,
+            includeThoughts: true,
+        });
+    });
+
+    it('should collect fallback Gemini API keys from env-compatible names', async () => {
+        const { collectGeminiApiKeys, parseGeminiAuth } = await import('../src/lib/geminiAuth');
+
+        const keys = collectGeminiApiKeys(undefined, {
+            GEMINI_API_KEYS: 'key-a,key-b',
+            GEMINI_API_KEY: 'key-c',
+            GEMINI_API_KEY_1: 'key-d',
+            GOOGLE_API_KEY: 'key-e',
+        } as unknown as NodeJS.ProcessEnv);
+
+        expect(keys).toEqual(['key-a', 'key-b', 'key-c', 'key-d', 'key-e']);
+        expect(parseGeminiAuth('{"token":"oauth-token"}')).toEqual({
+            headers: {
+                Authorization: 'Bearer oauth-token',
+                'Content-Type': 'application/json',
+            },
+        });
     });
 
     it('should plan tool calls through Ollama and not fallback to Gemini REST', async () => {
@@ -457,7 +584,7 @@ describe('chat tool planner', () => {
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');
         await performWebSearch('consulta pública');
 
-        expect(infoSpy).toHaveBeenCalledWith('performWebSearch: mode=public queries=1');
+        expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('performWebSearch: mode=public'));
     });
 
     it('should fallback to public search when Gemini quota is exhausted', async () => {

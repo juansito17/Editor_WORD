@@ -4,6 +4,7 @@ import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } fro
 import { collectStream, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '../types';
 import { GeminiRestProvider } from './gemini-rest';
 import { warn } from '@/lib/logger';
+import { hasGeminiApiKey } from '@/lib/geminiAuth';
 
 export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
     apiModelId: GeminiCliModelId;
@@ -21,7 +22,7 @@ export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
 
 export function canFallbackFromCliToApi(error: unknown, enabled: boolean, apiKey?: string): boolean {
     if (!enabled) return false;
-    if (!(apiKey?.trim() || process.env.GEMINI_API_KEY)) return false;
+    if (!hasGeminiApiKey(apiKey)) return false;
     const status = (error as any)?.status ?? (error as any)?.response?.status;
     const message = String((error as any)?.message ?? '').toLowerCase();
     const keywords = ['rate limit', 'resource_exhausted', 'unavailable', 'cooling down', 'enfriamiento'];

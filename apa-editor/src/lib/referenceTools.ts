@@ -5,6 +5,7 @@
  */
 
 import { warn, info } from './logger';
+import { collectGeminiApiKeys, parseGeminiAuth } from './geminiAuth';
 
 // ── SSRF guard (simplificado) ─────────────────────────────────────────────────
 
@@ -511,8 +512,8 @@ export async function publicReferenceSearch(query: string): Promise<WebSearchRes
  * No requiere SDK — solo fetch + GEMINI_API_KEY.
  */
 export async function webSearch(query: string, userApiKey?: string, preferredModel?: WebSearchModelId): Promise<WebSearchResult> {
-  const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY no configurada.');
+  const apiKeys = collectGeminiApiKeys(userApiKey);
+  if (apiKeys.length === 0) throw new Error('GEMINI_API_KEY/GOOGLE_API_KEY no configurada.');
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
 
   if (isGeminiSearchCooldownActive()) {
@@ -523,7 +524,10 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
 
   let lastErr: any;
 
-  for (const model of searchModels) {
+  for (let keyIndex = 0; keyIndex < apiKeys.length; keyIndex++) {
+    const authHeaders = parseGeminiAuth(apiKeys[keyIndex]!).headers;
+
+    for (const model of searchModels) {
     info(`webSearch: trying model ${model} for query="${query.trim().slice(0, 120)}"`);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
@@ -531,10 +535,7 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
     try {
       res = await fetch(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
+        headers: authHeaders,
         body: JSON.stringify({
           contents: [{ parts: [{ text: query }] }],
           tools: [{ google_search: {} }],
@@ -550,12 +551,20 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
       if (res.status === 429 && /exceeded.*quota|check your plan and billing|quota/i.test(detail.toLowerCase())) {
+        if (keyIndex < apiKeys.length - 1) {
+          lastErr = buildGeminiQuotaError(detail.slice(0, 200));
+          break;
+        }
         activateGeminiQuotaCooldown();
         throw buildGeminiQuotaError(detail.slice(0, 200));
       }
 
       const err = new Error(`Gemini Search devolvió ${res.status} (${model}): ${detail.slice(0, 200)}`);
       (err as any).status = res.status;
+      if ((res.status === 401 || res.status === 403) && keyIndex < apiKeys.length - 1) {
+        lastErr = err;
+        break;
+      }
       if (res.status === 429 || res.status === 503) {
         lastErr = err;
         warn(`webSearch: ${model} → ${res.status}, trying next fallback...`);
@@ -595,7 +604,8 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
 
     info(`webSearch: using model ${model} (${sources.length} sources)`);
 
-    return { text, sources };
+      return { text, sources };
+    }
   }
 
   throw lastErr ?? new Error('Todos los modelos de búsqueda no están disponibles.');

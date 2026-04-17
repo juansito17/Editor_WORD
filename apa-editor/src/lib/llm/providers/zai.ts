@@ -264,6 +264,7 @@ export class ZaiProvider implements LLMProvider {
         messages: LLMMessage[],
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
+        const includeThoughts = options?.includeThoughts !== false;
         const apiKey = this.apiKey?.trim() || process.env.ZAI_API_KEY;
         if (!apiKey) {
             throw new Error('ZAI_API_KEY no configurada. Añade tu API key de Zhipu AI en .env.local');
@@ -302,7 +303,10 @@ export class ZaiProvider implements LLMProvider {
                     await new Promise(resolve => setTimeout(resolve, delay));
                 }
                 try {
-                    yield* this.executeStreamRequest(apiKey, endpointUrl, candidate, system, messages, options);
+                    yield* this.executeStreamRequest(apiKey, endpointUrl, candidate, system, messages, {
+                        ...options,
+                        includeThoughts,
+                    });
                     return;
                 } catch (error) {
                     const msg = error instanceof Error ? error.message : '';
@@ -338,6 +342,7 @@ export class ZaiProvider implements LLMProvider {
         messages: LLMMessage[],
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
+        const includeThoughts = options?.includeThoughts !== false;
         const isAnthropicEndpoint = endpointUrl.includes('/api/anthropic/');
 
         const headers: Record<string, string> = isAnthropicEndpoint
@@ -422,7 +427,7 @@ export class ZaiProvider implements LLMProvider {
                             // Formato Anthropic SSE
                             if (chunk.type === 'content_block_delta') {
                                 const delta = chunk.delta;
-                                if (delta?.type === 'thinking_delta' && delta.thinking) {
+                                if (includeThoughts && delta?.type === 'thinking_delta' && delta.thinking) {
                                     yield `\x00THOUGHT\x00${delta.thinking}`;
                                 } else if (delta?.type === 'text_delta' && delta.text) {
                                     yield delta.text;
@@ -433,7 +438,7 @@ export class ZaiProvider implements LLMProvider {
                             const choice = chunk.choices?.[0];
                             if (!choice) continue;
                             const reasoning = choice.delta?.reasoning_content;
-                            if (reasoning) yield `\x00THOUGHT\x00${reasoning}`;
+                            if (includeThoughts && reasoning) yield `\x00THOUGHT\x00${reasoning}`;
                             const content = choice.delta?.content;
                             if (content) yield content;
                             const toolCalls = choice.delta?.tool_calls;

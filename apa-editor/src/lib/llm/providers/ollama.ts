@@ -191,6 +191,7 @@ export class OllamaProvider implements LLMProvider {
         messages: LLMMessage[],
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
+        const includeThoughts = options?.includeThoughts !== false;
         const chatUrl = resolveOllamaChatUrl(this.baseUrl);
         const ollamaMessages = convertToOllamaMessages(messages, system);
         const isReasoning = isReasoningModel(this.modelId);
@@ -214,9 +215,9 @@ export class OllamaProvider implements LLMProvider {
         };
 
         // Activar thinking nativo si el modelo lo soporta y hay presupuesto
-        if (isReasoning && options?.thinkingBudget && options.thinkingBudget > 0) {
+        if (includeThoughts && isReasoning && options?.thinkingBudget && options.thinkingBudget > 0) {
             body.think = true;
-        } else if (options?.thinkingBudget === 0) {
+        } else if (options?.thinkingBudget === 0 || !includeThoughts) {
             body.think = false;
         }
 
@@ -258,7 +259,7 @@ export class OllamaProvider implements LLMProvider {
         for await (const chunk of parseNdjsonStream(reader)) {
             // Manejar bloque de pensamiento (thinking/reasoning)
             const thinkingDelta = chunk.message?.thinking ?? chunk.message?.reasoning;
-            if (thinkingDelta) {
+            if (includeThoughts && thinkingDelta) {
                 if (!thinkingStarted) {
                     thinkingStarted = true;
                 }

@@ -28,6 +28,8 @@ export interface LLMMessage {
 export interface LLMStreamOptions {
     images?: { data: string; mimeType: string }[];
     thinkingBudget?: number;
+    /** Cuando es false, el proveedor no emite chunks \x00THOUGHT\x00. */
+    includeThoughts?: boolean;
     /** Claude Code: ID para iniciar sesión nueva (--session-id) */
     sessionId?: string;
     /** Claude Code: ID para reanudar sesión existente (--resume) */
@@ -159,7 +161,8 @@ export function messagesToPrompt(messages: LLMMessage[]): string {
 export async function collectStream(gen: AsyncGenerator<string>): Promise<string> {
     const parts: string[] = [];
     for await (const chunk of gen) {
-        if (!chunk.startsWith('\x00THOUGHT\x00')) parts.push(chunk);
+        // Filtrar chunks de control: pensamiento (\x00THOUGHT\x00) y usage metadata (\x00USAGE\x00)
+        if (!chunk.startsWith('\x00THOUGHT\x00') && !chunk.startsWith('\x00USAGE\x00')) parts.push(chunk);
     }
     return parts.join('');
 }

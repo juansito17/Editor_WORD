@@ -12,6 +12,7 @@ import {
     searchWithAlternativeProvider,
     type WebSearchNormalizedResult,
 } from '@/lib/webSearchProviders';
+import { hasGeminiApiKey, parseGeminiAuth } from '@/lib/geminiAuth';
 
 
 export type SourceExcerpt = {
@@ -99,6 +100,12 @@ export function buildSearchQueries(message: string, blocks: any[]): string[] {
     // Nombre propio: una o más palabras capitalizadas (apellido de autor)
     const authorMatch = message.match(/\b([A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]+)*)\b/);
     const docTitle = blocks.find((b: any) => b.type === 'TitlePage' || b.type === 'Title')?.text ?? '';
+    const paragraphContext = blocks
+        .filter((b: any) => b.type === 'Paragraph' && typeof b.text === 'string' && b.text.trim().length > 20)
+        .map((b: any) => b.text.trim())
+        .join(' ')
+        .slice(0, 160);
+    const normalizedMessage = normalizeTextForMatching(message);
 
     // Si hay DOI, añadir búsqueda directa
     if (doiMatch) {
@@ -111,6 +118,13 @@ export function buildSearchQueries(message: string, blocks: any[]): string[] {
         if (combined !== message.trim()) {
             queries.push(combined.slice(0, 200));
         }
+    }
+
+    if (/(referenc|bibliograf|fuente)/.test(normalizedMessage) && docTitle) {
+        queries.push(
+            `referencias bibliográficas académicas ${docTitle}${paragraphContext ? ` ${paragraphContext}` : ''}`.slice(0, 220),
+        );
+        queries.push(`fuentes académicas ${docTitle}`.slice(0, 180));
     }
 
     return dedupeSearchQueries(queries);
@@ -169,10 +183,10 @@ Responde ÚNICAMENTE con un JSON array de strings. Ejemplo: ["Ley 1480 2011 Esta
 
     try {
         const model = 'gemini-2.5-flash-lite';
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         const res = await fetch(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: parseGeminiAuth(apiKey).headers,
             body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text: prompt }] }],
                 generationConfig: { temperature: 0, maxOutputTokens: 200 },
@@ -334,10 +348,10 @@ ${inputText}
 Responde SOLO con las oraciones seleccionadas, sin explicaciones.`;
 
             const model = 'gemini-2.5-flash-lite';
-            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const res = await fetch(endpoint, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: parseGeminiAuth(apiKey).headers,
                 body: JSON.stringify({
                     contents: [{ role: 'user', parts: [{ text: prompt }] }],
                     generationConfig: { temperature: 0, maxOutputTokens: 300 },
@@ -441,7 +455,7 @@ export async function performWebSearch(
         throw new Error('La consulta de búsqueda no puede estar vacía.');
     }
 
-    const hasGeminiKey = !!(apiKey?.trim() || process.env.GEMINI_API_KEY?.trim());
+    const hasGeminiKey = hasGeminiApiKey(apiKey);
     const alternativeProvider = getAvailableAlternativeProvider();
 
     // Prioridad: Gemini → Serper/Brave → CrossRef

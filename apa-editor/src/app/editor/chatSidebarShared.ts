@@ -34,6 +34,14 @@ export interface ChatImageAttachment {
   mimeType: string;
 }
 
+export interface CostInfo {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalCost: number;
+  currency: string;
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -45,6 +53,7 @@ export interface ChatMessage {
   taskPlan?: TaskPlan;
   verificationResult?: VerificationResult;
   checkpoint?: { id: string; label: string };
+  costInfo?: CostInfo;
 }
 
 type DisplayStepState = 'running' | 'pending' | 'completed' | 'failed';

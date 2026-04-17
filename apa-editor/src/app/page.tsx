@@ -2,12 +2,12 @@
 
 /** Infiere la categoría semántica de una entrada de memoria (retrocompatibilidad con entries sin category). */
 function inferMemoryCategory(key: string, value: string): string {
-    const k = key.toLowerCase();
-    const v = value.toLowerCase();
-    if (/institución|universidad|facultad|carrera|curso|docente|instructor|sede/.test(k + v)) return 'project_fact';
-    if (/cita|referencia|apa|bibliograf|formato/.test(k + v)) return 'reference_style';
-    if (/no |evita|siempre|nunca|prefiero|prefer/.test(k + v)) return 'feedback';
-    return 'preference';
+  const k = key.toLowerCase();
+  const v = value.toLowerCase();
+  if (/institución|universidad|facultad|carrera|curso|docente|instructor|sede/.test(k + v)) return 'project_fact';
+  if (/cita|referencia|apa|bibliograf|formato/.test(k + v)) return 'reference_style';
+  if (/no |evita|siempre|nunca|prefiero|prefer/.test(k + v)) return 'feedback';
+  return 'preference';
 }
 
 // generateId() requires a secure context (HTTPS/localhost).
@@ -2022,6 +2022,18 @@ ${baseMsg}` : ''}`
               });
             }
 
+            // Costo de la solicitud (solo para proveedor gemini-api)
+            if (payload.cost_info) {
+              setChatthread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last && last.role === 'assistant') {
+                  next[next.length - 1] = { ...last, costInfo: payload.cost_info };
+                }
+                return next;
+              });
+            }
+
             // Guardar preferencias del usuario en memoria persistente (con categoría tipificada)
             if (Array.isArray(payload.memory_set) && payload.memory_set.length > 0) {
               try {
@@ -2367,59 +2379,59 @@ ${baseMsg}` : ''}`
     : 'Puedo ayudarte a arrancar un trabajo APA 7 desde cero con una estructura mas util que un prompt generico.';
   const emptyChatSuggestions = hasDocumentContext
     ? [
-        {
-          title: 'Auditar APA 7',
-          description: 'Detecta incumplimientos reales y prioriza que corregir primero.',
-          prompt: 'Audita el documento actual con enfoque APA 7. Senala los incumplimientos mas importantes, explica por que lo son y propone correcciones concretas sin reescribir todo el texto.',
-        },
-        {
-          title: 'Cruzar citas y referencias',
-          description: 'Busca citas huerfanas, autores inconsistentes y anos que no cuadran.',
-          prompt: 'Revisa si las citas del texto coinciden con la lista de referencias. Identifica citas huerfanas, autores inconsistentes, anos que no cuadran y propone la correccion exacta en cada caso.',
-        },
-        {
-          title: 'Depurar referencias',
-          description: 'Uniforma la bibliografia y marca los datos que faltan.',
-          prompt: 'Depura la lista de referencias actual en formato APA 7. Unifica estilo, detecta campos faltantes, corrige capitalizacion, cursivas y puntuacion, y deja observaciones cuando falten datos.',
-        },
-        {
-          title: 'Resolver comentarios',
-          description: 'Convierte observaciones del documento en cambios editables y concretos.',
-          prompt: 'Revisa los comentarios pendientes del documento y propon cambios puntuales para resolverlos manteniendo el tono academico y la estructura existente.',
-        },
-        {
-          title: 'Revisar tablas y figuras',
-          description: 'Ajusta titulos, notas y llamadas segun APA 7.',
-          prompt: 'Analiza el documento para detectar problemas APA 7 en tablas y figuras: numeracion, titulos, notas, referencias cruzadas y consistencia con el texto.',
-        },
-      ]
+      {
+        title: 'Auditar APA 7',
+        description: 'Detecta incumplimientos reales y prioriza que corregir primero.',
+        prompt: 'Audita el documento actual con enfoque APA 7. Senala los incumplimientos mas importantes, explica por que lo son y propone correcciones concretas sin reescribir todo el texto.',
+      },
+      {
+        title: 'Cruzar citas y referencias',
+        description: 'Busca citas huerfanas, autores inconsistentes y anos que no cuadran.',
+        prompt: 'Revisa si las citas del texto coinciden con la lista de referencias. Identifica citas huerfanas, autores inconsistentes, anos que no cuadran y propone la correccion exacta en cada caso.',
+      },
+      {
+        title: 'Depurar referencias',
+        description: 'Uniforma la bibliografia y marca los datos que faltan.',
+        prompt: 'Depura la lista de referencias actual en formato APA 7. Unifica estilo, detecta campos faltantes, corrige capitalizacion, cursivas y puntuacion, y deja observaciones cuando falten datos.',
+      },
+      {
+        title: 'Resolver comentarios',
+        description: 'Convierte observaciones del documento en cambios editables y concretos.',
+        prompt: 'Revisa los comentarios pendientes del documento y propon cambios puntuales para resolverlos manteniendo el tono academico y la estructura existente.',
+      },
+      {
+        title: 'Revisar tablas y figuras',
+        description: 'Ajusta titulos, notas y llamadas segun APA 7.',
+        prompt: 'Analiza el documento para detectar problemas APA 7 en tablas y figuras: numeracion, titulos, notas, referencias cruzadas y consistencia con el texto.',
+      },
+    ]
     : [
-        {
-          title: 'Crear estructura base',
-          description: 'Arma un esqueleto completo en formato APA 7 para empezar rapido.',
-          prompt: 'Crea la estructura base de un trabajo academico en APA 7 con portada, resumen, introduccion, metodologia, resultados, discusion y referencias, dejando marcadores claros donde falte informacion.',
-        },
-        {
-          title: 'Definir problema y objetivos',
-          description: 'Convierte un tema general en pregunta, objetivo e hipotesis.',
-          prompt: 'Ayudame a convertir mi tema en un planteamiento del problema claro, pregunta de investigacion, objetivo general, objetivos especificos e hipotesis en tono academico.',
-        },
-        {
-          title: 'Convertir apuntes a borrador',
-          description: 'Transforma ideas sueltas en un primer texto academico ordenado.',
-          prompt: 'Voy a darte apuntes o ideas sueltas. Conviertelos en un borrador academico con secciones, transiciones claras y tono formal, listo para seguir ajustando a APA 7.',
-        },
-        {
-          title: 'Planear referencias necesarias',
-          description: 'Sugiere que fuentes hacen falta y para que servira cada una.',
-          prompt: 'Segun el tema del trabajo, propone que tipos de fuentes necesito reunir, para que serviria cada una y como deberia integrarlas en la introduccion, marco teorico y discusion.',
-        },
-        {
-          title: 'Disenar metodologia',
-          description: 'Redacta una metodologia coherente con el tipo de estudio.',
-          prompt: 'Ayudame a disenar una seccion de metodologia coherente con mi tema, incluyendo enfoque, tipo de estudio, muestra, instrumentos, procedimiento y consideraciones eticas.',
-        },
-      ];
+      {
+        title: 'Crear estructura base',
+        description: 'Arma un esqueleto completo en formato APA 7 para empezar rapido.',
+        prompt: 'Crea la estructura base de un trabajo academico en APA 7 con portada, resumen, introduccion, metodologia, resultados, discusion y referencias, dejando marcadores claros donde falte informacion.',
+      },
+      {
+        title: 'Definir problema y objetivos',
+        description: 'Convierte un tema general en pregunta, objetivo e hipotesis.',
+        prompt: 'Ayudame a convertir mi tema en un planteamiento del problema claro, pregunta de investigacion, objetivo general, objetivos especificos e hipotesis en tono academico.',
+      },
+      {
+        title: 'Convertir apuntes a borrador',
+        description: 'Transforma ideas sueltas en un primer texto academico ordenado.',
+        prompt: 'Voy a darte apuntes o ideas sueltas. Conviertelos en un borrador academico con secciones, transiciones claras y tono formal, listo para seguir ajustando a APA 7.',
+      },
+      {
+        title: 'Planear referencias necesarias',
+        description: 'Sugiere que fuentes hacen falta y para que servira cada una.',
+        prompt: 'Segun el tema del trabajo, propone que tipos de fuentes necesito reunir, para que serviria cada una y como deberia integrarlas en la introduccion, marco teorico y discusion.',
+      },
+      {
+        title: 'Disenar metodologia',
+        description: 'Redacta una metodologia coherente con el tipo de estudio.',
+        prompt: 'Ayudame a disenar una seccion de metodologia coherente con mi tema, incluyendo enfoque, tipo de estudio, muestra, instrumentos, procedimiento y consideraciones eticas.',
+      },
+    ];
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
@@ -2547,11 +2559,10 @@ ${baseMsg}` : ''}`
                 setIsChatOpen(true);
                 setChatView('chat');
               }}
-              className={`flex items-center space-x-2 rounded-lg border px-4 py-2 text-sm font-medium shadow-sm transition-all ${
-                isChatOpen
+              className={`flex items-center space-x-2 rounded-lg border px-4 py-2 text-sm font-medium shadow-sm transition-all ${isChatOpen
                   ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
                   : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
+                }`}
               title="Abrir chat de IA"
             >
               <MessageSquare className="w-4 h-4" />
@@ -2607,31 +2618,31 @@ ${baseMsg}` : ''}`
 
           <nav className="flex min-h-0 flex-1 flex-col p-2">
             <div className="space-y-1">
-            <SidebarNavButton
-              icon={<FileText className="h-5 w-5" />}
-              label="Texto base"
-              active={isEditorOpen}
-              onClick={() => setIsEditorOpen((prev) => !prev)}
-              collapsed={isSidebarCollapsed}
-            />
-            <SidebarNavButton
-              icon={<TriangleAlert className="h-5 w-5" />}
-              label="Alertas APA"
-              active={selectedReferenceWarningIndex >= 0}
-              onClick={focusNextReferenceWarning}
-              badge={referenceWarningCount}
-              disabled={referenceWarningCount === 0}
-              collapsed={isSidebarCollapsed}
-            />
-            <SidebarNavButton
-              icon={<MessageSquare className="h-5 w-5" />}
-              label="Pendientes"
-              active={selectedPendingCommentIndex >= 0}
-              onClick={focusNextPendingComment}
-              badge={pendingCommentsCount}
-              disabled={pendingCommentsCount === 0}
-              collapsed={isSidebarCollapsed}
-            />
+              <SidebarNavButton
+                icon={<FileText className="h-5 w-5" />}
+                label="Texto base"
+                active={isEditorOpen}
+                onClick={() => setIsEditorOpen((prev) => !prev)}
+                collapsed={isSidebarCollapsed}
+              />
+              <SidebarNavButton
+                icon={<TriangleAlert className="h-5 w-5" />}
+                label="Alertas APA"
+                active={selectedReferenceWarningIndex >= 0}
+                onClick={focusNextReferenceWarning}
+                badge={referenceWarningCount}
+                disabled={referenceWarningCount === 0}
+                collapsed={isSidebarCollapsed}
+              />
+              <SidebarNavButton
+                icon={<MessageSquare className="h-5 w-5" />}
+                label="Pendientes"
+                active={selectedPendingCommentIndex >= 0}
+                onClick={focusNextPendingComment}
+                badge={pendingCommentsCount}
+                disabled={pendingCommentsCount === 0}
+                collapsed={isSidebarCollapsed}
+              />
             </div>
 
             {!isSidebarCollapsed && (

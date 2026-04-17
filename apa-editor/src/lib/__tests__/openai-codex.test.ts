@@ -54,6 +54,25 @@ describe('OpenAICodexProvider', () => {
         expect(chunks).toEqual(['Hola', '\x00THOUGHT\x00Pensando...', ' mundo']);
     });
 
+    it('puede suprimir reasoning_summary_text del stream cuando includeThoughts=false', async () => {
+        (global.fetch as any).mockResolvedValue(
+            sseResponse([
+                '{"type":"response.reasoning_summary_text.delta","delta":"Pensando..."}',
+                '{"type":"response.output_text.delta","delta":"Hola"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        const chunks: string[] = [];
+
+        for await (const chunk of provider.stream('sys', [{ role: 'user', content: 'hola' }], { includeThoughts: false })) {
+            chunks.push(chunk);
+        }
+
+        expect(chunks).toEqual(['Hola']);
+    });
+
     it('reintenta errores transitorios de red antes de fallar', async () => {
         vi.useFakeTimers();
         const fetchMock = global.fetch as any;

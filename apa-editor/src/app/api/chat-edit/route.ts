@@ -1,6 +1,8 @@
 import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery, isGeminiSearchCooldownActive } from '@/lib/referenceTools';
 import { prepareHistory } from '@/lib/historyUtils';
 import { warn, info } from '@/lib/logger';
+import { cleanSchemaForGemini } from '@/lib/geminiSchema';
+import { collectGeminiApiKeys, parseGeminiAuth } from '@/lib/geminiAuth';
 
 /** Máximo de turnos de usuario conservados en el historial antes de resumir. */
 const MAX_HISTORY_TURNS = 10;
@@ -39,6 +41,7 @@ import {
 import type { LLMMessage } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { loadSkills, findSkill, selectSkillByTriggers } from '@/lib/skills';
+import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import { verifyEditWithAi, shouldVerifyEdit } from '@/lib/editVerifier';
 import {
@@ -1219,7 +1222,7 @@ function getAvailableToolDeclarations(options: {
     const hasRestApiKey = Boolean(options.apiKey?.trim());
     const canUsePublicReferenceSearch = options.provider === 'github-copilot';
 
-    const usesPublicSearchFallback = options.provider === 'gemini-cli' || options.provider === 'claude-code';
+    const usesPublicSearchFallback = options.provider === 'claude-code';
     const baseTools = loadBaseTools().filter(tool => {
         if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
             return false;
@@ -1388,6 +1391,13 @@ export function isRetryablePlannerRestError(error: unknown): boolean {
     ].some(keyword => message.includes(keyword));
 }
 
+export function normalizeGeminiPlannerTools(tools: ToolDeclaration[]): ToolDeclaration[] {
+    return tools.map(tool => ({
+        ...tool,
+        parameters: cleanSchemaForGemini(tool.parameters) as ToolDeclaration['parameters'],
+    }));
+}
+
 async function planToolCallsWithRest(
     message: string,
     docTitle: string,
@@ -1405,47 +1415,56 @@ async function planToolCallsWithRest(
 ): Promise<ToolCall[] | null> {
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
     const modelSequence = buildPlannerModelSequence(fallbackModels);
+    const geminiApiKeys = collectGeminiApiKeys(apiKey);
+    const normalizedTools = normalizeGeminiPlannerTools(availableTools);
 
-    for (let index = 0; index < modelSequence.length; index++) {
-        const modelId = modelSequence[index];
-        const isLastModel = index === modelSequence.length - 1;
-        info(`[planner] REST model=${modelId}`);
+    for (let keyIndex = 0; keyIndex < geminiApiKeys.length; keyIndex++) {
+        const authHeaders = parseGeminiAuth(geminiApiKeys[keyIndex]!).headers;
 
-        try {
-            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
-                    tools: [{ functionDeclarations: availableTools }],
-                    toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
-                    generationConfig: { temperature: 0.0, maxOutputTokens: 1024 },
-                }),
-                signal: AbortSignal.timeout(PLANNER_REST_TIMEOUT_MS),
-            });
+        for (let index = 0; index < modelSequence.length; index++) {
+            const modelId = modelSequence[index];
+            const isLastAttempt = keyIndex === geminiApiKeys.length - 1 && index === modelSequence.length - 1;
+            info(`[planner] REST model=${modelId}`);
 
-            if (!res.ok) {
-                warn(`planToolCalls: HTTP ${res.status} for ${modelId}`);
-                if (!isRetryablePlannerRestError({ status: res.status }) || isLastModel) {
+            try {
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`, {
+                    method: 'POST',
+                    headers: authHeaders,
+                    body: JSON.stringify({
+                        contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
+                        tools: [{ functionDeclarations: normalizedTools }],
+                        toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+                        generationConfig: { temperature: 0.0, maxOutputTokens: 1024 },
+                    }),
+                    signal: AbortSignal.timeout(PLANNER_REST_TIMEOUT_MS),
+                });
+
+                if (!res.ok) {
+                    warn(`planToolCalls: HTTP ${res.status} for ${modelId}`);
+                    if ((res.status === 401 || res.status === 403 || res.status === 429) && keyIndex < geminiApiKeys.length - 1) {
+                        break;
+                    }
+                    if (!isRetryablePlannerRestError({ status: res.status }) || isLastAttempt) {
+                        return null;
+                    }
+                    continue;
+                }
+
+                const json = await res.json();
+                const parts: any[] = json.candidates?.[0]?.content?.parts ?? [];
+                return parts
+                    .filter((p: any) => p.functionCall)
+                    .map((p: any) => ({
+                        name: p.functionCall.name as string,
+                        args: (p.functionCall.args ?? {}) as Record<string, unknown>,
+                    }));
+            } catch (e) {
+                if (!isRetryablePlannerRestError(e) || isLastAttempt) {
+                    warn('planToolCallsWithRest failed, skipping planner:', e);
                     return null;
                 }
-                continue;
+                warn(`planToolCallsWithRest failed for ${modelId}, trying next model:`, e);
             }
-
-            const json = await res.json();
-            const parts: any[] = json.candidates?.[0]?.content?.parts ?? [];
-            return parts
-                .filter((p: any) => p.functionCall)
-                .map((p: any) => ({
-                    name: p.functionCall.name as string,
-                    args: (p.functionCall.args ?? {}) as Record<string, unknown>,
-                }));
-        } catch (e) {
-            if (!isRetryablePlannerRestError(e) || isLastModel) {
-                warn('planToolCallsWithRest failed, skipping planner:', e);
-                return null;
-            }
-            warn(`planToolCallsWithRest failed for ${modelId}, trying next model:`, e);
         }
     }
 
@@ -1963,13 +1982,13 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
 /** Trunca el resultado de una herramienta si supera el límite de caracteres (context guard inspirado en openclaw). */
 // Límites por herramienta: read_blocks necesita más espacio (JSON denso), web_search necesita preservar URLs/fuentes.
 const TOOL_RESULT_LIMITS: Record<string, number> = {
-    web_search:      12_000,
-    read_blocks:     20_000,
+    web_search: 12_000,
+    read_blocks: 20_000,
     read_version_blocks: 20_000,
-    search_document:  8_000,
-    resolve_doi:      6_000,
-    verify_links:              6_000,
-    fetch_reference_content:  30_000,
+    search_document: 8_000,
+    resolve_doi: 6_000,
+    verify_links: 6_000,
+    fetch_reference_content: 30_000,
 };
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
 
@@ -2008,7 +2027,7 @@ async function executeTool(
         if (!regexStr) return 'Error: argumento regex es requerido.';
         const isCaseInsensitive = call.args.case_insensitive !== false; // true por defecto
         const blockType = typeof call.args.type === 'string' ? call.args.type : undefined;
-        
+
         let regex: RegExp;
         try {
             regex = new RegExp(regexStr, isCaseInsensitive ? 'i' : '');
@@ -2020,15 +2039,15 @@ async function executeTool(
         for (let i = 0; i < blocks.length; i++) {
             const b = blocks[i];
             if (blockType && b.type !== blockType) continue;
-            
+
             // Buscar tanto en texto limpio como en metadatos serializados
             const textToSearch = String(typeof b.text === 'string' ? b.text : extractBlockTextForSearch(b));
             const metadataToSearch = b.metadata ? JSON.stringify(b.metadata) : '';
-            
+
             if (regex.test(textToSearch) || regex.test(metadataToSearch)) {
                 const preview = textToSearch.length > 0 ? textToSearch.slice(0, 150) : metadataToSearch.slice(0, 150);
                 hits.push(`[Índice: ${i}] (${b.type}) -> "${preview}${preview.length >= 150 ? '...' : ''}"`);
-                
+
                 // Límite de seguridad
                 if (hits.length >= 50) {
                     hits.push('...[Límite de 50 coincidencias alcanzado, refina tu regex si no encuentras lo que buscas]...');
@@ -2528,7 +2547,7 @@ async function executeTool(
         const block = blocks[index];
         if (!block) return `Error: El índice ${index} no corresponde a ningún bloque del documento.`;
         if (block.type !== 'Figure') return `Error: El bloque en el índice ${index} es de tipo "${block.type}", no es una "Figure" generada por el sistema.`;
-        
+
         const spec = block.metadata?.chartSpec;
         if (!spec) return `Error: No se encontró la especificación original (chartSpec) en la Figura del índice ${index}. Es posible que esta imagen no haya sido generada por el sistema de gráficas.`;
 
@@ -2739,7 +2758,7 @@ export async function POST(req: Request) {
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
                 ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las páginas (si el usuario pide logo en encabezado, header, membrete o en todas las páginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automáticamente ese token por el base64 real. NO uses Generador_de_Graficas para insertar imágenes adjuntas. Ejemplos: Figure→{"type":"Figure","metadata":{"title":"Título","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage→{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`
                 : '';
-            
+
             const intentMessage = (userMessage.trim() || imageNote.trim()) + imageNote;
             const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
 
@@ -3116,231 +3135,231 @@ export async function POST(req: Request) {
 
                 for (const call of callsToRun) {
                     try {
-                    if (call.name === 'correct_in_text_citations') {
-                        await markStep(call, 'running');
-                        const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas en el texto', detail: 'Revisando el formato APA 7 de las citas intratextuales', toolName: call.name });
-                        await send({ status: 'reviewing_citations', reasoning_step: citStep });
-                        const t0cit = Date.now();
-                        citationCorrectionResult = await runCitationCorrectionWithAi({
-                            blocks: blocks ?? [],
-                            ...llmToolProviderInput,
-                            userMessage: effectiveMessage,
-                        });
-                        logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
-                        executedToolNames.push(call.name);
-                        executedAny = true;
-                        await markStep(call, 'completed');
-                        continue;
-                    }
-                    if (call.name === 'enforce_parenthetical_citations') {
-                        await markStep(call, 'running');
-                        const parStep = addStep(chain, { phase: 'execute', label: 'Ajustando citas parentéticas', detail: 'Aplicando el formato (Autor, Año) según APA 7', toolName: call.name });
-                        await send({ status: 'reviewing_citations', thought: 'Ajustando las citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
-                        const t0par = Date.now();
-                        parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
-                        logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
-                        executedToolNames.push(call.name);
-                        executedAny = true;
-                        await markStep(call, 'completed');
-                        continue;
-                    }
-                    if (call.name === 'audit_in_text_citations') {
-                        await markStep(call, 'running');
-                        const auditStep = addStep(chain, { phase: 'execute', label: 'Auditando consistencia de citas', detail: 'Revisando coherencia de todas las citas intratextuales', toolName: call.name });
-                        await send({ status: 'auditing_citations', reasoning_step: auditStep });
-                        const t0audit = Date.now();
-                        citationAuditResult = await runCitationAuditWithAi({
-                            blocks: blocks ?? [],
-                            ...llmToolProviderInput,
-                            userMessage: effectiveMessage,
-                        });
-                        logToolCall(call.name, Date.now() - t0audit, 0, call.args);
-                        executedToolNames.push(call.name);
-                        executedAny = true;
-                        await markStep(call, 'completed');
-                        continue;
-                    }
-                    if (call.name === 'correct_references') {
-                        // Actualizar el planned step con el detail correcto según modo de enriquecimiento
-                        // disableEnrichment = CrossRef/DOI deshabilitado. La búsqueda web (web_search) es independiente.
-                        const allowManagedWebSearch = !(provider === 'openai-codex' && codexManagedWebSearchEnabled === false);
-                        const hasWebKey = allowManagedWebSearch && !!effectiveApiKey?.trim();
-                        const refDetail = disableEnrichment
-                            ? hasWebKey ? 'búsqueda web · sin Crossref' : 'solo contexto local del documento'
-                            : 'búsqueda web + Crossref';
-                        const refPlanned = plannedSteps.get(call);
-                        if (refPlanned) {
-                            const updated = { ...refPlanned, detail: refDetail };
-                            plannedSteps.set(call, updated);
-                            await send({ reasoning_step: { ...updated, status: 'running' } });
+                        if (call.name === 'correct_in_text_citations') {
+                            await markStep(call, 'running');
+                            const citStep = addStep(chain, { phase: 'execute', label: 'Corrigiendo citas en el texto', detail: 'Revisando el formato APA 7 de las citas intratextuales', toolName: call.name });
+                            await send({ status: 'reviewing_citations', reasoning_step: citStep });
+                            const t0cit = Date.now();
+                            citationCorrectionResult = await runCitationCorrectionWithAi({
+                                blocks: blocks ?? [],
+                                ...llmToolProviderInput,
+                                userMessage: effectiveMessage,
+                            });
+                            logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
+                            executedToolNames.push(call.name);
+                            executedAny = true;
+                            await markStep(call, 'completed');
+                            continue;
+                        }
+                        if (call.name === 'enforce_parenthetical_citations') {
+                            await markStep(call, 'running');
+                            const parStep = addStep(chain, { phase: 'execute', label: 'Ajustando citas parentéticas', detail: 'Aplicando el formato (Autor, Año) según APA 7', toolName: call.name });
+                            await send({ status: 'reviewing_citations', thought: 'Ajustando las citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
+                            const t0par = Date.now();
+                            parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
+                            logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
+                            executedToolNames.push(call.name);
+                            executedAny = true;
+                            await markStep(call, 'completed');
+                            continue;
+                        }
+                        if (call.name === 'audit_in_text_citations') {
+                            await markStep(call, 'running');
+                            const auditStep = addStep(chain, { phase: 'execute', label: 'Auditando consistencia de citas', detail: 'Revisando coherencia de todas las citas intratextuales', toolName: call.name });
+                            await send({ status: 'auditing_citations', reasoning_step: auditStep });
+                            const t0audit = Date.now();
+                            citationAuditResult = await runCitationAuditWithAi({
+                                blocks: blocks ?? [],
+                                ...llmToolProviderInput,
+                                userMessage: effectiveMessage,
+                            });
+                            logToolCall(call.name, Date.now() - t0audit, 0, call.args);
+                            executedToolNames.push(call.name);
+                            executedAny = true;
+                            await markStep(call, 'completed');
+                            continue;
+                        }
+                        if (call.name === 'correct_references') {
+                            // Actualizar el planned step con el detail correcto según modo de enriquecimiento
+                            // disableEnrichment = CrossRef/DOI deshabilitado. La búsqueda web (web_search) es independiente.
+                            const allowManagedWebSearch = !(provider === 'openai-codex' && codexManagedWebSearchEnabled === false);
+                            const hasWebKey = allowManagedWebSearch && !!effectiveApiKey?.trim();
+                            const refDetail = disableEnrichment
+                                ? hasWebKey ? 'búsqueda web · sin Crossref' : 'solo contexto local del documento'
+                                : 'búsqueda web + Crossref';
+                            const refPlanned = plannedSteps.get(call);
+                            if (refPlanned) {
+                                const updated = { ...refPlanned, detail: refDetail };
+                                plannedSteps.set(call, updated);
+                                await send({ reasoning_step: { ...updated, status: 'running' } });
+                            } else {
+                                await markStep(call, 'running');
+                            }
+                            // Emitir status 'searching' si hay búsqueda web activa (con o sin Crossref)
+                            if (hasWebKey) await send({ status: 'searching' });
+                            const t0ref = Date.now();
+                            const lookupContext = await buildReferenceLookupContext(
+                                effectiveMessage,
+                                blocks ?? [],
+                                hasWebKey ? effectiveApiKey : undefined,
+                                disableEnrichment,
+                            );
+                            await send({ status: 'reviewing_references' });
+                            referenceCorrectionResult = await runReferenceCorrectionWithAi({
+                                blocks: blocks ?? [],
+                                ...llmToolProviderInput,
+                                userMessage: effectiveMessage,
+                                lookupContext,
+                                disableEnrichment,
+                            });
+                            logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
+                            executedToolNames.push(call.name);
+                            executedAny = true;
+                            await markStep(call, 'completed');
+                            continue;
+                        }
+                        if (call.name === 'resolve_comments') {
+                            await markStep(call, 'running');
+                            // En flujo SOLUCIONAR ya existe commentContext específico — no duplicar con todos los comentarios
+                            if (!solvingComment) {
+                                const compressed: { id: string; t: string; b: number[] }[] = Array.isArray(compressedComments) ? compressedComments : [];
+                                if (compressed.length > 0) {
+                                    const commentStep = addStep(chain, { phase: 'execute', label: `Cargando ${compressed.length} comentarios pendientes`, detail: 'Contexto de revisión disponible para el editor', toolName: call.name, outcome: 'ok' });
+                                    await send({ reasoning_step: commentStep, thought: `Procesando ${compressed.length} comentarios de revisión pendientes.` });
+                                    const commentLines = compressed.map(c => `  - id:"${c.id}" | bloques:[${c.b.join(',')}] | "${c.t}"`).join('\n');
+                                    skillContext += `\n\nCOMENTARIOS DE REVISIÓN PENDIENTES:\n${commentLines}\n\nResuelve los que sean aplicables según el mensaje del usuario e incluye sus IDs en resolved_comment_ids del JSON.`;
+                                }
+                            }
+                            executedToolNames.push(call.name);
+                            executedAny = true;
+                            continue;
+                        }
+                        // Actualizar el planned step con detalle dinámico y transicionar a 'running'
+                        // (en lugar de crear un segundo step duplicado)
+                        let plannedStep = plannedSteps.get(call);
+                        if (call.name === 'search_document' || call.name === 'grep_search') {
+                            const sqQuery = String(call.args.query ?? call.args.regex ?? '');
+                            const dynamicDetail = `"${sqQuery.slice(0, 50)}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`;
+                            if (plannedStep) {
+                                // Actualizar el Map con el detail dinámico para que markStep('completed') lo preserva
+                                plannedStep = { ...plannedStep, detail: dynamicDetail };
+                                plannedSteps.set(call, plannedStep);
+                                await send({ reasoning_step: { ...plannedStep, status: 'running' } });
+                            }
+                        } else if (call.name === 'read_blocks') {
+                            const dynamicDetail = formatReadBlocksDetail(call.args as Record<string, unknown> | undefined);
+                            if (plannedStep) {
+                                plannedStep = { ...plannedStep, detail: dynamicDetail };
+                                plannedSteps.set(call, plannedStep);
+                                await send({ reasoning_step: { ...plannedStep, status: 'running' } });
+                            }
                         } else {
                             await markStep(call, 'running');
                         }
-                        // Emitir status 'searching' si hay búsqueda web activa (con o sin Crossref)
-                        if (hasWebKey) await send({ status: 'searching' });
-                        const t0ref = Date.now();
-                        const lookupContext = await buildReferenceLookupContext(
-                            effectiveMessage,
+                        const toolExecStep = plannedStep ?? addStep(chain, { phase: 'execute', label: call.name, detail: '', toolName: call.name, status: 'running' });
+                        const toolStartMs = Date.now();
+                        const rawResult = await executeTool(
+                            call,
                             blocks ?? [],
-                            hasWebKey ? effectiveApiKey : undefined,
+                            effectiveApiKey,
+                            webSearchPrimaryModel as WebSearchModelId | undefined,
+                            send,
+                            effectiveMessage,
+                            docTitle,
+                            chain,
                             disableEnrichment,
+                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), sessionId: typeof sessionId === 'string' ? sessionId : undefined },
                         );
-                        await send({ status: 'reviewing_references' });
-                        referenceCorrectionResult = await runReferenceCorrectionWithAi({
-                            blocks: blocks ?? [],
-                            ...llmToolProviderInput,
-                            userMessage: effectiveMessage,
-                            lookupContext,
-                            disableEnrichment,
-                        });
-                        logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
+                        if (!rawResult) {
+                            logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
+                            finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
+                            continue;
+                        }
+                        // Context guard: truncar resultados grandes antes de inyectar al contexto (patrón openclaw)
+                        const result = guardToolResult(rawResult, call.name);
+                        logToolCall(call.name, Date.now() - toolStartMs, result.length, call.args);
                         executedToolNames.push(call.name);
+                        // Formato estructurado por herramienta (inspirado en Cline's tool_result injection)
+                        const toolResultEntry = [
+                            '',
+                            `━━━ HERRAMIENTA: ${call.name} ━━━`,
+                            `Parámetros: ${JSON.stringify(call.args).slice(0, 200)}`,
+                            `Resultado:`,
+                            result,
+                            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                        ].join('\n');
+                        toolContextStr += toolResultEntry;
+                        // search_document y read_blocks → también van al documentToolContext
+                        // para que el editor principal los vea en modo lazy (docs grandes)
+                        // Deduplicar: evitar lecturas duplicadas (patrón Cline + dedup de rango solapante)
+                        if (call.name === 'search_document' || call.name === 'read_blocks') {
+                            const dedupKey = `${call.name}:${JSON.stringify(call.args)}`;
+                            // Para read_blocks: si el rango nuevo está contenido en uno ya leído, no agregar
+                            let alreadyCovered = documentToolKeys.has(dedupKey);
+                            if (!alreadyCovered && call.name === 'read_blocks') {
+                                const newFrom = Number(call.args?.from ?? 0);
+                                const newTo = Number(call.args?.to ?? 0);
+                                for (const existingKey of documentToolKeys) {
+                                    if (!existingKey.startsWith('read_blocks:')) continue;
+                                    try {
+                                        const existingArgs = JSON.parse(existingKey.replace('read_blocks:', ''));
+                                        const exFrom = Number(existingArgs.from ?? 0);
+                                        const exTo = Number(existingArgs.to ?? 0);
+                                        if (newFrom >= exFrom && newTo <= exTo) { alreadyCovered = true; break; }
+                                    } catch { /* ignorar */ }
+                                }
+                            }
+                            if (!alreadyCovered) {
+                                documentToolKeys.add(dedupKey);
+                                documentToolContext += toolResultEntry;
+                                // AR-4: registrar rango leído para que el planner no lo repita
+                                if (call.name === 'read_blocks') {
+                                    const rbFrom = Number(call.args?.from ?? 0);
+                                    const rbTo = Number(call.args?.to ?? 0);
+                                    documentReadRanges.add(`${rbFrom}-${rbTo}`);
+                                    for (let i = rbFrom; i <= rbTo; i++) fetchedBlockIndices.add(i);
+                                }
+                                // Registrar índices devueltos con JSON completo por search_document
+                                // (auto-full_json para Tables/ListItems, o full_json=true explícito)
+                                if (call.name === 'search_document') {
+                                    const idxMatches = result.matchAll(/>>>\s*\[(\d+)\]/g);
+                                    for (const m of idxMatches) fetchedBlockIndices.add(Number(m[1]));
+                                }
+                            }
+                        }
+                        if (call.name === 'web_search') {
+                            webContext += `\n\n${result}`;
+                            await markStep(call, 'completed');
+                        } else if (call.name === 'verify_links') {
+                            verifyContext += `\n\n${result}`;
+                            await markStep(call, 'completed');
+                        } else if (call.name === 'resolve_doi') {
+                            doiContext += `\n\n${result}`;
+                            await markStep(call, 'completed');
+                        } else if (call.name === 'plan_long_form_writing') {
+                            longFormContext += `\n\n${result}`;
+                            longFormToolApplied = true;
+                            await markStep(call, 'completed');
+                        } else if (call.name === 'add_comments' || call.name === 'edit_comments') {
+                            skillContext += `\n\n${result}`;
+                            await markStep(call, 'completed');
+                        } else if (call.name.startsWith('skill_')) {
+                            skillContext += `\n\n${result}`;
+                            // Actualizar complexity según el skill activo (tabla formal en taskClassifier)
+                            const activatedSkillRole = call.name.replace(/^skill_/, '');
+                            const skillTier = getSkillComplexity(activatedSkillRole);
+                            if (skillTier) {
+                                complexity = skillTier;
+                                info(`[task] complexity actualizada por skill=${activatedSkillRole} → ${skillTier}`);
+                            }
+                            await markStep(call, 'completed');
+                        } else {
+                            // search_document, grep_search, read_blocks, etc.
+                            await markStep(call, 'completed');
+                        }
+                        // Registrar resultado para detección de bucles (QW-4: progress tracking por hash)
+                        recordToolCallResults(loopDetectionState, [call], [result]);
                         executedAny = true;
-                        await markStep(call, 'completed');
-                        continue;
-                    }
-                    if (call.name === 'resolve_comments') {
-                        await markStep(call, 'running');
-                        // En flujo SOLUCIONAR ya existe commentContext específico — no duplicar con todos los comentarios
-                        if (!solvingComment) {
-                            const compressed: { id: string; t: string; b: number[] }[] = Array.isArray(compressedComments) ? compressedComments : [];
-                            if (compressed.length > 0) {
-                                const commentStep = addStep(chain, { phase: 'execute', label: `Cargando ${compressed.length} comentarios pendientes`, detail: 'Contexto de revisión disponible para el editor', toolName: call.name, outcome: 'ok' });
-                                await send({ reasoning_step: commentStep, thought: `Procesando ${compressed.length} comentarios de revisión pendientes.` });
-                                const commentLines = compressed.map(c => `  - id:"${c.id}" | bloques:[${c.b.join(',')}] | "${c.t}"`).join('\n');
-                                skillContext += `\n\nCOMENTARIOS DE REVISIÓN PENDIENTES:\n${commentLines}\n\nResuelve los que sean aplicables según el mensaje del usuario e incluye sus IDs en resolved_comment_ids del JSON.`;
-                            }
-                        }
-                        executedToolNames.push(call.name);
-                        executedAny = true;
-                        continue;
-                    }
-                    // Actualizar el planned step con detalle dinámico y transicionar a 'running'
-                    // (en lugar de crear un segundo step duplicado)
-                    let plannedStep = plannedSteps.get(call);
-                    if (call.name === 'search_document' || call.name === 'grep_search') {
-                        const sqQuery = String(call.args.query ?? call.args.regex ?? '');
-                        const dynamicDetail = `"${sqQuery.slice(0, 50)}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`;
-                        if (plannedStep) {
-                            // Actualizar el Map con el detail dinámico para que markStep('completed') lo preserva
-                            plannedStep = { ...plannedStep, detail: dynamicDetail };
-                            plannedSteps.set(call, plannedStep);
-                            await send({ reasoning_step: { ...plannedStep, status: 'running' } });
-                        }
-                    } else if (call.name === 'read_blocks') {
-                        const dynamicDetail = formatReadBlocksDetail(call.args as Record<string, unknown> | undefined);
-                        if (plannedStep) {
-                            plannedStep = { ...plannedStep, detail: dynamicDetail };
-                            plannedSteps.set(call, plannedStep);
-                            await send({ reasoning_step: { ...plannedStep, status: 'running' } });
-                        }
-                    } else {
-                        await markStep(call, 'running');
-                    }
-                    const toolExecStep = plannedStep ?? addStep(chain, { phase: 'execute', label: call.name, detail: '', toolName: call.name, status: 'running' });
-                    const toolStartMs = Date.now();
-                    const rawResult = await executeTool(
-                        call,
-                        blocks ?? [],
-                        effectiveApiKey,
-                        webSearchPrimaryModel as WebSearchModelId | undefined,
-                        send,
-                        effectiveMessage,
-                        docTitle,
-                        chain,
-                        disableEnrichment,
-                        { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), sessionId: typeof sessionId === 'string' ? sessionId : undefined },
-                    );
-                    if (!rawResult) {
-                        logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
-                        finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
-                        continue;
-                    }
-                    // Context guard: truncar resultados grandes antes de inyectar al contexto (patrón openclaw)
-                    const result = guardToolResult(rawResult, call.name);
-                    logToolCall(call.name, Date.now() - toolStartMs, result.length, call.args);
-                    executedToolNames.push(call.name);
-                    // Formato estructurado por herramienta (inspirado en Cline's tool_result injection)
-                    const toolResultEntry = [
-                        '',
-                        `━━━ HERRAMIENTA: ${call.name} ━━━`,
-                        `Parámetros: ${JSON.stringify(call.args).slice(0, 200)}`,
-                        `Resultado:`,
-                        result,
-                        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                    ].join('\n');
-                    toolContextStr += toolResultEntry;
-                    // search_document y read_blocks → también van al documentToolContext
-                    // para que el editor principal los vea en modo lazy (docs grandes)
-                    // Deduplicar: evitar lecturas duplicadas (patrón Cline + dedup de rango solapante)
-                    if (call.name === 'search_document' || call.name === 'read_blocks') {
-                        const dedupKey = `${call.name}:${JSON.stringify(call.args)}`;
-                        // Para read_blocks: si el rango nuevo está contenido en uno ya leído, no agregar
-                        let alreadyCovered = documentToolKeys.has(dedupKey);
-                        if (!alreadyCovered && call.name === 'read_blocks') {
-                            const newFrom = Number(call.args?.from ?? 0);
-                            const newTo = Number(call.args?.to ?? 0);
-                            for (const existingKey of documentToolKeys) {
-                                if (!existingKey.startsWith('read_blocks:')) continue;
-                                try {
-                                    const existingArgs = JSON.parse(existingKey.replace('read_blocks:', ''));
-                                    const exFrom = Number(existingArgs.from ?? 0);
-                                    const exTo = Number(existingArgs.to ?? 0);
-                                    if (newFrom >= exFrom && newTo <= exTo) { alreadyCovered = true; break; }
-                                } catch { /* ignorar */ }
-                            }
-                        }
-                        if (!alreadyCovered) {
-                            documentToolKeys.add(dedupKey);
-                            documentToolContext += toolResultEntry;
-                            // AR-4: registrar rango leído para que el planner no lo repita
-                            if (call.name === 'read_blocks') {
-                                const rbFrom = Number(call.args?.from ?? 0);
-                                const rbTo = Number(call.args?.to ?? 0);
-                                documentReadRanges.add(`${rbFrom}-${rbTo}`);
-                                for (let i = rbFrom; i <= rbTo; i++) fetchedBlockIndices.add(i);
-                            }
-                            // Registrar índices devueltos con JSON completo por search_document
-                            // (auto-full_json para Tables/ListItems, o full_json=true explícito)
-                            if (call.name === 'search_document') {
-                                const idxMatches = result.matchAll(/>>>\s*\[(\d+)\]/g);
-                                for (const m of idxMatches) fetchedBlockIndices.add(Number(m[1]));
-                            }
-                        }
-                    }
-                    if (call.name === 'web_search') {
-                        webContext += `\n\n${result}`;
-                        await markStep(call, 'completed');
-                    } else if (call.name === 'verify_links') {
-                        verifyContext += `\n\n${result}`;
-                        await markStep(call, 'completed');
-                    } else if (call.name === 'resolve_doi') {
-                        doiContext += `\n\n${result}`;
-                        await markStep(call, 'completed');
-                    } else if (call.name === 'plan_long_form_writing') {
-                        longFormContext += `\n\n${result}`;
-                        longFormToolApplied = true;
-                        await markStep(call, 'completed');
-                    } else if (call.name === 'add_comments' || call.name === 'edit_comments') {
-                        skillContext += `\n\n${result}`;
-                        await markStep(call, 'completed');
-                    } else if (call.name.startsWith('skill_')) {
-                        skillContext += `\n\n${result}`;
-                        // Actualizar complexity según el skill activo (tabla formal en taskClassifier)
-                        const activatedSkillRole = call.name.replace(/^skill_/, '');
-                        const skillTier = getSkillComplexity(activatedSkillRole);
-                        if (skillTier) {
-                            complexity = skillTier;
-                            info(`[task] complexity actualizada por skill=${activatedSkillRole} → ${skillTier}`);
-                        }
-                        await markStep(call, 'completed');
-                    } else {
-                        // search_document, grep_search, read_blocks, etc.
-                        await markStep(call, 'completed');
-                    }
-                    // Registrar resultado para detección de bucles (QW-4: progress tracking por hash)
-                    recordToolCallResults(loopDetectionState, [call], [result]);
-                    executedAny = true;
                     } catch (toolErr) {
                         const detail = String((toolErr as any)?.message ?? toolErr ?? 'error desconocido');
                         warn(`[tool] ${call.name} failed: ${detail}`);
@@ -3543,495 +3562,558 @@ export async function POST(req: Request) {
             let retryGenContext = '';
             let generationAttempt = 0;
             generationLoop: while (generationAttempt < 2) {
-            generationAttempt++;
-
-            const prompt = buildMainEditorPrompt({
-                webContext,
-                verifyContext,
-                doiContext,
-                skillContext,
-                longFormContext,
-                longFormDraftContext,
-                intentMessage,
-                effectiveMessage,
-                hasDocument,
-                sectionInfo,
-                editScope,
-                blocksJson,
-                blocks,
-                agentRole,
-                selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
-                commentContext,
-                focalIndices,
-                documentToolContext: documentToolContext || undefined,
-                promptVariant: selectPromptVariant(provider),
-                toolContextLength: (documentToolContext ?? '').length,
-            }) + retryGenContext;
-
-            // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
-            // En retry (generationAttempt > 1) se aumenta +4000 para dar más margen al modelo
-            const THINKING_BUDGET: Record<string, number> = {
-                trivial: 0,
-                simple: 4096,
-                moderate: 8192,
-                complex: 16384,
-            };
-            const thinkingBudgetBase = THINKING_BUDGET[complexity] ?? 4096;
-            const thinkingBudget = generationAttempt > 1
-                ? Math.min(thinkingBudgetBase + 4000, 16384)
-                : thinkingBudgetBase;
-            info(`[gen] attempt=${generationAttempt} provider=${provider} variant=${selectPromptVariant(provider)} complexity=${complexity} thinkingBudget=${thinkingBudget}`);
-
-            // Streaming real: los tokens llegan conforme el modelo los genera
-            const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
-            // Para Claude Code: inyectar nivel de thinking en el system prompt (patrón OpenClaw)
-            // thinkingBudget=0 (trivial) → sin hint; resto mapea a low/medium/high
-            let effectiveSystemPrompt = systemPrompt;
-            if (provider === 'claude-code' && thinkingBudget > 0) {
-                const thinkLevel =
-                    thinkingBudget <= 4096 ? 'low' :
-                    thinkingBudget <= 8192 ? 'medium' : 'high';
-                effectiveSystemPrompt += `\n\nRuntime: thinking=${thinkLevel}`;
-            }
-            const llmProvider = createProvider({
-                type: provider,
-                apiKey: bodyApiKey as string | undefined,
-                githubToken: githubToken as string | undefined,
-                copilotModel: copilotModel as string | undefined,
-                fallbackModels,
-                cliFallbackToApiEnabled,
-                claudeCodePath: claudeCodePath as string | undefined,
-                claudeCodeModel: claudeCodeModel as string | undefined,
-                codexToken,
-                codexModel,
-                codexReasoningEffort,
-                codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
-                codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
-                ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
-                ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
-            });
-            // Pasar historial como array nativo + prompt actual como último mensaje
-            const editorMessages: LLMMessage[] = [
-                ...recentHistory
-                    .filter((_, i, arr) => {
-                        // Si el primer mensaje es 'assistant' (resumen), descartarlo si hay solo ese
-                        if (i === 0 && arr[0].role === 'assistant' && arr.length === 1) return false;
-                        return true;
-                    })
-                    .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
-                { role: 'user' as const, content: prompt },
-            ];
-            info(`[prompt] systemPrompt=${systemPrompt.length} prompt=${prompt.length} messages=${editorMessages.length} focusedBlocks=${focusedBlocks?.length ?? 0}`);
-            // Session management para Claude Code (patrón OpenClaw: --session-id / --resume)
-            let capturedClaudeSessionId: string | undefined;
-            const newClaudeSessionId = crypto.randomUUID();
-            const claudeSessionOptions = provider === 'claude-code' ? {
-                resumeSessionId: claudeCodeSessionId as string | undefined,
-                sessionId: claudeCodeSessionId ? undefined : newClaudeSessionId,
-                onSessionId: (id: string) => { capturedClaudeSessionId = id; },
-            } : {};
-            let capturedCodexSessionId: string | undefined;
-            const codexSessionOptions = provider === 'openai-codex' ? {
-                onSessionId: (id: string) => { capturedCodexSessionId = id; },
-            } : {};
-            if (provider === 'claude-code') {
-                if (claudeCodeSessionId) {
-                    info(`[claude-code] resuming session=${claudeCodeSessionId}`);
-                } else {
-                    info(`[claude-code] new session=${newClaudeSessionId}`);
-                }
-            }
-            if (provider === 'openai-codex') {
-                if (codexSessionId) {
-                    info('[openai-codex] previous response id available, but direct backend has no native resume; continuing with full-context turn');
-                } else {
-                    info('[openai-codex] starting new response session');
-                }
-            }
-
-            const messageStream = llmProvider.stream(
-                effectiveSystemPrompt,
-                editorMessages,
-                { images: chatImages, thinkingBudget, codexTextVerbosity: codexTextVerbosity as any, ...claudeSessionOptions, ...codexSessionOptions },
-            );
-
-            // Separador fijo para dividir explicación y JSON.
-            // Formato: ---JSON---\n{json}\n---EXPLICACIÓN---\nTexto
-            // El JSON va primero para que nunca sea truncado por una explicación larga.
-            const SEP = '---JSON---';
-            const EXP_SEP = '---EXPLICACIÓN---';
-            let buffer = '';
-            let expDone = false;
-            let sepMatchIdx = -1;
-            let sepEndIdx = -1;
-
-            let pendingThought = '';
-            let thinkingStarted = false;
-            for await (const text of messageStream) {
-                // Thinking tokens — emitir en tiempo real (streaming) como lo hace Claude Code
-                if (text.startsWith('\x00THOUGHT\x00')) {
-                    const chunk = text.slice('\x00THOUGHT\x00'.length);
-                    pendingThought += chunk;
-                    // Primer chunk: señalizar inicio del pensamiento
-                    if (!thinkingStarted) {
-                        thinkingStarted = true;
-                        await send({ thinking_start: true });
-                    }
-                    // Emitir cada chunk en tiempo real para streaming del pensamiento
-                    await send({ thinking_delta: chunk });
-                    continue;
-                }
-                // Primer token de contenido real: finalizar bloque de pensamiento
-                if (pendingThought) {
-                    await send({ thinking_end: pendingThought });
-                    pendingThought = '';
-                    thinkingStarted = false;
-                }
-                buffer += text;
-
-                if (!expDone) {
-                    const index = buffer.indexOf(SEP);
-                    if (index !== -1) {
-                        sepMatchIdx = index;
-                        sepEndIdx = index + SEP.length;
-                        expDone = true;
-                    }
-                }
-            }
-
-            // Extraer JSON: entre ---JSON--- y ---EXPLICACIÓN--- (o hasta el final)
-            let jsonRaw = '';
-            let explanationOverride = '';
-            if (sepEndIdx !== -1) {
-                const afterSep = buffer.slice(sepEndIdx);
-                const expSepIdx = afterSep.indexOf(EXP_SEP);
-                if (expSepIdx !== -1) {
-                    jsonRaw = afterSep.slice(0, expSepIdx).trim();
-                    explanationOverride = afterSep.slice(expSepIdx + EXP_SEP.length).trim();
-                } else {
-                    jsonRaw = afterSep.trim();
-                }
-            }
-            // Strip markdown code fences
-            const lowerJsonRaw = jsonRaw.toLowerCase();
-            if (lowerJsonRaw.startsWith('```json')) {
-                jsonRaw = jsonRaw.slice('```json'.length).trim();
-            } else if (jsonRaw.startsWith('```')) {
-                jsonRaw = jsonRaw.slice(3).trim();
-            }
-            if (jsonRaw.endsWith('```')) {
-                jsonRaw = jsonRaw.slice(0, -3).trim();
-            }
-            const jStart = jsonRaw.indexOf('{');
-            const jEnd = jsonRaw.lastIndexOf('}');
-
-            // Fallback: si no hay separador, intentar extraer JSON directamente del buffer
-            // Esto cubre el caso donde el modelo (claude-code) omite ---JSON--- pero sí produce JSON válido
-            if ((sepEndIdx === -1 || jStart === -1 || jEnd === -1) && hasDocument) {
-                const bufferJsonStart = buffer.indexOf('{');
-                const bufferJsonEnd = buffer.lastIndexOf('}');
-                if (bufferJsonStart !== -1 && bufferJsonEnd > bufferJsonStart) {
-                    const candidate = buffer.slice(bufferJsonStart, bufferJsonEnd + 1);
-                    try {
-                        const fallbackParsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(candidate)));
-                        if (fallbackParsed && (Array.isArray(fallbackParsed.ops) || fallbackParsed.blocks !== undefined)) {
-                            jsonRaw = candidate;
-                            sepEndIdx = bufferJsonStart;
-                        }
-                    } catch { /* no era JSON válido, continuar con retry normal */ }
-                }
-            }
-
-            // Si no hay separador ni JSON, el modelo respondió en texto plano → tipo A (consulta)
-            if (sepEndIdx === -1 || jStart === -1 || jEnd === -1) {
-                // Auto-retry si el documento existe y es primer intento (Cline: noToolsUsed → feedback → recursive re-call)
-                if (hasDocument && generationAttempt < 2) {
-                    info(`[gen] retry: no JSON separator in ${buffer.length}-char buffer`);
-                    const retryTocLines = (blocks ?? []).slice(0, 20).map((b: any, i: number) =>
-                        `[${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 60)}`
-                    );
-                    const retryLastIdx = (blocks ?? []).length - 1;
-                    retryGenContext = [
-                        '',
-                        '',
-                        '⚠️ [CORRECCIÓN] Tu respuesta anterior no incluyó ---JSON---. Los cambios NO fueron aplicados.',
-                        'EN ESTE INTENTO TU RESPUESTA DEBE EMPEZAR ASÍ (sin ningún texto antes):',
-                        '---JSON---',
-                        `{"ops":[...] o "blocks":null}`,
-                        '---EXPLICACIÓN---',
-                        'Tu explicación aquí.',
-                        '',
-                        `Para insertar al final: {"op":"insert","after":${retryLastIdx},"block":{...}}`,
-                        '',
-                        'ÍNDICE del documento (orientación rápida):',
-                        ...retryTocLines,
-                    ].join('\n');
-                    const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — faltó JSON', detail: 'El modelo omitió la respuesta estructurada', outcome: 'failed' });
-                    await send({ reasoning_step: retryStep });
-                    continue generationLoop;
-                }
-                // Sin documento o segundo intento: enviar como texto plano (tipo A)
-                if (streaming) await send({ delta: buffer });
-                const fullText = buffer.trim();
-                await send({ blocks: null, explanation: fullText });
-            } else {
-                let parsed: any;
-                try {
-                    const jsonToParse = extractJsonObject(jsonRaw);
-                    parsed = robustJsonParse(jsonToParse, jsonrepair);
-                } catch (parseError: any) {
-                    console.error('Failed to parse AI JSON response:', {
-                        error: parseError.message,
-                        position: parseError.position,
-                        jsonRawPreview: jsonRaw.slice(0, 500) + '...',
-                        bufferLength: buffer.length,
-                        sepEndIdx
-                    });
-                    // Retry: pedir a la IA que corrija el JSON malformado
-                    if (hasDocument && generationAttempt < 2) {
-                        retryGenContext = [
-                            '\n\n[ERROR] Tu respuesta anterior contenía JSON malformado que no se pudo parsear.',
-                            'EN ESTE INTENTO devuelve el JSON corregido. Reglas críticas:',
-                            '- Usa \\n (escape) para saltos de línea dentro de strings, NUNCA newlines literales.',
-                            '- No uses comillas sin escapar dentro de strings.',
-                            '- Verifica que todos los { [ estén cerrados.',
-                        ].join('\n');
-                        const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — JSON malformado', detail: parseError.message?.slice(0, 80) ?? 'parse error', outcome: 'failed' });
-                        await send({ reasoning_step: retryStep });
-                        continue generationLoop;
-                    }
-                    // Fallback final: tratar como Tipo A (texto plano)
-                    if (streaming) await send({ delta: buffer });
-                    await send({ blocks: null, explanation: buffer.trim() });
-                    return;
-                }
-
-                const explanation = (explanationOverride || (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : null) || parsed.explanation || 'Hecho.').trim();
-
-                // Emitir nuevas entradas de memoria si la IA las declaró
-                if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
-                    await send({ memory_set: parsed.memory_set });
-                }
-
-                // Skill seleccionada por la propia IA (declarada en su JSON)
-                const aiSelectedSkill: string | undefined = typeof parsed.selected_skill === 'string' && parsed.selected_skill.trim()
-                    ? parsed.selected_skill.trim()
-                    : undefined;
-                const skillRouteStep = addStep(chain, {
-                    phase: 'skill_route',
-                    label: aiSelectedSkill
-                        ? aiSelectedSkill.replace(/_/g, ' ')
-                        : 'Editor general',
-                    detail: '',
-                    toolName: aiSelectedSkill,
-                    outcome: 'ok',
+                generationAttempt++;
+                const generationStep = addStep(chain, {
+                    phase: 'reflect',
+                    label: hasDocument ? 'Aplicando cambios al documento' : 'Redactando respuesta',
+                    detail: generationAttempt > 1 ? 'Reintento de generación estructurada' : 'Construyendo la salida final',
+                    status: 'running',
                 });
-                await send({ reasoning_step: skillRouteStep });
+                await send({ reasoning_step: generationStep });
 
-                // Soporte para el nuevo formato de operaciones quirúrgicas (ops)
-                // La IA devuelve ops[] en lugar del documento completo
-                let finalBlocks: any[] | null = null;
-                let opsWarnings: string[] = [];
-                if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
-                    // FN-1: snapshot antes de aplicar ops (historial de versiones)
-                    if (sessionId && Array.isArray(blocks) && blocks.length > 0) {
-                        snapshotVersion(sessionId, blocks, effectiveMessage || message || '');
-                    }
-                    // Aplicar operaciones quirúrgicas sobre el array original
-                    // Si el AI declaró ops_are_sequential, activar reindexación de drift
-                    const opsResult = applyOps(blocks, parsed.ops, parsed.ops_are_sequential === true);
-                    finalBlocks = opsResult.blocks;
-                    opsWarnings = opsResult.warnings;
+                const prompt = buildMainEditorPrompt({
+                    webContext,
+                    verifyContext,
+                    doiContext,
+                    skillContext,
+                    longFormContext,
+                    longFormDraftContext,
+                    intentMessage,
+                    effectiveMessage,
+                    hasDocument,
+                    sectionInfo,
+                    editScope,
+                    blocksJson,
+                    blocks,
+                    agentRole,
+                    selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
+                    commentContext,
+                    focalIndices,
+                    documentToolContext: documentToolContext || undefined,
+                    promptVariant: selectPromptVariant(provider),
+                    toolContextLength: (documentToolContext ?? '').length,
+                }) + retryGenContext;
 
-                    // Auto-retry si TODAS las ops fallaron (Cline: consecutive mistake → re-plan)
-                    const allOpsFailed = opsWarnings.length > 0 && opsWarnings.length >= parsed.ops.length;
-                    if (allOpsFailed && generationAttempt < 2) {
-                        const previewLines = (blocks ?? []).slice(0, 10).map((b: any, i: number) =>
-                            `  [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 80)}`
-                        );
-                        retryGenContext = [
-                            '\n\n[CORRECCIÓN AUTOMÁTICA: ninguna de tus ops fue aplicada al documento.]',
-                            'Motivos de fallo:',
-                            ...opsWarnings.map(w => `  - ${w}`),
-                            '',
-                            'Preview del documento (primeros 10 bloques) para reorientar tu búsqueda:',
-                            ...previewLines,
-                            '',
-                            'En este intento: usa search_document(query="frase clave", full_json=true) para localizar el bloque ANTES de emitir ops.',
-                        ].join('\n');
-                        const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — ops fallidas', detail: `${opsWarnings.length} op(s) omitidas`, outcome: 'failed' });
-                        await send({ reasoning_step: retryStep });
-                        continue generationLoop;
+                // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
+                // En retry (generationAttempt > 1) se aumenta +4000 para dar más margen al modelo
+                const THINKING_BUDGET: Record<string, number> = {
+                    trivial: 0,
+                    simple: 4096,
+                    moderate: 8192,
+                    complex: 16384,
+                };
+                const thinkingBudgetBase = THINKING_BUDGET[complexity] ?? 4096;
+                const thinkingBudget = generationAttempt > 1
+                    ? Math.min(thinkingBudgetBase + 4000, 16384)
+                    : thinkingBudgetBase;
+                info(`[gen] attempt=${generationAttempt} provider=${provider} variant=${selectPromptVariant(provider)} complexity=${complexity} thinkingBudget=${thinkingBudget}`);
+
+                // Streaming real: los tokens llegan conforme el modelo los genera
+                const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
+                // Para Claude Code: inyectar nivel de thinking en el system prompt (patrón OpenClaw)
+                // thinkingBudget=0 (trivial) → sin hint; resto mapea a low/medium/high
+                let effectiveSystemPrompt = systemPrompt;
+                if (provider === 'claude-code' && thinkingBudget > 0) {
+                    const thinkLevel =
+                        thinkingBudget <= 4096 ? 'low' :
+                            thinkingBudget <= 8192 ? 'medium' : 'high';
+                    effectiveSystemPrompt += `\n\nRuntime: thinking=${thinkLevel}`;
+                }
+                const llmProvider = createProvider({
+                    type: provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
+                    claudeCodePath: claudeCodePath as string | undefined,
+                    claudeCodeModel: claudeCodeModel as string | undefined,
+                    codexToken,
+                    codexModel,
+                    codexReasoningEffort,
+                    codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                    codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
+                    ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                    ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                });
+                // Pasar historial como array nativo + prompt actual como último mensaje
+                const editorMessages: LLMMessage[] = [
+                    ...recentHistory
+                        .filter((_, i, arr) => {
+                            // Si el primer mensaje es 'assistant' (resumen), descartarlo si hay solo ese
+                            if (i === 0 && arr[0].role === 'assistant' && arr.length === 1) return false;
+                            return true;
+                        })
+                        .map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+                    { role: 'user' as const, content: prompt },
+                ];
+                info(`[prompt] systemPrompt=${systemPrompt.length} prompt=${prompt.length} messages=${editorMessages.length} focusedBlocks=${focusedBlocks?.length ?? 0}`);
+                // Session management para Claude Code (patrón OpenClaw: --session-id / --resume)
+                let capturedClaudeSessionId: string | undefined;
+                const newClaudeSessionId = crypto.randomUUID();
+                const claudeSessionOptions = provider === 'claude-code' ? {
+                    resumeSessionId: claudeCodeSessionId as string | undefined,
+                    sessionId: claudeCodeSessionId ? undefined : newClaudeSessionId,
+                    onSessionId: (id: string) => { capturedClaudeSessionId = id; },
+                } : {};
+                let capturedCodexSessionId: string | undefined;
+                const codexSessionOptions = provider === 'openai-codex' ? {
+                    onSessionId: (id: string) => { capturedCodexSessionId = id; },
+                } : {};
+                if (provider === 'claude-code') {
+                    if (claudeCodeSessionId) {
+                        info(`[claude-code] resuming session=${claudeCodeSessionId}`);
+                    } else {
+                        info(`[claude-code] new session=${newClaudeSessionId}`);
                     }
-                } else if (Array.isArray(parsed.blocks)) {
-                    // Formato legacy: la IA devolvió bloques completos
-                    finalBlocks = parsed.blocks;
-                    // Si fue un edit de sección, parchar los bloques devueltos en el documento completo
-                    if (finalBlocks && sectionInfo) {
-                        finalBlocks = [
-                            ...blocks.slice(0, sectionInfo.start),
-                            ...finalBlocks,
-                            ...blocks.slice(sectionInfo.end + 1),
-                        ];
+                }
+                if (provider === 'openai-codex') {
+                    if (codexSessionId) {
+                        info('[openai-codex] previous response id available, but direct backend has no native resume; continuing with full-context turn');
+                    } else {
+                        info('[openai-codex] starting new response session');
                     }
                 }
 
-                if (finalBlocks) {
-                    // SE ELIMINA LA ENFORZAMIENTO GLOBAL: Esto prevenía citas narrativas solicitadas por el usuario.
-                    // Ahora solo se aplicará si el usuario usa la herramienta explícita.
-                    // const enforcedParenthetical = enforceParentheticalInTextCitations(finalBlocks);
-                    // finalBlocks = enforcedParenthetical.blocks;
+                const messageStream = llmProvider.stream(
+                    effectiveSystemPrompt,
+                    editorMessages,
+                    {
+                        images: chatImages,
+                        thinkingBudget,
+                        includeThoughts: provider !== 'openai-codex',
+                        codexTextVerbosity: codexTextVerbosity as any,
+                        ...claudeSessionOptions,
+                        ...codexSessionOptions,
+                    },
+                );
 
-                    // Reemplazar tokens __ATTACHED_IMAGE_N__ / __EXISTING_IMG_N__ con base64 real
-                    // Pasa los bloques originales (pre-op) para recuperar srcs de imágenes existentes
-                    finalBlocks = resolveImageTokens(finalBlocks, chatImages, Array.isArray(blocks) ? blocks : undefined);
-                }
+                // Separador fijo para dividir explicación y JSON.
+                // Formato: ---JSON---\n{json}\n---EXPLICACIÓN---\nTexto
+                // El JSON va primero para que nunca sea truncado por una explicación larga.
+                const SEP = '---JSON---';
+                const EXP_SEP = '---EXPLICACIÓN---';
+                let buffer = '';
+                let expDone = false;
+                let sepMatchIdx = -1;
+                let sepEndIdx = -1;
 
-                // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.
-                if (finalBlocks && aiLongFormPlan && longFormDraftContext) {
-                    const targetWords = aiLongFormPlan.totalWords;
-                    const minAcceptedWords = Math.round(targetWords * 0.8);
-                    const currentWords = countWordsInBlocks(finalBlocks);
-
-                    if (currentWords < minAcceptedWords) {
-                        await send({
-                            thought: `La salida quedó corta (${currentWords}/${targetWords} palabras). Forzando expansión automática para cumplir extensión.`,
-                        });
-
-                        const expansionPrompt = [
-                            'Expande el documento para cumplir la extensión solicitada por el usuario.',
-                            `Meta de palabras: ${targetWords}. Mínimo aceptable: ${minAcceptedWords}.`,
-                            `Palabras actuales aproximadas: ${currentWords}.`,
-                            `Instrucción del usuario: ${effectiveMessage}`,
-                            longFormDraftContext,
-                            'BLOQUES ACTUALES (JSON):',
-                            JSON.stringify(finalBlocks),
-                            'Reglas:',
-                            '- Mantén APA 7 en tipos de bloque.',
-                            '- No resumas. No elimines contenido útil existente.',
-                            '- Amplía desarrollo argumental con coherencia y continuidad temática.',
-                            '- Devuelve SOLO JSON puro con formato: {"blocks":[...]}.',
-                        ].join('\n\n');
-
+                let pendingThought = '';
+                let thinkingStarted = false;
+                let capturedUsageInfo: { model: string; usage: GeminiUsageMetadata } | null = null;
+                for await (const text of messageStream) {
+                    // Thinking tokens — emitir en tiempo real (streaming) como lo hace Claude Code
+                    if (text.startsWith('\x00THOUGHT\x00')) {
+                        const chunk = text.slice('\x00THOUGHT\x00'.length);
+                        pendingThought += chunk;
+                        // Primer chunk: señalizar inicio del pensamiento
+                        if (!thinkingStarted) {
+                            thinkingStarted = true;
+                            await send({ thinking_start: true });
+                        }
+                        // Emitir cada chunk en tiempo real para streaming del pensamiento
+                        await send({ thinking_delta: chunk });
+                        continue;
+                    }
+                    // Capturar metadata de uso (tokens + costo) del proveedor Gemini API
+                    // Solo sobrescribir si el nuevo dato tiene candidatesTokenCount (más completo)
+                    if (text.startsWith('\x00USAGE\x00')) {
                         try {
-                            const expandedRaw = await generateWithProvider({
-                                provider,
-                                prompt: expansionPrompt,
-                                systemPrompt: findSkill('content_expander')?.body ?? 'Eres un redactor académico APA 7. Responde únicamente JSON válido con bloques completos.',
-                                apiKey: bodyApiKey as string | undefined,
-                                githubToken: githubToken as string | undefined,
-                                copilotModel: copilotModel as string | undefined,
-                                fallbackModels,
-                                cliFallbackToApiEnabled,
-                                claudeCodePath: claudeCodePath as string | undefined,
-                                claudeCodeModel: claudeCodeModel as string | undefined,
-                            });
-
-                            const expandedJson = parseJsonObject(expandedRaw);
-                            const expandedBlocks = Array.isArray(expandedJson?.blocks) ? expandedJson.blocks : null;
-                            if (expandedBlocks) {
-                                const expandedWordCount = countWordsInBlocks(expandedBlocks);
-                                if (expandedWordCount > currentWords) {
-                                    finalBlocks = resolveImageTokens(expandedBlocks, chatImages, Array.isArray(blocks) ? blocks : undefined);
-                                    await send({ thought: `Expansión aplicada: ${expandedWordCount} palabras aproximadas.` });
+                            const usagePayload = JSON.parse(text.slice('\x00USAGE\x00'.length));
+                            if (usagePayload.model && usagePayload.usage) {
+                                const hasOutput = typeof usagePayload.usage.candidatesTokenCount === 'number' && usagePayload.usage.candidatesTokenCount > 0;
+                                // Sobrescribir si no hay dato previo o si el nuevo tiene output tokens (más completo)
+                                if (!capturedUsageInfo || hasOutput) {
+                                    capturedUsageInfo = usagePayload;
+                                    // Fallback: estimar output tokens si no vienen en el payload
+                                    if (!hasOutput && usagePayload.usage.totalTokenCount && usagePayload.usage.promptTokenCount) {
+                                        const estimated = usagePayload.usage.totalTokenCount - usagePayload.usage.promptTokenCount;
+                                        if (estimated > 0) usagePayload.usage.candidatesTokenCount = estimated;
+                                    }
+                                    info(`[usage] model=${usagePayload.model} input=${usagePayload.usage.promptTokenCount} output=${usagePayload.usage.candidatesTokenCount} total=${usagePayload.usage.totalTokenCount}`);
                                 }
                             }
-                        } catch (expansionError) {
-                            warn('long-form expansion pass failed:', expansionError);
+                        } catch { /* ignorar parse error */ }
+                        continue;
+                    }
+                    // Primer token de contenido real: finalizar bloque de pensamiento
+                    if (pendingThought) {
+                        await send({ thinking_end: pendingThought });
+                        pendingThought = '';
+                        thinkingStarted = false;
+                    }
+                    buffer += text;
+
+                    if (!expDone) {
+                        const index = buffer.indexOf(SEP);
+                        if (index !== -1) {
+                            sepMatchIdx = index;
+                            sepEndIdx = index + SEP.length;
+                            expDone = true;
                         }
                     }
                 }
 
-                // ── Verificación sincrónica de los bloques generados ────────────────────
-                if (finalBlocks) {
-                    const verificationData = verifyGeneratedBlocks(
-                        blocks ?? [],
-                        finalBlocks,
-                        editScope,
-                        Array.isArray(parsed?.ops) ? parsed.ops : null,
-                    );
-
-                    const verifyStep = addStep(chain, {
-                        phase: 'verify',
-                        label: verificationData.passed ? 'Verificación completada' : 'Verificación con advertencias',
-                        detail: verificationData.checks.map(c => `${c.name}: ${c.result}`).join(' | '),
-                        outcome: verificationData.passed ? 'ok' : 'partial',
-                    });
-                    await send({ reasoning_step: verifyStep });
-                    await send({ verification_result: verificationData });
+                // Enviar información de costo de la API de Gemini al frontend
+                if (capturedUsageInfo) {
+                    const costBreakdown = calculateGeminiCost(capturedUsageInfo.model, capturedUsageInfo.usage);
+                    if (costBreakdown) {
+                        info(`[cost] ${costBreakdown.model}: ${costBreakdown.inputTokens} in + ${costBreakdown.outputTokens} out = ${costBreakdown.totalCost} ${costBreakdown.currency}`);
+                        await send({
+                            cost_info: {
+                                model: costBreakdown.model,
+                                inputTokens: costBreakdown.inputTokens,
+                                outputTokens: costBreakdown.outputTokens,
+                                totalCost: costBreakdown.totalCost,
+                                currency: costBreakdown.currency,
+                            },
+                        });
+                    }
                 }
 
-                // ── Verificación AI asíncrona (fire-and-forget) para ediciones de alto riesgo ──
-                // Inspirado en el patrón VerificationAgent de Claude Code.
-                // No bloquea la respuesta principal; el resultado llega como evento SSE adicional.
-                if (finalBlocks && shouldVerifyEdit(editScope, Array.isArray(parsed?.ops) ? parsed.ops.length : 0)) {
-                    verifyEditWithAi({
-                        originalBlocks: blocks ?? [],
-                        finalBlocks,
-                        userMessage: intentMessage || effectiveMessage,
-                        editScope,
-                        opCount: Array.isArray(parsed?.ops) ? parsed.ops.length : 0,
-                        callModel: callModelForSummary,
-                    }).then(result => {
-                        if (!result.passed && result.issues.length > 0) {
-                            send({ verification_ai: result }).catch(() => {});
+                // Extraer JSON: entre ---JSON--- y ---EXPLICACIÓN--- (o hasta el final)
+                let jsonRaw = '';
+                let explanationOverride = '';
+                if (sepEndIdx !== -1) {
+                    const afterSep = buffer.slice(sepEndIdx);
+                    const expSepIdx = afterSep.indexOf(EXP_SEP);
+                    if (expSepIdx !== -1) {
+                        jsonRaw = afterSep.slice(0, expSepIdx).trim();
+                        explanationOverride = afterSep.slice(expSepIdx + EXP_SEP.length).trim();
+                    } else {
+                        jsonRaw = afterSep.trim();
+                    }
+                }
+                // Strip markdown code fences
+                const lowerJsonRaw = jsonRaw.toLowerCase();
+                if (lowerJsonRaw.startsWith('```json')) {
+                    jsonRaw = jsonRaw.slice('```json'.length).trim();
+                } else if (jsonRaw.startsWith('```')) {
+                    jsonRaw = jsonRaw.slice(3).trim();
+                }
+                if (jsonRaw.endsWith('```')) {
+                    jsonRaw = jsonRaw.slice(0, -3).trim();
+                }
+                const jStart = jsonRaw.indexOf('{');
+                const jEnd = jsonRaw.lastIndexOf('}');
+
+                // Fallback: si no hay separador, intentar extraer JSON directamente del buffer
+                // Esto cubre el caso donde el modelo (claude-code) omite ---JSON--- pero sí produce JSON válido
+                if ((sepEndIdx === -1 || jStart === -1 || jEnd === -1) && hasDocument) {
+                    const bufferJsonStart = buffer.indexOf('{');
+                    const bufferJsonEnd = buffer.lastIndexOf('}');
+                    if (bufferJsonStart !== -1 && bufferJsonEnd > bufferJsonStart) {
+                        const candidate = buffer.slice(bufferJsonStart, bufferJsonEnd + 1);
+                        try {
+                            const fallbackParsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(candidate)));
+                            if (fallbackParsed && (Array.isArray(fallbackParsed.ops) || fallbackParsed.blocks !== undefined)) {
+                                jsonRaw = candidate;
+                                sepEndIdx = bufferJsonStart;
+                            }
+                        } catch { /* no era JSON válido, continuar con retry normal */ }
+                    }
+                }
+
+                // Si no hay separador ni JSON, el modelo respondió en texto plano → tipo A (consulta)
+                if (sepEndIdx === -1 || jStart === -1 || jEnd === -1) {
+                    // Auto-retry si el documento existe y es primer intento (Cline: noToolsUsed → feedback → recursive re-call)
+                    if (hasDocument && generationAttempt < 2) {
+                        await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                        info(`[gen] retry: no JSON separator in ${buffer.length}-char buffer`);
+                        const retryTocLines = (blocks ?? []).slice(0, 20).map((b: any, i: number) =>
+                            `[${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 60)}`
+                        );
+                        const retryLastIdx = (blocks ?? []).length - 1;
+                        retryGenContext = [
+                            '',
+                            '',
+                            '⚠️ [CORRECCIÓN] Tu respuesta anterior no incluyó ---JSON---. Los cambios NO fueron aplicados.',
+                            'EN ESTE INTENTO TU RESPUESTA DEBE EMPEZAR ASÍ (sin ningún texto antes):',
+                            '---JSON---',
+                            `{"ops":[...] o "blocks":null}`,
+                            '---EXPLICACIÓN---',
+                            'Tu explicación aquí.',
+                            '',
+                            `Para insertar al final: {"op":"insert","after":${retryLastIdx},"block":{...}}`,
+                            '',
+                            'ÍNDICE del documento (orientación rápida):',
+                            ...retryTocLines,
+                        ].join('\n');
+                        const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — faltó JSON', detail: 'El modelo omitió la respuesta estructurada', outcome: 'failed' });
+                        await send({ reasoning_step: retryStep });
+                        continue generationLoop;
+                    }
+                    // Sin documento o segundo intento: enviar como texto plano (tipo A)
+                    await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'ok' } });
+                    if (streaming) await send({ delta: buffer });
+                    const fullText = buffer.trim();
+                    await send({ blocks: null, explanation: fullText });
+                } else {
+                    let parsed: any;
+                    try {
+                        const jsonToParse = extractJsonObject(jsonRaw);
+                        parsed = robustJsonParse(jsonToParse, jsonrepair);
+                    } catch (parseError: any) {
+                        console.error('Failed to parse AI JSON response:', {
+                            error: parseError.message,
+                            position: parseError.position,
+                            jsonRawPreview: jsonRaw.slice(0, 500) + '...',
+                            bufferLength: buffer.length,
+                            sepEndIdx
+                        });
+                        // Retry: pedir a la IA que corrija el JSON malformado
+                        if (hasDocument && generationAttempt < 2) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            retryGenContext = [
+                                '\n\n[ERROR] Tu respuesta anterior contenía JSON malformado que no se pudo parsear.',
+                                'EN ESTE INTENTO devuelve el JSON corregido. Reglas críticas:',
+                                '- Usa \\n (escape) para saltos de línea dentro de strings, NUNCA newlines literales.',
+                                '- No uses comillas sin escapar dentro de strings.',
+                                '- Verifica que todos los { [ estén cerrados.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — JSON malformado', detail: parseError.message?.slice(0, 80) ?? 'parse error', outcome: 'failed' });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
                         }
-                    }).catch(() => {});
+                        // Fallback final: tratar como Tipo A (texto plano)
+                        await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'partial' } });
+                        if (streaming) await send({ delta: buffer });
+                        await send({ blocks: null, explanation: buffer.trim() });
+                        return;
+                    }
+
+                    const explanation = (explanationOverride || (sepMatchIdx !== -1 ? buffer.slice(0, sepMatchIdx) : null) || parsed.explanation || 'Hecho.').trim();
+
+                    // Emitir nuevas entradas de memoria si la IA las declaró
+                    if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
+                        await send({ memory_set: parsed.memory_set });
+                    }
+
+                    // Skill seleccionada por la propia IA (declarada en su JSON)
+                    const aiSelectedSkill: string | undefined = typeof parsed.selected_skill === 'string' && parsed.selected_skill.trim()
+                        ? parsed.selected_skill.trim()
+                        : undefined;
+                    const skillRouteStep = addStep(chain, {
+                        phase: 'skill_route',
+                        label: aiSelectedSkill
+                            ? aiSelectedSkill.replace(/_/g, ' ')
+                            : 'Editor general',
+                        detail: '',
+                        toolName: aiSelectedSkill,
+                        outcome: 'ok',
+                    });
+                    await send({ reasoning_step: skillRouteStep });
+
+                    // Soporte para el nuevo formato de operaciones quirúrgicas (ops)
+                    // La IA devuelve ops[] en lugar del documento completo
+                    let finalBlocks: any[] | null = null;
+                    let opsWarnings: string[] = [];
+                    if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
+                        // FN-1: snapshot antes de aplicar ops (historial de versiones)
+                        if (sessionId && Array.isArray(blocks) && blocks.length > 0) {
+                            snapshotVersion(sessionId, blocks, effectiveMessage || message || '');
+                        }
+                        // Aplicar operaciones quirúrgicas sobre el array original
+                        // Si el AI declaró ops_are_sequential, activar reindexación de drift
+                        const opsResult = applyOps(blocks, parsed.ops, parsed.ops_are_sequential === true);
+                        finalBlocks = opsResult.blocks;
+                        opsWarnings = opsResult.warnings;
+
+                        // Auto-retry si TODAS las ops fallaron (Cline: consecutive mistake → re-plan)
+                        const allOpsFailed = opsWarnings.length > 0 && opsWarnings.length >= parsed.ops.length;
+                        if (allOpsFailed && generationAttempt < 2) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            const previewLines = (blocks ?? []).slice(0, 10).map((b: any, i: number) =>
+                                `  [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 80)}`
+                            );
+                            retryGenContext = [
+                                '\n\n[CORRECCIÓN AUTOMÁTICA: ninguna de tus ops fue aplicada al documento.]',
+                                'Motivos de fallo:',
+                                ...opsWarnings.map(w => `  - ${w}`),
+                                '',
+                                'Preview del documento (primeros 10 bloques) para reorientar tu búsqueda:',
+                                ...previewLines,
+                                '',
+                                'En este intento: usa search_document(query="frase clave", full_json=true) para localizar el bloque ANTES de emitir ops.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — ops fallidas', detail: `${opsWarnings.length} op(s) omitidas`, outcome: 'failed' });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
+                        }
+                    } else if (Array.isArray(parsed.blocks)) {
+                        // Formato legacy: la IA devolvió bloques completos
+                        finalBlocks = parsed.blocks;
+                        // Si fue un edit de sección, parchar los bloques devueltos en el documento completo
+                        if (finalBlocks && sectionInfo) {
+                            finalBlocks = [
+                                ...blocks.slice(0, sectionInfo.start),
+                                ...finalBlocks,
+                                ...blocks.slice(sectionInfo.end + 1),
+                            ];
+                        }
+                    }
+
+                    if (finalBlocks) {
+                        // SE ELIMINA LA ENFORZAMIENTO GLOBAL: Esto prevenía citas narrativas solicitadas por el usuario.
+                        // Ahora solo se aplicará si el usuario usa la herramienta explícita.
+                        // const enforcedParenthetical = enforceParentheticalInTextCitations(finalBlocks);
+                        // finalBlocks = enforcedParenthetical.blocks;
+
+                        // Reemplazar tokens __ATTACHED_IMAGE_N__ / __EXISTING_IMG_N__ con base64 real
+                        // Pasa los bloques originales (pre-op) para recuperar srcs de imágenes existentes
+                        finalBlocks = resolveImageTokens(finalBlocks, chatImages, Array.isArray(blocks) ? blocks : undefined);
+                    }
+
+                    // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.
+                    if (finalBlocks && aiLongFormPlan && longFormDraftContext) {
+                        const targetWords = aiLongFormPlan.totalWords;
+                        const minAcceptedWords = Math.round(targetWords * 0.8);
+                        const currentWords = countWordsInBlocks(finalBlocks);
+
+                        if (currentWords < minAcceptedWords) {
+                            await send({
+                                thought: `La salida quedó corta (${currentWords}/${targetWords} palabras). Forzando expansión automática para cumplir extensión.`,
+                            });
+
+                            const expansionPrompt = [
+                                'Expande el documento para cumplir la extensión solicitada por el usuario.',
+                                `Meta de palabras: ${targetWords}. Mínimo aceptable: ${minAcceptedWords}.`,
+                                `Palabras actuales aproximadas: ${currentWords}.`,
+                                `Instrucción del usuario: ${effectiveMessage}`,
+                                longFormDraftContext,
+                                'BLOQUES ACTUALES (JSON):',
+                                JSON.stringify(finalBlocks),
+                                'Reglas:',
+                                '- Mantén APA 7 en tipos de bloque.',
+                                '- No resumas. No elimines contenido útil existente.',
+                                '- Amplía desarrollo argumental con coherencia y continuidad temática.',
+                                '- Devuelve SOLO JSON puro con formato: {"blocks":[...]}.',
+                            ].join('\n\n');
+
+                            try {
+                                const expandedRaw = await generateWithProvider({
+                                    provider,
+                                    prompt: expansionPrompt,
+                                    systemPrompt: findSkill('content_expander')?.body ?? 'Eres un redactor académico APA 7. Responde únicamente JSON válido con bloques completos.',
+                                    apiKey: bodyApiKey as string | undefined,
+                                    githubToken: githubToken as string | undefined,
+                                    copilotModel: copilotModel as string | undefined,
+                                    fallbackModels,
+                                    cliFallbackToApiEnabled,
+                                    claudeCodePath: claudeCodePath as string | undefined,
+                                    claudeCodeModel: claudeCodeModel as string | undefined,
+                                });
+
+                                const expandedJson = parseJsonObject(expandedRaw);
+                                const expandedBlocks = Array.isArray(expandedJson?.blocks) ? expandedJson.blocks : null;
+                                if (expandedBlocks) {
+                                    const expandedWordCount = countWordsInBlocks(expandedBlocks);
+                                    if (expandedWordCount > currentWords) {
+                                        finalBlocks = resolveImageTokens(expandedBlocks, chatImages, Array.isArray(blocks) ? blocks : undefined);
+                                        await send({ thought: `Expansión aplicada: ${expandedWordCount} palabras aproximadas.` });
+                                    }
+                                }
+                            } catch (expansionError) {
+                                warn('long-form expansion pass failed:', expansionError);
+                            }
+                        }
+                    }
+
+                    // ── Verificación sincrónica de los bloques generados ────────────────────
+                    if (finalBlocks) {
+                        await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'ok' } });
+                        const verificationData = verifyGeneratedBlocks(
+                            blocks ?? [],
+                            finalBlocks,
+                            editScope,
+                            Array.isArray(parsed?.ops) ? parsed.ops : null,
+                        );
+
+                        const verifyStep = addStep(chain, {
+                            phase: 'verify',
+                            label: verificationData.passed ? 'Verificación completada' : 'Verificación con advertencias',
+                            detail: verificationData.checks.map(c => `${c.name}: ${c.result}`).join(' | '),
+                            outcome: verificationData.passed ? 'ok' : 'partial',
+                        });
+                        await send({ reasoning_step: verifyStep });
+                        await send({ verification_result: verificationData });
+                    }
+
+                    // ── Verificación AI asíncrona (fire-and-forget) para ediciones de alto riesgo ──
+                    // Inspirado en el patrón VerificationAgent de Claude Code.
+                    // No bloquea la respuesta principal; el resultado llega como evento SSE adicional.
+                    if (finalBlocks && shouldVerifyEdit(editScope, Array.isArray(parsed?.ops) ? parsed.ops.length : 0)) {
+                        verifyEditWithAi({
+                            originalBlocks: blocks ?? [],
+                            finalBlocks,
+                            userMessage: intentMessage || effectiveMessage,
+                            editScope,
+                            opCount: Array.isArray(parsed?.ops) ? parsed.ops.length : 0,
+                            callModel: callModelForSummary,
+                        }).then(result => {
+                            if (!result.passed && result.issues.length > 0) {
+                                send({ verification_ai: result }).catch(() => { });
+                            }
+                        }).catch(() => { });
+                    }
+
+                    // ── Paso de reflexión final ─────────────────────────────────────────────
+                    if (!finalBlocks) {
+                        await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'ok' } });
+                    }
+
+                    const opsCount = Array.isArray(parsed?.ops) ? parsed.ops.length : (finalBlocks ? finalBlocks.length : 0);
+                    const reflectDetail = finalBlocks
+                        ? `${opsCount} operación${opsCount !== 1 ? 'es' : ''} aplicada${opsCount !== 1 ? 's' : ''} al documento`
+                        : 'Respuesta generada sin modificar el documento';
+                    const reflectStep = addStep(chain, {
+                        phase: 'reflect',
+                        label: finalBlocks ? 'Cambios aplicados' : 'Sin cambios necesarios',
+                        detail: reflectDetail,
+                        outcome: 'ok',
+                    });
+                    await send({ reasoning_step: reflectStep });
+
+                    // Extraer IDs de comentarios relacionados que la IA resolvió
+                    const resolvedCommentIds: string[] = Array.isArray(parsed.resolved_comment_ids)
+                        ? parsed.resolved_comment_ids.filter((v: unknown) => typeof v === 'string')
+                        : [];
+
+                    // Extraer comentarios nuevos generados por la IA (add_comments)
+                    const newComments: Array<{ text: string; blockIndices: number[]; selection: string }> =
+                        Array.isArray(parsed.new_comments)
+                            ? parsed.new_comments.filter((c: unknown) => c && typeof c === 'object')
+                            : [];
+
+                    // Extraer comentarios editados por la IA (edit_comments)
+                    const editedComments: Array<{ id: string; text: string }> =
+                        Array.isArray(parsed.edited_comments)
+                            ? parsed.edited_comments.filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string' && typeof c.text === 'string')
+                            : [];
+
+                    // Incluir warnings de ops fallidas en el explanation para que el AI lo vea en el siguiente turno
+                    const warningsSuffix = opsWarnings.length > 0
+                        ? `\n\n⚠️ Ops no aplicadas (usa search_document para localizar los bloques correctos en el próximo intento):\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
+                        : '';
+
+                    await send({
+                        blocks: finalBlocks,
+                        explanation: explanation + warningsSuffix,
+                        ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
+                        ...(newComments.length > 0 ? { newComments } : {}),
+                        ...(editedComments.length > 0 ? { editedComments } : {}),
+                        ...(opsWarnings.length > 0 ? { opsWarnings } : {}),
+                    });
                 }
 
-                // ── Paso de reflexión final ─────────────────────────────────────────────
-                const opsCount = Array.isArray(parsed?.ops) ? parsed.ops.length : (finalBlocks ? finalBlocks.length : 0);
-                const reflectDetail = finalBlocks
-                    ? `${opsCount} operación${opsCount !== 1 ? 'es' : ''} aplicada${opsCount !== 1 ? 's' : ''} al documento`
-                    : 'Respuesta generada sin modificar el documento';
-                const reflectStep = addStep(chain, {
-                    phase: 'reflect',
-                    label: finalBlocks ? 'Cambios aplicados' : 'Sin cambios necesarios',
-                    detail: reflectDetail,
-                    outcome: 'ok',
-                });
-                await send({ reasoning_step: reflectStep });
+                if (capturedClaudeSessionId) {
+                    await send({ claude_session_id: capturedClaudeSessionId });
+                }
+                if (capturedCodexSessionId) {
+                    await send({ codex_session_id: capturedCodexSessionId });
+                }
 
-                // Extraer IDs de comentarios relacionados que la IA resolvió
-                const resolvedCommentIds: string[] = Array.isArray(parsed.resolved_comment_ids)
-                    ? parsed.resolved_comment_ids.filter((v: unknown) => typeof v === 'string')
-                    : [];
-
-                // Extraer comentarios nuevos generados por la IA (add_comments)
-                const newComments: Array<{ text: string; blockIndices: number[]; selection: string }> =
-                    Array.isArray(parsed.new_comments)
-                        ? parsed.new_comments.filter((c: unknown) => c && typeof c === 'object')
-                        : [];
-
-                // Extraer comentarios editados por la IA (edit_comments)
-                const editedComments: Array<{ id: string; text: string }> =
-                    Array.isArray(parsed.edited_comments)
-                        ? parsed.edited_comments.filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string' && typeof c.text === 'string')
-                        : [];
-
-                // Incluir warnings de ops fallidas en el explanation para que el AI lo vea en el siguiente turno
-                const warningsSuffix = opsWarnings.length > 0
-                    ? `\n\n⚠️ Ops no aplicadas (usa search_document para localizar los bloques correctos en el próximo intento):\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
-                    : '';
-
-                await send({
-                    blocks: finalBlocks,
-                    explanation: explanation + warningsSuffix,
-                    ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
-                    ...(newComments.length > 0 ? { newComments } : {}),
-                    ...(editedComments.length > 0 ? { editedComments } : {}),
-                    ...(opsWarnings.length > 0 ? { opsWarnings } : {}),
-                });
-            }
-
-            if (capturedClaudeSessionId) {
-                await send({ claude_session_id: capturedClaudeSessionId });
-            }
-            if (capturedCodexSessionId) {
-                await send({ codex_session_id: capturedCodexSessionId });
-            }
-
-            break generationLoop; // Generación exitosa — salir del retry loop
+                break generationLoop; // Generación exitosa — salir del retry loop
             } // end generationLoop while
 
         } catch (err: any) {
