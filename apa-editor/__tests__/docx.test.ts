@@ -436,6 +436,29 @@ describe('docxGenerator', () => {
         expect(mediaFiles.length).toBeGreaterThan(0); // At least one image should be attached
     });
 
+    it('should place header image and page number in a header table to avoid wrapping in Word Web', async () => {
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const blocks = [
+            {
+                type: 'HeaderImage',
+                metadata: {
+                    src: sampleBase64,
+                },
+            },
+            { type: 'Paragraph', text: 'Contenido de prueba.' },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const headerFiles = Object.keys(zip.files).filter(f => /^word\/header\d+\.xml$/.test(f));
+
+        expect(headerFiles.length).toBeGreaterThan(0);
+
+        const headerXml = await zip.file(headerFiles[0])!.async('string');
+        expect(headerXml).toContain('<w:tbl>');
+        expect(headerXml).not.toContain('<w:tab/>');
+    });
+
     it('should render a student title page and push body content to the next page', async () => {
         const blocks = [
             {

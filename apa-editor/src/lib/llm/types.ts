@@ -3,8 +3,22 @@
  * Inspirado en el patrón ApiHandler de Cline.
  */
 
-export type { OpenAICodexModelId, OpenAICodexReasoningEffort } from './providers/openai-codex';
-export { OPENAI_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_CODEX_REASONING_EFFORT, hasCodexToken } from './providers/openai-codex';
+import type { OpenAICodexTextVerbosity } from './providers/openai-codex';
+
+export type {
+    OpenAICodexModelId,
+    OpenAICodexReasoningEffort,
+    OpenAICodexTextVerbosity,
+    OpenAICodexNativeSearchMode,
+    OpenAICodexNativeSearchContextSize,
+} from './providers/openai-codex';
+export {
+    OPENAI_CODEX_BASE_URL,
+    DEFAULT_CODEX_MODEL,
+    DEFAULT_CODEX_REASONING_EFFORT,
+    DEFAULT_CODEX_TEXT_VERBOSITY,
+    hasCodexToken,
+} from './providers/openai-codex';
 
 export interface LLMMessage {
     role: 'user' | 'assistant';
@@ -26,6 +40,8 @@ export interface LLMStreamOptions {
     zaiEndpointTimeoutMs?: number;
     /** OpenAI Codex: OAuth Bearer token (override de OPENAI_CODEX_TOKEN env) */
     codexToken?: string;
+    /** OpenAI Codex: control fino de longitud/detalle de la respuesta */
+    codexTextVerbosity?: OpenAICodexTextVerbosity;
     /** AbortSignal para cancelar la petición en curso */
     signal?: AbortSignal;
 }

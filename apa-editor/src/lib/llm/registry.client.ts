@@ -76,9 +76,25 @@ export const PROVIDER_UI_REGISTRY: ProviderUIDefinition[] = [
         id: 'openai-codex',
         label: 'GPT Codex',
         description: 'GPT Codex (ChatGPT backend)',
-        localStorageKeys: { codexToken: 'apa-codex-token', codexModel: 'apa-codex-model', codexReasoningEffort: 'apa-codex-reasoning-effort' },
+        localStorageKeys: {
+            codexToken: 'apa-codex-token',
+            codexModel: 'apa-codex-model',
+            codexReasoningEffort: 'apa-codex-reasoning-effort',
+            codexTextVerbosity: 'apa-codex-text-verbosity',
+            codexNativeWebSearchMode: 'apa-codex-native-web-search-mode',
+            codexNativeWebSearchContextSize: 'apa-codex-native-web-search-context-size',
+            codexNativeWebSearchAllowedDomains: 'apa-codex-native-web-search-domains',
+        },
         defaults: {},
-        buildPayload: (config) => ({ codexToken: config.codexToken || undefined, codexModel: config.codexModel || undefined, codexReasoningEffort: config.codexReasoningEffort || undefined }),
+        buildPayload: (config) => ({
+            codexToken: config.codexToken || undefined,
+            codexModel: config.codexModel || undefined,
+            codexReasoningEffort: config.codexReasoningEffort || undefined,
+            codexTextVerbosity: config.codexTextVerbosity || undefined,
+            codexNativeWebSearchMode: config.codexNativeWebSearchMode || undefined,
+            codexNativeWebSearchContextSize: config.codexNativeWebSearchContextSize || undefined,
+            codexNativeWebSearchAllowedDomains: config.codexNativeWebSearchAllowedDomains || undefined,
+        }),
     },
 ];
 

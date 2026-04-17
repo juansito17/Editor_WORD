@@ -554,8 +554,11 @@ async function inferLongFormSubagentPlanWithAi(params: {
     codexToken?: string;
     codexModel?: string;
     codexReasoningEffort?: string;
+    codexTextVerbosity?: 'low' | 'medium' | 'high';
     codexNativeWebSearchEnabled?: boolean;
     codexNativeWebSearchMode?: 'cached' | 'live';
+    codexNativeWebSearchAllowedDomains?: string[];
+    codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
     const plannerInstructions = plannerSkill?.body ?? [
@@ -598,8 +601,11 @@ async function inferLongFormSubagentPlanWithAi(params: {
             codexToken: params.codexToken,
             codexModel: params.codexModel,
             codexReasoningEffort: params.codexReasoningEffort,
+            codexTextVerbosity: params.codexTextVerbosity,
             codexNativeWebSearchEnabled: params.codexNativeWebSearchEnabled,
             codexNativeWebSearchMode: params.codexNativeWebSearchMode,
+            codexNativeWebSearchAllowedDomains: params.codexNativeWebSearchAllowedDomains,
+            codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
         });
 
         const parsed = parseJsonObject(raw);
@@ -625,8 +631,11 @@ async function generateWithProvider(params: {
     codexToken?: string;
     codexModel?: string;
     codexReasoningEffort?: string;
+    codexTextVerbosity?: 'low' | 'medium' | 'high';
     codexNativeWebSearchEnabled?: boolean;
     codexNativeWebSearchMode?: 'cached' | 'live';
+    codexNativeWebSearchAllowedDomains?: string[];
+    codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
 }): Promise<string> {
     const llm = createProvider({
         type: params.provider,
@@ -641,8 +650,11 @@ async function generateWithProvider(params: {
         codexToken: params.codexToken,
         codexModel: params.codexModel,
         codexReasoningEffort: params.codexReasoningEffort,
+        codexTextVerbosity: params.codexTextVerbosity,
         codexNativeWebSearchEnabled: params.codexNativeWebSearchEnabled,
         codexNativeWebSearchMode: params.codexNativeWebSearchMode,
+        codexNativeWebSearchAllowedDomains: params.codexNativeWebSearchAllowedDomains,
+        codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
     });
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
 }
@@ -664,8 +676,11 @@ export async function runLongFormSubagents(params: {
     codexToken?: string;
     codexModel?: string;
     codexReasoningEffort?: string;
+    codexTextVerbosity?: 'low' | 'medium' | 'high';
     codexNativeWebSearchEnabled?: boolean;
     codexNativeWebSearchMode?: 'cached' | 'live';
+    codexNativeWebSearchAllowedDomains?: string[];
+    codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -740,8 +755,11 @@ export async function runLongFormSubagents(params: {
                         codexToken: params.codexToken,
                         codexModel: params.codexModel,
                         codexReasoningEffort: params.codexReasoningEffort,
+                        codexTextVerbosity: params.codexTextVerbosity,
                         codexNativeWebSearchEnabled: params.codexNativeWebSearchEnabled,
                         codexNativeWebSearchMode: params.codexNativeWebSearchMode,
+                        codexNativeWebSearchAllowedDomains: params.codexNativeWebSearchAllowedDomains,
+                        codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
                     }),
                     timeoutMs,
                     `subagente ${section.agentName}`,
@@ -1568,10 +1586,13 @@ async function planToolCallsWithCodex(
                 codexToken,
                 codexModel as any,
                 plannerAttempts[attempt]!.reasoningEffort as any,
+                'low',
                 codexNativeWebSearchEnabled,
                 codexNativeWebSearchMode,
+                undefined,
+                undefined,
             );
-            const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
+            const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }], { codexTextVerbosity: 'low' });
             const start = raw.indexOf('[');
             const end = raw.lastIndexOf(']');
             if (start === -1 || end === -1 || end < start) return null;
@@ -2381,14 +2402,18 @@ export async function POST(req: Request) {
         disableEnrichment = false,
         sessionId,
         claudeCodeSessionId,
+        codexSessionId,
         zaiModels,
         webSearchApiKey,
         codexToken: bodyCodexToken,
         codexModel,
         codexReasoningEffort,
+        codexTextVerbosity,
         codexManagedWebSearchEnabled = true,
         codexNativeWebSearchEnabled = false,
         codexNativeWebSearchMode = 'cached',
+        codexNativeWebSearchAllowedDomains,
+        codexNativeWebSearchContextSize,
     } = await req.json();
 
     // Resolver token Codex: prioridad request body → variable de entorno
@@ -2550,8 +2575,11 @@ export async function POST(req: Request) {
                 codexToken,
                 codexModel,
                 codexReasoningEffort,
+                codexTextVerbosity,
                 codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
                 codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
+                codexNativeWebSearchAllowedDomains: Array.isArray(codexNativeWebSearchAllowedDomains) ? codexNativeWebSearchAllowedDomains.filter((item: unknown): item is string => typeof item === 'string') : undefined,
+                codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
             });
 
             let toolContextStr = '';
@@ -2808,6 +2836,26 @@ export async function POST(req: Request) {
                     const ps = plannedSteps.get(callRef);
                     if (ps) await send({ reasoning_step: { ...ps, status, outcome: status === 'completed' ? 'ok' as const : undefined } });
                 };
+                const normalizedCodexNativeWebSearchMode: 'cached' | 'live' = codexNativeWebSearchMode === 'live' ? 'live' : 'cached';
+                const llmToolProviderInput = {
+                    provider,
+                    apiKey: bodyApiKey as string | undefined,
+                    githubToken: githubToken as string | undefined,
+                    copilotModel: copilotModel as string | undefined,
+                    fallbackModels,
+                    cliFallbackToApiEnabled,
+                    claudeCodePath: claudeCodePath as string | undefined,
+                    claudeCodeModel: claudeCodeModel as string | undefined,
+                    zaiModels,
+                    codexToken: codexToken as string | undefined,
+                    codexModel: codexModel as string | undefined,
+                    codexReasoningEffort: codexReasoningEffort as string | undefined,
+                    codexTextVerbosity: codexTextVerbosity as string | undefined,
+                    codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                    codexNativeWebSearchMode: normalizedCodexNativeWebSearchMode,
+                    codexNativeWebSearchAllowedDomains: Array.isArray(codexNativeWebSearchAllowedDomains) ? codexNativeWebSearchAllowedDomains.filter((item: unknown): item is string => typeof item === 'string') : undefined,
+                    codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
+                };
 
                 for (const call of callsToRun) {
                     try {
@@ -2818,18 +2866,7 @@ export async function POST(req: Request) {
                         const t0cit = Date.now();
                         citationCorrectionResult = await runCitationCorrectionWithAi({
                             blocks: blocks ?? [],
-                            provider,
-                            apiKey: bodyApiKey as string | undefined,
-                            githubToken: githubToken as string | undefined,
-                            copilotModel: copilotModel as string | undefined,
-                            fallbackModels,
-                            cliFallbackToApiEnabled,
-                            claudeCodePath: claudeCodePath as string | undefined,
-                            claudeCodeModel: claudeCodeModel as string | undefined,
-                            zaiModels,
-                            codexToken: codexToken as string | undefined,
-                            codexModel: codexModel as string | undefined,
-                            codexReasoningEffort: codexReasoningEffort as string | undefined,
+                            ...llmToolProviderInput,
                             userMessage: effectiveMessage,
                         });
                         logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
@@ -2857,14 +2894,7 @@ export async function POST(req: Request) {
                         const t0audit = Date.now();
                         citationAuditResult = await runCitationAuditWithAi({
                             blocks: blocks ?? [],
-                            provider,
-                            apiKey: bodyApiKey as string | undefined,
-                            githubToken: githubToken as string | undefined,
-                            copilotModel: copilotModel as string | undefined,
-                            fallbackModels,
-                            cliFallbackToApiEnabled,
-                            claudeCodePath: claudeCodePath as string | undefined,
-                            claudeCodeModel: claudeCodeModel as string | undefined,
+                            ...llmToolProviderInput,
                             userMessage: effectiveMessage,
                         });
                         logToolCall(call.name, Date.now() - t0audit, 0, call.args);
@@ -2901,17 +2931,7 @@ export async function POST(req: Request) {
                         await send({ status: 'reviewing_references' });
                         referenceCorrectionResult = await runReferenceCorrectionWithAi({
                             blocks: blocks ?? [],
-                            provider,
-                            apiKey: bodyApiKey as string | undefined,
-                            githubToken: githubToken as string | undefined,
-                            copilotModel: copilotModel as string | undefined,
-                            fallbackModels,
-                            cliFallbackToApiEnabled,
-                            claudeCodePath: claudeCodePath as string | undefined,
-                            claudeCodeModel: claudeCodeModel as string | undefined,
-                            codexToken: codexToken as string | undefined,
-                            codexModel: codexModel as string | undefined,
-                            codexReasoningEffort: codexReasoningEffort as string | undefined,
+                            ...llmToolProviderInput,
                             userMessage: effectiveMessage,
                             lookupContext,
                             disableEnrichment,
@@ -3189,6 +3209,11 @@ export async function POST(req: Request) {
                     codexToken,
                     codexModel,
                     codexReasoningEffort,
+                    codexTextVerbosity,
+                    codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                    codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
+                    codexNativeWebSearchAllowedDomains: Array.isArray(codexNativeWebSearchAllowedDomains) ? codexNativeWebSearchAllowedDomains.filter((item: unknown): item is string => typeof item === 'string') : undefined,
+                    codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
                 });
 
                 longFormDraftContext = [
@@ -3344,6 +3369,10 @@ export async function POST(req: Request) {
                 sessionId: claudeCodeSessionId ? undefined : newClaudeSessionId,
                 onSessionId: (id: string) => { capturedClaudeSessionId = id; },
             } : {};
+            let capturedCodexSessionId: string | undefined;
+            const codexSessionOptions = provider === 'openai-codex' ? {
+                onSessionId: (id: string) => { capturedCodexSessionId = id; },
+            } : {};
             if (provider === 'claude-code') {
                 if (claudeCodeSessionId) {
                     info(`[claude-code] resuming session=${claudeCodeSessionId}`);
@@ -3351,11 +3380,18 @@ export async function POST(req: Request) {
                     info(`[claude-code] new session=${newClaudeSessionId}`);
                 }
             }
+            if (provider === 'openai-codex') {
+                if (codexSessionId) {
+                    info('[openai-codex] previous response id available, but direct backend has no native resume; continuing with full-context turn');
+                } else {
+                    info('[openai-codex] starting new response session');
+                }
+            }
 
             const messageStream = llmProvider.stream(
                 effectiveSystemPrompt,
                 editorMessages,
-                { images: chatImages, thinkingBudget, ...claudeSessionOptions },
+                { images: chatImages, thinkingBudget, codexTextVerbosity: codexTextVerbosity as any, ...claudeSessionOptions, ...codexSessionOptions },
             );
 
             // Separador fijo para dividir explicación y JSON.
@@ -3729,6 +3765,9 @@ export async function POST(req: Request) {
 
             if (capturedClaudeSessionId) {
                 await send({ claude_session_id: capturedClaudeSessionId });
+            }
+            if (capturedCodexSessionId) {
+                await send({ codex_session_id: capturedCodexSessionId });
             }
 
             break generationLoop; // Generación exitosa — salir del retry loop

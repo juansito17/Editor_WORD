@@ -12,7 +12,6 @@
 
 // Removed OpenAI import to avoid SDK side-effects
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
-import { collectStream } from '../types';
 import { warn } from '@/lib/logger';
 
 export const OPENAI_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex';
@@ -32,14 +31,17 @@ export type OpenAICodexModelId =
     | string;
 
 export type OpenAICodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
+export type OpenAICodexTextVerbosity = 'low' | 'medium' | 'high';
 export type OpenAICodexNativeSearchMode = 'cached' | 'live';
 export type OpenAICodexNativeSearchContextSize = 'low' | 'medium' | 'high';
 
 export const DEFAULT_CODEX_MODEL: OpenAICodexModelId = 'gpt-5.4';
 export const DEFAULT_CODEX_REASONING_EFFORT: OpenAICodexReasoningEffort = 'medium';
+export const DEFAULT_CODEX_TEXT_VERBOSITY: OpenAICodexTextVerbosity = 'medium';
 export const DEFAULT_CODEX_NATIVE_SEARCH_MODE: OpenAICodexNativeSearchMode = 'cached';
 
 export type CodexFailureKind =
+    | 'network'
     | 'timeout'
     | 'rate_limit'
     | 'auth'
@@ -55,9 +57,56 @@ export type CodexFailureInfo = {
     message: string;
 };
 
+const CONTROL_CHUNK_PREFIX = '\x00';
+const THOUGHT_CHUNK_PREFIX = '\x00THOUGHT\x00';
+
+function isNonEmptyString(value: unknown): value is string {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+
+function buildCodexErrorSearchText(error: unknown): string {
+    if (!error || typeof error !== 'object') {
+        return String(error ?? '');
+    }
+
+    const err = error as {
+        message?: string;
+        name?: string;
+        code?: string;
+        cause?: { message?: string; code?: string; name?: string };
+    };
+
+    return [
+        err.name,
+        err.code,
+        err.message,
+        err.cause?.name,
+        err.cause?.code,
+        err.cause?.message,
+    ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+}
+
 function classifyCodexFailureKind(message: string, status?: number): CodexFailureKind {
     const text = String(message ?? '').toLowerCase();
 
+    if (
+        text.includes('fetch failed') ||
+        text.includes('network error') ||
+        text.includes('network request failed') ||
+        text.includes('econnreset') ||
+        text.includes('socket hang up') ||
+        text.includes('econnrefused') ||
+        text.includes('enotfound') ||
+        text.includes('eai_again') ||
+        text.includes('temporary failure in name resolution') ||
+        text.includes('connection reset') ||
+        text.includes('connection refused')
+    ) {
+        return 'network';
+    }
     if (status === 408 || text.includes('timeout') || text.includes('timed out') || text.includes('aborted')) {
         return 'timeout';
     }
@@ -83,14 +132,14 @@ function classifyCodexFailureKind(message: string, status?: number): CodexFailur
 }
 
 function isRetryableCodexFailure(kind: CodexFailureKind): boolean {
-    return kind === 'timeout' || kind === 'rate_limit' || kind === 'server_error';
+    return kind === 'network' || kind === 'timeout' || kind === 'rate_limit' || kind === 'server_error';
 }
 
 export function getCodexFailureInfo(error: unknown): CodexFailureInfo {
     const err = error as { message?: string; status?: number };
     const message = String(err?.message ?? error ?? 'Unknown Codex error');
     const status = typeof err?.status === 'number' ? err.status : undefined;
-    const kind = classifyCodexFailureKind(message, status);
+    const kind = classifyCodexFailureKind(buildCodexErrorSearchText(error) || message, status);
     return {
         kind,
         retryable: isRetryableCodexFailure(kind),
@@ -126,6 +175,49 @@ export function normalizeCodexReasoningEffort(value?: string): OpenAICodexReason
 
 function normalizeCodexNativeSearchMode(value?: string): OpenAICodexNativeSearchMode {
     return value === 'live' ? 'live' : DEFAULT_CODEX_NATIVE_SEARCH_MODE;
+}
+
+function normalizeCodexTextVerbosity(value?: string): OpenAICodexTextVerbosity {
+    return value === 'low' || value === 'high' ? value : DEFAULT_CODEX_TEXT_VERBOSITY;
+}
+
+function isAbortLikeCodexError(error: unknown): boolean {
+    const text = buildCodexErrorSearchText(error);
+    return text.includes('aborterror') || text.includes('aborted');
+}
+
+function isExternallyAbortedCodexRequest(error: unknown, signal?: AbortSignal): boolean {
+    return Boolean(signal?.aborted) && isAbortLikeCodexError(error);
+}
+
+function isCodexControlChunk(chunk: string): boolean {
+    return chunk.startsWith(CONTROL_CHUNK_PREFIX);
+}
+
+async function collectCodexStream(gen: AsyncGenerator<string>): Promise<string> {
+    const parts: string[] = [];
+    for await (const chunk of gen) {
+        if (!isCodexControlChunk(chunk)) {
+            parts.push(chunk);
+        }
+    }
+    return parts.join('');
+}
+
+function extractCodexResponseId(event: unknown): string | undefined {
+    if (!event || typeof event !== 'object') return undefined;
+
+    const responseId = (event as any)?.response?.id;
+    if (isNonEmptyString(responseId)) {
+        return responseId.trim();
+    }
+
+    const directResponseId = (event as any)?.response_id;
+    if (isNonEmptyString(directResponseId)) {
+        return directResponseId.trim();
+    }
+
+    return undefined;
 }
 
 export function resolveCodexTokens(tokenOverride?: string): string[] {
@@ -211,6 +303,7 @@ export class OpenAICodexProvider implements LLMProvider {
     private readonly model: OpenAICodexModelId;
     private readonly tokens: string[];
     private readonly reasoningEffort: OpenAICodexReasoningEffort;
+    private readonly textVerbosity: OpenAICodexTextVerbosity;
     private readonly nativeWebSearchEnabled: boolean;
     private readonly nativeWebSearchMode: OpenAICodexNativeSearchMode;
     private readonly nativeWebSearchAllowedDomains?: string[];
@@ -220,6 +313,7 @@ export class OpenAICodexProvider implements LLMProvider {
         tokenOverride?: string,
         model: OpenAICodexModelId = DEFAULT_CODEX_MODEL,
         reasoningEffort: OpenAICodexReasoningEffort = DEFAULT_CODEX_REASONING_EFFORT,
+        textVerbosity: OpenAICodexTextVerbosity = DEFAULT_CODEX_TEXT_VERBOSITY,
         nativeWebSearchEnabled: boolean = false,
         nativeWebSearchMode: OpenAICodexNativeSearchMode = DEFAULT_CODEX_NATIVE_SEARCH_MODE,
         nativeWebSearchAllowedDomains?: string[],
@@ -228,6 +322,7 @@ export class OpenAICodexProvider implements LLMProvider {
         this.tokens = resolveCodexTokens(tokenOverride);
         this.model = model;
         this.reasoningEffort = normalizeCodexReasoningEffort(reasoningEffort);
+        this.textVerbosity = normalizeCodexTextVerbosity(textVerbosity);
         this.nativeWebSearchEnabled = nativeWebSearchEnabled;
         this.nativeWebSearchMode = normalizeCodexNativeSearchMode(nativeWebSearchMode);
         this.nativeWebSearchAllowedDomains = nativeWebSearchAllowedDomains;
@@ -249,14 +344,14 @@ export class OpenAICodexProvider implements LLMProvider {
         let currentTokenIndex = 0;
         const url = `${OPENAI_CODEX_BASE_URL}/responses`;
         const turnId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2);
-        const reqSessionId = (_options as any)?.sessionId ?? turnId;
+        const requestSessionId = (_options as any)?.sessionId ?? turnId;
         
         const headers: Record<string, string> = {
             ...buildCodexAttributionHeaders(),
             'Content-Type': 'application/json',
             'Accept': 'text/event-stream',
-            'x-client-request-id': reqSessionId,
-            'x-apa-session-id': reqSessionId,
+            'x-client-request-id': turnId,
+            'x-apa-session-id': requestSessionId,
             'x-apa-turn-id': turnId,
         };
 
@@ -265,6 +360,7 @@ export class OpenAICodexProvider implements LLMProvider {
             instructions: system?.trim() || 'You are a helpful assistant.',
             input: buildCodexInput(messages, _options?.images),
             reasoning: { effort: this.reasoningEffort },
+            text: { verbosity: normalizeCodexTextVerbosity((_options as any)?.codexTextVerbosity ?? this.textVerbosity) },
             stream: true,
             store: false, // Requerido explícitamente por el shim de Codex
         };
@@ -317,7 +413,6 @@ export class OpenAICodexProvider implements LLMProvider {
                 const currentToken = this.tokens[currentTokenIndex];
                 headers['Authorization'] = `Bearer ${currentToken}`;
                 headers['x-apa-turn-attempt'] = attempt.toString();
-                
                 response = await fetch(url, {
                     method: 'POST',
                     headers,
@@ -344,8 +439,13 @@ export class OpenAICodexProvider implements LLMProvider {
                 }
                 lastError = err;
             } catch (e: any) {
-                if (e.name === 'AbortError' || (e.message?.includes('timeout') === false && !(e as any).retryable)) {
-                    throw e; // Non-retryable
+                if (isExternallyAbortedCodexRequest(e, _options?.signal)) {
+                    throw e;
+                }
+
+                const failure = getCodexFailureInfo(e);
+                if (!failure.retryable) {
+                    throw e;
                 }
                 lastError = e;
                 if (attempt === maxRetries) break;
@@ -367,6 +467,7 @@ export class OpenAICodexProvider implements LLMProvider {
         const decoder = new TextDecoder();
         let buffer = '';
         let shouldTerminateStream = false;
+        let emittedSessionId: string | undefined;
 
         try {
             while (true) {
@@ -396,6 +497,11 @@ export class OpenAICodexProvider implements LLMProvider {
                     }
 
                     const type = typeof event.type === 'string' ? event.type : '';
+                    const responseId = extractCodexResponseId(event);
+                    if (responseId && responseId !== emittedSessionId) {
+                        emittedSessionId = responseId;
+                        _options?.onSessionId?.(responseId);
+                    }
 
                     if (type === 'response.output_text.delta') {
                         const delta = event.delta;
@@ -410,17 +516,7 @@ export class OpenAICodexProvider implements LLMProvider {
                     } else if (type === 'response.reasoning_summary_text.delta') {
                         const delta = event.delta;
                         if (typeof delta === 'string' && delta) {
-                            yield `\x00THOUGHT\x00${delta}`;
-                        }
-                    } else if (type === 'response.function_call_arguments.delta') {
-                        const delta = event.delta;
-                        if (typeof delta === 'string' && delta) {
-                            yield delta; // Stream params as direct chunks
-                        }
-                    } else if (type === 'response.output_item.added') {
-                        const item = event.item;
-                        if (item?.type === 'function_call') {
-                            yield `\x00TOOL_CALL_INIT\x00${item.name}\x00${item.call_id}`;
+                            yield `${THOUGHT_CHUNK_PREFIX}${delta}`;
                         }
                     } else if (type === 'error') {
                         const code = event.code ?? 'unknown';
@@ -448,7 +544,7 @@ export class OpenAICodexProvider implements LLMProvider {
         messages: LLMMessage[],
         options?: LLMStreamOptions,
     ): Promise<string> {
-        return collectStream(this.stream(system, messages, options));
+        return collectCodexStream(this.stream(system, messages, options));
     }
 }
 
@@ -477,6 +573,9 @@ export const openaiCodexDefinition = {
         codexReasoningEffort: normalizeCodexReasoningEffort(
             typeof body.codexReasoningEffort === 'string' ? body.codexReasoningEffort : undefined,
         ),
+        codexTextVerbosity: normalizeCodexTextVerbosity(
+            typeof body.codexTextVerbosity === 'string' ? body.codexTextVerbosity : undefined,
+        ),
         codexNativeWebSearchEnabled: body.codexNativeWebSearchEnabled === true,
         codexNativeWebSearchMode: normalizeCodexNativeSearchMode(
             typeof body.codexNativeWebSearchMode === 'string' ? body.codexNativeWebSearchMode : undefined,
@@ -488,6 +587,7 @@ export const openaiCodexDefinition = {
         config.codexToken as string | undefined,
         config.codexModel as OpenAICodexModelId | undefined,
         config.codexReasoningEffort as OpenAICodexReasoningEffort | undefined,
+        config.codexTextVerbosity as OpenAICodexTextVerbosity | undefined,
         config.codexNativeWebSearchEnabled === true,
         config.codexNativeWebSearchMode as OpenAICodexNativeSearchMode | undefined,
         config.codexNativeWebSearchAllowedDomains as string[] | undefined,

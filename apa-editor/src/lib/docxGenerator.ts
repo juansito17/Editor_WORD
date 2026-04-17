@@ -1743,12 +1743,10 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
             headers: (() => {
                 const excludeFirstPage = headerImageBlock?.metadata?.excludeFirstPage === true;
 
-                // Single paragraph: logo (inline, left) + tab → page number (right).
-                // position on the page number TextRun raises it to vertically center it
-                // relative to the image height (58px ≈ 43pt; text 12pt → raise (43-12)/2 ≈ 16pt = 32 half-pts).
-                const buildHeaderParagraph = (includeImage: boolean): Paragraph => {
-                    const children: any[] = [];
-                    let imgHeightPt = 0;
+                // Word Web can wrap a tabbed page number under an inline header image.
+                // A borderless 2-cell table keeps the logo/text left and page number right.
+                const buildHeader = (includeImage: boolean): Table => {
+                    const leftChildren: any[] = [];
 
                     if (includeImage && headerImageBlock?.metadata?.src) {
                         try {
@@ -1766,8 +1764,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                             const targetH = 46; // 46px ≈ 0.48in at 96 DPI
                             const imgH = targetH;
                             const imgW = dims ? Math.round(targetH * (dims.width / dims.height)) : Math.round(targetH * 2);
-                            imgHeightPt = Math.round(targetH * 72 / 96); // px → pt for position calc
-                            children.push(new ImageRun({ data: imgBuffer, transformation: { width: imgW, height: imgH }, type: imgType }));
+                            leftChildren.push(new ImageRun({ data: imgBuffer, transformation: { width: imgW, height: imgH }, type: imgType }));
                         } catch (e) {
                             console.error('[docxGenerator] Failed to build header image:', e);
                         }
@@ -1775,33 +1772,78 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
 
                     // APA 7 §2.8: professional papers include running head (ALL CAPS, flush left)
                     if (runningHead) {
-                        children.push(new TextRun({ text: runningHead, font: 'Times New Roman', size: 24 }));
+                        if (leftChildren.length > 0) {
+                            leftChildren.push(new TextRun({ text: ' ', font: 'Times New Roman', size: 24 }));
+                        }
+                        leftChildren.push(new TextRun({ text: runningHead, font: 'Times New Roman', size: 24 }));
                     }
 
-                    // Raise page number to vertically center it relative to image.
-                    // position is in half-points. raise = (imgH - textH) / 2, textH ≈ 12pt.
-                    const raisePt = imgHeightPt > 12 ? Math.round((imgHeightPt - 12) / 2) : 0;
-                    children.push(new TextRun({ text: '\t', font: 'Times New Roman', size: 24 }));
-                    children.push(new TextRun({
-                        children: [PageNumber.CURRENT],
-                        font: 'Times New Roman',
-                        size: 24,
-                        position: `${raisePt}pt` as any,
-                    }));
-
-                    return new Paragraph({
-                        tabStops: [{ type: 'right' as any, position: 9360 }],
-                        spacing: { before: 0, after: 0 },
-                        children,
+                    return new Table({
+                        width: { size: 9360, type: WidthType.DXA },
+                        borders: {
+                            top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                            bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                            left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                            right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                            insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                            insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                        },
+                        rows: [
+                            new TableRow({
+                                children: [
+                                    new TableCell({
+                                        width: { size: 7560, type: WidthType.DXA },
+                                        verticalAlign: VerticalAlign.CENTER,
+                                        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+                                        borders: {
+                                            top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                            bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                            left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                            right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                        },
+                                        children: [
+                                            new Paragraph({
+                                                spacing: { before: 0, after: 0 },
+                                                children: leftChildren,
+                                            }),
+                                        ],
+                                    }),
+                                    new TableCell({
+                                        width: { size: 1800, type: WidthType.DXA },
+                                        verticalAlign: VerticalAlign.CENTER,
+                                        margins: { top: 0, bottom: 0, left: 0, right: 0 },
+                                        borders: {
+                                            top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                            bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                            left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                            right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                                        },
+                                        children: [
+                                            new Paragraph({
+                                                alignment: AlignmentType.RIGHT,
+                                                spacing: { before: 0, after: 0 },
+                                                children: [
+                                                    new TextRun({
+                                                        children: [PageNumber.CURRENT],
+                                                        font: 'Times New Roman',
+                                                        size: 24,
+                                                    }),
+                                                ],
+                                            }),
+                                        ],
+                                    }),
+                                ],
+                            }),
+                        ],
                     });
                 };
 
                 const headers: Record<string, Header> = {
-                    default: new Header({ children: [buildHeaderParagraph(true)] }),
+                    default: new Header({ children: [buildHeader(true)] }),
                 };
 
                 if (excludeFirstPage) {
-                    headers.first = new Header({ children: [buildHeaderParagraph(false)] });
+                    headers.first = new Header({ children: [buildHeader(false)] });
                 }
 
                 return headers;

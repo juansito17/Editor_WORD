@@ -67,6 +67,10 @@ type FormatApaRequest = {
     codexToken?: string;
     codexModel?: string;
     codexReasoningEffort?: string;
+    codexNativeWebSearchEnabled?: boolean;
+    codexNativeWebSearchMode?: 'cached' | 'live';
+    codexNativeWebSearchAllowedDomains?: string[];
+    codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
 };
 
 function getErrorMessage(error: unknown): string {
@@ -122,9 +126,13 @@ async function invokeModel(
     codexToken?: string,
     codexModel?: string,
     codexReasoningEffort?: string,
+    codexNativeWebSearchEnabled?: boolean,
+    codexNativeWebSearchMode?: 'cached' | 'live',
+    codexNativeWebSearchAllowedDomains?: string[],
+    codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high',
 ): Promise<string> {
     const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort });
+    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize });
     return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
 }
 
@@ -271,6 +279,10 @@ export async function POST(req: Request) {
         codexToken,
         codexModel,
         codexReasoningEffort,
+        codexNativeWebSearchEnabled = false,
+        codexNativeWebSearchMode = 'cached',
+        codexNativeWebSearchAllowedDomains,
+        codexNativeWebSearchContextSize,
     } = await req.json() as FormatApaRequest;
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -328,6 +340,10 @@ export async function POST(req: Request) {
                         codexToken,
                         codexModel,
                         codexReasoningEffort,
+                        codexNativeWebSearchEnabled,
+                        codexNativeWebSearchMode,
+                        codexNativeWebSearchAllowedDomains,
+                        codexNativeWebSearchContextSize,
                     );
 
                     let actorBlocks = null;
@@ -366,6 +382,10 @@ export async function POST(req: Request) {
                                     codexToken,
                                     codexModel,
                                     codexReasoningEffort,
+                                    codexNativeWebSearchEnabled,
+                                    codexNativeWebSearchMode,
+                                    codexNativeWebSearchAllowedDomains,
+                                    codexNativeWebSearchContextSize,
                                 );
 
                                 verifiedBlocksForChunk = parseBlocksJson(verificationResult);
@@ -428,6 +448,10 @@ export async function POST(req: Request) {
                                     codexToken,
                                     codexModel,
                                     codexReasoningEffort,
+                                    codexNativeWebSearchEnabled,
+                                    codexNativeWebSearchMode,
+                                    codexNativeWebSearchAllowedDomains,
+                                    codexNativeWebSearchContextSize,
                                     signal,
                                     userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
                                         'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
@@ -462,6 +486,10 @@ export async function POST(req: Request) {
                                     codexToken,
                                     codexModel,
                                     codexReasoningEffort,
+                                    codexNativeWebSearchEnabled,
+                                    codexNativeWebSearchMode,
+                                    codexNativeWebSearchAllowedDomains,
+                                    codexNativeWebSearchContextSize,
                                     signal,
                                     userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                                 }),
@@ -523,6 +551,10 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             codexToken,
                             codexModel,
                             codexReasoningEffort,
+                            codexNativeWebSearchEnabled,
+                            codexNativeWebSearchMode,
+                            codexNativeWebSearchAllowedDomains,
+                            codexNativeWebSearchContextSize,
                         );
 
                         const cleaned = stripCodeFences(rawCommentResult);

@@ -405,18 +405,18 @@ const NO_BORDER_ATTRS = `w:val="none" w:sz="0" w:space="0" w:color="auto"`;
 const NO_BORDERS_XML = `<w:tblBorders><w:top ${NO_BORDER_ATTRS}/><w:left ${NO_BORDER_ATTRS}/><w:bottom ${NO_BORDER_ATTRS}/><w:right ${NO_BORDER_ATTRS}/><w:insideH ${NO_BORDER_ATTRS}/><w:insideV ${NO_BORDER_ATTRS}/></w:tblBorders>`;
 const NO_CELL_BORDERS_XML = `<w:tcBorders><w:top ${NO_BORDER_ATTRS}/><w:left ${NO_BORDER_ATTRS}/><w:bottom ${NO_BORDER_ATTRS}/><w:right ${NO_BORDER_ATTRS}/></w:tcBorders>`;
 
-// Page text width in twips for a standard Letter/A4 page with 1-inch margins: ~9360 twips
-// 3-column symmetric layout: left spacer = right number col → equation is truly centered on page
-// left ≈ 12% (1123), center ≈ 76% (7114), right ≈ 12% (1123)
-const COL_SIDE_TWIPS = 1123;
-const COL_EQ_TWIPS = 7114;
-const COL_NUM_TWIPS = 1123;
+// Page text width in twips for a standard Letter/A4 page with 1-inch margins: ~9360 twips.
+// Word Web is less reliable with 3-column "spacer | equation | number" tables and can
+// push the equation to the right. A fixed 2-column layout is more stable there.
+const EQUATION_TABLE_WIDTH_TWIPS = 9360;
+const COL_NUM_TWIPS = 1080;
+const COL_EQ_TWIPS = EQUATION_TABLE_WIDTH_TWIPS - COL_NUM_TWIPS;
 
 export const OMML_NAMESPACE = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
 
 /**
  * Builds the full OOXML fragment (w:p or w:tbl) for an APA 7 equation.
- * - Numbered: 2-column invisible table — equation centered (88%) + (N) right-aligned (12%)
+ * - Numbered: 2-column invisible fixed table — equation centered + (N) right-aligned
  * - Unnumbered: single centered paragraph with oMathPara
  *
  * Assumes xmlns:m is already declared on <w:document> root (injected by docxGenerator).
@@ -450,29 +450,22 @@ export function buildEquationXml(latex: string, equationNumber?: number | null):
         `</w:p>`,
     ].join('');
 
-    // 3-column symmetric table: [spacer | equation centered | number right]
-    // spacer = same width as number column → equation is truly centered on the full text width
-    const spacerParagraph = `<w:p><w:pPr>${SPACING_XML}</w:pPr></w:p>`;
-
     return [
         `<w:tbl>`,
         `<w:tblPr>`,
-        `<w:tblW w:w="5000" w:type="pct"/>`,
+        `<w:tblW w:w="${EQUATION_TABLE_WIDTH_TWIPS}" w:type="dxa"/>`,
+        `<w:tblLayout w:type="fixed"/>`,
         NO_BORDERS_XML,
         `</w:tblPr>`,
         `<w:tblGrid>`,
-        `<w:gridCol w:w="${COL_SIDE_TWIPS}"/>`,
         `<w:gridCol w:w="${COL_EQ_TWIPS}"/>`,
         `<w:gridCol w:w="${COL_NUM_TWIPS}"/>`,
         `</w:tblGrid>`,
         `<w:tr>`,
-        `<w:tc><w:tcPr><w:tcW w:w="600" w:type="pct"/>${NO_CELL_BORDERS_XML}<w:vAlign w:val="center"/></w:tcPr>`,
-        spacerParagraph,
-        `</w:tc>`,
-        `<w:tc><w:tcPr><w:tcW w:w="3800" w:type="pct"/>${NO_CELL_BORDERS_XML}<w:vAlign w:val="center"/></w:tcPr>`,
+        `<w:tc><w:tcPr><w:tcW w:w="${COL_EQ_TWIPS}" w:type="dxa"/>${NO_CELL_BORDERS_XML}<w:vAlign w:val="center"/></w:tcPr>`,
         eqParagraph,
         `</w:tc>`,
-        `<w:tc><w:tcPr><w:tcW w:w="600" w:type="pct"/>${NO_CELL_BORDERS_XML}<w:vAlign w:val="center"/></w:tcPr>`,
+        `<w:tc><w:tcPr><w:tcW w:w="${COL_NUM_TWIPS}" w:type="dxa"/>${NO_CELL_BORDERS_XML}<w:vAlign w:val="center"/></w:tcPr>`,
         numParagraph,
         `</w:tc>`,
         `</w:tr>`,
