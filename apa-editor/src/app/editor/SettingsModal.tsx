@@ -21,7 +21,10 @@ import {
 } from '@/lib/claudeCodeModels';
 import {
   GITHUB_COPILOT_MODEL_OPTIONS,
+  getGitHubCopilotReasoningEffortOptions,
+  normalizeGitHubCopilotReasoningEffort,
   type GitHubCopilotModelId,
+  type GitHubCopilotReasoningEffort,
 } from '@/lib/githubCopilotModels';
 
 type BoolSetter = React.Dispatch<React.SetStateAction<boolean>>;
@@ -53,6 +56,8 @@ interface SettingsModalProps {
   handleStartGitHubCopilotLogin: () => void | Promise<void>;
   githubCopilotModel: GitHubCopilotModelId;
   setGithubCopilotModel: React.Dispatch<React.SetStateAction<GitHubCopilotModelId>>;
+  githubCopilotReasoningEffort: GitHubCopilotReasoningEffort;
+  setGithubCopilotReasoningEffort: React.Dispatch<React.SetStateAction<GitHubCopilotReasoningEffort>>;
   claudeCodePath: string;
   setClaudeCodePath: StringSetter;
   claudeCodeModel: ClaudeCodeModelId;
@@ -171,6 +176,8 @@ export function SettingsModal(props: SettingsModalProps) {
     handleStartGitHubCopilotLogin,
     githubCopilotModel,
     setGithubCopilotModel,
+    githubCopilotReasoningEffort,
+    setGithubCopilotReasoningEffort,
     claudeCodePath,
     setClaudeCodePath,
     claudeCodeModel,
@@ -256,6 +263,7 @@ export function SettingsModal(props: SettingsModalProps) {
   const [ollamaDiscoveredModels, setOllamaDiscoveredModels] = useState<string[]>([]);
   const [ollamaDiscoverError, setOllamaDiscoverError] = useState<string | null>(null);
   const ollamaModelOptions = buildOllamaModelOptions(ollamaModelInput, ollamaDiscoveredModels);
+  const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
 
   const updateOllamaBaseUrl = (value: string) => {
     setOllamaBaseUrl(value);
@@ -390,10 +398,37 @@ export function SettingsModal(props: SettingsModalProps) {
                       </div>
                       <div className="flex flex-col gap-1.5">
                         <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-model-input">Modelo de Copilot</label>
-                        <select id="github-copilot-model-input" value={githubCopilotModel} onChange={e => setGithubCopilotModel(e.target.value as GitHubCopilotModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">
+                        <select
+                          id="github-copilot-model-input"
+                          value={githubCopilotModel}
+                          onChange={e => {
+                            const nextModel = e.target.value as GitHubCopilotModelId;
+                            setGithubCopilotModel(nextModel);
+                            const normalized = normalizeGitHubCopilotReasoningEffort(nextModel, githubCopilotReasoningEffort);
+                            if (normalized) setGithubCopilotReasoningEffort(normalized);
+                          }}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                        >
                           {GITHUB_COPILOT_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}
                         </select>
                       </div>
+                      {githubCopilotReasoningEffortOptions.length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="github-copilot-reasoning-effort-input">Thinking effort</label>
+                          <select
+                            id="github-copilot-reasoning-effort-input"
+                            value={githubCopilotReasoningEffort}
+                            onChange={e => setGithubCopilotReasoningEffort(e.target.value as GitHubCopilotReasoningEffort)}
+                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                          >
+                            <option value="low">Bajo</option>
+                            <option value="medium">Medio</option>
+                            <option value="high">Alto</option>
+                            {githubCopilotReasoningEffortOptions.includes('xhigh') && <option value="xhigh">Extremadamente alto</option>}
+                          </select>
+                          <p className="text-xs text-neutral-500">Solo aparece en modelos de Copilot con razonamiento configurable.</p>
+                        </div>
+                      )}
                     </>
                   )}
 

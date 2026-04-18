@@ -82,6 +82,34 @@ describe('referenceTools core utilities', () => {
         expect(result[2].error).toContain('bloqueada');
         expect(fetchSpy).toHaveBeenCalledTimes(3);
     });
+
+    it('should treat automation-blocked urls as uncertain instead of inactive', async () => {
+        vi.spyOn(globalThis, 'fetch')
+            .mockRejectedValueOnce(new Error('unexpected EOF while reading'))
+            .mockRejectedValueOnce(new Error('socket hang up'));
+
+        const result = await verifyUrls([
+            'https://www.fenalcoantioquia.com/blogs/post/el-67-9-de-la-empresas-de-uraba-pertenecen-al-cluster-comercio',
+        ]);
+
+        expect(result[0]).toEqual(expect.objectContaining({
+            alive: false,
+            uncertain: true,
+        }));
+        expect(result[0].error).toContain('No verificable automáticamente');
+    });
+
+    it('should treat restricted responses as accessible instead of inactive', async () => {
+        vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(new Response('', { status: 403 }))
+            .mockResolvedValueOnce(new Response('', { status: 403 }));
+
+        const result = await verifyUrls([
+            'https://example.org/restricted',
+        ]);
+
+        expect(result[0]).toEqual({ url: 'https://example.org/restricted', alive: true, status: 403 });
+    });
 });
 
 describe('buildApaFromCrossRef', () => {

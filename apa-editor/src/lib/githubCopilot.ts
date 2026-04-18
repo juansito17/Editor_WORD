@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
     DEFAULT_GITHUB_COPILOT_MODEL,
+    type GitHubCopilotReasoningEffort,
+    normalizeGitHubCopilotReasoningEffort,
     normalizeGitHubCopilotModel,
 } from './githubCopilotModels';
 
@@ -42,6 +44,7 @@ type CopilotToolChoice = 'auto' | 'none' | { type: 'function'; function: { name:
 type CreateCopilotChatCompletionOptions = {
     githubToken?: string;
     model?: string;
+    reasoningEffort?: GitHubCopilotReasoningEffort;
     messages: CopilotChatMessage[];
     temperature?: number;
     maxTokens?: number;
@@ -349,6 +352,7 @@ export function extractCopilotToolCalls(payload: CopilotCompletionPayload): Arra
 async function createCopilotRequestInit(options: CreateCopilotChatCompletionOptions, stream: boolean): Promise<CopilotRequestInitResult> {
     const auth = await resolveCopilotApiToken({ githubToken: options.githubToken });
     const model = normalizeGitHubCopilotModel(options.model);
+    const reasoningEffort = normalizeGitHubCopilotReasoningEffort(model, options.reasoningEffort);
 
     return {
         urls: resolveCopilotChatCompletionUrls(auth.baseUrl),
@@ -361,6 +365,7 @@ async function createCopilotRequestInit(options: CreateCopilotChatCompletionOpti
             },
             body: JSON.stringify({
                 ...(model && model !== 'auto' ? { model } : {}),
+                ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
                 messages: options.messages,
                 temperature: options.temperature ?? 0.2,
                 max_tokens: options.maxTokens ?? 8192,
@@ -395,6 +400,7 @@ export async function createCopilotChatCompletion(options: CreateCopilotChatComp
 export async function invokeCopilotTextCompletion(options: {
     githubToken?: string;
     model?: string;
+    reasoningEffort?: GitHubCopilotReasoningEffort;
     systemPrompt: string;
     prompt: string;
     temperature?: number;
@@ -404,6 +410,7 @@ export async function invokeCopilotTextCompletion(options: {
     const payload = await createCopilotChatCompletion({
         githubToken: options.githubToken,
         model: options.model ?? DEFAULT_GITHUB_COPILOT_MODEL,
+        reasoningEffort: options.reasoningEffort,
         messages: [
             { role: 'system', content: options.systemPrompt },
             { role: 'user', content: options.prompt },
@@ -423,6 +430,7 @@ export async function invokeCopilotTextCompletion(options: {
 export async function* streamCopilotTextCompletion(options: {
     githubToken?: string;
     model?: string;
+    reasoningEffort?: GitHubCopilotReasoningEffort;
     systemPrompt: string;
     prompt: string;
     temperature?: number;
@@ -432,6 +440,7 @@ export async function* streamCopilotTextCompletion(options: {
     const baseOptions = {
         githubToken: options.githubToken,
         model: options.model,
+        reasoningEffort: options.reasoningEffort,
         messages: [
             { role: 'system' as const, content: options.systemPrompt },
             { role: 'user' as const, content: options.prompt },

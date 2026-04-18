@@ -471,6 +471,98 @@ describe('chat tool planner', () => {
         ]);
     });
 
+    it('should reconcile missing verification tools through AI judgment', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+
+        const result = await reconcileToolPlanWithAi({
+            message: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet',
+            plannedCalls: [{ name: 'grep_search', args: { type: 'Reference' } as any }],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'full',
+            availableToolNames: new Set(['web_search', 'verify_links', 'correct_references']),
+            callModel: vi.fn().mockResolvedValue('{"needWebSearch":true,"needVerifyLinks":true,"needCorrectReferences":true}'),
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'web_search',
+                args: { query: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet' },
+            },
+            {
+                name: 'verify_links',
+                args: { urls: [] },
+            },
+            {
+                name: 'correct_references',
+                args: {},
+            },
+        ]);
+    });
+
+    it('should build no-tools retry hints through AI judgment', async () => {
+        const { buildNoToolsRetryHintWithAi } = await import('../src/app/api/chat-edit/route');
+
+        const hint = await buildNoToolsRetryHintWithAi({
+            message: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet',
+            hasDocument: true,
+            availableToolNames: new Set(['web_search', 'read_blocks', 'search_document']),
+            callModel: vi.fn().mockResolvedValue('{"retry":true,"needDocumentRead":true,"needWebSearch":true}'),
+        });
+
+        expect(hint).toContain('web_search');
+        expect(hint).toContain('read_blocks');
+        expect(hint).toContain('search_document');
+    });
+
+    it('should sanitize invalid search queries while preserving type-only document scans', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+
+        const result = await reconcileToolPlanWithAi({
+            message: 'Revisa las referencias',
+            plannedCalls: [{ name: 'search_document', args: { query: 'undefined', type: 'Reference' } as any }],
+            hasReferenceBlocks: false,
+            hasDocument: true,
+            editScope: 'references',
+            availableToolNames: new Set(['search_document']),
+            callModel: vi.fn(),
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'search_document',
+                args: { type: 'Reference' },
+            },
+        ]);
+    });
+
+    it('should promote full scope to references when the planned tools are clearly reference-specific', async () => {
+        const { shouldPromoteEditScopeToReferences } = await import('../src/app/api/chat-edit/route');
+
+        expect(shouldPromoteEditScopeToReferences(
+            'full',
+            [{ name: 'verify_links', args: { urls: [] } }],
+            true,
+        )).toBe(true);
+    });
+
+    it('should flag suspicious reference URL domain swaps when the original active URL is replaced', async () => {
+        const { analyzeReferenceUrlDomainChanges } = await import('../src/app/api/chat-edit/route');
+
+        const result = analyzeReferenceUrlDomainChanges({
+            originalBlocks: [
+                { type: 'Reference', text: 'Fenalco. https://www.fenalcoantioquia.com/blogs/post/el-67-9-de-la-empresas-de-uraba-pertenecen-al-cluster-comercio' },
+            ],
+            finalBlocks: [
+                { type: 'Reference', text: 'Fenalco. https://momentoemprendedor.com/2025/04/23/uraba-se-consolida-como-zona-comercial-clave-segun-fenalco-antioquia/' },
+            ],
+            verifyContext: '✅ https://www.fenalcoantioquia.com/blogs/post/el-67-9-de-la-empresas-de-uraba-pertenecen-al-cluster-comercio → HTTP 200 (activa)',
+            evidenceText: '',
+        });
+
+        expect(result.suspicious).toBe(true);
+    });
+
     it('should merge and deduplicate sources across multiple web searches', async () => {
         const referenceTools = await import('@/lib/referenceTools');
         vi.mocked(referenceTools.webSearch)

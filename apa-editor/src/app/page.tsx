@@ -33,7 +33,15 @@ import { AssistantSidebar } from './editor/AssistantSidebar';
 import { SidebarNavButton } from './editor/SidebarNavButton';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
-import { DEFAULT_GITHUB_COPILOT_MODEL, GITHUB_COPILOT_MODEL_OPTIONS, type GitHubCopilotModelId } from '@/lib/githubCopilotModels';
+import {
+  DEFAULT_GITHUB_COPILOT_MODEL,
+  DEFAULT_GITHUB_COPILOT_REASONING_EFFORT,
+  GITHUB_COPILOT_MODEL_OPTIONS,
+  normalizeGitHubCopilotReasoningEffort,
+  supportsGitHubCopilotReasoningEffort,
+  type GitHubCopilotModelId,
+  type GitHubCopilotReasoningEffort,
+} from '@/lib/githubCopilotModels';
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 import { repairVisibleText, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
 
@@ -405,6 +413,13 @@ export default function Home() {
       ? stored as GitHubCopilotModelId
       : DEFAULT_GITHUB_COPILOT_MODEL;
   });
+  const [githubCopilotReasoningEffort, setGithubCopilotReasoningEffort] = useState<GitHubCopilotReasoningEffort>(() => {
+    if (typeof window === 'undefined') return DEFAULT_GITHUB_COPILOT_REASONING_EFFORT;
+    return normalizeGitHubCopilotReasoningEffort(
+      localStorage.getItem('apa-github-copilot-model') ?? DEFAULT_GITHUB_COPILOT_MODEL,
+      localStorage.getItem('apa-github-copilot-reasoning-effort'),
+    ) ?? DEFAULT_GITHUB_COPILOT_REASONING_EFFORT;
+  });
   const [claudeCodeSessionId, setClaudeCodeSessionId] = useState<string | undefined>(undefined);
   const [codexSessionId, setCodexSessionId] = useState<string | undefined>(undefined);
   const [claudeCodePath, setClaudeCodePath] = useState(() => {
@@ -483,6 +498,14 @@ export default function Home() {
     if (typeof window === 'undefined') return 'low';
     return (localStorage.getItem('apa-claude-effort-level') as 'low' | 'normal' | 'high') ?? 'low';
   });
+
+  useEffect(() => {
+    const normalized = normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort);
+    if (!normalized) return;
+    if (normalized !== githubCopilotReasoningEffort) {
+      setGithubCopilotReasoningEffort(normalized);
+    }
+  }, [githubCopilotModel, githubCopilotReasoningEffort]);
   const [cliUseApiForWebTools, setCliUseApiForWebTools] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-use-api-tools') === 'true';
     return false;
@@ -680,6 +703,11 @@ export default function Home() {
     localStorage.setItem('apa-gemini-api-key', apiKeyInput.trim());
     localStorage.setItem('apa-github-copilot-token', githubCopilotTokenInput.trim());
     localStorage.setItem('apa-github-copilot-model', githubCopilotModel);
+    if (supportsGitHubCopilotReasoningEffort(githubCopilotModel)) {
+      localStorage.setItem('apa-github-copilot-reasoning-effort', githubCopilotReasoningEffort);
+    } else {
+      localStorage.removeItem('apa-github-copilot-reasoning-effort');
+    }
     localStorage.setItem('apa-claude-code-path', claudeCodePath.trim());
     localStorage.setItem('apa-claude-code-model', claudeCodeModel);
     localStorage.setItem('apa-claude-effort-level', claudeEffortLevel);
@@ -1484,6 +1512,9 @@ export default function Home() {
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
+          copilotReasoningEffort: aiProvider === 'github-copilot'
+            ? normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort)
+            : undefined,
           fallbackModels: aiProvider === 'gemini-cli'
             ? geminiCliFallbackModels
             : aiProvider === 'gemini-api'
@@ -1830,6 +1861,9 @@ ${baseMsg}` : ''}`
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
+          copilotReasoningEffort: aiProvider === 'github-copilot'
+            ? normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort)
+            : undefined,
           fallbackModels: aiProvider === 'gemini-cli'
             ? geminiCliFallbackModels
             : aiProvider === 'gemini-api'
@@ -2463,6 +2497,8 @@ ${baseMsg}` : ''}`
         handleStartGitHubCopilotLogin={handleStartGitHubCopilotLogin}
         githubCopilotModel={githubCopilotModel}
         setGithubCopilotModel={setGithubCopilotModel}
+        githubCopilotReasoningEffort={githubCopilotReasoningEffort}
+        setGithubCopilotReasoningEffort={setGithubCopilotReasoningEffort}
         claudeCodePath={claudeCodePath}
         setClaudeCodePath={setClaudeCodePath}
         claudeCodeModel={claudeCodeModel}

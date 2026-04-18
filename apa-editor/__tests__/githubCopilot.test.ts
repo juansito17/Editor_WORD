@@ -14,9 +14,14 @@ import {
     resolveGitHubTokenFromSources,
 } from '../src/lib/githubCopilot';
 import {
+    COPILOT_REASONING_MODEL_IDS,
     COPILOT_XHIGH_MODEL_IDS,
     DEFAULT_GITHUB_COPILOT_MODEL,
+    DEFAULT_GITHUB_COPILOT_REASONING_EFFORT,
+    getGitHubCopilotReasoningEffortOptions,
+    normalizeGitHubCopilotReasoningEffort,
     normalizeGitHubCopilotModel,
+    supportsGitHubCopilotReasoningEffort,
 } from '../src/lib/githubCopilotModels';
 
 describe('githubCopilot utils', () => {
@@ -106,6 +111,25 @@ describe('githubCopilot utils', () => {
         expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-5.1')).toBe(true);
         expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-4o')).toBe(false);
         expect(COPILOT_XHIGH_MODEL_IDS.has('claude-sonnet-4.6')).toBe(false);
+    });
+
+    it('identifies reasoning-capable models correctly', () => {
+        expect(COPILOT_REASONING_MODEL_IDS.has('gpt-5-mini')).toBe(true);
+        expect(supportsGitHubCopilotReasoningEffort('gpt-5.4')).toBe(true);
+        expect(supportsGitHubCopilotReasoningEffort('gpt-4o')).toBe(false);
+    });
+
+    it('returns the allowed effort levels for each model', () => {
+        expect(getGitHubCopilotReasoningEffortOptions('gpt-5.4')).toEqual(['low', 'medium', 'high', 'xhigh']);
+        expect(getGitHubCopilotReasoningEffortOptions('gpt-5-mini')).toEqual(['low', 'medium', 'high']);
+        expect(getGitHubCopilotReasoningEffortOptions('gpt-4.1')).toEqual([]);
+    });
+
+    it('normalizes effort values according to model capabilities', () => {
+        expect(normalizeGitHubCopilotReasoningEffort('gpt-5.4', 'xhigh')).toBe('xhigh');
+        expect(normalizeGitHubCopilotReasoningEffort('gpt-5-mini', 'xhigh')).toBe(DEFAULT_GITHUB_COPILOT_REASONING_EFFORT);
+        expect(normalizeGitHubCopilotReasoningEffort('gpt-4o', 'high')).toBeUndefined();
+        expect(normalizeGitHubCopilotReasoningEffort('gpt-5.2', 'very_high')).toBe('xhigh');
     });
 
     it('uses an environment token when no explicit GitHub token is provided', () => {

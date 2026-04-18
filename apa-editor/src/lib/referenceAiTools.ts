@@ -23,6 +23,7 @@ type InvokeReferenceAiInput = {
     apiKey?: string;
     githubToken?: string;
     copilotModel?: string;
+    copilotReasoningEffort?: string;
     fallbackModels?: GeminiRestModelId[];
     cliFallbackToApiEnabled?: boolean;
     userMessage?: string;
@@ -57,6 +58,10 @@ export type ReferenceAiCorrectionResult = {
     modifiedBlocks: number;
     updates: ReferenceAiUpdate[];
 };
+
+function getOriginalBlockIndex(block: any, fallbackIndex: number): number {
+    return typeof block?.originalIndex === 'number' ? block.originalIndex : fallbackIndex;
+}
 
 function normalizeReferenceAuthorMetadata(author?: string): string | undefined {
     if (!author) return author;
@@ -94,14 +99,16 @@ function buildReferenceContext(blocks: any[]) {
     const introParagraphs = blocks
         .filter(block => block?.type === 'Paragraph' && typeof block?.text === 'string')
         .slice(0, 3)
-        .map((block, index) => ({ blockIndex: index, text: block.text }));
+        .map((block, index) => ({ blockIndex: getOriginalBlockIndex(block, index), text: block.text }));
+    // Incluir TODAS las referencias (no solo las que tienen flags de revisión)
+    // para que la IA pueda verificar formato APA 7 en cada una.
     const references = blocks
         .map((block, index) => ({ block, index }))
         .filter(({ block }) => block?.type === 'Reference')
-        .filter(({ block }) => requiresReferenceReview(block?.metadata ?? {}))
         .map(({ block, index }) => ({
-            blockIndex: index,
+            blockIndex: getOriginalBlockIndex(block, index),
             text: String(block.text ?? ''),
+            needsReview: requiresReferenceReview({ ...(block?.metadata ?? {}), text: block.text }),
             // Solo campos necesarios para la corrección — omitir metadata voluminosa
             metadata: block?.metadata && typeof block.metadata === 'object' ? {
                 type: block.metadata.type,
@@ -179,6 +186,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
 
     const fallbackInstructions = [
         'Eres un editor experto en referencias APA 7.',
+        'REGLA MÁS IMPORTANTE: Debes revisar TODAS las referencias proporcionadas en el contexto. Para cada una, verifica formato APA 7 completo: puntuación, cursivas, sentence case, orden de elementos, metadatos, conectores entre autores, y consistencia texto/metadata. Si una referencia ya está correcta, no generes update para ella, pero DEBES haberla revisado. Las referencias marcadas needsReview=true son prioritarias.',
         'Debes corregir la lista final de referencias del documento usando APA 7.',
         'Corrige puntuación, orden de elementos, uso de cursivas, capitalización, metadatos y consistencia entre texto y metadata.',
         'Regla crítica: si metadata.author contiene varios autores personales, devuélvelo en forma canónica para procesamiento interno, por ejemplo "Laudon, K. C., Traver, C. G."; no uses "y" ni "&" dentro de metadata.author.',
@@ -222,7 +230,7 @@ const REFERENCE_SYSTEM_PROMPT = 'Eres un asistente experto en APA 7. Debes devol
 
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
     const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext, input.disableEnrichment);
-    const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId });
+    const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId });
     return llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: prompt }], { signal: input.signal });
 }
 
@@ -232,7 +240,7 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
     } catch (parseError) {
         const repairPrompt = buildRepairPrompt(raw);
         try {
-            const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId });
+            const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId });
             const repairedRaw = await llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: repairPrompt }], { signal: input.signal });
             return parseAiJson<T>(repairedRaw);
         } catch {
@@ -264,10 +272,44 @@ function isBareReferenceCandidate(block: any): boolean {
     return false;
 }
 
+function buildCompactReferenceReviewBlocks(blocks: any[]): any[] {
+    const compacted: any[] = [];
+    const seenIndices = new Set<number>();
+
+    const pushBlock = (block: any, index: number) => {
+        const originalIndex = getOriginalBlockIndex(block, index);
+        if (seenIndices.has(originalIndex)) return;
+        seenIndices.add(originalIndex);
+        compacted.push({ ...block, originalIndex });
+    };
+
+    const titleIndex = blocks.findIndex(block => ['TitlePage', 'Title', 'Heading1'].includes(block?.type));
+    if (titleIndex !== -1) {
+        pushBlock(blocks[titleIndex], titleIndex);
+    }
+
+    let introCount = 0;
+    blocks.forEach((block, index) => {
+        if (introCount >= 3) return;
+        if (block?.type !== 'Paragraph' || typeof block?.text !== 'string') return;
+        pushBlock(block, index);
+        introCount += 1;
+    });
+
+    blocks.forEach((block, index) => {
+        if (block?.type === 'Reference' || isBareReferenceCandidate(block)) {
+            pushBlock(block, index);
+        }
+    });
+
+    return compacted;
+}
+
 export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput): Promise<ReferenceAiCorrectionResult> {
-    // Include Reference-type blocks that need review AND Paragraph blocks that look like bare URL references
+    // Include ALL Reference-type blocks (not just flagged ones) so the AI reviews format APA 7
+    // on every reference, plus Paragraph/ListItem blocks that look like bare URL references.
     const referencesNeedingReview = input.blocks.filter(b => {
-        if (b?.type === 'Reference') return requiresReferenceReview({ ...(b?.metadata ?? {}), text: b.text });
+        if (b?.type === 'Reference') return true;
         if ((b?.type === 'Paragraph' || b?.type === 'ListItem') && isBareReferenceCandidate(b)) return true;
         return false;
     });
@@ -277,19 +319,18 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     } catch { /* ignore */ }
 
     if (referencesNeedingReview.length === 0) {
-        const hasAnyReferenceBlocks = input.blocks.some(b => b?.type === 'Reference');
-        if (!hasAnyReferenceBlocks) {
-            return { blocks: input.blocks, explanation: 'No se encontraron bloques de tipo Reference en el documento. Las referencias pueden estar guardadas como párrafos. Intenta reescribir o resubir el documento para que el parser las detecte.', modifiedBlocks: 0, updates: [] };
-        }
-        return { blocks: input.blocks, explanation: 'Todas las referencias ya cumplen los requisitos APA 7.', modifiedBlocks: 0, updates: [] };
+        return { blocks: input.blocks, explanation: 'No se encontraron bloques de tipo Reference en el documento. Las referencias pueden estar guardadas como párrafos. Intenta reescribir o resubir el documento para que el parser las detecte.', modifiedBlocks: 0, updates: [] };
     }
 
-    // Temporarily promote bare URL Paragraph and ListItem blocks to Reference type so the AI processes them
-    const blocksForAi = input.blocks.map((b, index) => {
+    const compactBlocks = buildCompactReferenceReviewBlocks(input.blocks);
+
+    // Temporarily promote bare URL Paragraph and ListItem blocks to Reference type so the AI processes them.
+    // This keeps the model context small while preserving original block indices for updates.
+    const blocksForAi = compactBlocks.map((b, index) => {
         if ((b?.type === 'Paragraph' || b?.type === 'ListItem') && isBareReferenceCandidate(b)) {
-            return { ...b, originalIndex: index, type: 'Reference', metadata: b.metadata ?? {} };
+            return { ...b, originalIndex: getOriginalBlockIndex(b, index), type: 'Reference', metadata: b.metadata ?? {} };
         }
-        return b;
+        return { ...b, originalIndex: getOriginalBlockIndex(b, index) };
     });
     const augmentedInput = { ...input, blocks: blocksForAi };
 
@@ -303,7 +344,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     const updates = [...rawUpdates];
     if (input.disableEnrichment) {
         for (const block of blocksForAi) {
-            const index = block.originalIndex;
+            const index = getOriginalBlockIndex(block, -1);
             if (!updates.some(u => u.blockIndex === index) && isBareReferenceCandidate(block)) {
                 const text = String(block.text ?? '').trim();
                 const urlMatch = text.match(/(https?:\/\/|www\.)[^\s,;]+/i);

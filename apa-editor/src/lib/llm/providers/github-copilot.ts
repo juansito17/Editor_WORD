@@ -1,4 +1,5 @@
 import { streamCopilotTextCompletion } from '@/lib/githubCopilot';
+import type { GitHubCopilotReasoningEffort } from '@/lib/githubCopilotModels';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { messagesToPrompt, collectStream } from '../types';
 
@@ -6,6 +7,7 @@ export class GitHubCopilotProvider implements LLMProvider {
     constructor(
         private readonly githubToken: string,
         private readonly model?: string,
+        private readonly reasoningEffort?: GitHubCopilotReasoningEffort,
     ) {}
 
     async *stream(
@@ -17,6 +19,7 @@ export class GitHubCopilotProvider implements LLMProvider {
         yield* streamCopilotTextCompletion({
             githubToken: this.githubToken,
             model: this.model,
+            reasoningEffort: this.reasoningEffort,
             systemPrompt: system,
             prompt,
             temperature: 0.3,
@@ -36,9 +39,11 @@ export const githubCopilotDefinition = {
     extractConfig: (body: Record<string, unknown>) => ({
         githubToken: body.githubToken,
         copilotModel: body.copilotModel,
+        copilotReasoningEffort: body.copilotReasoningEffort,
     }),
     instantiate: (config: Record<string, unknown>): LLMProvider => new GitHubCopilotProvider(
         (config.githubToken as string | undefined) ?? '',
         config.copilotModel as string | undefined,
+        config.copilotReasoningEffort as GitHubCopilotReasoningEffort | undefined,
     ),
 };

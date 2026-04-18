@@ -276,7 +276,8 @@ TAREAS PRINCIPALES:
    - Autores corporativos: en la primera mención incluye el acrónimo entre corchetes si es una sigla conocida: (Organización Mundial de la Salud [OMS], 2020); en menciones posteriores usa solo el acrónimo: (OMS, 2022).
    - Autores sin nombre individual (corporativos, instituciones): cita con el nombre completo de la organización: (Ministerio de Educación, 2021).
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
-4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.`;
+4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.
+5. Si una referencia ya tiene una URL activa y su dominio coincide con la fuente original, CONSÉRVALA por defecto. Solo sustitúyela si la evidencia externa demuestra de forma inequívoca que el recurso correcto está en otra URL. Nunca cambies a un dominio distinto "por cercanía temática".`;
 }
 
 export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, readRanges?: string[], disableEnrichment: boolean = false, skills?: Skill[]): string {
@@ -445,6 +446,7 @@ export function buildMainEditorPrompt(params: {
     commentContext?: string;
     focalIndices?: Set<number>;
     documentToolContext?: string;
+    executionEvidenceContext?: string;
     promptVariant?: PromptVariant;
     /** Longitud del documentToolContext ya acumulado (para presupuesto adaptativo). */
     toolContextLength?: number;
@@ -453,7 +455,7 @@ export function buildMainEditorPrompt(params: {
         webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
-        selectionContext, commentContext, focalIndices, documentToolContext,
+        selectionContext, commentContext, focalIndices, documentToolContext, executionEvidenceContext,
         promptVariant = 'gemini',
         toolContextLength,
     } = params;
@@ -482,6 +484,11 @@ export function buildMainEditorPrompt(params: {
         {
             name: 'intro',
             content: 'Actúa como un editor experto de documentos APA 7.',
+            priority: 1,
+        },
+        {
+            name: 'executionEvidenceContext',
+            content: executionEvidenceContext ?? '',
             priority: 1,
         },
         {
@@ -569,18 +576,3 @@ export function buildMainEditorPrompt(params: {
     return basePrompt;
 }
 
-/**
- * Genera un hint para inyectar cuando el planner no seleccionó herramientas en la primera iteración
- * pero el mensaje del usuario claramente las necesita.
- * Inspirado en Cline formatResponse.noToolsUsed().
- */
-export function buildNoToolsUsedHint(message: string, hasDocument: boolean): string | null {
-    const msg = message.toLowerCase();
-    if (/busca|fuente|url|internet|verifica|doi|cita.*externa|referencia.*busca/i.test(msg)) {
-        return '\n\n[HINT PLANNER: El mensaje parece requerir búsqueda web (web_search). Si hay información externa necesaria para completar la tarea, inclúyela en el array de herramientas.]';
-    }
-    if (hasDocument && /lee|analiza|muestra|listá?|enumera|revisa|extrae/i.test(msg)) {
-        return '\n\n[HINT PLANNER: El mensaje parece requerir lectura del documento (read_blocks o search_document). Inclúyelos si necesitas ver el contenido exacto de algún bloque.]';
-    }
-    return null;
-}

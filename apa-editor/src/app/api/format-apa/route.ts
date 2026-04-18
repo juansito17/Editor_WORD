@@ -52,6 +52,7 @@ type FormatApaRequest = {
     apiKey?: string;
     githubToken?: string;
     copilotModel?: string;
+    copilotReasoningEffort?: string;
     fallbackModels?: GeminiRestModelId[];
     cliFallbackToApiEnabled?: boolean;
     claudeCodePath?: string;
@@ -119,6 +120,7 @@ async function invokeModel(
     apiKey?: string,
     githubToken?: string,
     copilotModel?: string,
+    copilotReasoningEffort?: string,
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
     cliFallbackToApiEnabled = false,
     _timeoutMs = 120_000,
@@ -136,7 +138,7 @@ async function invokeModel(
     ollamaModelId?: string,
 ): Promise<string> {
     const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId });
+    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId });
     return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
 }
 
@@ -268,6 +270,7 @@ export async function POST(req: Request) {
         apiKey,
         githubToken,
         copilotModel,
+        copilotReasoningEffort,
         fallbackModels: rawFallbackModels,
         cliFallbackToApiEnabled = false,
         claudeCodePath,
@@ -337,6 +340,7 @@ export async function POST(req: Request) {
                         apiKey,
                         githubToken,
                         copilotModel,
+                        copilotReasoningEffort,
                         fallbackModels,
                         cliFallbackToApiEnabled,
                         modelTimeoutMs,
@@ -381,6 +385,7 @@ export async function POST(req: Request) {
                                     apiKey,
                                     githubToken,
                                     copilotModel,
+                                    copilotReasoningEffort,
                                     fallbackModels,
                                     cliFallbackToApiEnabled,
                                     modelTimeoutMs,
@@ -450,6 +455,7 @@ export async function POST(req: Request) {
                                     apiKey,
                                     githubToken,
                                     copilotModel,
+                                    copilotReasoningEffort,
                                     fallbackModels,
                                     cliFallbackToApiEnabled,
                                     claudeCodePath,
@@ -490,6 +496,7 @@ export async function POST(req: Request) {
                                     apiKey,
                                     githubToken,
                                     copilotModel,
+                                    copilotReasoningEffort,
                                     fallbackModels,
                                     cliFallbackToApiEnabled,
                                     claudeCodePath,
@@ -556,6 +563,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             apiKey,
                             githubToken,
                             copilotModel,
+                            copilotReasoningEffort,
                             fallbackModels,
                             cliFallbackToApiEnabled,
                             modelTimeoutMs,

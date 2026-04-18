@@ -7,6 +7,15 @@
 import { warn, info } from './logger';
 import { collectGeminiApiKeys, parseGeminiAuth } from './geminiAuth';
 
+function parsePositiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const numeric = Number(raw);
+  if (!Number.isFinite(numeric) || numeric <= 0) return fallback;
+  return Math.floor(numeric);
+}
+
+const WEB_SEARCH_TIMEOUT_MS = parsePositiveIntEnv('WEB_SEARCH_TIMEOUT_MS', 25_000);
+
 // ── SSRF guard (simplificado) ─────────────────────────────────────────────────
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -540,7 +549,7 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
           contents: [{ parts: [{ text: query }] }],
           tools: [{ google_search: {} }],
         }),
-        signal: AbortSignal.timeout(40_000),
+        signal: AbortSignal.timeout(WEB_SEARCH_TIMEOUT_MS),
       });
     } catch (fetchErr: any) {
       lastErr = fetchErr;
@@ -618,36 +627,99 @@ export interface UrlVerification {
   alive: boolean;
   status?: number;
   error?: string;
+  uncertain?: boolean;
+}
+
+function buildVerificationHeaders(): Record<string, string> {
+  return {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+    'Cache-Control': 'no-cache',
+    'Pragma': 'no-cache',
+  };
+}
+
+function isSoftAliveStatus(status: number): boolean {
+  return [401, 403, 405, 406, 429].includes(status);
+}
+
+function isLikelyAutomationBlock(error: unknown): boolean {
+  const message = String((error as any)?.message ?? error ?? '').toLowerCase();
+  return [
+    'unexpected eof',
+    'unexpected end',
+    'terminated',
+    'socket hang up',
+    'econnreset',
+    'etimedout',
+    'timeout',
+    'tls',
+    'ssl',
+    'handshake',
+    'proxy',
+  ].some(fragment => message.includes(fragment));
 }
 
 /**
  * Verifica si una lista de URLs responden con 2xx/3xx (están vivas).
- * Usa HEAD con timeout de 8 s para no bloquear demasiado.
+ * Usa HEAD y cae a GET si el servidor bloquea bots o no soporta HEAD.
  */
 export async function verifyUrls(urls: string[]): Promise<UrlVerification[]> {
   return Promise.all(
     urls.map(async (url): Promise<UrlVerification> => {
       if (isSsrfBlocked(url)) return { url, alive: false, error: 'URL bloqueada por política de seguridad' };
+      const headers = buildVerificationHeaders();
       try {
         const res = await fetch(url, {
           method: 'HEAD',
           redirect: 'follow',
           signal: AbortSignal.timeout(8_000),
-          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; APA-Editor/1.0)' },
+          headers,
         });
-        // Si HEAD devuelve 405, intentar con GET (algunos servidores no soportan HEAD)
-        if (res.status === 405) {
+        // Si HEAD devuelve status ambiguo o error semántico, intentar con GET.
+        if (res.status === 405 || res.status >= 400) {
           const res2 = await fetch(url, {
             method: 'GET',
             redirect: 'follow',
             signal: AbortSignal.timeout(8_000),
-            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; APA-Editor/1.0)' },
+            headers: {
+              ...headers,
+              Range: 'bytes=0-0',
+            },
           });
-          return { url, alive: res2.status < 400, status: res2.status };
+          if (res2.status < 400 || isSoftAliveStatus(res2.status)) {
+            return { url, alive: true, status: res2.status };
+          }
+          return { url, alive: false, status: res2.status, error: `HTTP ${res2.status}` };
         }
         return { url, alive: res.status < 400, status: res.status };
       } catch (e: any) {
-        return { url, alive: false, error: e?.message ?? 'Error de conexión' };
+        try {
+          const res = await fetch(url, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: AbortSignal.timeout(10_000),
+            headers: {
+              ...headers,
+              Range: 'bytes=0-0',
+            },
+          });
+          if (res.status < 400 || isSoftAliveStatus(res.status)) {
+            return { url, alive: true, status: res.status };
+          }
+          return { url, alive: false, status: res.status, error: `HTTP ${res.status}` };
+        } catch (fallbackError: any) {
+          if (isLikelyAutomationBlock(fallbackError) || isLikelyAutomationBlock(e)) {
+            return {
+              url,
+              alive: false,
+              uncertain: true,
+              error: 'No verificable automáticamente: el servidor cerró o bloqueó la conexión no interactiva',
+            };
+          }
+          return { url, alive: false, error: fallbackError?.message ?? e?.message ?? 'Error de conexión' };
+        }
       }
     })
   );

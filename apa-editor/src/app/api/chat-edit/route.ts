@@ -56,7 +56,6 @@ import {
     buildPlanningPrompt,
     buildSectionPrompt,
     buildMainEditorPrompt,
-    buildNoToolsUsedHint,
     clampPageCount,
     selectPromptVariant,
 } from '@/lib/prompts';
@@ -301,6 +300,124 @@ function countWordsInBlocks(blocks: any[] | null | undefined): number {
     }, 0);
 }
 
+function buildToolExecutionKey(call: ToolCall): string {
+    const args = (call.args && typeof call.args === 'object' && !Array.isArray(call.args))
+        ? call.args as Record<string, unknown>
+        : {};
+
+    if (call.name === 'web_search' || call.name === 'search_document') {
+        const query = normalizePlannerTextArg(args.query);
+        const type = normalizePlannerTextArg(args.type);
+        return `${call.name}:${query ?? ''}:${type ?? ''}`;
+    }
+
+    if (call.name === 'grep_search') {
+        const regex = normalizePlannerTextArg(args.regex);
+        const type = normalizePlannerTextArg(args.type);
+        return `${call.name}:${regex ?? ''}:${type ?? ''}:${args.case_insensitive === false ? 'case' : 'nocase'}`;
+    }
+
+    if (call.name === 'read_blocks') {
+        const from = Number(args.from ?? 0);
+        const to = Number(args.to ?? from);
+        return `${call.name}:${from}-${to}`;
+    }
+
+    if (call.name === 'verify_links' || call.name === 'fetch_reference_content') {
+        const query = normalizePlannerTextArg(args.query);
+        const urls = Array.isArray(args.urls)
+            ? (args.urls as unknown[])
+                .map(item => typeof item === 'string' ? item.trim() : '')
+                .filter(Boolean)
+                .sort()
+            : [];
+        return `${call.name}:${query ?? ''}:${urls.join('|')}`;
+    }
+
+    if (call.name === 'read_version_blocks') {
+        return `${call.name}:${normalizePlannerTextArg(args.versionId) ?? 'latest'}:${normalizePlannerTextArg(args.type) ?? ''}:${normalizePlannerTextArg(args.query) ?? ''}`;
+    }
+
+    return `${call.name}:${JSON.stringify(args)}`;
+}
+
+function shouldRetryPlannerWebSearchWithGeneratedQueries(plannerQuery: string, userMessage: string, result: { sources?: Array<{ uri?: string }> }): boolean {
+    if ((result.sources?.length ?? 0) > 0) return false;
+    const normalizedPlanner = normalizeTextForMatching(plannerQuery);
+    const normalizedUser = normalizeTextForMatching(userMessage);
+    return Boolean(normalizedPlanner) && normalizedPlanner === normalizedUser;
+}
+
+function extractUrlsFromSingleReferenceBlock(block: any): string[] {
+    if (!block || block.type !== 'Reference') return [];
+    const urls = new Set<string>();
+    for (const url of extractRefUrls([block])) urls.add(url);
+    const metadataUrl = typeof block?.metadata?.url === 'string' ? block.metadata.url.trim() : '';
+    if (metadataUrl) urls.add(metadataUrl);
+    return [...urls];
+}
+
+function getUrlHostname(url: string): string | null {
+    try {
+        return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+    } catch {
+        return null;
+    }
+}
+
+function parseAliveVerifiedUrls(verifyContext: string): Set<string> {
+    const alive = new Set<string>();
+    for (const match of verifyContext.matchAll(/✅\s+(https?:\/\/\S+)\s+→\s+HTTP\s+\d+/g)) {
+        alive.add(match[1]!.trim());
+    }
+    return alive;
+}
+
+export function analyzeReferenceUrlDomainChanges(params: {
+    originalBlocks: any[];
+    finalBlocks: any[];
+    verifyContext: string;
+    evidenceText: string;
+}): { suspicious: boolean; detail: string } {
+    const aliveOriginalUrls = parseAliveVerifiedUrls(params.verifyContext);
+    const normalizedEvidence = normalizeTextForMatching(params.evidenceText);
+    const issues: string[] = [];
+
+    const maxLen = Math.max(params.originalBlocks.length, params.finalBlocks.length);
+    for (let i = 0; i < maxLen; i++) {
+        const before = params.originalBlocks[i];
+        const after = params.finalBlocks[i];
+        const beforeUrls = extractUrlsFromSingleReferenceBlock(before);
+        const afterUrls = extractUrlsFromSingleReferenceBlock(after);
+        if (beforeUrls.length === 0 || afterUrls.length === 0) continue;
+
+        const beforeHosts = new Set(beforeUrls.map(getUrlHostname).filter((value): value is string => Boolean(value)));
+        const addedUrls = afterUrls.filter(url => !beforeUrls.includes(url));
+        for (const addedUrl of addedUrls) {
+            const addedHost = getUrlHostname(addedUrl);
+            if (!addedHost) continue;
+            if (beforeHosts.has(addedHost)) continue;
+
+            const replacedAliveUrl = beforeUrls.find(url => aliveOriginalUrls.has(url));
+            const hostMentionedInEvidence = normalizedEvidence.includes(normalizeTextForMatching(addedHost));
+            if (replacedAliveUrl || !hostMentionedInEvidence) {
+                issues.push(`[${i}] ${replacedAliveUrl ?? beforeUrls[0]} -> ${addedUrl}`);
+            }
+        }
+    }
+
+    return {
+        suspicious: issues.length > 0,
+        detail: issues.slice(0, 5).join(' | '),
+    };
+}
+
+export function shouldPromoteEditScopeToReferences(currentScope: EditScope, toolCalls: ToolCall[] | null | undefined, hasReferenceBlocks: boolean): boolean {
+    if (currentScope === 'references' || !hasReferenceBlocks) return false;
+    const names = new Set((toolCalls ?? []).map(call => call.name));
+    return ['verify_links', 'correct_references', 'fetch_reference_content', 'audit_in_text_citations'].some(name => names.has(name));
+}
+
 function buildEffectiveMessage(message: string, history: { role: string; content: string }[]): string {
     const trimmed = message.trim();
     if (!trimmed || history.length === 0) return trimmed;
@@ -376,6 +493,61 @@ function selectRelevantReferenceBlocks(_message: string, blocks: any[]): any[] {
         .filter(block => scoreReferenceBlockForLookup(block) >= 4)
         .sort((a, b) => scoreReferenceBlockForLookup(b) - scoreReferenceBlockForLookup(a))
         .slice(0, 4);
+}
+
+function selectReferenceContentFetchUrls(blocks: any[], maxUrls = 6): string[] {
+    if (!Array.isArray(blocks) || blocks.length === 0) return [];
+
+    const prioritizedUrls = blocks
+        .filter(block => block?.type === 'Reference')
+        .map(block => ({
+            score: scoreReferenceBlockForLookup(block),
+            urls: extractRefUrls([block]),
+        }))
+        .filter(entry => entry.urls.length > 0)
+        .sort((a, b) => b.score - a.score);
+
+    const selected: string[] = [];
+    for (const entry of prioritizedUrls) {
+        for (const url of entry.urls) {
+            if (selected.includes(url)) continue;
+            selected.push(url);
+            if (selected.length >= maxUrls) return selected;
+        }
+    }
+
+    return extractRefUrls(blocks).slice(0, maxUrls);
+}
+
+function analyzeReferenceScopeEdit(originalBlocks: any[], finalBlocks: any[], opCount: number): { tooBroad: boolean; detail: string } {
+    if (!Array.isArray(originalBlocks) || !Array.isArray(finalBlocks)) {
+        return { tooBroad: false, detail: '' };
+    }
+
+    let changedBlocks = 0;
+    let nonReferenceChanges = 0;
+    const maxLen = Math.max(originalBlocks.length, finalBlocks.length);
+    for (let i = 0; i < maxLen; i++) {
+        if (JSON.stringify(originalBlocks[i] ?? null) === JSON.stringify(finalBlocks[i] ?? null)) continue;
+        changedBlocks++;
+        const beforeType = String(originalBlocks[i]?.type ?? '');
+        const afterType = String(finalBlocks[i]?.type ?? '');
+        if (beforeType !== 'Reference' && afterType !== 'Reference') {
+            nonReferenceChanges++;
+        }
+    }
+
+    const referenceCount = originalBlocks.filter((block: any) => block?.type === 'Reference').length;
+    const maxReasonableOps = Math.max(referenceCount + 12, 60);
+    const tooManyOps = opCount > maxReasonableOps;
+    const tooManyNonReferenceChanges = nonReferenceChanges > 8;
+    const tooManyTotalChanges = changedBlocks > Math.max(referenceCount + 12, 70);
+    const tooBroad = tooManyOps || tooManyNonReferenceChanges || tooManyTotalChanges;
+
+    return {
+        tooBroad,
+        detail: `ops=${opCount}, referencias=${referenceCount}, bloques cambiados=${changedBlocks}, cambios fuera de referencias=${nonReferenceChanges}`,
+    };
 }
 
 async function buildPublicReferenceLookupContext(message: string, blocks: any[]): Promise<string> {
@@ -599,6 +771,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
     apiKey?: string;
     githubToken?: string;
     copilotModel?: string;
+    copilotReasoningEffort?: string;
     fallbackModels: GeminiRestModelId[];
     cliFallbackToApiEnabled: boolean;
     claudeCodePath?: string;
@@ -648,6 +821,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
             apiKey: params.apiKey,
             githubToken: params.githubToken,
             copilotModel: params.copilotModel,
+            copilotReasoningEffort: params.copilotReasoningEffort,
             fallbackModels: params.fallbackModels,
             cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
             claudeCodePath: params.claudeCodePath,
@@ -680,6 +854,7 @@ async function generateWithProvider(params: {
     apiKey?: string;
     githubToken?: string;
     copilotModel?: string;
+    copilotReasoningEffort?: string;
     fallbackModels: GeminiRestModelId[];
     cliFallbackToApiEnabled: boolean;
     claudeCodePath?: string;
@@ -701,6 +876,7 @@ async function generateWithProvider(params: {
         apiKey: params.apiKey,
         githubToken: params.githubToken,
         copilotModel: params.copilotModel,
+        copilotReasoningEffort: params.copilotReasoningEffort,
         fallbackModels: params.fallbackModels,
         cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
         claudeCodePath: params.claudeCodePath,
@@ -728,6 +904,7 @@ export async function runLongFormSubagents(params: {
     apiKey?: string;
     githubToken?: string;
     copilotModel?: string;
+    copilotReasoningEffort?: string;
     fallbackModels: GeminiRestModelId[];
     cliFallbackToApiEnabled: boolean;
     send: (data: object) => Promise<void>;
@@ -810,6 +987,7 @@ export async function runLongFormSubagents(params: {
                         apiKey: params.apiKey,
                         githubToken: params.githubToken,
                         copilotModel: params.copilotModel,
+                        copilotReasoningEffort: params.copilotReasoningEffort,
                         fallbackModels,
                         cliFallbackToApiEnabled: params.cliFallbackToApiEnabled,
                         claudeCodePath: params.claudeCodePath,
@@ -917,12 +1095,151 @@ async function classifyEditScopeLLM(
     try {
         const result = await Promise.race([
             callModel(systemPrompt, prompt),
-            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
+            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), CLASSIFY_SCOPE_TIMEOUT_MS)),
         ]);
         const clean = result.trim().toLowerCase().replace(/[^a-z]/g, '') as EditScope;
         return VALID_SCOPES.includes(clean) ? clean : 'full';
     } catch {
         return 'full';
+    }
+}
+
+export async function reconcileToolPlanWithAi(params: {
+    message: string;
+    plannedCalls: ToolCall[] | null | undefined;
+    hasReferenceBlocks: boolean;
+    hasDocument: boolean;
+    editScope: EditScope;
+    availableToolNames: Set<string>;
+    callModel: (systemPrompt: string, prompt: string) => Promise<string>;
+}): Promise<ToolCall[] | null> {
+    const rawPlannedCalls = params.plannedCalls ?? [];
+    const structurallyValidCalls = normalizePlannedCalls(rawPlannedCalls) ?? [];
+    const droppedInvalidCalls = structurallyValidCalls.length !== rawPlannedCalls.length;
+
+    if (!params.hasDocument) return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+    if (!params.hasReferenceBlocks) return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+    if (
+        !params.availableToolNames.has('correct_references')
+        && !params.availableToolNames.has('verify_links')
+        && !params.availableToolNames.has('web_search')
+    ) {
+        return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+    }
+
+    const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
+    const asksForReviewSignals = structurallyValidCalls.some(call =>
+        ['web_search', 'verify_links', 'correct_references', 'audit_in_text_citations'].includes(call.name),
+    );
+    const shouldValidatePlan = droppedInvalidCalls
+        || structurallyValidCalls.length === 0
+        || structurallyValidCalls.every(call => inspectionOnlyToolNames.has(call.name))
+        || asksForReviewSignals
+        || params.editScope === 'references';
+    if (!shouldValidatePlan) return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+
+    const systemPrompt = [
+        'Eres un validador de suficiencia para planes de herramientas en un editor académico.',
+        'Tu tarea es decidir si el plan actual es suficiente o si faltan herramientas para verificar referencias y URLs correctamente.',
+        'correct_references: corrige y normaliza la lista de referencias existentes en APA 7.',
+        'verify_links: verifica URLs o DOIs presentes en las referencias existentes.',
+        'web_search: contrasta en internet si una URL o referencia apunta al destino correcto cuando el usuario pide buscar en internet o validar semánticamente el destino.',
+        'Si el usuario pide agregar referencias nuevas o buscar fuentes nuevas, NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
+        'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
+        'Devuelve exclusivamente JSON válido con esta forma: {"needWebSearch":true|false,"needVerifyLinks":true|false,"needCorrectReferences":true|false}.',
+    ].join(' ');
+    const prompt = [
+        `Mensaje del usuario: ${JSON.stringify(params.message)}`,
+        `Edit scope detectado: ${params.editScope}`,
+        `Herramientas ya planeadas: ${JSON.stringify(structurallyValidCalls.map(call => call.name))}`,
+        'Decide si faltan herramientas para que el plan quede completo.',
+    ].join('\n');
+
+    try {
+        const raw = await Promise.race([
+            params.callModel(systemPrompt, prompt),
+            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), PLANNER_RECONCILIATION_TIMEOUT_MS)),
+        ]);
+        const parsed = robustJsonParse(
+            extractJsonObject(sanitizeJsonControlChars(raw)),
+            jsonrepair,
+        ) as { needWebSearch?: boolean; needCorrectReferences?: boolean; needVerifyLinks?: boolean } | null;
+        if (!parsed) return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+
+        const reconciled = [...structurallyValidCalls];
+        const plannedNames = new Set(reconciled.map(call => call.name));
+
+        if (parsed.needWebSearch && params.availableToolNames.has('web_search') && !plannedNames.has('web_search')) {
+            reconciled.push({ name: 'web_search', args: { query: params.message } });
+            plannedNames.add('web_search');
+        }
+        if (parsed.needVerifyLinks && params.availableToolNames.has('verify_links') && !plannedNames.has('verify_links')) {
+            reconciled.push({ name: 'verify_links', args: { urls: [] } });
+            plannedNames.add('verify_links');
+        }
+        if (parsed.needCorrectReferences && params.availableToolNames.has('correct_references') && !plannedNames.has('correct_references')) {
+            reconciled.push({ name: 'correct_references', args: {} });
+            plannedNames.add('correct_references');
+        }
+
+        return reconciled.length > 0 ? reconciled : null;
+    } catch (error) {
+        warn('reconcileToolPlanWithAi failed, using planner result as-is:', error);
+        return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+    }
+}
+
+export async function buildNoToolsRetryHintWithAi(params: {
+    message: string;
+    hasDocument: boolean;
+    availableToolNames: Set<string>;
+    callModel: (systemPrompt: string, prompt: string) => Promise<string>;
+}): Promise<string | null> {
+    const canReadDocument = params.hasDocument && (
+        params.availableToolNames.has('read_blocks')
+        || params.availableToolNames.has('search_document')
+        || params.availableToolNames.has('grep_search')
+    );
+    const canSearchWeb = params.availableToolNames.has('web_search');
+    if (!canReadDocument && !canSearchWeb) return null;
+
+    const systemPrompt = [
+        'Eres un validador de recuperación para un planner que devolvió cero herramientas.',
+        'Debes decidir si conviene reintentar el planner con un recordatorio sobre lectura del documento, búsqueda web o ambos.',
+        'Razona por intención del usuario y suficiencia del plan, no por palabras sueltas.',
+        'Devuelve exclusivamente JSON válido con esta forma: {"retry":true|false,"needDocumentRead":true|false,"needWebSearch":true|false}.',
+    ].join(' ');
+    const prompt = [
+        `Mensaje del usuario: ${JSON.stringify(params.message)}`,
+        `Hay documento disponible: ${params.hasDocument ? 'sí' : 'no'}`,
+        `Herramientas disponibles: ${JSON.stringify(Array.from(params.availableToolNames).sort())}`,
+        'El planner devolvió []. Decide si un reintento con recordatorio sería útil.',
+    ].join('\n');
+
+    try {
+        const raw = await Promise.race([
+            params.callModel(systemPrompt, prompt),
+            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), PLANNER_RECONCILIATION_TIMEOUT_MS)),
+        ]);
+        const parsed = robustJsonParse(
+            extractJsonObject(sanitizeJsonControlChars(raw)),
+            jsonrepair,
+        ) as { retry?: boolean; needDocumentRead?: boolean; needWebSearch?: boolean } | null;
+        if (!parsed?.retry) return null;
+
+        const hintParts: string[] = [];
+        if (parsed.needWebSearch && canSearchWeb) {
+            hintParts.push('incluye `web_search` si necesitas verificar datos externos, URLs o destinos fuera del documento');
+        }
+        if (parsed.needDocumentRead && canReadDocument) {
+            hintParts.push('incluye `read_blocks`, `search_document` o `grep_search` si necesitas inspeccionar el contenido real del documento');
+        }
+        if (hintParts.length === 0) return null;
+
+        return `\n\n[HINT PLANNER: No devuelvas [] si todavía falta evidencia para completar la tarea; ${hintParts.join(' y ')}.]`;
+    } catch (error) {
+        warn('buildNoToolsRetryHintWithAi failed, skipping planner retry hint:', error);
+        return null;
     }
 }
 
@@ -1315,10 +1632,58 @@ function getAvailableToolDeclarations(options: {
     return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool, ...versionTools];
 }
 
+function normalizePlannerTextArg(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (['undefined', 'null', 'nan'].includes(trimmed.toLowerCase())) return null;
+    return trimmed;
+}
+
+function sanitizePlannedCall(call: ToolCall): ToolCall | null {
+    const args = (call.args && typeof call.args === 'object' && !Array.isArray(call.args))
+        ? { ...(call.args as Record<string, unknown>) }
+        : {};
+
+    if (call.name === 'grep_search') {
+        const regex = normalizePlannerTextArg(args.regex);
+        if (!regex) return null;
+        return { ...call, args: { ...args, regex } };
+    }
+
+    if (call.name === 'search_document') {
+        const query = normalizePlannerTextArg(args.query);
+        const type = normalizePlannerTextArg(args.type);
+        if (!query && !type) return null;
+        if (!query) delete args.query;
+        if (!type) delete args.type;
+        return {
+            ...call,
+            args: {
+                ...args,
+                ...(query ? { query } : {}),
+                ...(type ? { type } : {}),
+            },
+        };
+    }
+
+    if (call.name === 'web_search') {
+        const query = normalizePlannerTextArg(args.query);
+        if (!query) return null;
+        return { ...call, args: { ...args, query } };
+    }
+
+    return { ...call, args };
+}
 
 function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
     if (!plannedCalls || plannedCalls.length === 0) return null;
-    return plannedCalls.map(call => {
+    const sanitized = plannedCalls
+        .map(sanitizePlannedCall)
+        .filter((call): call is ToolCall => Boolean(call));
+    if (sanitized.length === 0) return null;
+
+    return sanitized.map(call => {
         if (call.name !== 'read_blocks') return call;
 
         const args = call.args ?? {};
@@ -1367,7 +1732,9 @@ function parsePlannedCallsFromJson(raw: string): ToolCall[] | null {
     }
 }
 
-const PLANNER_REST_TIMEOUT_MS = 30_000;
+const PLANNER_REST_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_REST_TIMEOUT_MS', 120_000);
+const PLANNER_RECONCILIATION_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_RECONCILIATION_TIMEOUT_MS', 20_000);
+const CLASSIFY_SCOPE_TIMEOUT_MS = parsePositiveIntEnv('CLASSIFY_SCOPE_TIMEOUT_MS', 10_000);
 
 export function buildPlannerModelSequence(fallbackModels: GeminiRestModelId[]): GeminiRestModelId[] {
     return Array.from(new Set(fallbackModels));
@@ -1548,6 +1915,7 @@ async function planToolCallsWithCopilot(
     githubToken: string,
     availableTools: ToolDeclaration[],
     copilotModel?: string,
+    copilotReasoningEffort?: string,
     toolContext: string = '',
     memoryContext: string = '',
     executedTools: string[] = [],
@@ -1563,6 +1931,7 @@ async function planToolCallsWithCopilot(
         const payload = await createCopilotChatCompletion({
             githubToken,
             model: copilotModel,
+            reasoningEffort: copilotReasoningEffort as any,
             messages: [
                 {
                     role: 'system',
@@ -1790,6 +2159,7 @@ export async function planToolCalls(
         apiKey?: string;
         githubToken?: string;
         copilotModel?: string;
+        copilotReasoningEffort?: string;
         fallbackModels?: GeminiRestModelId[];
         cliFallbackToApiEnabled?: boolean;
         memoryContext?: string;
@@ -1832,7 +2202,7 @@ export async function planToolCalls(
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
-            message, docTitle, options.githubToken, availableTools, options.copilotModel,
+            message, docTitle, options.githubToken, availableTools, options.copilotModel, options.copilotReasoningEffort,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
         );
@@ -1948,7 +2318,11 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
         if (toolName === 'grep_search') {
             detail = ` [regex: "${args.regex}"${args.case_insensitive === false ? '' : ' (i)'}${args.type ? `, type: ${args.type}` : ''}]`;
         } else if (toolName === 'web_search' || toolName === 'search_document') {
-            detail = ` [query: "${args.query}"${args.type ? `, type: ${args.type}` : ''}]`;
+            const query = normalizePlannerTextArg(args.query);
+            const queryDetail = query ? `query: "${query}"` : null;
+            const typeDetail = args.type ? `type: ${args.type}` : null;
+            const parts = [queryDetail, typeDetail].filter(Boolean);
+            detail = parts.length > 0 ? ` [${parts.join(', ')}]` : '';
         } else if (toolName === 'read_blocks') {
             detail = formatReadBlocksArgsDetail(args);
         } else if (toolName === 'resolve_doi') {
@@ -2070,7 +2444,7 @@ async function executeTool(
         try {
             // Usar la query específica del planner si la proveyó; si no, generar queries con LLM
             const plannerQuery = typeof call.args.query === 'string' ? call.args.query.trim() : '';
-            const queries = plannerQuery
+            let queries = plannerQuery
                 ? [plannerQuery]
                 : await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
             if (chain) {
@@ -2118,7 +2492,27 @@ async function executeTool(
                     }
                 }
                 : undefined;
-            const { result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel, onSearchProgress);
+            let { result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel, onSearchProgress);
+            if (plannerQuery && shouldRetryPlannerWebSearchWithGeneratedQueries(plannerQuery, userMessage, result)) {
+                const fallbackQueries = await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
+                const dedupedFallback = fallbackQueries.filter(query =>
+                    normalizeTextForMatching(query) !== normalizeTextForMatching(plannerQuery),
+                );
+                if (dedupedFallback.length > 0) {
+                    if (chain) {
+                        const fallbackStep = addStep(chain, {
+                            phase: 'execute',
+                            label: 'Búsqueda web refinada',
+                            detail: `"${dedupedFallback[0]!.slice(0, 60)}"`,
+                            toolName: 'web_search',
+                            status: 'running',
+                        });
+                        await send({ reasoning_step: fallbackStep });
+                    }
+                    queries = dedupedFallback;
+                    ({ result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel, onSearchProgress));
+                }
+            }
             await send({ status: 'thinking' });
             return buildWebSearchContext(result, mode);
         } catch (e) {
@@ -2151,14 +2545,16 @@ async function executeTool(
             const results = await verifyUrls(urlsToCheck);
             const lines = results.map(r =>
                 r.alive
-                    ? `✅ ${r.url} → HTTP ${r.status} (activa)`
-                    : `❌ ${r.url} → ${r.error ?? `HTTP ${r.status}`} (inactiva)`,
+                    ? `✅ ${r.url} → HTTP ${r.status} (activa o accesible)`
+                    : r.uncertain
+                        ? `⚠️ ${r.url} → ${r.error ?? 'No verificable automáticamente'}`
+                        : `❌ ${r.url} → ${r.error ?? `HTTP ${r.status}`} (inactiva)`,
             );
             await send({ status: 'thinking' });
             return [
-                'VERIFICACIÓN REAL DE URLs (comprobadas mediante HTTP — resultados 100% reales, no inferidos):',
+                'VERIFICACIÓN REAL DE URLs (comprobadas mediante HTTP — distingue activas, inactivas y casos no verificables automáticamente):',
                 lines.join('\n'),
-                '\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina o corrige las referencias cuya URL esté marcada con ❌. Si la fuente sigue siendo válida pero la URL falló, mantén la referencia SIN URL.',
+                '\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina o corrige solo las referencias cuya URL esté marcada con ❌. Si está marcada con ⚠️, NO la reemplaces automáticamente: requiere validación manual o evidencia web adicional.',
             ].join('\n');
         } catch (e) {
             await send({ status: 'thinking' });
@@ -2171,7 +2567,7 @@ async function executeTool(
         await send({ status: 'searching' });
         const query = String(call.args.query ?? '').trim();
         const urlsArg = Array.isArray(call.args.urls) ? (call.args.urls as string[]) : [];
-        const urlsToFetch = urlsArg.length > 0 ? urlsArg : extractRefUrls(blocks);
+        const urlsToFetch = urlsArg.length > 0 ? urlsArg : selectReferenceContentFetchUrls(blocks);
 
         if (urlsToFetch.length === 0) {
             await send({ status: 'thinking' });
@@ -2368,7 +2764,8 @@ async function executeTool(
     if (call.name === 'search_document') {
         const query = String(call.args.query ?? '').toLowerCase().trim();
         const typeFilter = call.args.type ? String(call.args.type).trim() : null;
-        const radius = Math.min(5, Math.max(0, Number(call.args.context_radius ?? 2)));
+        const defaultRadius = !query && typeFilter === 'Reference' ? 0 : 2;
+        const radius = Math.min(5, Math.max(0, Number(call.args.context_radius ?? defaultRadius)));
         const fullJson = Boolean(call.args.full_json ?? false);
         if (!query && !typeFilter) return 'Parámetros insuficientes: proporciona query o type.';
         if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
@@ -2649,6 +3046,7 @@ export async function POST(req: Request) {
         apiKey: bodyApiKey,
         githubToken,
         copilotModel,
+        copilotReasoningEffort,
         fallbackModels: rawFallbackModels,
         webSearchPrimaryModel,
         cliFallbackToApiEnabled = false,
@@ -2730,6 +3128,7 @@ export async function POST(req: Request) {
                     apiKey: bodyApiKey,
                     githubToken,
                     copilotModel,
+                    copilotReasoningEffort,
                     fallbackModels,
                     cliFallbackToApiEnabled,
                     claudeCodePath,
@@ -2771,10 +3170,10 @@ export async function POST(req: Request) {
 
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
             // Usa clasificación LLM minimal (con timeout 2s + fallback a 'full') para docs grandes
-            const editScope = hasDocument
+            let editScope = hasDocument
                 ? await classifyEditScopeLLM(effectiveMessage, blocks.length, callModelForSummary)
                 : 'full';
-            const sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
+            let sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
 
             // Cargar skills para routing hints en el planner
@@ -2812,6 +3211,14 @@ export async function POST(req: Request) {
             let longFormToolApplied = false;
 
             const effectiveApiKey = (webSearchApiKey as string | undefined)?.trim() || (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
+            const availablePlannerToolNames = new Set(
+                getAvailableToolDeclarations({
+                    provider,
+                    apiKey: effectiveApiKey,
+                    codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
+                    sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+                }).map(tool => tool.name),
+            );
             const memoryContext = formatMemoryForPrompt(Array.isArray(userMemory) ? (userMemory as MemoryEntry[]) : []);
             const docTitle =
                 blocks?.find((b: any) => b.type === 'TitlePage')?.metadata?.title?.trim()
@@ -2831,6 +3238,7 @@ export async function POST(req: Request) {
                 apiKey: bodyApiKey as string | undefined,
                 githubToken: githubToken as string | undefined,
                 copilotModel: copilotModel as string | undefined,
+                copilotReasoningEffort: copilotReasoningEffort as string | undefined,
                 fallbackModels,
                 cliFallbackToApiEnabled,
                 claudeCodePath: claudeCodePath as string | undefined,
@@ -2857,6 +3265,7 @@ export async function POST(req: Request) {
             const documentReadRanges = new Set<string>(); // AR-4: rangos de bloques ya leídos
             const fetchedBlockIndices = new Set<number>(); // índices ya leídos con JSON completo (search_document full_json)
             const executedToolNames: string[] = [];
+            const executedToolKeys = new Set<string>();
             const loopDetectionState = createLoopDetectionState();
 
             // Clasificar complejidad y determinar maxLoops dinámico
@@ -2891,12 +3300,13 @@ export async function POST(req: Request) {
                 const loopProgressNote = loopCount > 0
                     ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote} Si ya tienes toda la información necesaria, NO llames más herramientas — el planner devolverá lista vacía y pasará a generación.]`
                     : '';
-                const currentToolCalls = await planToolCalls(effectiveMessage, docTitle, {
+                const plannedToolCalls = await planToolCalls(effectiveMessage, docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
                     zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
                     githubToken: githubToken as string | undefined,
                     copilotModel: copilotModel as string | undefined,
+                    copilotReasoningEffort: copilotReasoningEffort as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
                     memoryContext,
@@ -2918,10 +3328,26 @@ export async function POST(req: Request) {
                     ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                     sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                 }, toolContextStr + loopProgressNote);
+                const currentToolCalls = await reconcileToolPlanWithAi({
+                    message: effectiveMessage,
+                    plannedCalls: plannedToolCalls,
+                    hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
+                    hasDocument,
+                    editScope,
+                    availableToolNames: availablePlannerToolNames,
+                    callModel: callModelForSummary,
+                });
+                if (shouldPromoteEditScopeToReferences(editScope, currentToolCalls, Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'))) {
+                    editScope = 'references';
+                    sectionInfo = extractSection('references', blocks);
+                }
 
-                // Filtrar herramientas ya ejecutadas — web_search y search_document pueden repetirse con queries/tipos distintos
+                // Filtrar herramientas ya ejecutadas — las repetibles solo se reejecutan con firma distinta
                 const repeatable = new Set(['web_search', 'search_document', 'read_blocks', 'list_document_versions', 'read_version_blocks']);
-                let callsToRun = (currentToolCalls ?? []).filter(c => repeatable.has(c.name) || !executedToolNames.includes(c.name));
+                let callsToRun = (currentToolCalls ?? []).filter(c => {
+                    if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
+                    return !executedToolKeys.has(buildToolExecutionKey(c));
+                });
 
                 // Patrón Cline: si el planner planificó search_document y read_blocks en la misma ronda,
                 // descartar los read_blocks — el próximo loop tendrá el resultado del search y podrá
@@ -2963,7 +3389,12 @@ export async function POST(req: Request) {
                 if (callsToRun.length === 0) {
                     // FN-3: en la primera iteración, verificar si el planner omitió herramientas necesarias
                     if (loopCount === 0) {
-                        const hint = buildNoToolsUsedHint(effectiveMessage, hasDocument);
+                        const hint = await buildNoToolsRetryHintWithAi({
+                            message: effectiveMessage,
+                            hasDocument,
+                            availableToolNames: availablePlannerToolNames,
+                            callModel: callModelForSummary,
+                        });
                         if (hint) {
                             const retriedCalls = await planToolCalls(effectiveMessage, docTitle, {
                                 provider,
@@ -2971,6 +3402,7 @@ export async function POST(req: Request) {
                                 zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
                                 githubToken: githubToken as string | undefined,
                                 copilotModel: copilotModel as string | undefined,
+                                copilotReasoningEffort: copilotReasoningEffort as string | undefined,
                                 fallbackModels,
                                 cliFallbackToApiEnabled,
                                 memoryContext,
@@ -2991,7 +3423,19 @@ export async function POST(req: Request) {
                                 ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                                 sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                             }, toolContextStr + hint);
-                            const filteredRetry = (retriedCalls ?? []).filter(c => !executedToolNames.includes(c.name));
+                            const reconciledRetry = await reconcileToolPlanWithAi({
+                                message: effectiveMessage,
+                                plannedCalls: retriedCalls,
+                                hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
+                                hasDocument,
+                                editScope,
+                                availableToolNames: availablePlannerToolNames,
+                                callModel: callModelForSummary,
+                            });
+                            const filteredRetry = (reconciledRetry ?? []).filter(c => {
+                                if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
+                                return !executedToolKeys.has(buildToolExecutionKey(c));
+                            });
                             if (filteredRetry.length > 0) {
                                 callsToRun = filteredRetry;
                                 // continuar con las herramientas del retry
@@ -3116,6 +3560,7 @@ export async function POST(req: Request) {
                     apiKey: bodyApiKey as string | undefined,
                     githubToken: githubToken as string | undefined,
                     copilotModel: copilotModel as string | undefined,
+                    copilotReasoningEffort: copilotReasoningEffort as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
                     claudeCodePath: claudeCodePath as string | undefined,
@@ -3147,6 +3592,7 @@ export async function POST(req: Request) {
                             });
                             logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
                             executedToolNames.push(call.name);
+                            executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
                             await markStep(call, 'completed');
                             continue;
@@ -3159,6 +3605,7 @@ export async function POST(req: Request) {
                             parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
                             logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
                             executedToolNames.push(call.name);
+                            executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
                             await markStep(call, 'completed');
                             continue;
@@ -3175,6 +3622,7 @@ export async function POST(req: Request) {
                             });
                             logToolCall(call.name, Date.now() - t0audit, 0, call.args);
                             executedToolNames.push(call.name);
+                            executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
                             await markStep(call, 'completed');
                             continue;
@@ -3214,6 +3662,7 @@ export async function POST(req: Request) {
                             });
                             logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
                             executedToolNames.push(call.name);
+                            executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
                             await markStep(call, 'completed');
                             continue;
@@ -3231,6 +3680,7 @@ export async function POST(req: Request) {
                                 }
                             }
                             executedToolNames.push(call.name);
+                            executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
                             continue;
                         }
@@ -3238,8 +3688,10 @@ export async function POST(req: Request) {
                         // (en lugar de crear un segundo step duplicado)
                         let plannedStep = plannedSteps.get(call);
                         if (call.name === 'search_document' || call.name === 'grep_search') {
-                            const sqQuery = String(call.args.query ?? call.args.regex ?? '');
-                            const dynamicDetail = `"${sqQuery.slice(0, 50)}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`;
+                            const sqQuery = normalizePlannerTextArg(call.args.query ?? call.args.regex);
+                            const dynamicDetail = sqQuery
+                                ? `"${sqQuery.slice(0, 50)}"${call.args.type ? ` · tipo: ${call.args.type}` : ''}`
+                                : (call.args.type ? `tipo: ${call.args.type}` : '');
                             if (plannedStep) {
                                 // Actualizar el Map con el detail dinámico para que markStep('completed') lo preserva
                                 plannedStep = { ...plannedStep, detail: dynamicDetail };
@@ -3279,6 +3731,7 @@ export async function POST(req: Request) {
                         const result = guardToolResult(rawResult, call.name);
                         logToolCall(call.name, Date.now() - toolStartMs, result.length, call.args);
                         executedToolNames.push(call.name);
+                        executedToolKeys.add(buildToolExecutionKey(call));
                         // Formato estructurado por herramienta (inspirado en Cline's tool_result injection)
                         const toolResultEntry = [
                             '',
@@ -3476,6 +3929,7 @@ export async function POST(req: Request) {
                     apiKey: bodyApiKey as string | undefined,
                     githubToken: githubToken as string | undefined,
                     copilotModel: copilotModel as string | undefined,
+                    copilotReasoningEffort: copilotReasoningEffort as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
                     claudeCodePath: claudeCodePath as string | undefined,
@@ -3571,6 +4025,19 @@ export async function POST(req: Request) {
                 });
                 await send({ reasoning_step: generationStep });
 
+                const executedSkillNames = Array.from(new Set(executedToolNames.filter(name => name.startsWith('skill_'))))
+                    .map(name => name.replace(/^skill_/, ''));
+                const executionEvidenceContext = [
+                    '\nEVIDENCIA DE EJECUCIÓN REAL:',
+                    `- Herramientas ejecutadas con éxito: ${executedToolNames.length > 0 ? executedToolNames.join(', ') : 'ninguna'}.`,
+                    `- Verificación HTTP de URLs: ${executedToolNames.includes('verify_links') ? 'sí' : 'no'}.`,
+                    `- Búsqueda web con fuentes: ${webContext ? 'sí' : 'no'}.`,
+                    `- Lectura del contenido de URLs: ${executedToolNames.includes('fetch_reference_content') ? 'sí' : 'no'}.`,
+                    `- Corrección formal de referencias: ${referenceCorrectionResult ? 'sí' : 'no'}.`,
+                    `- Skills realmente cargadas: ${executedSkillNames.length > 0 ? executedSkillNames.join(', ') : 'ninguna'}.`,
+                    'REGLA CRÍTICA: En la explicación final, NO afirmes acciones que no estén respaldadas por la evidencia anterior. Si no se ejecutó correct_references, no digas que corregiste APA 7. Si no hubo fuentes web suficientes, no afirmes validación semántica total.',
+                ].join('\n');
+
                 const prompt = buildMainEditorPrompt({
                     webContext,
                     verifyContext,
@@ -3590,6 +4057,7 @@ export async function POST(req: Request) {
                     commentContext,
                     focalIndices,
                     documentToolContext: documentToolContext || undefined,
+                    executionEvidenceContext,
                     promptVariant: selectPromptVariant(provider),
                     toolContextLength: (documentToolContext ?? '').length,
                 }) + retryGenContext;
@@ -3624,6 +4092,7 @@ export async function POST(req: Request) {
                     apiKey: bodyApiKey as string | undefined,
                     githubToken: githubToken as string | undefined,
                     copilotModel: copilotModel as string | undefined,
+                    copilotReasoningEffort: copilotReasoningEffort as string | undefined,
                     fallbackModels,
                     cliFallbackToApiEnabled,
                     claudeCodePath: claudeCodePath as string | undefined,
@@ -3998,6 +4467,7 @@ export async function POST(req: Request) {
                                     apiKey: bodyApiKey as string | undefined,
                                     githubToken: githubToken as string | undefined,
                                     copilotModel: copilotModel as string | undefined,
+                                    copilotReasoningEffort: copilotReasoningEffort as string | undefined,
                                     fallbackModels,
                                     cliFallbackToApiEnabled,
                                     claudeCodePath: claudeCodePath as string | undefined,
@@ -4020,6 +4490,61 @@ export async function POST(req: Request) {
                     }
 
                     // ── Verificación sincrónica de los bloques generados ────────────────────
+                    if (finalBlocks && editScope === 'references' && !sectionInfo) {
+                        const opCount = Array.isArray(parsed?.ops) ? parsed.ops.length : 0;
+                        const referenceScopeAnalysis = analyzeReferenceScopeEdit(blocks ?? [], finalBlocks, opCount);
+                        if (referenceScopeAnalysis.tooBroad && generationAttempt < 2) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            retryGenContext = [
+                                '\n\n[CORRECCIÓN AUTOMÁTICA: tu edición de referencias afectó demasiados bloques del documento.]',
+                                `Diagnóstico: ${referenceScopeAnalysis.detail}`,
+                                'En este intento debes limitarte a la bibliografía existente.',
+                                'Reglas obligatorias:',
+                                '- Modifica solo bloques Reference o URLs dentro de referencias.',
+                                '- No reescribas el documento completo.',
+                                '- Si solo cambia una URL dentro de una referencia, usa patch_text o modify sobre ese bloque puntual.',
+                                '- No cambies párrafos, headings ni secciones fuera de References.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, {
+                                phase: 'reflect',
+                                label: 'Reintentando — alcance excesivo',
+                                detail: referenceScopeAnalysis.detail,
+                                outcome: 'failed',
+                            });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
+                        }
+                    }
+
+                    if (finalBlocks && editScope === 'references') {
+                        const suspiciousUrlChanges = analyzeReferenceUrlDomainChanges({
+                            originalBlocks: blocks ?? [],
+                            finalBlocks,
+                            verifyContext,
+                            evidenceText: `${webContext}\n${toolContextStr}`,
+                        });
+                        if (suspiciousUrlChanges.suspicious && generationAttempt < 2) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            retryGenContext = [
+                                '\n\n[CORRECCIÓN AUTOMÁTICA: cambiaste una URL de referencia por un dominio sospechoso o no respaldado.]',
+                                `Diagnóstico: ${suspiciousUrlChanges.detail}`,
+                                'Reglas obligatorias para este reintento:',
+                                '- No sustituyas una URL cuyo dominio original ya estaba activo, salvo evidencia externa inequívoca del mismo recurso.',
+                                '- No cambies a un dominio que no aparezca en la evidencia obtenida por verify_links/web_search/fetch_reference_content.',
+                                '- Si la URL original ya funcionaba, consérvala.',
+                                '- Si necesitas corregir una referencia, cambia solo el bloque puntual afectado.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, {
+                                phase: 'reflect',
+                                label: 'Reintentando — URL sospechosa',
+                                detail: suspiciousUrlChanges.detail,
+                                outcome: 'failed',
+                            });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
+                        }
+                    }
+
                     if (finalBlocks) {
                         await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'ok' } });
                         const verificationData = verifyGeneratedBlocks(

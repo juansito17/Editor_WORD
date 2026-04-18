@@ -37,7 +37,7 @@
     },
     {
         "name": "verify_links",
-        "description": "Verifica si las URLs presentes en las referencias del documento están activas (HTTP 200) o muertas (404, timeout, error). Úsala cuando el usuario pida verificar, comprobar, revisar o chequear los links, URLs o referencias del documento.",
+        "description": "Verifica si las URLs presentes en las referencias del documento están activas, restringidas o realmente caídas. Distingue entre enlaces inaccesibles para clientes automáticos y enlaces verdaderamente rotos. Úsala cuando el usuario pida verificar, comprobar, revisar o chequear los links, URLs o referencias del documento.",
         "parameters": {
             "type": "object",
             "properties": {
