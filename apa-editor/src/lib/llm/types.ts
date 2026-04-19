@@ -30,6 +30,10 @@ export interface LLMStreamOptions {
     thinkingBudget?: number;
     /** Cuando es false, el proveedor no emite chunks \x00THOUGHT\x00. */
     includeThoughts?: boolean;
+    /** Tools opcionales para providers con function calling nativo. */
+    tools?: unknown[];
+    /** tool_choice opcional para providers que lo soportan. */
+    toolChoice?: unknown;
     /** Claude Code: ID para iniciar sesión nueva (--session-id) */
     sessionId?: string;
     /** Claude Code: ID para reanudar sesión existente (--resume) */
@@ -91,16 +95,25 @@ export type GeminiRestModelId =
     | 'gemma-4-31b-it';
 
 export type ZaiModelId =
+    | 'glm-5.1'
     | 'glm-5'
     | 'glm-5-turbo'
+    | 'glm-5v-turbo'
     | 'glm-4.7'
     | 'glm-4.7-flash'
     | 'glm-4.7-flashx'
+    | 'glm-4.6'
     | 'glm-4.6v'
+    | 'glm-4.5'
+    | 'glm-4.5-air'
+    | 'glm-4.5-x'
+    | 'glm-4.5-airx'
+    | 'glm-4.5-flash'
     | 'glm-4.5v'
     | 'glm-4'
     | 'glm-4-flash'
-    | 'glm-4v';
+    | 'glm-4v'
+    | 'glm-4-32b-0414-128k';
 
 export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
     'gemini-2.5-flash',
@@ -130,6 +143,7 @@ export const OLLAMA_SUGGESTED_MODELS: string[] = [
 ];
 
 export const DEFAULT_ZAI_MODELS: ZaiModelId[] = [
+    'glm-5.1',
     'glm-5',
     'glm-5-turbo',
     'glm-4.7',

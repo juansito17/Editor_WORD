@@ -51,6 +51,7 @@ type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 type CodexTextVerbosity = 'low' | 'medium' | 'high';
 type CodexNativeWebSearchMode = 'cached' | 'live';
 type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
+type ZaiWebSearchBackend = 'gemini' | 'zai';
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
@@ -99,6 +100,7 @@ const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
 const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
 const DEFAULT_CODEX_REASONING_EFFORT: CodexReasoningEffort = 'medium';
 const DEFAULT_CODEX_TEXT_VERBOSITY: CodexTextVerbosity = 'medium';
+const DEFAULT_ZAI_WEB_SEARCH_BACKEND: ZaiWebSearchBackend = 'zai';
 
 interface Comment {
   id: string;
@@ -432,8 +434,8 @@ export default function Home() {
     return (CLAUDE_CODE_MODEL_OPTIONS as readonly string[]).includes(stored ?? '') ? stored as ClaudeCodeModelId : DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
   });
   const [zaiModel, setZaiModel] = useState<string>(() => {
-    if (typeof window === 'undefined') return 'glm-5';
-    return localStorage.getItem('apa-zai-model') ?? 'glm-5';
+    if (typeof window === 'undefined') return 'glm-5.1';
+    return localStorage.getItem('apa-zai-model') ?? 'glm-5.1';
   });
   const [zaiApiKeyInput, setZaiApiKeyInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-zai-api-key') ?? '';
@@ -582,6 +584,10 @@ export default function Home() {
       ? stored as WebSearchModelId
       : DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
   });
+  const [zaiWebSearchBackend, setZaiWebSearchBackend] = useState<ZaiWebSearchBackend>(() => {
+    if (typeof window === 'undefined') return DEFAULT_ZAI_WEB_SEARCH_BACKEND;
+    return localStorage.getItem('apa-zai-web-search-backend') === 'gemini' ? 'gemini' : DEFAULT_ZAI_WEB_SEARCH_BACKEND;
+  });
   const [settingsSectionsOpen, setSettingsSectionsOpen] = useState<Record<string, boolean>>({
     provider: true,
     access: true,
@@ -725,6 +731,7 @@ export default function Home() {
     localStorage.setItem('apa-gemini-cli-fallback-models', JSON.stringify(geminiCliFallbackModels));
     localStorage.setItem('apa-gemini-api-fallback-models', JSON.stringify(geminiApiFallbackModels));
     localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
+    localStorage.setItem('apa-zai-web-search-backend', zaiWebSearchBackend);
     localStorage.setItem('apa-codex-text-verbosity', codexTextVerbosity);
     localStorage.setItem('apa-codex-managed-web-search', codexManagedWebSearchEnabled ? 'true' : 'false');
     localStorage.setItem('apa-codex-native-web-search', codexNativeWebSearchEnabled ? 'true' : 'false');
@@ -1531,7 +1538,8 @@ export default function Home() {
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: (aiProvider === 'zai' || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
@@ -1882,7 +1890,8 @@ ${baseMsg}` : ''}`
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: (aiProvider === 'zai' || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
@@ -2513,6 +2522,8 @@ ${baseMsg}` : ''}`
         setZaiModel={setZaiModel}
         zaiApiKeyInput={zaiApiKeyInput}
         setZaiApiKeyInput={setZaiApiKeyInput}
+        zaiWebSearchBackend={zaiWebSearchBackend}
+        setZaiWebSearchBackend={setZaiWebSearchBackend}
         ollamaBaseUrl={ollamaBaseUrl}
         setOllamaBaseUrl={setOllamaBaseUrl}
         ollamaModelInput={ollamaModelInput}

@@ -19,6 +19,7 @@ export type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type CodexTextVerbosity = 'low' | 'medium' | 'high';
 export type CodexNativeWebSearchMode = 'cached' | 'live';
 export type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
+export type ZaiWebSearchBackend = 'gemini' | 'zai';
 
 export const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
@@ -66,6 +67,7 @@ export const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
 export const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
 export const DEFAULT_CODEX_REASONING_EFFORT: CodexReasoningEffort = 'medium';
 export const DEFAULT_CODEX_TEXT_VERBOSITY: CodexTextVerbosity = 'medium';
+export const DEFAULT_ZAI_WEB_SEARCH_BACKEND: ZaiWebSearchBackend = 'zai';
 
 export function buildOllamaModelOptions(currentModel: string, discoveredModels: string[]): string[] {
   const normalizedCurrent = currentModel.trim();

@@ -5,6 +5,7 @@ import { fetchOllamaModels } from '@/lib/llm/providers/ollama';
 import { OLLAMA_DEFAULT_BASE_URL, OLLAMA_DEFAULT_MODEL, OLLAMA_SUGGESTED_MODELS } from '@/lib/llm/types';
 import {
   buildOllamaModelOptions,
+  DEFAULT_ZAI_WEB_SEARCH_BACKEND,
   GEMINI_CLI_MODEL_OPTIONS,
   GEMINI_REST_MODEL_OPTIONS,
   WEB_SEARCH_MODEL_OPTIONS,
@@ -14,6 +15,7 @@ import {
   type CodexTextVerbosity,
   type GeminiRestModelId,
   type WebSearchModelId,
+  type ZaiWebSearchBackend,
 } from './pageHelpers';
 import {
   CLAUDE_CODE_MODEL_OPTIONS,
@@ -72,6 +74,8 @@ interface SettingsModalProps {
   setZaiModel: StringSetter;
   zaiApiKeyInput: string;
   setZaiApiKeyInput: StringSetter;
+  zaiWebSearchBackend: ZaiWebSearchBackend;
+  setZaiWebSearchBackend: React.Dispatch<React.SetStateAction<ZaiWebSearchBackend>>;
   ollamaBaseUrl: string;
   setOllamaBaseUrl: StringSetter;
   ollamaModelInput: string;
@@ -192,6 +196,8 @@ export function SettingsModal(props: SettingsModalProps) {
     setZaiModel,
     zaiApiKeyInput,
     setZaiApiKeyInput,
+    zaiWebSearchBackend,
+    setZaiWebSearchBackend,
     ollamaBaseUrl,
     setOllamaBaseUrl,
     ollamaModelInput,
@@ -252,6 +258,8 @@ export function SettingsModal(props: SettingsModalProps) {
         ? 'Gemini CLI (OAuth)'
         : aiProvider === 'claude-code'
           ? 'Claude Code (CLI local)'
+          : aiProvider === 'zai'
+            ? 'Z.AI (GLM)'
           : aiProvider === 'openai-codex'
             ? 'GPT Codex (ChatGPT backend)'
             : aiProvider === 'ollama'
@@ -332,7 +340,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     ['gemini-cli', 'Gemini CLI (OAuth)', 'Usa la sesión iniciada en Gemini CLI. Requiere gemini auth login.'],
                     ['github-copilot', 'GitHub Copilot', 'Usa el endpoint OpenAI-compatible de Copilot.'],
                     ['claude-code', 'Claude Code (CLI local)', 'Usa la instalación local de Claude Code.'],
-                    ['zai', 'Zhipu AI (GLM-5)', 'Usa los modelos GLM-5/GLM-4 de Zhipu AI.'],
+                    ['zai', 'Z.AI (GLM)', 'Usa los modelos GLM-5/GLM-4 de Z.AI.'],
                     ['openai-codex', 'GPT Codex', 'Usa el backend de ChatGPT (chatgpt.com).'],
                     ['ollama', 'Ollama (local/cloud)', 'Modelos locales o cloud: llama, gemma, deepseek y más. Sin API key.'],
                   ].map(([value, title, description], index) => (
@@ -449,8 +457,25 @@ export function SettingsModal(props: SettingsModalProps) {
 
                   {aiProvider === 'zai' && (
                     <>
-                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-model-input">Modelo Zhipu AI</label><select id="zai-model-input" value={zaiModel} onChange={e => setZaiModel(e.target.value)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="glm-5">GLM-5 (Razonamiento)</option><option value="glm-5-turbo">GLM-5 Turbo</option><option value="glm-4.7">GLM-4.7</option><option value="glm-4">GLM-4</option></select></div>
-                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-api-key-input">API Key (Zhipu AI / BigModel)</label><input id="zai-api-key-input" type="password" value={zaiApiKeyInput} onChange={e => setZaiApiKeyInput(e.target.value)} placeholder="..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
+                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-model-input">Modelo Z.AI</label><select id="zai-model-input" value={zaiModel} onChange={e => setZaiModel(e.target.value)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="glm-5.1">GLM-5.1</option><option value="glm-5">GLM-5</option><option value="glm-5-turbo">GLM-5 Turbo</option><option value="glm-4.7">GLM-4.7</option><option value="glm-4.7-flash">GLM-4.7 Flash</option><option value="glm-5v-turbo">GLM-5V-Turbo</option><option value="glm-4.5v">GLM-4.5V</option></select></div>
+                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-api-key-input">API Key (Z.AI / BigModel)</label><input id="zai-api-key-input" type="password" value={zaiApiKeyInput} onChange={e => setZaiApiKeyInput(e.target.value)} placeholder="..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
+                      <div className="flex flex-col gap-1.5 mt-3">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="zai-web-search-backend">Búsqueda web del editor</label>
+                        <select
+                          id="zai-web-search-backend"
+                          value={zaiWebSearchBackend}
+                          onChange={e => {
+                            const value = e.target.value === 'gemini' ? 'gemini' : DEFAULT_ZAI_WEB_SEARCH_BACKEND;
+                            setZaiWebSearchBackend(value);
+                            localStorage.setItem('apa-zai-web-search-backend', value);
+                          }}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                        >
+                          <option value="zai">Z.AI Web Search nativa</option>
+                          <option value="gemini">Gemini API (auxiliar)</option>
+                        </select>
+                        <p className="text-xs text-neutral-500">Elige si la herramienta <code className="bg-neutral-100 px-1 rounded">web_search</code> usa el buscador nativo de Z.AI o el backend auxiliar de Gemini.</p>
+                      </div>
                     </>
                   )}
 
@@ -537,7 +562,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     </>
                   )}
 
-                  {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled))) && (
+                  {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) || (aiProvider === 'zai' && zaiWebSearchBackend === 'gemini')) && (
                     <>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">{aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key para búsqueda web (Google AI Studio)'}</label><input id="api-key-input" type="password" value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} placeholder="AIzaSy..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
                       {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || aiProvider === 'ollama') && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">Modelo auxiliar para búsquedas web (Google)</label><select id="web-search-primary-model" value={webSearchPrimaryModel} onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{WEB_SEARCH_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}

@@ -319,6 +319,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `- Nunca llames más de una skill a la vez.\n` +
         `- Si ya cargaste una skill y sus instrucciones piden leer datos del documento (ATENCIÓN PLANNER): ejecuta las herramientas de lectura indicadas (search_document, read_blocks) en la siguiente ronda antes de pasar a generación. search_document y read_blocks son repetibles con distintos argumentos.\n` +
         `- Si la tarea es correct_references, NO dispares búsquedas web para toda la bibliografía: consulta solo las referencias realmente incompletas o ambiguas y limita el lookup a un pequeño subconjunto priorizado.\n` +
+        `- Si la tarea es validar o corregir semánticamente referencias/URLs, NO uses grep_search, search_document ni read_blocks en esa fase: usa verify_links, fetch_reference_content, web_search y/o correct_references.\n` +
         `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +

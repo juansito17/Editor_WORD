@@ -96,7 +96,7 @@
     },
     {
         "name": "correct_references",
-        "description": "Corrige o actualiza la lista final de referencias existentes en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía ya presente en el documento, O cuando pida agregar URLs o DOIs a las referencias existentes. IMPORTANTE: NO uses esta herramienta para añadir, generar o insertar nuevas referencias a la bibliografía a partir de citas huérfanas en el texto. Para resolver el problema de citas sin referencia, NO llames esta herramienta; el Editor Principal se encargará de insertar los bloques correspondientes. CUÁNDO NO USAR: No la uses si el usuario solo quiere agregar nuevas referencias (eso lo hace el editor directamente). No la uses si el problema son las citas intratextuales (usa correct_in_text_citations). PREFIERE SOBRE: correct_in_text_citations cuando el error está en la lista final, no en el cuerpo del texto.",
+        "description": "Corrige o actualiza la lista final de referencias existentes en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía ya presente en el documento, O cuando pida agregar URLs o DOIs a las referencias existentes. Si ya existe evidencia obtenida por búsqueda web o lectura de contenido de URLs, úsala también para corregir referencias que enlazan al recurso equivocado, a una página genérica o a un documento distinto del citado. IMPORTANTE: NO uses esta herramienta para añadir, generar o insertar nuevas referencias a la bibliografía a partir de citas huérfanas en el texto. Para resolver el problema de citas sin referencia, NO llames esta herramienta; el Editor Principal se encargará de insertar los bloques correspondientes. CUÁNDO NO USAR: No la uses si el usuario solo quiere agregar nuevas referencias (eso lo hace el editor directamente). No la uses si el problema son las citas intratextuales (usa correct_in_text_citations). PREFIERE SOBRE: correct_in_text_citations cuando el error está en la lista final, no en el cuerpo del texto.",
         "parameters": {
             "type": "object",
             "properties": {}
@@ -137,7 +137,7 @@
     },
     {
         "name": "fetch_reference_content",
-        "description": "Accede a las URLs de las referencias del documento y extrae el contenido específico que el usuario quiere encontrar en cada fuente. Úsala cuando el usuario pida leer, consultar o verificar el contenido de las URLs de las referencias, o cuando quiera saber si una fuente contiene información específica.",
+        "description": "Accede a las URLs de las referencias del documento y lee su contenido real para extraer lo que el usuario quiere encontrar en cada fuente. Úsala cuando el usuario pida leer, consultar o verificar el contenido de las URLs de las referencias, o cuando quiera comprobar si una fuente realmente corresponde al autor, título, año, tema o documento citado. Esta herramienta sirve para validación semántica del destino, no solo para saber si el enlace abre.",
         "parameters": {
             "type": "object",
             "properties": {

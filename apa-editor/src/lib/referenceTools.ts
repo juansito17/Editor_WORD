@@ -300,18 +300,25 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   if (!res.ok) throw new Error(`HTTP ${res.status} al acceder a ${url}`);
 
   const contentType = res.headers.get('content-type') || '';
+  let html = '';
   if (contentType.toLowerCase().includes('application/pdf') || url.toLowerCase().split('?')[0].endsWith('.pdf')) {
       try {
           const arrayBuffer = await res.arrayBuffer();
-          // Import dynamic `extractPdfText` to avoid circular references if any, but it's in the same file!
-          const text = await extractPdfText(Buffer.from(arrayBuffer), 20);
+          const buffer = Buffer.from(arrayBuffer);
+          if (!looksLikePdfBuffer(buffer)) {
+            html = decodeBufferAsText(buffer);
+            return buildHtmlFallbackFromFetchedMarkup(html, url);
+          }
+          const text = await extractPdfText(buffer, 20);
           return { text: text.trim() ? text : 'PDF no extraíble', title: url.split('/').pop() || url };
       } catch (e: any) {
           throw new Error('No se pudo extraer texto del PDF: ' + e.message);
       }
   }
 
-  const html = await res.text();
+  if (!html) {
+    html = await res.text();
+  }
 
   // Tier A: Mozilla Readability — extrae el artículo principal como Reader Mode
   try {
@@ -357,6 +364,45 @@ function decodeHtmlEntities(s: string): string {
 
 function normalizeWhitespace(s: string): string {
   return s.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function looksLikePdfBuffer(buffer: Buffer): boolean {
+  const prefix = buffer.subarray(0, Math.min(buffer.length, 32)).toString('latin1');
+  return prefix.includes('%PDF-');
+}
+
+function decodeBufferAsText(buffer: Buffer): string {
+  return new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+}
+
+async function buildHtmlFallbackFromFetchedMarkup(html: string, url: string): Promise<{ text: string; title: string }> {
+  try {
+    const { JSDOM } = await import('jsdom');
+    const { Readability } = await import('@mozilla/readability');
+    const dom = new JSDOM(html, { url });
+    const reader = new Readability(dom.window.document);
+    const article = reader.parse();
+    if (article && article.textContent && article.textContent.trim().length > 200) {
+      const text = normalizeWhitespace(article.textContent);
+      const title = article.title?.trim() || url;
+      return { text: text.slice(0, 10000), title };
+    }
+  } catch {
+    // Readability no disponible o falló — continuar con fallback
+  }
+
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeHtmlEntities(stripTags(titleMatch[1])).trim() : url;
+
+  let text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '');
+  text = stripTags(text);
+  text = decodeHtmlEntities(text);
+  text = normalizeWhitespace(text);
+
+  return { text: text.slice(0, 8000), title };
 }
 
 // ── Extracción de texto de PDF ────────────────────────────────────────────────

@@ -13,6 +13,7 @@ import {
     type WebSearchNormalizedResult,
 } from '@/lib/webSearchProviders';
 import { hasGeminiApiKey, parseGeminiAuth } from '@/lib/geminiAuth';
+import { ZaiProvider } from '@/lib/llm/providers/zai';
 
 
 export type SourceExcerpt = {
@@ -34,6 +35,9 @@ export type SearchProgressEvent =
     | { type: 'query_done'; query: string; index: number; sources: number }
     | { type: 'enriching'; url: string }
     | { type: 'provider_fallback'; from: string; to: string };
+
+export type WebSearchBackend = 'auto' | 'gemini' | 'zai';
+export type WebSearchMode = 'google' | 'public' | 'zai';
 
 // ── Domain tier policy ────────────────────────────────────────────────────────
 
@@ -449,14 +453,51 @@ export async function performWebSearch(
     apiKey?: string,
     preferredModel?: WebSearchModelId,
     onProgress?: (event: SearchProgressEvent) => void,
-): Promise<{ result: SearchContextResult; mode: 'google' | 'public' }> {
+    backend: WebSearchBackend = 'auto',
+): Promise<{ result: SearchContextResult; mode: WebSearchMode }> {
     const queries = dedupeSearchQueries(Array.isArray(queryOrQueries) ? queryOrQueries : [queryOrQueries]);
     if (queries.length === 0) {
         throw new Error('La consulta de búsqueda no puede estar vacía.');
     }
 
-    const hasGeminiKey = hasGeminiApiKey(apiKey);
+    const fallbackOrigin = backend === 'zai' ? 'zai' : 'gemini';
+    const hasGeminiKey = backend !== 'zai' && hasGeminiApiKey(apiKey);
     const alternativeProvider = getAvailableAlternativeProvider();
+
+    if (backend === 'zai') {
+        info(`performWebSearch: mode=zai queries=${queries.length}`);
+        try {
+            const zaiProvider = new ZaiProvider(apiKey);
+            const settled = await Promise.allSettled(queries.map(async (query, i) => {
+                onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
+                const result = await zaiProvider.webSearch(query, { count: 8 });
+                onProgress?.({ type: 'query_done', query, index: i, sources: result.sources.length });
+                return {
+                    query,
+                    result: {
+                        text: result.text,
+                        sources: result.sources,
+                    } satisfies SearchContextResult,
+                };
+            }));
+
+            const entries: Array<{ query: string; result: SearchContextResult }> = settled
+                .filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled')
+                .map(s => s.value);
+
+            if (entries.length > 0) {
+                const primaryQuery = entries[0]?.query ?? queries[0] ?? '';
+                return {
+                    result: await enrichWebSearchResult(mergeWebSearchResults(entries), primaryQuery, undefined, onProgress),
+                    mode: 'zai',
+                };
+            }
+
+            warn('performWebSearch: ZAI web search failed for all queries; falling back to public search.');
+        } catch (error) {
+            warn('performWebSearch: ZAI web search failed, falling back:', error);
+        }
+    }
 
     // Prioridad: Gemini → Serper/Brave → CrossRef
     if (hasGeminiKey) {
@@ -492,7 +533,7 @@ export async function performWebSearch(
     // Fallback: proveedor alternativo (Serper o Brave)
     if (alternativeProvider) {
         info(`performWebSearch: fallback provider=${alternativeProvider.name} queries=${queries.length}`);
-        onProgress?.({ type: 'provider_fallback', from: 'gemini', to: alternativeProvider.name });
+        onProgress?.({ type: 'provider_fallback', from: fallbackOrigin, to: alternativeProvider.name });
         try {
             const altSettled = await Promise.allSettled(
                 queries.map(async (query, i) => {
@@ -519,7 +560,7 @@ export async function performWebSearch(
 
     // Fallback final: CrossRef bibliográfico público
     info('performWebSearch: mode=public (CrossRef fallback)');
-    onProgress?.({ type: 'provider_fallback', from: 'gemini', to: 'crossref' });
+    onProgress?.({ type: 'provider_fallback', from: fallbackOrigin, to: 'crossref' });
     const publicSettled = await Promise.allSettled(queries.map(async (query, i) => {
         onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
         const result = await publicReferenceSearch(query);
@@ -549,7 +590,7 @@ export async function performWebSearch(
     };
 }
 
-export function buildWebSearchContext(result: SearchContextResult, mode: 'google' | 'public'): string {
+export function buildWebSearchContext(result: SearchContextResult, mode: WebSearchMode): string {
     const sourcesList = result.sources
         .slice(0, 8)
         .map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`)
@@ -558,12 +599,14 @@ export function buildWebSearchContext(result: SearchContextResult, mode: 'google
         .map((entry, index) => [`[${index + 1}] ${entry.title}`, `URL: ${entry.uri}`, `EXTRACTO: ${entry.excerpt}`].join('\n'))
         .join('\n\n');
 
-    const heading = mode === 'google'
-        ? 'RESULTADOS DE BÚSQUEDA WEB (información real verificada por Google Search):'
-        : 'RESULTADOS DE BÚSQUEDA BIBLIOGRÁFICA PÚBLICA (información real verificada en Crossref):';
-    const sourcesHeading = mode === 'google'
-        ? 'FUENTES REALES (URLs exactas obtenidas de la búsqueda — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):'
-        : 'FUENTES REALES (DOI o URLs públicas obtenidas de la búsqueda bibliográfica — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):';
+    const heading = mode === 'public'
+        ? 'RESULTADOS DE BÚSQUEDA BIBLIOGRÁFICA PÚBLICA (información real verificada en Crossref):'
+        : mode === 'zai'
+            ? 'RESULTADOS DE BÚSQUEDA WEB (información real verificada con Z.AI Web Search):'
+            : 'RESULTADOS DE BÚSQUEDA WEB (información real verificada por Google Search):';
+    const sourcesHeading = mode === 'public'
+        ? 'FUENTES REALES (DOI o URLs públicas obtenidas de la búsqueda bibliográfica — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):'
+        : 'FUENTES REALES (URLs exactas obtenidas de la búsqueda — ÚSALAS TAL CUAL en las referencias, sin inventar ni modificar ninguna URL):';
 
     return [
         heading,

@@ -12,7 +12,7 @@ import type { WebSearchModelId } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildSearchQueries, buildWebSearchContext, extractRelevantPassages, generateSearchQueries, performWebSearch, type SearchProgressEvent } from '../../../lib/searchService';
+import { buildSearchQueries, buildWebSearchContext, extractRelevantPassages, generateSearchQueries, performWebSearch, type SearchProgressEvent, type WebSearchBackend } from '../../../lib/searchService';
 import { jsonrepair } from 'jsonrepair';
 import { extractJsonObject, sanitizeJsonControlChars, robustJsonParse } from '@/lib/jsonUtils';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
@@ -1122,6 +1122,7 @@ export async function reconcileToolPlanWithAi(params: {
     if (
         !params.availableToolNames.has('correct_references')
         && !params.availableToolNames.has('verify_links')
+        && !params.availableToolNames.has('fetch_reference_content')
         && !params.availableToolNames.has('web_search')
     ) {
         return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
@@ -1129,7 +1130,7 @@ export async function reconcileToolPlanWithAi(params: {
 
     const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
     const asksForReviewSignals = structurallyValidCalls.some(call =>
-        ['web_search', 'verify_links', 'correct_references', 'audit_in_text_citations'].includes(call.name),
+        ['web_search', 'verify_links', 'fetch_reference_content', 'correct_references', 'audit_in_text_citations'].includes(call.name),
     );
     const shouldValidatePlan = droppedInvalidCalls
         || structurallyValidCalls.length === 0
@@ -1141,12 +1142,18 @@ export async function reconcileToolPlanWithAi(params: {
     const systemPrompt = [
         'Eres un validador de suficiencia para planes de herramientas en un editor académico.',
         'Tu tarea es decidir si el plan actual es suficiente o si faltan herramientas para verificar referencias y URLs correctamente.',
-        'correct_references: corrige y normaliza la lista de referencias existentes en APA 7.',
-        'verify_links: verifica URLs o DOIs presentes en las referencias existentes.',
-        'web_search: contrasta en internet si una URL o referencia apunta al destino correcto cuando el usuario pide buscar en internet o validar semánticamente el destino.',
+        'correct_references: corrige y normaliza la lista de referencias existentes en APA 7 usando evidencia ya obtenida.',
+        'verify_links: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos.',
+        'fetch_reference_content: lee el contenido real de las URLs de las referencias y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando.',
+        'web_search: contrasta en internet si una URL o referencia apunta al destino correcto cuando el usuario pide buscar en internet, necesita evidencia externa adicional o hace falta encontrar el recurso correcto.',
+        'Si ya estás en una tarea de validación o corrección semántica de referencias con verify_links, web_search, fetch_reference_content o correct_references, NO agregues grep_search, search_document ni read_blocks: esas herramientas no aportan a esa fase.',
         'Si el usuario pide agregar referencias nuevas o buscar fuentes nuevas, NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
+        'Decide por intención semántica completa del mensaje, no por palabras sueltas.',
+        'Activa correct_references solo cuando el usuario realmente quiera que se apliquen cambios en la bibliografía existente; si solo quiere diagnóstico o auditoría, no la actives.',
+        'Si el usuario pide leer el contenido de las fuentes, verificar que la referencia sí trate del tema citado, o comprobar que la URL apunte al documento correcto, fetch_reference_content es obligatoria.',
+        'Si el usuario pide solo comprobar accesibilidad de enlaces, verify_links puede bastar; si pide validación semántica del destino, verify_links por sí sola es insuficiente.',
         'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
-        'Devuelve exclusivamente JSON válido con esta forma: {"needWebSearch":true|false,"needVerifyLinks":true|false,"needCorrectReferences":true|false}.',
+        'Devuelve exclusivamente JSON válido con esta forma: {"needWebSearch":true|false,"needVerifyLinks":true|false,"needFetchReferenceContent":true|false,"needCorrectReferences":true|false}.',
     ].join(' ');
     const prompt = [
         `Mensaje del usuario: ${JSON.stringify(params.message)}`,
@@ -1163,8 +1170,19 @@ export async function reconcileToolPlanWithAi(params: {
         const parsed = robustJsonParse(
             extractJsonObject(sanitizeJsonControlChars(raw)),
             jsonrepair,
-        ) as { needWebSearch?: boolean; needCorrectReferences?: boolean; needVerifyLinks?: boolean } | null;
-        if (!parsed) return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+        ) as {
+            needWebSearch?: boolean;
+            needCorrectReferences?: boolean;
+            needVerifyLinks?: boolean;
+            needFetchReferenceContent?: boolean;
+        } | null;
+        if (!parsed) {
+            return buildReferenceReconciliationFallback({
+                message: params.message,
+                editScope: params.editScope,
+                availableToolNames: params.availableToolNames,
+            }, structurallyValidCalls);
+        }
 
         const reconciled = [...structurallyValidCalls];
         const plannedNames = new Set(reconciled.map(call => call.name));
@@ -1177,15 +1195,34 @@ export async function reconcileToolPlanWithAi(params: {
             reconciled.push({ name: 'verify_links', args: { urls: [] } });
             plannedNames.add('verify_links');
         }
+        if (
+            parsed.needFetchReferenceContent
+            && params.availableToolNames.has('fetch_reference_content')
+            && !plannedNames.has('fetch_reference_content')
+        ) {
+            reconciled.push({ name: 'fetch_reference_content', args: { query: params.message, urls: [] } });
+            plannedNames.add('fetch_reference_content');
+        }
         if (parsed.needCorrectReferences && params.availableToolNames.has('correct_references') && !plannedNames.has('correct_references')) {
             reconciled.push({ name: 'correct_references', args: {} });
             plannedNames.add('correct_references');
         }
 
+        const hasSemanticReferenceWork = params.editScope === 'references' && reconciled.some(call =>
+            ['verify_links', 'web_search', 'fetch_reference_content', 'correct_references'].includes(call.name),
+        );
+        if (hasSemanticReferenceWork) {
+            return reconciled.filter(call => !inspectionOnlyToolNames.has(call.name));
+        }
+
         return reconciled.length > 0 ? reconciled : null;
     } catch (error) {
-        warn('reconcileToolPlanWithAi failed, using planner result as-is:', error);
-        return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+        warn('reconcileToolPlanWithAi failed, using deterministic fallback:', error);
+        return buildReferenceReconciliationFallback({
+            message: params.message,
+            editScope: params.editScope,
+            availableToolNames: params.availableToolNames,
+        }, structurallyValidCalls);
     }
 }
 
@@ -1536,15 +1573,8 @@ function getAvailableToolDeclarations(options: {
     codexManagedWebSearchEnabled?: boolean;
     sessionId?: string;
 }): ToolDeclaration[] {
-    const hasRestApiKey = Boolean(options.apiKey?.trim());
-    const canUsePublicReferenceSearch = options.provider === 'github-copilot';
-
-    const usesPublicSearchFallback = options.provider === 'claude-code';
     const baseTools = loadBaseTools().filter(tool => {
         if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
-            return false;
-        }
-        if (tool.name === 'web_search' && !hasRestApiKey && !canUsePublicReferenceSearch && !usesPublicSearchFallback) {
             return false;
         }
         return true;
@@ -1711,6 +1741,47 @@ function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): Too
     });
 }
 
+function buildReferenceReconciliationFallback(params: {
+    message: string;
+    editScope: EditScope;
+    availableToolNames: Set<string>;
+}, plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
+    const normalized = normalizePlannedCalls(plannedCalls) ?? [];
+    if (normalized.length === 0) return null;
+
+    const semanticToolNames = new Set(['verify_links', 'web_search', 'fetch_reference_content', 'correct_references']);
+    const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
+    const clarificationToolNames = new Set(['ask_clarification']);
+    const hasSemanticReferenceWork = normalized.some(call => semanticToolNames.has(call.name));
+    const hasOnlyInspectionOrClarification = normalized.every(call =>
+        inspectionOnlyToolNames.has(call.name) || clarificationToolNames.has(call.name),
+    );
+
+    let reconciled = normalized.filter(call => !clarificationToolNames.has(call.name));
+    const plannedNames = new Set(reconciled.map(call => call.name));
+
+    if (params.editScope === 'references' && (hasSemanticReferenceWork || hasOnlyInspectionOrClarification)) {
+        reconciled = reconciled.filter(call => !inspectionOnlyToolNames.has(call.name));
+        plannedNames.clear();
+        for (const call of reconciled) plannedNames.add(call.name);
+
+        if (params.availableToolNames.has('verify_links') && !plannedNames.has('verify_links')) {
+            reconciled.push({ name: 'verify_links', args: { urls: [] } });
+            plannedNames.add('verify_links');
+        }
+        if (params.availableToolNames.has('web_search') && !plannedNames.has('web_search')) {
+            reconciled.push({ name: 'web_search', args: { query: params.message } });
+            plannedNames.add('web_search');
+        }
+        if (params.availableToolNames.has('fetch_reference_content') && !plannedNames.has('fetch_reference_content')) {
+            reconciled.push({ name: 'fetch_reference_content', args: { query: params.message, urls: [] } });
+            plannedNames.add('fetch_reference_content');
+        }
+    }
+
+    return reconciled.length > 0 ? reconciled : null;
+}
+
 function parsePlannedCallsFromJson(raw: string): ToolCall[] | null {
     const trimmed = raw.trim();
     const start = trimmed.indexOf('[');
@@ -1733,7 +1804,7 @@ function parsePlannedCallsFromJson(raw: string): ToolCall[] | null {
 }
 
 const PLANNER_REST_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_REST_TIMEOUT_MS', 120_000);
-const PLANNER_RECONCILIATION_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_RECONCILIATION_TIMEOUT_MS', 20_000);
+const PLANNER_RECONCILIATION_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_RECONCILIATION_TIMEOUT_MS', 35_000);
 const CLASSIFY_SCOPE_TIMEOUT_MS = parsePositiveIntEnv('CLASSIFY_SCOPE_TIMEOUT_MS', 10_000);
 
 export function buildPlannerModelSequence(fallbackModels: GeminiRestModelId[]): GeminiRestModelId[] {
@@ -2394,7 +2465,7 @@ async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
-    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string },
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         const regexStr = String(call.args.regex ?? '');
@@ -2440,6 +2511,11 @@ async function executeTool(
         if (runtimeOptions?.provider === 'openai-codex' && runtimeOptions.codexManagedWebSearchEnabled === false) {
             return 'Búsqueda web gestionada desactivada para Codex por configuración.';
         }
+        const webSearchBackend = runtimeOptions?.webSearchBackend
+            ?? (runtimeOptions?.provider === 'zai' ? 'zai' : 'auto');
+        const webSearchApiKey = webSearchBackend === 'zai'
+            ? runtimeOptions?.zaiApiKey?.trim() || apiKey
+            : apiKey;
         await send({ status: 'searching' });
         try {
             // Usar la query específica del planner si la proveyó; si no, generar queries con LLM
@@ -2492,7 +2568,7 @@ async function executeTool(
                     }
                 }
                 : undefined;
-            let { result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel, onSearchProgress);
+            let { result, mode } = await performWebSearch(queries, webSearchApiKey, webSearchPrimaryModel, onSearchProgress, webSearchBackend);
             if (plannerQuery && shouldRetryPlannerWebSearchWithGeneratedQueries(plannerQuery, userMessage, result)) {
                 const fallbackQueries = await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
                 const dedupedFallback = fallbackQueries.filter(query =>
@@ -2510,7 +2586,7 @@ async function executeTool(
                         await send({ reasoning_step: fallbackStep });
                     }
                     queries = dedupedFallback;
-                    ({ result, mode } = await performWebSearch(queries, apiKey, webSearchPrimaryModel, onSearchProgress));
+                    ({ result, mode } = await performWebSearch(queries, webSearchApiKey, webSearchPrimaryModel, onSearchProgress, webSearchBackend));
                 }
             }
             await send({ status: 'thinking' });
@@ -3065,6 +3141,7 @@ export async function POST(req: Request) {
         codexSessionId,
         zaiModels,
         webSearchApiKey,
+        webSearchBackend,
         codexToken: bodyCodexToken,
         codexModel,
         codexReasoningEffort,
@@ -3201,6 +3278,7 @@ export async function POST(req: Request) {
             let webContext = '';
             let verifyContext = '';
             let doiContext = '';
+            let referenceContentContext = '';
             let skillContext = '';
             let longFormContext = '';
             let longFormDraftContext = '';
@@ -3629,12 +3707,13 @@ export async function POST(req: Request) {
                         }
                         if (call.name === 'correct_references') {
                             // Actualizar el planned step con el detail correcto según modo de enriquecimiento
-                            // disableEnrichment = CrossRef/DOI deshabilitado. La búsqueda web (web_search) es independiente.
-                            const allowManagedWebSearch = !(provider === 'openai-codex' && codexManagedWebSearchEnabled === false);
-                            const hasWebKey = allowManagedWebSearch && !!effectiveApiKey?.trim();
+                            // disableEnrichment = sin lookup bibliográfico externo.
+                            // fetch_reference_content/verify_links siguen siendo independientes del provider.
+                            const hasSearchApiKey = !!effectiveApiKey?.trim();
+                            const hasFetchedReferenceContent = Boolean(referenceContentContext.trim());
                             const refDetail = disableEnrichment
-                                ? hasWebKey ? 'búsqueda web · sin Crossref' : 'solo contexto local del documento'
-                                : 'búsqueda web + Crossref';
+                                ? hasFetchedReferenceContent ? 'contenido leído de URLs' : 'solo contexto local del documento'
+                                : hasSearchApiKey ? 'búsqueda externa + Crossref' : 'Crossref público';
                             const refPlanned = plannedSteps.get(call);
                             if (refPlanned) {
                                 const updated = { ...refPlanned, detail: refDetail };
@@ -3643,21 +3722,24 @@ export async function POST(req: Request) {
                             } else {
                                 await markStep(call, 'running');
                             }
-                            // Emitir status 'searching' si hay búsqueda web activa (con o sin Crossref)
-                            if (hasWebKey) await send({ status: 'searching' });
+                            // Emitir status 'searching' siempre que haya lookup externo de referencias disponible.
+                            if (!disableEnrichment) await send({ status: 'searching' });
                             const t0ref = Date.now();
                             const lookupContext = await buildReferenceLookupContext(
                                 effectiveMessage,
                                 blocks ?? [],
-                                hasWebKey ? effectiveApiKey : undefined,
+                                effectiveApiKey,
                                 disableEnrichment,
                             );
+                            const combinedReferenceContext = [lookupContext, referenceContentContext]
+                                .filter(context => Boolean(context?.trim()))
+                                .join('\n\n');
                             await send({ status: 'reviewing_references' });
                             referenceCorrectionResult = await runReferenceCorrectionWithAi({
                                 blocks: blocks ?? [],
                                 ...llmToolProviderInput,
                                 userMessage: effectiveMessage,
-                                lookupContext,
+                                lookupContext: combinedReferenceContext,
                                 disableEnrichment,
                             });
                             logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
@@ -3720,7 +3802,7 @@ export async function POST(req: Request) {
                             docTitle,
                             chain,
                             disableEnrichment,
-                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), sessionId: typeof sessionId === 'string' ? sessionId : undefined },
+                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), sessionId: typeof sessionId === 'string' ? sessionId : undefined, webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
                         );
                         if (!rawResult) {
                             logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
@@ -3785,6 +3867,9 @@ export async function POST(req: Request) {
                             await markStep(call, 'completed');
                         } else if (call.name === 'verify_links') {
                             verifyContext += `\n\n${result}`;
+                            await markStep(call, 'completed');
+                        } else if (call.name === 'fetch_reference_content') {
+                            referenceContentContext += `\n\n${result}`;
                             await markStep(call, 'completed');
                         } else if (call.name === 'resolve_doi') {
                             doiContext += `\n\n${result}`;
@@ -3881,7 +3966,7 @@ export async function POST(req: Request) {
                             docTitle,
                             undefined,
                             false,
-                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled) },
+                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
                         ),
                         executeTool(
                             { name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } },
@@ -3893,7 +3978,7 @@ export async function POST(req: Request) {
                             docTitle,
                             undefined,
                             false,
-                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled) },
+                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
                         ),
                     ]);
                     const fmt = (result: string, label: string) => [

@@ -183,6 +183,12 @@ function buildRepairPrompt(rawResponse: string): string {
 function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, lookupContext?: string, disableEnrichment: boolean = false): string {
     const context = buildReferenceContext(blocks);
     const skill = findSkill('internal_reference_corrector');
+    const semanticValidationInstructions = [
+        'Cuando el contexto externo incluya contenido recuperado de URLs o resultados web, úsalo para validar semánticamente la referencia: comprueba si el enlace realmente corresponde al autor, título, año, tema o documento que se cita.',
+        'REGLA CRÍTICA DE VALIDACIÓN SEMÁNTICA: que una URL abra o responda NO significa que la referencia sea correcta. Solo considera validado el destino si el contenido leído coincide con la obra citada.',
+        'Si el destino es una portada genérica, categoría, índice, archivo, home, página comercial agregadora o un documento distinto del citado, trátalo como desajuste semántico y no como referencia correcta.',
+        'No afirmes coincidencia entre referencia y URL si el contexto externo no aporta contenido suficiente para sostenerla.',
+    ].join('\n');
 
     const fallbackInstructions = [
         'Eres un editor experto en referencias APA 7.',
@@ -200,7 +206,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'Ordena la lista de referencias alfabéticamente por apellido del primer autor. Si coincide autor, ordena por año (más antiguo primero). Si coinciden autor y año, ordena por título.',
     ].join('\n');
 
-    let instructions = skill?.body ?? fallbackInstructions;
+    let instructions = [skill?.body ?? fallbackInstructions, semanticValidationInstructions].filter(Boolean).join('\n');
 
     if (disableEnrichment) {
         instructions = `🚫 AVISO CRÍTICO MODO OFFLINE: El enriquecimiento externo (búsqueda web/DOI) está totalmente DESHABILITADO.
@@ -220,7 +226,7 @@ ${instructions}`;
     return [
         instructions,
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
-        lookupContext ? `Contexto externo verificado:\n${lookupContext}` : '',
+        lookupContext ? `Contexto externo verificado y contenido recuperado:\n${lookupContext}` : '',
         'Contexto del documento:',
         JSON.stringify(context),
     ].filter(Boolean).join('\n\n');

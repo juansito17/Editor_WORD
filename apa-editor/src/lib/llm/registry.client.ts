@@ -66,8 +66,8 @@ export const PROVIDER_UI_REGISTRY: ProviderUIDefinition[] = [
     },
     {
         id: 'zai',
-        label: 'ZAI (Zhipu AI)',
-        description: 'Zhipu AI (GLM models)',
+        label: 'Z.AI',
+        description: 'Z.AI (GLM models)',
         localStorageKeys: { apiKey: 'apa-zai-api-key', zaiModel: 'apa-zai-model' },
         defaults: {},
         buildPayload: (config) => ({ apiKey: config.apiKey || undefined, zaiModels: config.zaiModel ? [config.zaiModel] : undefined }),
