@@ -424,18 +424,20 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
 
         const orphanedCitationsIncreased = afterAudit.unmatchedCitations > beforeAudit.unmatchedCitations;
         if (orphanedCitationsIncreased) {
+            // En lugar de rollback total, aplicamos los cambios con advertencia.
+            // El rollback descartaba correcciones legítimas (ej. renombrar autor, corregir año)
+            // que por naturaleza desajustan el match exacto con citas en el texto.
+            const newOrphans = afterAudit.unmatchedCitations - beforeAudit.unmatchedCitations;
+            const warningNote = `⚠️ Aviso: ${newOrphans} cita${newOrphans === 1 ? '' : 's'} en el texto quedaron sin correspondencia exacta. Puede requerir actualizar las citas intratextuales.`;
             return {
-                blocks: input.blocks,
-                explanation: [
-                    'Se detectó riesgo de eliminar o alterar referencias que aún respaldan citas del texto.',
-                    `Citas huérfanas antes: ${beforeAudit.unmatchedCitations}. Después: ${afterAudit.unmatchedCitations}.`,
-                    'Apliqué un rollback conservador para evitar pérdida de respaldo bibliográfico.',
-                ].join(' '),
-                modifiedBlocks: 0,
-                updates: [],
+                blocks: updatedBlocks,
+                explanation: `${parsed.explanation?.trim() || `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`} ${warningNote}`,
+                modifiedBlocks,
+                updates,
             };
         }
     }
+
 
     return {
         blocks: updatedBlocks,

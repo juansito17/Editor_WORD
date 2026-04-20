@@ -285,6 +285,13 @@ function buildCodexInput(
     for (let i = 0; i < messages.length; i++) {
         const msg = messages[i];
         const isAssistant = msg.role === 'assistant';
+        
+        let toolId = (msg as any).toolCallId;
+        if (toolId && typeof toolId === 'string' && !toolId.startsWith('fc_')) {
+            toolId = 'fc_' + toolId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+            (msg as any).toolCallId = toolId;
+        }
+
         const content: unknown[] = [{ type: isAssistant ? 'output_text' : 'input_text', text: msg.content }];
 
         // Adjuntar imágenes al último mensaje de usuario (formato OpenAI Responses API)
@@ -358,16 +365,19 @@ export class OpenAICodexProvider implements LLMProvider {
             'x-client-request-id': turnId,
             'x-apa-session-id': requestSessionId,
             'x-apa-turn-id': turnId,
+            'OpenAI-Beta': 'responses=experimental',
         };
 
         const body: Record<string, unknown> = {
             model: this.model as string,
             instructions: system?.trim() || 'You are a helpful assistant.',
             input: buildCodexInput(messages, _options?.images),
-            reasoning: { effort: this.reasoningEffort },
+            reasoning: { effort: this.reasoningEffort, summary: 'auto' },
             text: { verbosity: normalizeCodexTextVerbosity((_options as any)?.codexTextVerbosity ?? this.textVerbosity) },
             stream: true,
             store: false, // Requerido explícitamente por el shim de Codex
+            prompt_cache_key: requestSessionId,
+            include: ["reasoning.encrypted_content"],
         };
         const fullInput = body.input;
         let usePreviousResponseId = false;
@@ -408,6 +418,8 @@ export class OpenAICodexProvider implements LLMProvider {
 
         if (finalTools.length > 0) {
             body.tools = finalTools;
+            body.tool_choice = "auto";
+            body.parallel_tool_calls = true;
         }
 
         let response: Response | null = null;
@@ -445,7 +457,20 @@ export class OpenAICodexProvider implements LLMProvider {
                     resumeFallbackApplied = true;
                     continue;
                 }
-                const err = buildCodexError(`Codex API error [${response.status}]: ${errorText || '(no body)'}`, response.status);
+                
+                let friendlyMessage: string | undefined;
+                try {
+                    const parsed = JSON.parse(errorText);
+                    const code = parsed?.error?.code || parsed?.error?.type;
+                    if (response.status === 429 || (code && /usage_limit_reached|usage_not_included|rate_limit_exceeded/i.test(code))) {
+                        const plan = parsed?.error?.plan_type ? ` (plan ${parsed.error.plan_type.toLowerCase()})` : "";
+                        const mins = parsed?.error?.resets_at ? Math.max(0, Math.round((parsed.error.resets_at * 1000 - Date.now()) / 60000)) : undefined;
+                        const when = mins !== undefined ? ` Inténtalo de nuevo en ~${mins} min.` : "";
+                        friendlyMessage = `Límite de uso de ChatGPT alcanzado${plan}.${when}`.trim();
+                    }
+                } catch { /* ignorar */ }
+
+                const err = buildCodexError(friendlyMessage || `Codex API error [${response.status}]: ${errorText || '(no body)'}`, response.status);
                 
                 const kind = (err as any).codexFailureKind;
                 if ((kind === 'rate_limit' || kind === 'auth') && this.tokens.length > 1) {
@@ -537,6 +562,18 @@ export class OpenAICodexProvider implements LLMProvider {
                         const delta = event.delta;
                         if (includeThoughts && typeof delta === 'string' && delta) {
                             yield `${THOUGHT_CHUNK_PREFIX}${delta}`;
+                        }
+                    } else if (type === 'response.completed') {
+                        const usage = event.response?.usage;
+                        if (usage) {
+                            const cached = usage.input_tokens_details?.cached_tokens || 0;
+                            const input = (usage.input_tokens || 0) - cached;
+                            (_options as any)?.onUsage?.({
+                                inputTokens: input,
+                                outputTokens: usage.output_tokens || 0,
+                                cachedTokens: cached,
+                                totalTokens: usage.total_tokens || 0
+                            });
                         }
                     } else if (type === 'error') {
                         const code = event.code ?? 'unknown';

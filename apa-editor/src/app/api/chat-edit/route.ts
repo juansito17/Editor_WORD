@@ -40,7 +40,7 @@ import {
 } from '@/lib/llm';
 import type { LLMMessage } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
-import { loadSkills, findSkill, selectSkillByTriggers } from '@/lib/skills';
+import { loadSkills, findSkill, selectSkillByTriggers, invalidateSkillsCache } from '@/lib/skills';
 import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import { verifyEditWithAi, shouldVerifyEdit } from '@/lib/editVerifier';
@@ -323,7 +323,7 @@ function buildToolExecutionKey(call: ToolCall): string {
         return `${call.name}:${from}-${to}`;
     }
 
-    if (call.name === 'verify_links' || call.name === 'fetch_reference_content') {
+    if (call.name === 'verify_links') {
         const query = normalizePlannerTextArg(args.query);
         const urls = Array.isArray(args.urls)
             ? (args.urls as unknown[])
@@ -332,6 +332,13 @@ function buildToolExecutionKey(call: ToolCall): string {
                 .sort()
             : [];
         return `${call.name}:${query ?? ''}:${urls.join('|')}`;
+    }
+
+    if (call.name === 'fetch_reference_content') {
+        const startIndex = Number(args.startIndex ?? 0);
+        // NORMALIZACIÓN CRÍTICA: Ignoramos el query para evitar que cambios sutiles de texto
+        // permitan a la IA repetir el mismo rango en la misma sesión.
+        return `${call.name}:${startIndex}`;
     }
 
     if (call.name === 'read_version_blocks') {
@@ -787,6 +794,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    signal?: AbortSignal;
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
     const plannerInstructions = plannerSkill?.body ?? [
@@ -870,6 +878,7 @@ async function generateWithProvider(params: {
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    signal?: AbortSignal;
 }): Promise<string> {
     const llm = createProvider({
         type: params.provider,
@@ -893,7 +902,7 @@ async function generateWithProvider(params: {
         ollamaBaseUrl: params.ollamaBaseUrl,
         ollamaModelId: params.ollamaModelId,
     });
-    return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }]);
+    return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }], { signal: params.signal });
 }
 
 export async function runLongFormSubagents(params: {
@@ -921,6 +930,7 @@ export async function runLongFormSubagents(params: {
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    signal?: AbortSignal;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const topic = (params.docTitle || params.userMessage).trim();
@@ -1082,7 +1092,7 @@ export async function runLongFormSubagents(params: {
 async function classifyEditScopeLLM(
     message: string,
     blockCount: number,
-    callModel: (systemPrompt: string, prompt: string) => Promise<string>,
+    callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>,
 ): Promise<EditScope> {
     // Gate: mensajes cortos con documentos no triviales
     if (message.length >= 350 || blockCount <= 20) return 'full';
@@ -1093,10 +1103,7 @@ async function classifyEditScopeLLM(
     const prompt = `Mensaje del usuario: "${message.slice(0, 300)}"\n\n¿A qué sección apunta este mensaje? Responde una sola palabra.`;
 
     try {
-        const result = await Promise.race([
-            callModel(systemPrompt, prompt),
-            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), CLASSIFY_SCOPE_TIMEOUT_MS)),
-        ]);
+        const result = await callModel(systemPrompt, prompt, AbortSignal.timeout(CLASSIFY_SCOPE_TIMEOUT_MS));
         const clean = result.trim().toLowerCase().replace(/[^a-z]/g, '') as EditScope;
         return VALID_SCOPES.includes(clean) ? clean : 'full';
     } catch {
@@ -1111,7 +1118,7 @@ export async function reconcileToolPlanWithAi(params: {
     hasDocument: boolean;
     editScope: EditScope;
     availableToolNames: Set<string>;
-    callModel: (systemPrompt: string, prompt: string) => Promise<string>;
+    callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>;
 }): Promise<ToolCall[] | null> {
     const rawPlannedCalls = params.plannedCalls ?? [];
     const structurallyValidCalls = normalizePlannedCalls(rawPlannedCalls) ?? [];
@@ -1163,10 +1170,7 @@ export async function reconcileToolPlanWithAi(params: {
     ].join('\n');
 
     try {
-        const raw = await Promise.race([
-            params.callModel(systemPrompt, prompt),
-            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), PLANNER_RECONCILIATION_TIMEOUT_MS)),
-        ]);
+        const raw = await params.callModel(systemPrompt, prompt, AbortSignal.timeout(PLANNER_RECONCILIATION_TIMEOUT_MS));
         const parsed = robustJsonParse(
             extractJsonObject(sanitizeJsonControlChars(raw)),
             jsonrepair,
@@ -1230,7 +1234,7 @@ export async function buildNoToolsRetryHintWithAi(params: {
     message: string;
     hasDocument: boolean;
     availableToolNames: Set<string>;
-    callModel: (systemPrompt: string, prompt: string) => Promise<string>;
+    callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>;
 }): Promise<string | null> {
     const canReadDocument = params.hasDocument && (
         params.availableToolNames.has('read_blocks')
@@ -1254,10 +1258,7 @@ export async function buildNoToolsRetryHintWithAi(params: {
     ].join('\n');
 
     try {
-        const raw = await Promise.race([
-            params.callModel(systemPrompt, prompt),
-            new Promise<string>((_, reject) => setTimeout(() => reject(new Error('timeout')), PLANNER_RECONCILIATION_TIMEOUT_MS)),
-        ]);
+        const raw = await params.callModel(systemPrompt, prompt, AbortSignal.timeout(PLANNER_RECONCILIATION_TIMEOUT_MS));
         const parsed = robustJsonParse(
             extractJsonObject(sanitizeJsonControlChars(raw)),
             jsonrepair,
@@ -1339,7 +1340,17 @@ export function reindexOps(ops: any[]): any[] {
 export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[] } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
-    const rawOps = ops.filter(op => op && typeof op.op === 'string');
+    const rawOps = ops.map(op => {
+        // Adaptador para edit_document incremental: transforma la sintaxis simplificada a la interna
+        if (op && op.type === 'replace_text' && !op.op) {
+            return {
+                op: 'replace_text',
+                search: op.oldText,
+                block: { type: 'Reference', text: op.newText },
+            };
+        }
+        return op;
+    }).filter(op => op && typeof op.op === 'string');
     // Si el AI declaró ops_are_sequential, corregir drift de índices antes de aplicar
     const valid = opsAreSequential ? reindexOps(rawOps) : rawOps;
 
@@ -1804,8 +1815,8 @@ function parsePlannedCallsFromJson(raw: string): ToolCall[] | null {
 }
 
 const PLANNER_REST_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_REST_TIMEOUT_MS', 120_000);
-const PLANNER_RECONCILIATION_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_RECONCILIATION_TIMEOUT_MS', 35_000);
-const CLASSIFY_SCOPE_TIMEOUT_MS = parsePositiveIntEnv('CLASSIFY_SCOPE_TIMEOUT_MS', 10_000);
+const PLANNER_RECONCILIATION_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_RECONCILIATION_TIMEOUT_MS', 90_000);
+const CLASSIFY_SCOPE_TIMEOUT_MS = parsePositiveIntEnv('CLASSIFY_SCOPE_TIMEOUT_MS', 30_000);
 
 export function buildPlannerModelSequence(fallbackModels: GeminiRestModelId[]): GeminiRestModelId[] {
     return Array.from(new Set(fallbackModels));
@@ -2405,7 +2416,7 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
         } else if (toolName === 'read_version_blocks') {
             detail = ` [version: ${args.versionId ?? 'latest'}${args.type ? `, type: ${args.type}` : ''}${args.query ? `, query: "${args.query}"` : ''}]`;
         } else if (toolName === 'fetch_reference_content') {
-            detail = ` [query: "${args.query}", urls: ${Array.isArray(args.urls) ? args.urls.length : 'all'}]`;
+            detail = ` [query: "${args.query}", start: ${args.startIndex ?? 0}, limit: ${args.limit ?? 5}]`;
         } else if (typeof args === 'object' && Object.keys(args).length > 0) {
             // Fallback para herramientas con otros argumentos
             const keys = Object.keys(args);
@@ -2434,6 +2445,7 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
     resolve_doi: 6_000,
     verify_links: 6_000,
     fetch_reference_content: 30_000,
+    edit_document: 1_000,
 };
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
 
@@ -2641,14 +2653,32 @@ async function executeTool(
 
     if (call.name === 'fetch_reference_content') {
         await send({ status: 'searching' });
-        const query = String(call.args.query ?? '').trim();
-        const urlsArg = Array.isArray(call.args.urls) ? (call.args.urls as string[]) : [];
-        const urlsToFetch = urlsArg.length > 0 ? urlsArg : selectReferenceContentFetchUrls(blocks);
+        const query = String(call.args.query ?? 'Verificar correspondencia APA 7 y contenido web').trim();
+        const rawStartIndex = Number(call.args.startIndex ?? 0);
+        const startIndex = Number.isFinite(rawStartIndex) ? Math.max(0, Math.floor(rawStartIndex)) : 0;
+        const rawLimit = Number(call.args.limit ?? 10);
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.floor(rawLimit))) : 10;
+
+        // Extraer todos los bloques Reference y sus URLs
+        const referenceBlocks = blocks.filter(b => b.type === 'Reference');
+        const totalReferences = referenceBlocks.length;
+        
+        if (totalReferences === 0) {
+            await send({ status: 'thinking' });
+            return 'No se encontraron bloques de Referencia en el documento actual.';
+        }
+
+        const nextIndex = Math.min(startIndex + limit, totalReferences);
+        const targetBlocks = referenceBlocks.slice(startIndex, nextIndex);
+        const urlsToFetch = Array.from(new Set(extractRefUrls(targetBlocks)));
+
+        info(`[fetch_reference_content] Procesando índices ${startIndex} a ${nextIndex - 1}. URLs encontradas: ${urlsToFetch.join(', ') || 'ninguna'}`);
 
         if (urlsToFetch.length === 0) {
             await send({ status: 'thinking' });
-            return 'No se encontraron URLs en los bloques de Referencia del documento actual.';
+            return `Paginación progresada: procesadas referencias de la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}. Estas referencias particulares no contenían URLs válidas.\n\n-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`;
         }
+
         if (!query) {
             await send({ status: 'thinking' });
             return 'Parámetro query requerido: indicá qué buscar en el contenido de las URLs.';
@@ -2706,6 +2736,13 @@ async function executeTool(
                 lines.push(`   Pasajes relevantes:\n${data.passages}`);
             }
             lines.push('');
+        }
+
+        lines.push(`-> PROGRESO DE LA TAREA: procesadas referencias desde la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}.`);
+        if (nextIndex < totalReferences) {
+            lines.push(`-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`);
+        } else {
+            lines.push(`-> ¡Has terminado de revisar todas las referencias! Si ya aplicaste los últimos cambios, pasa a generación libre.`);
         }
 
         return lines.join('\n');
@@ -3036,6 +3073,14 @@ async function executeTool(
         ].join('\n');
     }
 
+    if (call.name === 'edit_document') {
+        const rawOps = call.args?.ops;
+        if (!Array.isArray(rawOps) || rawOps.length === 0) {
+            return ''; // Falls to empty result handling
+        }
+        return `Se recibió un lote de ${rawOps.length} operaciones. Este resultado es confirmatorio, la aplicación a la RAM de tu sesión ocurre de inmediato dentro del loop principal.`;
+    }
+
     warn(`executeTool: herramienta desconocida "${call.name}"`);
     return '';
 }
@@ -3114,7 +3159,7 @@ function verifyGeneratedBlocks(
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
-    const {
+    let {
         blocks,
         message,
         history,
@@ -3197,8 +3242,9 @@ export async function POST(req: Request) {
             const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
 
             // Callback para que prepareHistory pueda llamar al modelo y resumir el historial antiguo
-            const callModelForSummary = (systemPrompt: string, prompt: string) =>
+            const callModelForSummary = (systemPrompt: string, prompt: string, signal?: AbortSignal) =>
                 generateWithProvider({
+                    signal,
                     provider,
                     prompt,
                     systemPrompt,
@@ -3254,6 +3300,9 @@ export async function POST(req: Request) {
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
 
             // Cargar skills para routing hints en el planner
+            // En desarrollo, invalidar el cache de skills en cada request para que los cambios
+            // en los archivos .md tomen efecto sin reiniciar el servidor
+            if (process.env.NODE_ENV !== 'production') invalidateSkillsCache();
             const loadedSkills = loadSkills();
 
             // Emitir estado inicial para mantener la conexión viva
@@ -3342,12 +3391,15 @@ export async function POST(req: Request) {
             const MAX_CONSECUTIVE_EMPTY_ROUNDS = 2;
             const documentReadRanges = new Set<string>(); // AR-4: rangos de bloques ya leídos
             const fetchedBlockIndices = new Set<number>(); // índices ya leídos con JSON completo (search_document full_json)
+            let recommendedNextReferenceIndex = 0; // Seguimiento estricto de paginación para referencias
             const executedToolNames: string[] = [];
             const executedToolKeys = new Set<string>();
             const loopDetectionState = createLoopDetectionState();
+            const cumulativePlannerOps: any[] = [];
 
             // Clasificar complejidad y determinar maxLoops dinámico
-            // blockCount se pasa para aumentar loops en documentos grandes (necesitan más rondas de lectura)
+            // blockCount se pasa para aumentar loops en documentos grandes
+            const referenceCount = blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
             const initialComplexity = classifyTaskComplexity(
                 effectiveMessage,
                 hasDocument,
@@ -3355,10 +3407,11 @@ export async function POST(req: Request) {
                 !!aiLongFormPlan,
                 undefined,
                 blocks?.length,
+                referenceCount,
             );
             let complexity = initialComplexity.complexity;
             const dynamicMaxLoops = initialComplexity.maxLoops;
-            info(`[task] complexity=${complexity} maxLoops=${dynamicMaxLoops} blocks=${blocks?.length ?? 0}`);
+            info(`[task] complexity=${complexity} maxLoops=${dynamicMaxLoops} blocks=${blocks?.length ?? 0} refs=${referenceCount}`);
 
             // Emitir el plan de tarea al frontend (pasos visibles antes del bucle)
             const initialTaskPlan = buildTaskPlanPayload(
@@ -3375,8 +3428,14 @@ export async function POST(req: Request) {
                 const readRangesNote = documentReadRanges.size > 0
                     ? ` Rangos ya leídos: ${Array.from(documentReadRanges).join(', ')}.`
                     : '';
+                const pendingEditNote = cumulativePlannerOps.length === 0 && !executedToolNames.includes('edit_document') && executedToolNames.some(n => ['fetch_reference_content', 'web_fetch'].includes(n))
+                    ? ' ⚠️ ATENCIÓN: ya leíste contenido de URLs pero aún NO has llamado edit_document. DEBES llamar edit_document en esta ronda para aplicar las correcciones encontradas. No pasar a generación sin haber aplicado los cambios.'
+                    : '';
+                const nextRefNote = recommendedNextReferenceIndex > 0
+                    ? ` Si usas fetch_reference_content, TU PRÓXIMO startIndex OBLIGATORIO es ${recommendedNextReferenceIndex}. NO repitas índices menores.`
+                    : '';
                 const loopProgressNote = loopCount > 0
-                    ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote} Si ya tienes toda la información necesaria, NO llames más herramientas — el planner devolverá lista vacía y pasará a generación.]`
+                    ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote}${pendingEditNote}${nextRefNote} Si ya aplicaste todos los cambios con edit_document Y terminaste de procesar TODAS las URLs/iteraciones necesarias, NO llames más herramientas — pasa a generación. De lo contrario, continúa con el siguiente lote.]`
                     : '';
                 const plannedToolCalls = await planToolCalls(effectiveMessage, docTitle, {
                     provider,
@@ -3421,7 +3480,8 @@ export async function POST(req: Request) {
                 }
 
                 // Filtrar herramientas ya ejecutadas — las repetibles solo se reejecutan con firma distinta
-                const repeatable = new Set(['web_search', 'search_document', 'read_blocks', 'list_document_versions', 'read_version_blocks']);
+                // edit_document es siempre repetible: el planificador debe poder llamarla en cada lote
+                const repeatable = new Set(['web_search', 'search_document', 'read_blocks', 'list_document_versions', 'read_version_blocks', 'edit_document', 'fetch_reference_content']);
                 let callsToRun = (currentToolCalls ?? []).filter(c => {
                     if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
                     return !executedToolKeys.has(buildToolExecutionKey(c));
@@ -3588,8 +3648,9 @@ export async function POST(req: Request) {
                     }
                     if (name === 'verify_links') return { label: 'Verificar enlaces', detail: '' };
                     if (name === 'fetch_reference_content') {
-                        const u = typeof arg.url === 'string' ? (() => { try { return new URL(arg.url as string).hostname; } catch { return (arg.url as string).slice(0, 40); } })() : '';
-                        return { label: 'Leer fuente', detail: u };
+                        const start = Number(arg.startIndex ?? 0);
+                        const limit = Number(arg.limit ?? 5);
+                        return { label: 'Leer referencias', detail: `índices [${start} a ${start + limit - 1}]` };
                     }
                     if (name === 'resolve_doi') {
                         const d = typeof arg.doi === 'string' ? arg.doi.slice(0, 40) : '';
@@ -3790,6 +3851,43 @@ export async function POST(req: Request) {
                         } else {
                             await markStep(call, 'running');
                         }
+
+                        // ── INTERCEPCIÓN DIRECTA: edit_document no pasa por executeTool ──
+                        if (call.name === 'edit_document') {
+                            const t0edit = Date.now();
+                            const rawOps: any[] = Array.isArray(call.args?.ops) ? call.args.ops : [];
+                            const opsCount = rawOps.length;
+                            let editResult: string;
+                            if (opsCount > 0) {
+                                const applyResult = applyOps(blocks ?? [], rawOps);
+                                blocks = applyResult.blocks;
+                                cumulativePlannerOps.push(...rawOps);
+                                if (applyResult.warnings?.length > 0) {
+                                    warn(`[edit_document] warnings: ${applyResult.warnings.join('; ')}`);
+                                }
+                                info(`[edit_document] ${opsCount} ops aplicadas en RAM — total acumulado: ${cumulativePlannerOps.length}`);
+                                editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${opsCount} operaciones. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
+                            } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
+                                info(`[edit_document] Llamada explícita sin operaciones (ops=[]). No se requiere aplicar cambios.`);
+                                editResult = `Operaciones procesadas. No se enviaron operaciones (ops estaba vacío), asumiendo que verificaste que NO hay cambios que hacer. Si ya validaste todas las URLs requeridas, puedes detener el bucle o terminar.`;
+                            } else if (call.args && Object.keys(call.args).length === 0) {
+                                info(`[edit_document] Llamada explícita sin argumentos ({}). No se requiere aplicar cambios.`);
+                                editResult = `Operación recibida sin argumentos ({}). Asumiendo que determinaste que NO hay cambios necesarios tras analizar las fuentes. Si ya validaste todo, puedes proceder a finalizar.`;
+                            } else {
+                                warn(`[edit_document] args.ops inválido o vacío. Args recibidos: ${JSON.stringify(call.args).slice(0, 200)}`);
+                                editResult = `Error: el campo 'ops' está vacío o tiene formato incorrecto. Recuerda: ops=[{type:"replace_text", oldText:"...", newText:"..."}]. Args recibidos: ${JSON.stringify(call.args).slice(0, 150)}`;
+                            }
+                            logToolCall(call.name, Date.now() - t0edit, opsCount, call.args, (!call.args || (typeof call.args === 'object' && Object.keys(call.args).length > 0 && !Array.isArray((call.args as any).ops))) ? 'ops inválido' : undefined);
+                            executedToolNames.push(call.name);
+                            executedToolKeys.add(buildToolExecutionKey(call));
+                            toolContextStr += `\n\n━━━ HERRAMIENTA: edit_document ━━━\nResultado: ${editResult}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`;
+                            recordToolCallResults(loopDetectionState, [call], [editResult]);
+                            executedAny = true;
+                            await markStep(call, 'completed');
+                            continue;
+                        }
+                        // ── FIN INTERCEPCIÓN edit_document ──
+
                         const toolExecStep = plannedStep ?? addStep(chain, { phase: 'execute', label: call.name, detail: '', toolName: call.name, status: 'running' });
                         const toolStartMs = Date.now();
                         const rawResult = await executeTool(
@@ -3810,7 +3908,7 @@ export async function POST(req: Request) {
                             continue;
                         }
                         // Context guard: truncar resultados grandes antes de inyectar al contexto (patrón openclaw)
-                        const result = guardToolResult(rawResult, call.name);
+                        let result = guardToolResult(rawResult, call.name);
                         logToolCall(call.name, Date.now() - toolStartMs, result.length, call.args);
                         executedToolNames.push(call.name);
                         executedToolKeys.add(buildToolExecutionKey(call));
@@ -3824,6 +3922,14 @@ export async function POST(req: Request) {
                             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
                         ].join('\n');
                         toolContextStr += toolResultEntry;
+
+                        if (call.name === 'fetch_reference_content') {
+                            const match = result.match(/Nuevo startIndex sugerido para la siguiente iteración: (\d+)/);
+                            if (match && match[1]) {
+                                recommendedNextReferenceIndex = Math.max(recommendedNextReferenceIndex, Number(match[1]));
+                            }
+                        }
+
                         // search_document y read_blocks → también van al documentToolContext
                         // para que el editor principal los vea en modo lazy (docs grandes)
                         // Deduplicar: evitar lecturas duplicadas (patrón Cline + dedup de rango solapante)
@@ -3862,7 +3968,32 @@ export async function POST(req: Request) {
                                 }
                             }
                         }
-                        if (call.name === 'web_search') {
+                        if (call.name === 'edit_document') {
+                            const t0edit = Date.now();
+                            const rawOps: any[] = Array.isArray(call.args?.ops) ? call.args.ops : [];
+                            const opsCount = rawOps.length;
+                            if (opsCount > 0) {
+                                const applyResult = applyOps(blocks ?? [], rawOps);
+                                blocks = applyResult.blocks;
+                                cumulativePlannerOps.push(...rawOps);
+                                info(`[edit_document] ${opsCount} ops aplicadas en RAM — total acumulado: ${cumulativePlannerOps.length}`);
+                                if (applyResult.warnings?.length > 0) {
+                                    warn(`[edit_document] warnings: ${applyResult.warnings.join('; ')}`);
+                                }
+                                result = `Operaciones aplicadas con éxito en RAM. Se ejecutaron ${opsCount} operaciones quirúrgicas. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar.`;
+                            } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
+                                info(`[edit_document] Llamada explícita sin operaciones (ops=[]).`);
+                                result = `Operación procesada sin operaciones (ops=[]), asumiendo que determinaste que NO hay cambios que hacer. Si ya evaluaste todas las URLs, puedes finalizar.`;
+                            } else if (call.args && Object.keys(call.args).length === 0) {
+                                info(`[edit_document] Llamada explícita sin argumentos ({}).`);
+                                result = `Operación recibida sin argumentos ({}). Asumiendo que constataste que NO hay cambios que aplicar. Si evaluaste las fuentes correctamente, finaliza.`;
+                            } else {
+                                warn(`[edit_document] array ops inválido o vacío`);
+                                result = `Error: array ops inválido o vacío.`;
+                            }
+                            logToolCall(call.name, Date.now() - t0edit, opsCount, call.args);
+                            await markStep(call, 'completed');
+                        } else if (call.name === 'web_search') {
                             webContext += `\n\n${result}`;
                             await markStep(call, 'completed');
                         } else if (call.name === 'verify_links') {
@@ -4098,6 +4229,34 @@ export async function POST(req: Request) {
             // ── Auto-retry inspirado en Cline's consecutiveMistakeCount + recursive re-call ──────────
             // Si el modelo no produce ---JSON--- o todas las ops fallan, reintentamos una vez
             // inyectando un prompt de corrección, análogo a Cline's noToolsUsed() feedback loop.
+            
+            // -------- BYPASS DEL EDITOR PRINCIPAL --------
+            if (cumulativePlannerOps.length > 0) {
+                info(`[bypass] cumulativePlannerOps=${cumulativePlannerOps.length} — saltando editor principal`);
+                await send({ status: 'generating' });
+                const reflectStep = addStep(chain, {
+                    phase: 'reflect',
+                    label: 'Finalizando edición iterativa',
+                    detail: `Se aplicaron ${cumulativePlannerOps.length} operaciones progresivas.`,
+                    outcome: 'ok',
+                });
+                await send({ reasoning_step: reflectStep });
+
+                // Emitir los ops como evento SSE y también el document modificado
+                await send({
+                    ops: cumulativePlannerOps,
+                    blocks: blocks,
+                    explanation: "He procesado los datos y aplicado las correcciones directamente a medida que fui recabando la información. Las modificaciones ya han sido integradas en tu documento.",
+                    selected_skill: "Planificador_Incremental",
+                    memory_set: [],
+                    resolved_comment_ids: []
+                });
+
+                // Cerrar el stream normalmente — el handler principal lo devolverá al frontend
+                return;
+            }
+            // ---------------------------------------------
+
             let retryGenContext = '';
             let generationAttempt = 0;
             generationLoop: while (generationAttempt < 2) {
@@ -4142,6 +4301,7 @@ export async function POST(req: Request) {
                     commentContext,
                     focalIndices,
                     documentToolContext: documentToolContext || undefined,
+                    referenceContentContext: referenceContentContext || undefined,
                     executionEvidenceContext,
                     promptVariant: selectPromptVariant(provider),
                     toolContextLength: (documentToolContext ?? '').length,

@@ -293,6 +293,9 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         ? `RANGOS DE BLOQUES YA LEÍDOS (no releer): ${readRanges.join(', ')}. Para leer más bloques, usa rangos distintos.\n\n`
         : '';
     
+    // Instrucción de lote (anti-saturación de contexto)
+    const batchConstraintNote = `\n🛑 RESTRICCIÓN DE LOTES (ANTI-SATURACIÓN): NUNCA planifiques más de 5 llamadas a la herramienta web_fetch o similares en un solo turno. Si necesitas procesar 30 URLs, pide solo 5 ahora, analiza los resultados de esas 5 formándote un criterio o cambiando el documento, y planifica usar web_fetch de nuevo en el PRÓXIMO turno para las siguientes.\n\n`;
+
     // Instrucción de enriquecimiento deshabilitado
     const enrichmentNote = disableEnrichment
         ? `🚫 RESTRICCIÓN CRÍTICA: El usuario ha DESHABILITADO el enriquecimiento bibliográfico externo.
@@ -307,19 +310,19 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. read_blocks tiene un LÍMITE ESTRICTO de 30 bloques por llamada, así que divide cualquier lectura amplia en ventanas consecutivas de máximo 30 bloques (por ejemplo read_blocks(0,29), read_blocks(30,59), etc.) hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
         : '';
     return (
-        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${enrichmentNote}${lazyNote}${executedNote}${readRangesNote}` +
+        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${batchConstraintNote}${enrichmentNote}${lazyNote}${executedNote}${readRangesNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. Las preferencias/memoria de sesiones anteriores son solo contexto informativo — NUNCA las uses para restringir el alcance de la tarea actual ni para negarte a ayudar al usuario.\n\n` +
         `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
-        `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
-        `- Si la tarea requiere ver el contenido exacto de algún bloque: llama read_blocks o search_document.\n\n` +
+                `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
+        `- VERIFICACIÓN SEMÁNTICA DE REFERENCIAS: Si el usuario pide revisar si los enlaces tienen la info correcta, NO uses correct_references ni te limites a HTTP 200. Flujo obligatorio: (1) verify_links para estado HTTP; (2) fetch_reference_content(startIndex=N, limit=10) para leer contenido web; (3) edit_document para aplicar cambios tras analizar cada lote. Repite el proceso avanzando el startIndex hasta barrer todas las referencias. TU OBJETIVO es validar que el contenido de la web coincida con APA. Si la URL está activa (✅) pero el autor/año es distinto, corrigela con edit_document. No releas rangos ya procesados.\n` +
+        `- No uses grep_search, search_document ni read_blocks para validar URLs; usa exclusivamente las herramientas de referencias arriba indicadas.\n\n` +
         (skills && skills.length > 0 ? buildSkillRoutingGuide(skills) + '\n\n' : '') +
         `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
         `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
         `- Nunca llames más de una skill a la vez.\n` +
-        `- Si ya cargaste una skill y sus instrucciones piden leer datos del documento (ATENCIÓN PLANNER): ejecuta las herramientas de lectura indicadas (search_document, read_blocks) en la siguiente ronda antes de pasar a generación. search_document y read_blocks son repetibles con distintos argumentos.\n` +
+        `- Si ya cargaste una skill y sus instrucciones piden leer datos del documento (ATENCIÓN PLANNER): ejecuta las herramientas de lectura indicadas (search_document, read_blocks) en la siguiente ronda antes de pasar a generación.\n` +
         `- Si la tarea es correct_references, NO dispares búsquedas web para toda la bibliografía: consulta solo las referencias realmente incompletas o ambiguas y limita el lookup a un pequeño subconjunto priorizado.\n` +
-        `- Si la tarea es validar o corregir semánticamente referencias/URLs, NO uses grep_search, search_document ni read_blocks en esa fase: usa verify_links, fetch_reference_content, web_search y/o correct_references.\n` +
         `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +
@@ -447,6 +450,8 @@ export function buildMainEditorPrompt(params: {
     commentContext?: string;
     focalIndices?: Set<number>;
     documentToolContext?: string;
+    /** Contenido web de las URLs de las referencias (resultado de fetch_reference_content). */
+    referenceContentContext?: string;
     executionEvidenceContext?: string;
     promptVariant?: PromptVariant;
     /** Longitud del documentToolContext ya acumulado (para presupuesto adaptativo). */
@@ -456,7 +461,7 @@ export function buildMainEditorPrompt(params: {
         webContext, verifyContext, doiContext, skillContext,
         longFormContext, longFormDraftContext, intentMessage, effectiveMessage,
         hasDocument, sectionInfo, editScope, blocksJson, blocks, agentRole,
-        selectionContext, commentContext, focalIndices, documentToolContext, executionEvidenceContext,
+        selectionContext, commentContext, focalIndices, documentToolContext, referenceContentContext, executionEvidenceContext,
         promptVariant = 'gemini',
         toolContextLength,
     } = params;
@@ -526,6 +531,13 @@ export function buildMainEditorPrompt(params: {
         {
             name: 'documentToolContext',
             content: documentToolContext ? `\n\nCONTEXTO DE LECTURA (bloques leídos por el planner — úsalos para generar ops exactas):\n${documentToolContext}` : '',
+            priority: 4,
+        },
+        {
+            name: 'referenceContentContext',
+            content: referenceContentContext
+                ? `\n\nCONTENIDO WEB DE REFERENCIAS (resultado de leer las URLs scrapeadas):\n${referenceContentContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE CORRECCIÓN: Compara cada referencia del documento con su contenido web. Si encuentras discrepancias en autor, año, título o nombre de sitio, emite ops patch_text o modify para corregir el bloque Reference correspondiente. NO inventes ediciones; solo corrige lo que el contenido web contradiga concretamente.`
+                : '',
             priority: 4,
         },
         {

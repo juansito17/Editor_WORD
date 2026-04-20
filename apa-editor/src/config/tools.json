@@ -113,7 +113,9 @@
                     "description": "URL HTTP/HTTPS de la página a recuperar."
                 }
             },
-            "required": ["url"]
+            "required": [
+                "url"
+            ]
         }
     },
     {
@@ -128,11 +130,15 @@
                 },
                 "options": {
                     "type": "array",
-                    "items": {"type": "string"},
+                    "items": {
+                        "type": "string"
+                    },
                     "description": "Opciones de respuesta sugeridas (opcional, máx 4). Ej: ['Sí, reemplazar todo', 'No, solo agregar al final']"
                 }
             },
-            "required": ["question"]
+            "required": [
+                "question"
+            ]
         }
     },
     {
@@ -143,15 +149,22 @@
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Qué buscar o verificar en el contenido de cada URL (ej: 'definición de aprendizaje colaborativo', 'estadísticas de pobreza 2023', 'metodología del estudio')."
+                    "description": "Qué buscar o extraer. Si el usuario pide verificar la exactitud de los datos de la referencia, el query DEBE ser obligatoriamente: 'título exacto del artículo, nombre del autor, fecha de publicación y nombre del sitio web'. NUNCA uses la palabra 'undefined' ni mandes un string vacío."
                 },
-                "urls": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "URLs específicas a consultar. Si está vacío, se extraen automáticamente todas las URLs de los bloques Reference del documento."
+                "startIndex": {
+                    "type": "integer",
+                    "description": "Índice inicial desde el cual procesar el bloque de referencias (empezando en 0)."
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Cantidad de referencias a procesar en esta iteración. Máximo recomendado: 10."
                 }
             },
-            "required": ["query"]
+            "required": [
+                "query",
+                "startIndex",
+                "limit"
+            ]
         }
     },
     {
@@ -173,7 +186,9 @@
                     "description": "Descripción breve de qué tipo de comentarios agregar (ej: 'errores APA', 'argumentación débil', 'coherencia', 'ortografía')."
                 }
             },
-            "required": ["scope"]
+            "required": [
+                "scope"
+            ]
         }
     },
     {
@@ -184,11 +199,15 @@
             "properties": {
                 "ids": {
                     "type": "array",
-                    "items": { "type": "string" },
+                    "items": {
+                        "type": "string"
+                    },
                     "description": "Lista de IDs de los comentarios que se van a editar."
                 }
             },
-            "required": ["ids"]
+            "required": [
+                "ids"
+            ]
         }
     },
     {
@@ -202,7 +221,50 @@
                     "description": "Índice del bloque Figure que contiene la gráfica a editar."
                 }
             },
-            "required": ["index"]
+            "required": [
+                "index"
+            ]
+        }
+    },
+    {
+        "name": "edit_document",
+        "description": "Aplica operaciones de reemplazo de texto al documento en memoria, sin esperar al editor principal. Úsala justo después de fetch_reference_content para corregir referencias cuyo contenido web difiere de la referencia actual. FORMATO OBLIGATORIO del parámetro 'ops': array de objetos con estos campos exactos: {\"type\": \"replace_text\", \"oldText\": \"<texto actual a reemplazar>\", \"newText\": \"<texto corregido>\"}. Ejemplo: ops=[{\"type\":\"replace_text\",\"oldText\":\"Auraba. (s.f.). Soluciones.\",\"newText\":\"A Urabá Logística. (1998). *Operaciones*. Recuperado de...\"}]. NO incluyas blockIndex. NUNCA uses campos 'operation', 'scope', 'operation_type'.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ops": {
+                    "type": "array",
+                    "description": "Array de operaciones. Cada elemento DEBE tener exactamente: \"type\": \"replace_text\", \"oldText\": \"<texto exacto actual en el documento>\", \"newText\": \"<texto APA corregido>\". ",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "enum": [
+                                    "replace_text"
+                                ]
+                            },
+                            "blockIndex": {
+                                "type": "integer"
+                            },
+                            "oldText": {
+                                "type": "string"
+                            },
+                            "newText": {
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "type",
+                            "oldText",
+                            "newText"
+                        ]
+                    }
+                }
+            },
+            "required": [
+                "ops"
+            ]
         }
     }
 ]

@@ -67,8 +67,9 @@ export function classifyTaskComplexity(
     hasLongFormPlan: boolean,
     skillMaxLoops?: number,
     blockCount?: number,
+    referenceCount?: number,
 ): { complexity: TaskComplexity; maxLoops: number } {
-    if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 4 };
+    if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 6 };
 
     const msg = message.toLowerCase();
 
@@ -81,15 +82,16 @@ export function classifyTaskComplexity(
 
     const baseLoops = skillMaxLoops ?? 3;
     const extraForLargeDoc = blockCount && blockCount > 40 ? 2 : 0;
-    const extraForResearch = needsResearch ? 2 : 0;
+    const extraForResearch = needsResearch ? 3 : 0; // Subimos de 2 a 3
     const extraForFullReview = needsFullReview ? 2 : 0;
+    const extraForReferences = referenceCount && referenceCount > 10 ? Math.min(6, Math.floor(referenceCount / 5)) : 0;
     const reductionForSimple = isSimpleEdit ? 1 : 0;
 
-    const maxLoops = Math.min(8, Math.max(2,
-        baseLoops + extraForLargeDoc + extraForResearch + extraForFullReview - reductionForSimple,
+    const maxLoops = Math.min(15, Math.max(2,
+        baseLoops + extraForLargeDoc + extraForResearch + extraForFullReview + extraForReferences - reductionForSimple,
     ));
 
-    const complexity: TaskComplexity = maxLoops >= 6 ? 'complex' : maxLoops >= 4 ? 'moderate' : 'simple';
+    const complexity: TaskComplexity = maxLoops >= 10 ? 'complex' : maxLoops >= 5 ? 'moderate' : 'simple';
     return { complexity, maxLoops };
 }
 
