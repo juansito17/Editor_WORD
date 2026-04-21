@@ -1,6 +1,9 @@
 import fs from 'fs';
 import { Readable } from 'stream';
 import path from 'path';
+import { info, warn } from '@/lib/logger';
+
+
 
 const DATA_DIR = path.join(process.cwd(), 'data', 'sessions');
 const INDEX_FILE = path.join(DATA_DIR, '_index.json');
@@ -110,28 +113,42 @@ function readSessionMeta(filePath: string): SessionSummary | null {
   }
 }
 
-function buildIndex(): SessionSummary[] {
+async function buildIndex(): Promise<SessionSummary[]> {
   try {
+    info(`[sessions] rebuilding index for ${DATA_DIR}`);
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith('.json') && f !== '_index.json');
-    const summaries = files
-      .map(f => readSessionMeta(path.join(DATA_DIR, f)))
-      .filter((summary): summary is SessionSummary => Boolean(summary))
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    writeIndex(summaries);
+    info(`[sessions] found ${files.length} session files`);
+    
+    const summaries: SessionSummary[] = [];
+    for (const f of files) {
+      try {
+        const summary = readSessionMeta(path.join(DATA_DIR, f));
+        if (summary) summaries.push(summary);
+      } catch (e) {
+        warn(`[sessions] failed to read meta for ${f}: ${String(e)}`);
+      }
+    }
+
+    summaries.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    await writeIndex(summaries);
+    info(`[sessions] buildIndex complete: ${summaries.length} entries`);
     return summaries;
-  } catch {
+  } catch (err) {
+    warn(`[sessions] buildIndex failed: ${String(err)}`);
     return [];
   }
 }
 
-function readAllSessions(): SessionSummary[] {
-  // If index doesn't exist yet, build it once from all session files (migration)
-  if (!fs.existsSync(INDEX_FILE)) {
-    return buildIndex();
+async function readAllSessions(forceRebuild = false): Promise<SessionSummary[]> {
+  // Force rebuild if requested or if index doesn't exist
+  if (forceRebuild || !fs.existsSync(INDEX_FILE)) {
+    return await buildIndex();
   }
   return readIndex().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
+
+
 
 async function writeSession(session: StoredSession) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -141,6 +158,8 @@ async function writeSession(session: StoredSession) {
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const id = searchParams.get('id');
+  const rebuild = searchParams.get('rebuild') === 'true';
+
   if (id) {
     const filePath = sessionPath(id);
     try {
@@ -156,8 +175,10 @@ export async function GET(req: Request) {
       return Response.json({ error: 'Not found' }, { status: 404 });
     }
   }
-  return Response.json(readAllSessions());
+  return Response.json(await readAllSessions(rebuild));
 }
+
+
 
 export async function PUT(req: Request) {
   try {

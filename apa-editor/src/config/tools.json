@@ -36,22 +36,27 @@
         }
     },
     {
-        "name": "verify_links",
-        "description": "Verifica si las URLs presentes en las referencias del documento están activas, restringidas o realmente caídas. Distingue entre enlaces inaccesibles para clientes automáticos y enlaces verdaderamente rotos. Úsala cuando el usuario pida verificar, comprobar, revisar o chequear los links, URLs o referencias del documento.",
+        "name": "check_link_connectivity",
+        "description": "Verifica si una o varias URLs están activas (HTTP 200). CUÁNDO USAR: Solo para comprobar si un link está roto o caído. CUÁNDO NO USAR: NUNCA la uses para validar el año, el autor, el título o la veracidad de una referencia; esta herramienta NO lee el contenido. Para validar contenido DEBES usar verify_reference_content_APA7.",
         "parameters": {
             "type": "object",
             "properties": {
                 "urls": {
                     "type": "array",
-                    "items": {
-                        "type": "string"
-                    },
-                    "description": "Lista de URLs HTTP(S) a verificar. Puede estar vacía; en ese caso se extraerán automáticamente del documento."
+                    "items": { "type": "string" },
+                    "minItems": 1,
+                    "description": "URLs exactas para verificar disponibilidad HTTP."
                 }
             },
-            "required": [
-                "urls"
-            ]
+            "required": ["urls"]
+        }
+    },
+    {
+        "name": "audit_all_links",
+        "description": "Extrae automáticamente y verifica el estado de TODAS las URLs presentes en las referencias del documento. Usa esto SÓLO cuando el usuario pida un chequeo general (ej: 'revisa los links', 'verifica las referencias'). NUNCA lo uses si la pregunta es puntual sobre una fuente específica, eso te gastará la cuota operativa.",
+        "parameters": {
+            "type": "object",
+            "properties": {}
         }
     },
     {
@@ -142,29 +147,49 @@
         }
     },
     {
-        "name": "fetch_reference_content",
-        "description": "Accede a las URLs de las referencias del documento y lee su contenido real para extraer lo que el usuario quiere encontrar en cada fuente. Úsala cuando el usuario pida leer, consultar o verificar el contenido de las URLs de las referencias, o cuando quiera comprobar si una fuente realmente corresponde al autor, título, año, tema o documento citado. Esta herramienta sirve para validación semántica del destino, no solo para saber si el enlace abre.",
+        "name": "verify_reference_content_APA7",
+        "description": "Lee el contenido real de una fuente web para validación bibliográfica profunda (APA 7). Úsala SIEMPRE que el usuario pregunte si una referencia es 'correcta', 'está bien' o si necesitas verificar autor, año o título. Soporta blockIndices o URLs directas.",
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Qué buscar o extraer. Si el usuario pide verificar la exactitud de los datos de la referencia, el query DEBE ser obligatoriamente: 'título exacto del artículo, nombre del autor, fecha de publicación y nombre del sitio web'. NUNCA uses la palabra 'undefined' ni mandes un string vacío."
+                    "description": "Datos a validar (ej: 'extraer año de publicación y autor exacto')."
+                },
+                "blockIndices": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "description": "Índices de BLOQUE absolutos en el documento. Opcional si ya enviaste las URLs directamente en el parámetro 'urls'."
+                },
+                "urls": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "URLs directas a leer, útil si el usuario pegó la URL en el chat y no quieres buscar el bloque."
+                }
+            },
+            "required": ["query"]
+        }
+    },
+    {
+        "name": "fetch_batch_references",
+        "description": "Lee secuencialmente el contenido web de las referencias en lotes de 10. Usa ESTO SÓLO para el barrido / mantenimiento masivo de todo el documento. NUNCA lo uses para verificar una fuente en particular mencionada por el usuario.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Qué buscar en cada fuente web."
                 },
                 "startIndex": {
                     "type": "integer",
-                    "description": "Índice inicial desde el cual procesar el bloque de referencias (empezando en 0)."
+                    "description": "Índice inicial (0, 10, 20...). OBLIGATORIO para el barrido secuencial."
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Cantidad de referencias a procesar en esta iteración. Máximo recomendado: 10."
+                    "description": "Cantidad a procesar. Opcional (por defecto 10)."
                 }
             },
-            "required": [
-                "query",
-                "startIndex",
-                "limit"
-            ]
+            "required": ["query", "startIndex"]
         }
     },
     {

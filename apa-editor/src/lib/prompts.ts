@@ -129,12 +129,14 @@ export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<
         for (let i = Math.max(0, blocks.length - 15); i < blocks.length; i++) focal.add(i);
     }
 
+    let refCount = 0;
     const lines = sanitized.map((block, i) => {
         if (focal.has(i)) return `[${i}] ${JSON.stringify(block)}`;
         const text = String(block?.text ?? block?.metadata?.title ?? '').slice(0, 120);
         if (block?.type === 'Reference') {
+            const currentRefIdx = refCount++;
             const m = block?.metadata ?? {};
-            return `[${i}] Reference | ${m.author ?? ''} (${m.year ?? '?'}) — ${(m.title ?? text).slice(0, 80)}`;
+            return `[${i}] Reference #${currentRefIdx} | ${m.author ?? ''} (${m.year ?? '?'}) — ${(m.title ?? text).slice(0, 80)}`;
         }
         return `[${i}] ${block?.type ?? 'Block'} | ${text}`;
     });
@@ -280,17 +282,19 @@ TAREAS PRINCIPALES:
 5. Si una referencia ya tiene una URL activa y su dominio coincide con la fuente original, CONSÉRVALA por defecto. Solo sustitúyela si la evidencia externa demuestra de forma inequívoca que el recurso correcto está en otra URL. Nunca cambies a un dominio distinto "por cercanía temática".`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, readRanges?: string[], disableEnrichment: boolean = false, skills?: Skill[]): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, selectedText?: string, disableEnrichment: boolean = false, skills?: Skill[]): string {
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const headingsCtx = docHeadings.length > 0
         ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
         : '';
+    
+    const selectionCtx = selectedText && selectedText.trim()
+        ? `[TEXTO SELECCIONADO ACTUALMENTE POR EL USUARIO EN EL UI]:\n"${selectedText}"\n⚠️ IMPORTANTE: Si el usuario pregunta "¿Eso es correcto?" o hace referencia a "Esto/Eso", se refiere EXACTAMENTE a este texto seleccionado. No pidas aclaración.\n\n`
+        : '';
+
     const tc = toolContext ? `\n\nRESULTADOS DE HERRAMIENTAS/SKILLS PREVIAS (Úsalos para decidir si necesitas más o si ya tienes la respuesta):\n${toolContext}\n\n` : '';
     const executedNote = executedTools.length > 0
         ? `HERRAMIENTAS YA EJECUTADAS EN ESTA SESIÓN (no volver a invocar): ${executedTools.join(', ')}.\n\n`
-        : '';
-    const readRangesNote = readRanges && readRanges.length > 0
-        ? `RANGOS DE BLOQUES YA LEÍDOS (no releer): ${readRanges.join(', ')}. Para leer más bloques, usa rangos distintos.\n\n`
         : '';
     
     // Instrucción de lote (anti-saturación de contexto)
@@ -310,12 +314,21 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. read_blocks tiene un LÍMITE ESTRICTO de 30 bloques por llamada, así que divide cualquier lectura amplia en ventanas consecutivas de máximo 30 bloques (por ejemplo read_blocks(0,29), read_blocks(30,59), etc.) hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
         : '';
     return (
-        `${context}${headingsCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${batchConstraintNote}${enrichmentNote}${lazyNote}${executedNote}${readRangesNote}` +
+        `${context}${headingsCtx}${selectionCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${batchConstraintNote}${enrichmentNote}${lazyNote}${executedNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. Las preferencias/memoria de sesiones anteriores son solo contexto informativo — NUNCA las uses para restringir el alcance de la tarea actual ni para negarte a ayudar al usuario.\n\n` +
         `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
                 `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
-        `- VERIFICACIÓN SEMÁNTICA DE REFERENCIAS: Si el usuario pide revisar si los enlaces tienen la info correcta, NO uses correct_references ni te limites a HTTP 200. Flujo obligatorio: (1) verify_links para estado HTTP; (2) fetch_reference_content(startIndex=N, limit=10) para leer contenido web; (3) edit_document para aplicar cambios tras analizar cada lote. Repite el proceso avanzando el startIndex hasta barrer todas las referencias. TU OBJETIVO es validar que el contenido de la web coincida con APA. Si la URL está activa (✅) pero el autor/año es distinto, corrigela con edit_document. No releas rangos ya procesados.\n` +
-        `- No uses grep_search, search_document ni read_blocks para validar URLs; usa exclusivamente las herramientas de referencias arriba indicadas.\n\n` +
+        `- PROTOCOLO DE VERIFICACIÓN DE REFERENCIAS:\n` +
+        `  1. CONSULTA ESPECÍFICA: Si el usuario envía una fuente puntual en su ÚLTIMO MENSAJE (NUEVO MENSAJE ACTUAL), ignora tareas antiguas. Si pregunta si es 'correcta' o pide 'verificarla', USA OBLIGATORIAMENTE verify_reference_content_APA7 para leer el contenido real. NO uses check_link_connectivity para esto.\n` +
+        `  2. REVISIÓN GLOBAL: Si el usuario pide revisar todo el documento, usa audit_all_links y fetch_batch_references(startIndex=0).\n` +
+        `- MAPEO SEMÁNTICO DE INTENCIÓN (REGLA DE ORO):\n` +
+        `  - El mensaje "¿Eso si es correcto?" junto con una URL es un COMANDO DIRECTO. NO es ambiguo. NO utilices ask_clarification ni skill_Validador_de_Intencion_Actual para este caso. Procede de inmediato a invocar verify_reference_content_APA7(urls: ["LA_URL"]).\n` +
+        `  - "¿El link funciona?" o "¿Está roto?" -> check_link_connectivity(urls: [...])\n` +
+        `- AISLAMIENTO DE CONTEXTO Y TAREAS:\n` +
+        `  - NUEVO MENSAJE ACTUAL (LA MISIÓN): Esta es tu única tarea activa. Ignora cualquier intención, empresa o URL de los mensajes pasados si no están presentes aquí.\n` +
+        `  - [HISTORIAL/DIÁLOGO PREVIO]: Este bloque es SOLO para resolver pronombres (ej: "eso", "el anterior"). ¡ESTÁ ESTRICTAMENTE PROHIBIDO extraer nuevas entidades, nombres o URLs de aquí para el comando grep_search! Solo busca lo que está en el mensaje actual.\n` +
+        `  - Si el usuario pregunta "¿Eso es correcto?" y hay una URL en el historial inmediato, úsala. Pero NO agregues otras URLs de turnos anteriores.\n` +
+        `- REGLA DE HERRAMIENTAS: Si no conoces la URL, usa grep_search para localizarla, y luego verify_reference_content_APA7 para LEERLA.\n\n` +
         (skills && skills.length > 0 ? buildSkillRoutingGuide(skills) + '\n\n' : '') +
         `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
@@ -333,7 +346,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `1. PRIMERO usa grep_search para localizar los bloques exactos utilizando patrones o regex de manera instantánea.\n` +
         `2. Si requieres el JSON completo para editar y grep_search solo entregó un fragmento, usa read_blocks con ese índice exacto encontrado en el paso 1.\n` +
         `3. REGLA ANTI-SCAN-LINEAL: ESTÁ TOTALMENTE PROHIBIDO intentar encontrar información leyendo rangos aleatorios como 0-30 o 30-60. Si no sabes dónde está el contenido, usa obligatoriamente grep_search.\n` +
-        `4. REGLA SECUENCIAL: NO ordenes grep_search y read_blocks en la misma respuesta. Primero localiza con grep, y en la iteración posterior lee el JSON exacto.`
+        `4. REGLA SECUENCIAL: NO ordenes herramientas de búsqueda (grep_search) y herramientas de lectura profunda (read_blocks, fetch_reference_content) en la misma respuesta si la segunda depende de los resultados de la primera. Primero localiza el índice, y en el turno posterior ejecuta la lectura o el fetch exacto.`
     );
 }
 
@@ -536,7 +549,7 @@ export function buildMainEditorPrompt(params: {
         {
             name: 'referenceContentContext',
             content: referenceContentContext
-                ? `\n\nCONTENIDO WEB DE REFERENCIAS (resultado de leer las URLs scrapeadas):\n${referenceContentContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE CORRECCIÓN: Compara cada referencia del documento con su contenido web. Si encuentras discrepancias en autor, año, título o nombre de sitio, emite ops patch_text o modify para corregir el bloque Reference correspondiente. NO inventes ediciones; solo corrige lo que el contenido web contradiga concretamente.`
+                ? `\n\nCONTENIDO WEB DE REFERENCIAS (resultado de leer las URLs scrapeadas):\n${referenceContentContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE EVIDENCIA:\n1. Este contenido es la REALIDAD EXTERNA VERIFICADA. Si el usuario pregunta "¿Eso es correcto?" o similar, DEBES usar estos datos para responder asertivamente.\n2. Si los datos coinciden con el documento, confirma con seguridad. Si no coinciden, indica exactamente qué dato está mal (año, autor, título).\n3. NO digas que "no puedes confirmar" si la información está presente en este bloque.\n4. Si hay discrepancias, emite ops patch_text o modify para corregir el bloque Reference correspondiente basándote ÚNICAMENTE en lo que el contenido web contradiga concretamente.`
                 : '',
             priority: 4,
         },

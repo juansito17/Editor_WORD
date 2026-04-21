@@ -323,7 +323,7 @@ function buildToolExecutionKey(call: ToolCall): string {
         return `${call.name}:${from}-${to}`;
     }
 
-    if (call.name === 'verify_links') {
+    if (call.name === 'check_link_connectivity') {
         const query = normalizePlannerTextArg(args.query);
         const urls = Array.isArray(args.urls)
             ? (args.urls as unknown[])
@@ -334,7 +334,7 @@ function buildToolExecutionKey(call: ToolCall): string {
         return `${call.name}:${query ?? ''}:${urls.join('|')}`;
     }
 
-    if (call.name === 'fetch_reference_content') {
+    if (call.name === 'verify_reference_content_APA7') {
         const startIndex = Number(args.startIndex ?? 0);
         // NORMALIZACIÓN CRÍTICA: Ignoramos el query para evitar que cambios sutiles de texto
         // permitan a la IA repetir el mismo rango en la misma sesión.
@@ -422,20 +422,20 @@ export function analyzeReferenceUrlDomainChanges(params: {
 export function shouldPromoteEditScopeToReferences(currentScope: EditScope, toolCalls: ToolCall[] | null | undefined, hasReferenceBlocks: boolean): boolean {
     if (currentScope === 'references' || !hasReferenceBlocks) return false;
     const names = new Set((toolCalls ?? []).map(call => call.name));
-    return ['verify_links', 'correct_references', 'fetch_reference_content', 'audit_in_text_citations'].some(name => names.has(name));
+    return ['check_link_connectivity', 'correct_references', 'verify_reference_content_APA7', 'audit_in_text_citations'].some(name => names.has(name));
 }
 
 function buildEffectiveMessage(message: string, history: { role: string; content: string }[]): string {
     const trimmed = message.trim();
     if (!trimmed || history.length === 0) return trimmed;
 
-    // Incluir todo el historial de conversación para que el AI tenga contexto completo
+    // Formatear el historial para que el modelo lo distinga claramente del mensaje actual
     const historyLines = history.map(item => {
-        const speaker = item.role === 'user' ? 'Usuario' : 'IA';
+        const speaker = item.role === 'user' ? '[DIÁLOGO PASADO]' : '[RESPUESTA PASADA]';
         return `${speaker}: ${item.content.trim()}`;
     }).join('\n');
 
-    return `${historyLines}\nUsuario: ${trimmed}`;
+    return `[HISTORIAL RECIENTE - SOLO PARA CONTEXTO ESTÁTICO, NO PARA ACCIÓN]\n${historyLines}\n[/FIN DEL HISTORIAL]\n\nNUEVO MENSAJE ACTUAL DEL USUARIO (DEBES ENFOCARTE ÚNICAMENTE EN ESTO):\n${trimmed}`;
 }
 
 function isHistoryRestoreRequest(message: string): boolean {
@@ -1128,8 +1128,8 @@ export async function reconcileToolPlanWithAi(params: {
     if (!params.hasReferenceBlocks) return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
     if (
         !params.availableToolNames.has('correct_references')
-        && !params.availableToolNames.has('verify_links')
-        && !params.availableToolNames.has('fetch_reference_content')
+        && !params.availableToolNames.has('check_link_connectivity')
+        && !params.availableToolNames.has('verify_reference_content_APA7')
         && !params.availableToolNames.has('web_search')
     ) {
         return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
@@ -1137,7 +1137,7 @@ export async function reconcileToolPlanWithAi(params: {
 
     const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
     const asksForReviewSignals = structurallyValidCalls.some(call =>
-        ['web_search', 'verify_links', 'fetch_reference_content', 'correct_references', 'audit_in_text_citations'].includes(call.name),
+        ['web_search', 'check_link_connectivity', 'verify_reference_content_APA7', 'correct_references', 'audit_in_text_citations'].includes(call.name),
     );
     const shouldValidatePlan = droppedInvalidCalls
         || structurallyValidCalls.length === 0
@@ -1150,17 +1150,17 @@ export async function reconcileToolPlanWithAi(params: {
         'Eres un validador de suficiencia para planes de herramientas en un editor académico.',
         'Tu tarea es decidir si el plan actual es suficiente o si faltan herramientas para verificar referencias y URLs correctamente.',
         'correct_references: corrige y normaliza la lista de referencias existentes en APA 7 usando evidencia ya obtenida.',
-        'verify_links: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos.',
-        'fetch_reference_content: lee el contenido real de las URLs de las referencias y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando.',
+        'check_link_connectivity: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos.',
+        'verify_reference_content_APA7: lee el contenido real de las URLs de las referencias y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando.',
         'web_search: contrasta en internet si una URL o referencia apunta al destino correcto cuando el usuario pide buscar en internet, necesita evidencia externa adicional o hace falta encontrar el recurso correcto.',
-        'Si ya estás en una tarea de validación o corrección semántica de referencias con verify_links, web_search, fetch_reference_content o correct_references, NO agregues grep_search, search_document ni read_blocks: esas herramientas no aportan a esa fase.',
+        'Si ya estás en una tarea de validación o corrección semántica de referencias con check_link_connectivity, web_search, verify_reference_content_APA7 o correct_references, NO agregues grep_search, search_document ni read_blocks: esas herramientas no aportan a esa fase.',
         'Si el usuario pide agregar referencias nuevas o buscar fuentes nuevas, NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
         'Decide por intención semántica completa del mensaje, no por palabras sueltas.',
         'Activa correct_references solo cuando el usuario realmente quiera que se apliquen cambios en la bibliografía existente; si solo quiere diagnóstico o auditoría, no la actives.',
-        'Si el usuario pide leer el contenido de las fuentes, verificar que la referencia sí trate del tema citado, o comprobar que la URL apunte al documento correcto, fetch_reference_content es obligatoria.',
-        'Si el usuario pide solo comprobar accesibilidad de enlaces, verify_links puede bastar; si pide validación semántica del destino, verify_links por sí sola es insuficiente.',
+        'Si el usuario pide leer el contenido de las fuentes, verificar que la referencia sí trate del tema citado, o comprobar que la URL apunte al documento correcto, verify_reference_content_APA7 es obligatoria.',
+        'Si el usuario pide solo comprobar accesibilidad de enlaces, check_link_connectivity puede bastar; si pide validación semántica del destino, check_link_connectivity por sí sola es insuficiente.',
         'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
-        'Devuelve exclusivamente JSON válido con esta forma: {"needWebSearch":true|false,"needVerifyLinks":true|false,"needFetchReferenceContent":true|false,"needCorrectReferences":true|false}.',
+        'Devuelve exclusivamente JSON válido con esta forma: {"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false}.',
     ].join(' ');
     const prompt = [
         `Mensaje del usuario: ${JSON.stringify(params.message)}`,
@@ -1178,7 +1178,7 @@ export async function reconcileToolPlanWithAi(params: {
             needWebSearch?: boolean;
             needCorrectReferences?: boolean;
             needVerifyLinks?: boolean;
-            needFetchReferenceContent?: boolean;
+            needVerifyReferenceContent?: boolean;
         } | null;
         if (!parsed) {
             return buildReferenceReconciliationFallback({
@@ -1195,17 +1195,17 @@ export async function reconcileToolPlanWithAi(params: {
             reconciled.push({ name: 'web_search', args: { query: params.message } });
             plannedNames.add('web_search');
         }
-        if (parsed.needVerifyLinks && params.availableToolNames.has('verify_links') && !plannedNames.has('verify_links')) {
-            reconciled.push({ name: 'verify_links', args: { urls: [] } });
-            plannedNames.add('verify_links');
+        if (parsed.needVerifyLinks && params.availableToolNames.has('check_link_connectivity') && !plannedNames.has('check_link_connectivity')) {
+            reconciled.push({ name: 'check_link_connectivity', args: { urls: [] } });
+            plannedNames.add('check_link_connectivity');
         }
         if (
-            parsed.needFetchReferenceContent
-            && params.availableToolNames.has('fetch_reference_content')
-            && !plannedNames.has('fetch_reference_content')
+            parsed.needVerifyReferenceContent
+            && params.availableToolNames.has('verify_reference_content_APA7')
+            && !plannedNames.has('verify_reference_content_APA7')
         ) {
-            reconciled.push({ name: 'fetch_reference_content', args: { query: params.message, urls: [] } });
-            plannedNames.add('fetch_reference_content');
+            reconciled.push({ name: 'verify_reference_content_APA7', args: { query: params.message, urls: [] } });
+            plannedNames.add('verify_reference_content_APA7');
         }
         if (parsed.needCorrectReferences && params.availableToolNames.has('correct_references') && !plannedNames.has('correct_references')) {
             reconciled.push({ name: 'correct_references', args: {} });
@@ -1213,7 +1213,7 @@ export async function reconcileToolPlanWithAi(params: {
         }
 
         const hasSemanticReferenceWork = params.editScope === 'references' && reconciled.some(call =>
-            ['verify_links', 'web_search', 'fetch_reference_content', 'correct_references'].includes(call.name),
+            ['check_link_connectivity', 'web_search', 'verify_reference_content_APA7', 'correct_references'].includes(call.name),
         );
         if (hasSemanticReferenceWork) {
             return reconciled.filter(call => !inspectionOnlyToolNames.has(call.name));
@@ -1614,7 +1614,7 @@ function getAvailableToolDeclarations(options: {
         parameters: {
             type: 'object',
             properties: {
-                regex: { type: 'string', description: 'La expresión regular de JavaScript a buscar.' },
+                regex: { type: 'string', description: 'La expresión regular de JavaScript a buscar. REGLA ESTRICTA: Si buscas una fuente puntual que el humano te pidió en el último mensaje, DEBES buscar únicamente esa fuente. ¡TIENES PROHIBIDO concatenar con | nombres de fuentes de turnos pasados del historial! Si lo haces, destruirás la consulta actual.' },
                 case_insensitive: { type: 'boolean', description: 'Ignorar mayúsculas y minúsculas (flag i). Por defecto es true.' },
                 type: { type: 'string', description: 'Restringir la búsqueda a un tipo de bloque específico (ej: "Reference", "Paragraph"). Opcional.' }
             },
@@ -1760,7 +1760,7 @@ function buildReferenceReconciliationFallback(params: {
     const normalized = normalizePlannedCalls(plannedCalls) ?? [];
     if (normalized.length === 0) return null;
 
-    const semanticToolNames = new Set(['verify_links', 'web_search', 'fetch_reference_content', 'correct_references']);
+    const semanticToolNames = new Set(['check_link_connectivity', 'web_search', 'verify_reference_content_APA7', 'correct_references']);
     const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
     const clarificationToolNames = new Set(['ask_clarification']);
     const hasSemanticReferenceWork = normalized.some(call => semanticToolNames.has(call.name));
@@ -1776,17 +1776,17 @@ function buildReferenceReconciliationFallback(params: {
         plannedNames.clear();
         for (const call of reconciled) plannedNames.add(call.name);
 
-        if (params.availableToolNames.has('verify_links') && !plannedNames.has('verify_links')) {
-            reconciled.push({ name: 'verify_links', args: { urls: [] } });
-            plannedNames.add('verify_links');
+        if (params.availableToolNames.has('check_link_connectivity') && !plannedNames.has('check_link_connectivity')) {
+            reconciled.push({ name: 'check_link_connectivity', args: { urls: [] } });
+            plannedNames.add('check_link_connectivity');
         }
         if (params.availableToolNames.has('web_search') && !plannedNames.has('web_search')) {
             reconciled.push({ name: 'web_search', args: { query: params.message } });
             plannedNames.add('web_search');
         }
-        if (params.availableToolNames.has('fetch_reference_content') && !plannedNames.has('fetch_reference_content')) {
-            reconciled.push({ name: 'fetch_reference_content', args: { query: params.message, urls: [] } });
-            plannedNames.add('fetch_reference_content');
+        if (params.availableToolNames.has('verify_reference_content_APA7') && !plannedNames.has('verify_reference_content_APA7')) {
+            reconciled.push({ name: 'verify_reference_content_APA7', args: { query: params.message, urls: [] } });
+            plannedNames.add('verify_reference_content_APA7');
         }
     }
 
@@ -1849,6 +1849,7 @@ export function normalizeGeminiPlannerTools(tools: ToolDeclaration[]): ToolDecla
 
 async function planToolCallsWithRest(
     message: string,
+    selectedText: string,
     docTitle: string,
     apiKey: string,
     availableTools: ToolDeclaration[],
@@ -1862,7 +1863,7 @@ async function planToolCallsWithRest(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills);
     const modelSequence = buildPlannerModelSequence(fallbackModels);
     const geminiApiKeys = collectGeminiApiKeys(apiKey);
     const normalizedTools = normalizeGeminiPlannerTools(availableTools);
@@ -1922,6 +1923,7 @@ async function planToolCallsWithRest(
 
 async function planToolCallsWithCli(
     message: string,
+    selectedText: string,
     docTitle: string,
     availableTools: ToolDeclaration[],
     fallbackModels: GeminiRestModelId[] = DEFAULT_GEMINI_REST_FALLBACK_MODELS,
@@ -1946,7 +1948,7 @@ async function planToolCallsWithCli(
         enableGoogleSearch: false,
         failFastOnRateLimit: cliFallbackToApiEnabled,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -1984,7 +1986,7 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, docTitle, apiKey, availableTools, fallbackModels, toolContext, memoryContext, executedTools, docHeadings, blockCount, zaiModels);
+            return planToolCallsWithRest(message, selectedText, docTitle, apiKey!, availableTools, fallbackModels, toolContext, memoryContext, executedTools, docHeadings, blockCount, zaiModels, disableEnrichment, skills);
         }
         warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
@@ -1993,6 +1995,7 @@ async function planToolCallsWithCli(
 
 async function planToolCallsWithCopilot(
     message: string,
+    selectedText: string,
     docTitle: string,
     githubToken: string,
     availableTools: ToolDeclaration[],
@@ -2007,7 +2010,7 @@ async function planToolCallsWithCopilot(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -2044,6 +2047,7 @@ async function planToolCallsWithCopilot(
 
 async function planToolCallsWithClaudeCode(
     message: string,
+    selectedText: string,
     docTitle: string,
     availableTools: ToolDeclaration[],
     claudeCodePath?: string,
@@ -2059,7 +2063,7 @@ async function planToolCallsWithClaudeCode(
     const toolList = availableTools
         .map(t => `- ${t.name}: ${t.description}`)
         .join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown, sin bloques de código, sin comillas envolventes, sin comentarios.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -2087,6 +2091,7 @@ async function planToolCallsWithClaudeCode(
 
 async function planToolCallsWithZai(
     message: string,
+    selectedText: string,
     docTitle: string,
     apiKey: string,
     availableTools: ToolDeclaration[],
@@ -2100,7 +2105,7 @@ async function planToolCallsWithZai(
     skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -2126,6 +2131,7 @@ async function planToolCallsWithZai(
 
 async function planToolCallsWithCodex(
     message: string,
+    selectedText: string,
     docTitle: string,
     codexToken: string,
     codexModel: string | undefined,
@@ -2142,7 +2148,7 @@ async function planToolCallsWithCodex(
     skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -2198,6 +2204,7 @@ async function planToolCallsWithCodex(
 
 async function planToolCallsWithOllama(
     message: string,
+    selectedText: string,
     docTitle: string,
     availableTools: ToolDeclaration[],
     ollamaBaseUrl?: string,
@@ -2211,7 +2218,7 @@ async function planToolCallsWithOllama(
     skills?: import('@/lib/skills').Skill[],
 ): Promise<ToolCall[] | null> {
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, undefined, disableEnrichment, skills) +
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
         `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningÃºn texto antes ni despuÃ©s, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
@@ -2235,6 +2242,7 @@ async function planToolCallsWithOllama(
 
 export async function planToolCalls(
     message: string,
+    selectedText: string,
     docTitle: string,
     options: {
         provider?: ToolPlannerProvider;
@@ -2284,7 +2292,7 @@ export async function planToolCalls(
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
-            message, docTitle, options.githubToken, availableTools, options.copilotModel, options.copilotReasoningEffort,
+            message, selectedText, docTitle, options.githubToken!, availableTools, options.copilotModel, options.copilotReasoningEffort,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
         );
@@ -2293,7 +2301,7 @@ export async function planToolCalls(
 
     if (options.provider === 'gemini-cli') {
         const plannedCalls = await planToolCallsWithCli(
-            message, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
+            message, selectedText, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey, Boolean(options.cliFallbackToApiEnabled),
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
@@ -2303,7 +2311,7 @@ export async function planToolCalls(
 
     if (options.provider === 'claude-code') {
         const plannedCalls = await planToolCallsWithClaudeCode(
-            message, docTitle, availableTools, options.claudeCodePath, options.claudeCodeModel,
+            message, selectedText, docTitle, availableTools, options.claudeCodePath, options.claudeCodeModel,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills,
         );
@@ -2312,7 +2320,7 @@ export async function planToolCalls(
 
     if (options.provider === 'zai' && (options.zaiApiKey || options.apiKey)) {
         const plannedCalls = await planToolCallsWithZai(
-            message, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
+            message, selectedText, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills,
         );
@@ -2322,8 +2330,9 @@ export async function planToolCalls(
     if (options.provider === 'openai-codex' && options.codexToken) {
         const plannedCalls = await planToolCallsWithCodex(
             message,
+            selectedText,
             docTitle,
-            options.codexToken,
+            options.codexToken!,
             options.codexModel,
             options.codexReasoningEffort,
             options.codexNativeWebSearchEnabled === true,
@@ -2338,6 +2347,7 @@ export async function planToolCalls(
     if (options.provider === 'ollama') {
         const plannedCalls = await planToolCallsWithOllama(
             message,
+            selectedText,
             docTitle,
             availableTools,
             options.ollamaBaseUrl,
@@ -2356,7 +2366,7 @@ export async function planToolCalls(
     if (options.apiKey) {
         const fallbackModels = normalizeGeminiRestFallbackModels(options.fallbackModels);
         const plannedCalls = await planToolCallsWithRest(
-            message, docTitle, options.apiKey, availableTools, fallbackModels,
+            message, selectedText, docTitle, options.apiKey!, availableTools, fallbackModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills,
         );
@@ -2415,8 +2425,8 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
             detail = ' [historial]';
         } else if (toolName === 'read_version_blocks') {
             detail = ` [version: ${args.versionId ?? 'latest'}${args.type ? `, type: ${args.type}` : ''}${args.query ? `, query: "${args.query}"` : ''}]`;
-        } else if (toolName === 'fetch_reference_content') {
-            detail = ` [query: "${args.query}", start: ${args.startIndex ?? 0}, limit: ${args.limit ?? 5}]`;
+        } else if (toolName === 'verify_reference_content_APA7') {
+            detail = ` [query: "${args.query ?? ''}", start: ${args.startIndex ?? 0}, limit: ${args.limit ?? 5}]`;
         } else if (typeof args === 'object' && Object.keys(args).length > 0) {
             // Fallback para herramientas con otros argumentos
             const keys = Object.keys(args);
@@ -2443,8 +2453,8 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
     read_version_blocks: 20_000,
     search_document: 8_000,
     resolve_doi: 6_000,
-    verify_links: 6_000,
-    fetch_reference_content: 30_000,
+    check_link_connectivity: 6_000,
+    verify_reference_content_APA7: 30_000,
     edit_document: 1_000,
 };
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
@@ -2610,22 +2620,28 @@ async function executeTool(
         }
     }
 
-    if (call.name === 'verify_links') {
+    if (call.name === 'check_link_connectivity' || call.name === 'check_link_connectivity') {
         await send({ status: 'verifying' });
         try {
-            const urlsArg = Array.isArray(call.args.urls) ? (call.args.urls as string[]) : [];
-            const urlsToCheck = urlsArg.length > 0 ? urlsArg : extractRefUrls(blocks);
+            const urlsArg = call.name === 'check_link_connectivity' && Array.isArray(call.args.urls) ? (call.args.urls as string[]) : [];
+            const urlsToCheck = call.name === 'check_link_connectivity' ? extractRefUrls(blocks) : urlsArg;
+            
             if (urlsToCheck.length === 0) {
                 await send({ status: 'thinking' });
-                return 'No se encontraron URLs en los bloques de Referencia del documento actual.';
+                return call.name === 'check_link_connectivity' 
+                    ? 'No pasaste URLs en el llamado a check_link_connectivity.' 
+                    : 'No se encontraron URLs en los bloques de Referencia del documento actual.';
             }
             if (chain) {
+                const label = call.name === 'check_link_connectivity' 
+                    ? `Verificando ${urlsToCheck.length} enlace${urlsToCheck.length > 1 ? 's' : ''} puntual${urlsToCheck.length > 1 ? 'es' : ''}` 
+                    : `Auditoría global: verificando ${urlsToCheck.length} enlaces`;
                 const hostnames = urlsToCheck.slice(0, 3).map(u => { try { return new URL(u).hostname; } catch { return u; } });
                 const verifyStep = addStep(chain, {
                     phase: 'execute',
-                    label: `Verificando ${urlsToCheck.length} URL${urlsToCheck.length > 1 ? 's' : ''}`,
-                    detail: hostnames.join(', '),
-                    toolName: 'verify_links',
+                    label,
+                    detail: urlsArg.length === 0 ? 'Extracción automática de todo el documento. ' + hostnames.join(', ') : hostnames.join(', '),
+                    toolName: 'check_link_connectivity',
                     status: 'running',
                 });
                 await send({ reasoning_step: verifyStep });
@@ -2646,14 +2662,19 @@ async function executeTool(
             ].join('\n');
         } catch (e) {
             await send({ status: 'thinking' });
-            warn('verify_links tool failed:', e);
+            warn('check_link_connectivity tool failed:', e);
             return 'No se pudieron verificar los links en este momento.';
         }
     }
 
-    if (call.name === 'fetch_reference_content') {
+    if (call.name === 'verify_reference_content_APA7' || call.name === 'fetch_batch_references') {
         await send({ status: 'searching' });
-        const query = String(call.args.query ?? 'Verificar correspondencia APA 7 y contenido web').trim();
+        const query = String(call.args.query && call.args.query !== 'undefined' ? call.args.query : 'Verificar correspondencia APA 7 y contenido web').trim();
+        
+        const blockIndices = call.name === 'verify_reference_content_APA7' && Array.isArray(call.args.blockIndices) 
+            ? call.args.blockIndices.map(Number).filter(n => Number.isFinite(n)) 
+            : null;
+
         const rawStartIndex = Number(call.args.startIndex ?? 0);
         const startIndex = Number.isFinite(rawStartIndex) ? Math.max(0, Math.floor(rawStartIndex)) : 0;
         const rawLimit = Number(call.args.limit ?? 10);
@@ -2668,14 +2689,42 @@ async function executeTool(
             return 'No se encontraron bloques de Referencia en el documento actual.';
         }
 
-        const nextIndex = Math.min(startIndex + limit, totalReferences);
-        const targetBlocks = referenceBlocks.slice(startIndex, nextIndex);
-        const urlsToFetch = Array.from(new Set(extractRefUrls(targetBlocks)));
+        let targetBlocks: any[] = [];
+        let rangeLabel = '';
+        let nextIndex = startIndex;
 
-        info(`[fetch_reference_content] Procesando índices ${startIndex} a ${nextIndex - 1}. URLs encontradas: ${urlsToFetch.join(', ') || 'ninguna'}`);
+        if (call.name === 'verify_reference_content_APA7') {
+            const hasUrls = Array.isArray(call.args.urls) && call.args.urls.length > 0;
+            if ((!blockIndices || blockIndices.length === 0) && !hasUrls) {
+                await send({ status: 'thinking' });
+                return "Debes proporcionar 'blockIndices' O colocar la URL explícitamente en 'urls'.";
+            }
+            if (blockIndices && blockIndices.length > 0) {
+                targetBlocks = blockIndices.map(idx => blocks[idx]).filter(b => b && b.type === 'Reference');
+                rangeLabel = `bloques [${blockIndices.join(', ')}]`;
+            } else {
+                targetBlocks = [];
+            }
+        } else {
+            nextIndex = Math.min(startIndex + limit, totalReferences);
+            targetBlocks = referenceBlocks.slice(startIndex, nextIndex);
+            rangeLabel = `índices ${startIndex} a ${nextIndex - 1}`;
+        }
+
+        let urlsToFetch = Array.from(new Set(extractRefUrls(targetBlocks)));
+        if (call.name === 'verify_reference_content_APA7' && Array.isArray(call.args.urls)) {
+            const explicitUrls = call.args.urls.filter(u => typeof u === 'string' && u.startsWith('http'));
+            urlsToFetch = Array.from(new Set([...urlsToFetch, ...explicitUrls]));
+            if (!rangeLabel) rangeLabel = `URLs explícitas proporcionadas`;
+        }
+
+        info(`[${call.name}] Procesando ${rangeLabel}. URLs encontradas: ${urlsToFetch.join(', ') || 'ninguna'}`);
 
         if (urlsToFetch.length === 0) {
             await send({ status: 'thinking' });
+            if (call.name === 'verify_reference_content_APA7') {
+                return `Consulta puntual completada sobre ${rangeLabel}. Estos bloques no contenían URLs válidas para scraping.`;
+            }
             return `Paginación progresada: procesadas referencias de la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}. Estas referencias particulares no contenían URLs válidas.\n\n-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`;
         }
 
@@ -2690,7 +2739,7 @@ async function executeTool(
                 phase: 'execute',
                 label: `Leyendo contenido de ${urlsToFetch.length} URL${urlsToFetch.length > 1 ? 's' : ''}`,
                 detail: hostnames.join(', '),
-                toolName: 'fetch_reference_content',
+                toolName: 'verify_reference_content_APA7',
                 status: 'running',
             });
             await send({ reasoning_step: fetchStep });
@@ -3275,6 +3324,10 @@ export async function POST(req: Request) {
                 await send({ thought: 'Historial resumido para optimizar el contexto.' });
             }
             info(`[history] turns=${recentHistory.length} chars≈${recentHistory.reduce((s, m) => s + m.content.length, 0)} hasSummary=${hasSummary}`);
+            
+            const historyContext = recentHistory.length > 0
+                ? `\n\n[CONTEXTO HISTÓRICO DE LA CONVERSACIÓN]:\n${recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content}`).join('\n\n')}`
+                : '';
 
             const userMessage = String(message);
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
@@ -3397,9 +3450,11 @@ export async function POST(req: Request) {
             const loopDetectionState = createLoopDetectionState();
             const cumulativePlannerOps: any[] = [];
 
+            invalidateSkillsCache(); // Útil para reflejar cambios en archivos .md de skills inmediatamente
+
             // Clasificar complejidad y determinar maxLoops dinámico
-            // blockCount se pasa para aumentar loops en documentos grandes
             const referenceCount = blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
+            
             const initialComplexity = classifyTaskComplexity(
                 effectiveMessage,
                 hasDocument,
@@ -3428,16 +3483,16 @@ export async function POST(req: Request) {
                 const readRangesNote = documentReadRanges.size > 0
                     ? ` Rangos ya leídos: ${Array.from(documentReadRanges).join(', ')}.`
                     : '';
-                const pendingEditNote = cumulativePlannerOps.length === 0 && !executedToolNames.includes('edit_document') && executedToolNames.some(n => ['fetch_reference_content', 'web_fetch'].includes(n))
+                const pendingEditNote = cumulativePlannerOps.length === 0 && !executedToolNames.includes('edit_document') && executedToolNames.some(n => ['verify_reference_content_APA7', 'web_fetch'].includes(n))
                     ? ' ⚠️ ATENCIÓN: ya leíste contenido de URLs pero aún NO has llamado edit_document. DEBES llamar edit_document en esta ronda para aplicar las correcciones encontradas. No pasar a generación sin haber aplicado los cambios.'
                     : '';
                 const nextRefNote = recommendedNextReferenceIndex > 0
-                    ? ` Si usas fetch_reference_content, TU PRÓXIMO startIndex OBLIGATORIO es ${recommendedNextReferenceIndex}. NO repitas índices menores.`
+                    ? ` Si usas verify_reference_content_APA7, TU PRÓXIMO startIndex OBLIGATORIO es ${recommendedNextReferenceIndex}. NO repitas índices menores.`
                     : '';
                 const loopProgressNote = loopCount > 0
                     ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote}${pendingEditNote}${nextRefNote} Si ya aplicaste todos los cambios con edit_document Y terminaste de procesar TODAS las URLs/iteraciones necesarias, NO llames más herramientas — pasa a generación. De lo contrario, continúa con el siguiente lote.]`
                     : '';
-                const plannedToolCalls = await planToolCalls(effectiveMessage, docTitle, {
+                const plannedToolCalls = await planToolCalls(effectiveMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
                     zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
@@ -3464,7 +3519,7 @@ export async function POST(req: Request) {
                     ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
                     ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                     sessionId: typeof sessionId === 'string' ? sessionId : undefined,
-                }, toolContextStr + loopProgressNote);
+                }, toolContextStr + loopProgressNote + historyContext);
                 const currentToolCalls = await reconcileToolPlanWithAi({
                     message: effectiveMessage,
                     plannedCalls: plannedToolCalls,
@@ -3481,7 +3536,7 @@ export async function POST(req: Request) {
 
                 // Filtrar herramientas ya ejecutadas — las repetibles solo se reejecutan con firma distinta
                 // edit_document es siempre repetible: el planificador debe poder llamarla en cada lote
-                const repeatable = new Set(['web_search', 'search_document', 'read_blocks', 'list_document_versions', 'read_version_blocks', 'edit_document', 'fetch_reference_content']);
+                const repeatable = new Set(['web_search', 'search_document', 'read_blocks', 'list_document_versions', 'read_version_blocks', 'edit_document', 'verify_reference_content_APA7', 'fetch_batch_references']);
                 let callsToRun = (currentToolCalls ?? []).filter(c => {
                     if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
                     return !executedToolKeys.has(buildToolExecutionKey(c));
@@ -3494,6 +3549,14 @@ export async function POST(req: Request) {
                 if (hasSearchDoc && callsToRun.some(c => c.name === 'read_blocks')) {
                     callsToRun = callsToRun.filter(c => c.name !== 'read_blocks');
                     info('[loop] Descartando read_blocks de la misma ronda que search_document — se re-planificarán con el índice exacto');
+                }
+
+                // Guard: impedir consulta de referencias en paralelo a búsqueda en el mismo turno
+                const hasGrepSearch = callsToRun.some(c => c.name === 'grep_search');
+                if (hasGrepSearch && callsToRun.some(c => c.name === 'verify_reference_content_APA7')) {
+                    callsToRun = callsToRun.filter(c => c.name !== 'verify_reference_content_APA7');
+                    info('[loop] Pospuesto verify_reference_content_APA7 para evitar adivinanza de índices');
+                    toolContextStr += '\n\n[SISTEMA]: Se ejecutó grep_search pero se descartó tu llamada a verify_reference_content_APA7 en esta ronda. Debes analizar primero los resultados de la búsqueda para obtener el número de índice y luego llamarlo.\n\n';
                 }
 
                 // Descartar read_blocks cuyos índices ya fueron leídos con JSON completo
@@ -3534,7 +3597,7 @@ export async function POST(req: Request) {
                             callModel: callModelForSummary,
                         });
                         if (hint) {
-                            const retriedCalls = await planToolCalls(effectiveMessage, docTitle, {
+                            const retriedCalls = await planToolCalls(effectiveMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
                                 provider,
                                 apiKey: effectiveApiKey,
                                 zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
@@ -3646,8 +3709,8 @@ export async function POST(req: Request) {
                         const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 60)}"` : '';
                         return { label: 'Búsqueda web', detail: q };
                     }
-                    if (name === 'verify_links') return { label: 'Verificar enlaces', detail: '' };
-                    if (name === 'fetch_reference_content') {
+                    if (name === 'check_link_connectivity') return { label: 'Verificar enlaces', detail: '' };
+                    if (name === 'verify_reference_content_APA7') {
                         const start = Number(arg.startIndex ?? 0);
                         const limit = Number(arg.limit ?? 5);
                         return { label: 'Leer referencias', detail: `índices [${start} a ${start + limit - 1}]` };
@@ -3769,7 +3832,7 @@ export async function POST(req: Request) {
                         if (call.name === 'correct_references') {
                             // Actualizar el planned step con el detail correcto según modo de enriquecimiento
                             // disableEnrichment = sin lookup bibliográfico externo.
-                            // fetch_reference_content/verify_links siguen siendo independientes del provider.
+                            // verify_reference_content_APA7/check_link_connectivity siguen siendo independientes del provider.
                             const hasSearchApiKey = !!effectiveApiKey?.trim();
                             const hasFetchedReferenceContent = Boolean(referenceContentContext.trim());
                             const refDetail = disableEnrichment
@@ -3923,7 +3986,7 @@ export async function POST(req: Request) {
                         ].join('\n');
                         toolContextStr += toolResultEntry;
 
-                        if (call.name === 'fetch_reference_content') {
+                        if (call.name === 'verify_reference_content_APA7') {
                             const match = result.match(/Nuevo startIndex sugerido para la siguiente iteración: (\d+)/);
                             if (match && match[1]) {
                                 recommendedNextReferenceIndex = Math.max(recommendedNextReferenceIndex, Number(match[1]));
@@ -3996,10 +4059,10 @@ export async function POST(req: Request) {
                         } else if (call.name === 'web_search') {
                             webContext += `\n\n${result}`;
                             await markStep(call, 'completed');
-                        } else if (call.name === 'verify_links') {
+                        } else if (call.name === 'check_link_connectivity') {
                             verifyContext += `\n\n${result}`;
                             await markStep(call, 'completed');
-                        } else if (call.name === 'fetch_reference_content') {
+                        } else if (call.name === 'verify_reference_content_APA7') {
                             referenceContentContext += `\n\n${result}`;
                             await markStep(call, 'completed');
                         } else if (call.name === 'resolve_doi') {
@@ -4274,9 +4337,9 @@ export async function POST(req: Request) {
                 const executionEvidenceContext = [
                     '\nEVIDENCIA DE EJECUCIÓN REAL:',
                     `- Herramientas ejecutadas con éxito: ${executedToolNames.length > 0 ? executedToolNames.join(', ') : 'ninguna'}.`,
-                    `- Verificación HTTP de URLs: ${executedToolNames.includes('verify_links') ? 'sí' : 'no'}.`,
+                    `- Verificación HTTP de URLs: ${executedToolNames.includes('check_link_connectivity') ? 'sí' : 'no'}.`,
                     `- Búsqueda web con fuentes: ${webContext ? 'sí' : 'no'}.`,
-                    `- Lectura del contenido de URLs: ${executedToolNames.includes('fetch_reference_content') ? 'sí' : 'no'}.`,
+                    `- Lectura del contenido de URLs: ${executedToolNames.includes('verify_reference_content_APA7') ? 'sí' : 'no'}.`,
                     `- Corrección formal de referencias: ${referenceCorrectionResult ? 'sí' : 'no'}.`,
                     `- Skills realmente cargadas: ${executedSkillNames.length > 0 ? executedSkillNames.join(', ') : 'ninguna'}.`,
                     'REGLA CRÍTICA: En la explicación final, NO afirmes acciones que no estén respaldadas por la evidencia anterior. Si no se ejecutó correct_references, no digas que corregiste APA 7. Si no hubo fuentes web suficientes, no afirmes validación semántica total.',
@@ -4737,7 +4800,7 @@ export async function POST(req: Request) {
                     // ── Verificación sincrónica de los bloques generados ────────────────────
                     if (finalBlocks && editScope === 'references' && !sectionInfo) {
                         const opCount = Array.isArray(parsed?.ops) ? parsed.ops.length : 0;
-                        const referenceScopeAnalysis = analyzeReferenceScopeEdit(blocks ?? [], finalBlocks, opCount);
+                        const referenceScopeAnalysis = analyzeReferenceScopeEdit(blocks ?? [], finalBlocks ?? [], opCount);
                         if (referenceScopeAnalysis.tooBroad && generationAttempt < 2) {
                             await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
                             retryGenContext = [
@@ -4764,7 +4827,7 @@ export async function POST(req: Request) {
                     if (finalBlocks && editScope === 'references') {
                         const suspiciousUrlChanges = analyzeReferenceUrlDomainChanges({
                             originalBlocks: blocks ?? [],
-                            finalBlocks,
+                            finalBlocks: finalBlocks ?? [],
                             verifyContext,
                             evidenceText: `${webContext}\n${toolContextStr}`,
                         });
@@ -4775,7 +4838,7 @@ export async function POST(req: Request) {
                                 `Diagnóstico: ${suspiciousUrlChanges.detail}`,
                                 'Reglas obligatorias para este reintento:',
                                 '- No sustituyas una URL cuyo dominio original ya estaba activo, salvo evidencia externa inequívoca del mismo recurso.',
-                                '- No cambies a un dominio que no aparezca en la evidencia obtenida por verify_links/web_search/fetch_reference_content.',
+                                '- No cambies a un dominio que no aparezca en la evidencia obtenida por check_link_connectivity/web_search/verify_reference_content_APA7.',
                                 '- Si la URL original ya funcionaba, consérvala.',
                                 '- Si necesitas corregir una referencia, cambia solo el bloque puntual afectado.',
                             ].join('\n');
@@ -4794,7 +4857,7 @@ export async function POST(req: Request) {
                         await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'ok' } });
                         const verificationData = verifyGeneratedBlocks(
                             blocks ?? [],
-                            finalBlocks,
+                            finalBlocks ?? [],
                             editScope,
                             Array.isArray(parsed?.ops) ? parsed.ops : null,
                         );
@@ -4815,7 +4878,7 @@ export async function POST(req: Request) {
                     if (finalBlocks && shouldVerifyEdit(editScope, Array.isArray(parsed?.ops) ? parsed.ops.length : 0)) {
                         verifyEditWithAi({
                             originalBlocks: blocks ?? [],
-                            finalBlocks,
+                            finalBlocks: finalBlocks ?? [],
                             userMessage: intentMessage || effectiveMessage,
                             editScope,
                             opCount: Array.isArray(parsed?.ops) ? parsed.ops.length : 0,

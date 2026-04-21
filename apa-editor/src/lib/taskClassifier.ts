@@ -114,7 +114,7 @@ export function buildVisibleTaskSteps(
 
     for (const tool of plannedToolNames) {
         if (tool === 'web_search') steps.push(`Buscar información en internet`);
-        else if (tool === 'verify_links') steps.push(`Verificar estado HTTP de los enlaces`);
+        else if (tool === 'check_link_connectivity') steps.push(`Verificar estado HTTP de los enlaces`);
         else if (tool === 'resolve_doi') steps.push(`Resolver metadatos DOI vía Crossref`);
         else if (tool === 'correct_in_text_citations') steps.push(`Revisar y corregir citas intratextuales`);
         else if (tool === 'audit_in_text_citations') steps.push(`Auditar consistencia de citas`);
