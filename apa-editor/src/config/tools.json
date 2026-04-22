@@ -21,7 +21,7 @@
     },
     {
         "name": "web_search",
-        "description": "Busca en internet referencias bibliográficas académicas, datos actualizados, autores, publicaciones, estadísticas o cualquier información factual verificada. Úsala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites información que no tienes disponible. También úsala cuando el usuario pida agregar o incluir referencias sin especificar cuáles. CUÁNDO NO USAR: No la uses si ya tienes referencias suficientes en el documento o si el usuario solo pide corregir formato. No la uses más de 3 veces por tarea. PREFIERE SOBRE: web_fetch cuando no tienes una URL específica. CASOS BORDE: Si el primer query no retorna resultados relevantes, reformula con términos más específicos o en inglés.",
+        "description": "Busca en internet referencias bibliograficas academicas, datos actualizados, autores, publicaciones, estadisticas o informacion factual verificada. Usala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites informacion que no tienes disponible. Tambien usala para redactar, ampliar o insertar contenido nuevo cuando el usuario pide sustento externo, citas o referencias APA y no especifica fuentes concretas. CUANDO NO USAR: No la uses si ya tienes referencias suficientes en el documento o si el usuario solo pide corregir formato. No la uses mas de 3 veces por tarea. PREFIERE SOBRE: web_fetch o verify_reference_content_APA7 cuando no tienes una URL o bloque de referencia especifico. CASOS BORDE: Si el primer query no retorna resultados relevantes, reformula con terminos mas especificos o en ingles.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -77,7 +77,7 @@
     },
     {
         "name": "correct_in_text_citations",
-        "description": "Corrige todas las citas intratextuales del documento en formato APA 7 usando como fuente de verdad las referencias finales ya presentes en el documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o revisar las citas del texto.",
+        "description": "Corrige todas las citas intratextuales EXISTENTES del documento en formato APA 7 usando como fuente de verdad las referencias finales ya presentes en el documento. Úsala solo cuando revisar/corregir citas existentes sea la tarea principal. CUANDO NO USAR: No la uses para redactar, ampliar o insertar contenido nuevo con citas APA; en ese caso el editor principal debe generar las citas nuevas. No la uses si el usuario solo pide corregir la bibliografía final (usa correct_references para eso).",
         "parameters": {
             "type": "object",
             "properties": {}
@@ -93,7 +93,7 @@
     },
     {
         "name": "audit_in_text_citations",
-        "description": "Detecta las citas intratextuales del documento que no tienen respaldo en las referencias finales. Úsala cuando el usuario pida revisar, detectar o auditar citas faltantes, huérfanas o no respaldadas.",
+        "description": "Detecta citas intratextuales EXISTENTES que no tienen respaldo en las referencias finales. Úsala solo cuando auditar citas existentes sea la tarea principal. CUANDO NO USAR: No la uses para redactar, ampliar o insertar contenido nuevo con citas APA; en ese caso el editor principal debe crear las citas y referencias necesarias.",
         "parameters": {
             "type": "object",
             "properties": {}
@@ -101,7 +101,7 @@
     },
     {
         "name": "correct_references",
-        "description": "Corrige o actualiza la lista final de referencias existentes en formato APA 7 sin tocar el resto del documento. Úsala cuando el usuario pida corregir, normalizar, ajustar o formatear las referencias o la bibliografía ya presente en el documento, O cuando pida agregar URLs o DOIs a las referencias existentes. Si ya existe evidencia obtenida por búsqueda web o lectura de contenido de URLs, úsala también para corregir referencias que enlazan al recurso equivocado, a una página genérica o a un documento distinto del citado. IMPORTANTE: NO uses esta herramienta para añadir, generar o insertar nuevas referencias a la bibliografía a partir de citas huérfanas en el texto. Para resolver el problema de citas sin referencia, NO llames esta herramienta; el Editor Principal se encargará de insertar los bloques correspondientes. CUÁNDO NO USAR: No la uses si el usuario solo quiere agregar nuevas referencias (eso lo hace el editor directamente). No la uses si el problema son las citas intratextuales (usa correct_in_text_citations). PREFIERE SOBRE: correct_in_text_citations cuando el error está en la lista final, no en el cuerpo del texto.",
+        "description": "Corrige o actualiza la lista final de referencias EXISTENTES en formato APA 7 sin tocar el resto del documento. Úsala solo cuando corregir, normalizar, ajustar o formatear la bibliografía ya presente sea la tarea principal, o cuando se pida agregar URLs/DOIs a referencias existentes. IMPORTANTE: NO uses esta herramienta para redactar, ampliar o insertar contenido nuevo con citas y referencias APA; en ese caso el editor principal debe generar los párrafos y los nuevos bloques Reference. Tampoco la uses para añadir, generar o insertar nuevas referencias a partir de citas huérfanas. Para resolver citas sin referencia, NO llames esta herramienta; el Editor Principal insertará los bloques correspondientes. CUÁNDO NO USAR: No la uses si el usuario solo quiere agregar nuevas referencias o fuentes para contenido nuevo. No la uses si el problema son las citas intratextuales (usa correct_in_text_citations).",
         "parameters": {
             "type": "object",
             "properties": {}
@@ -148,7 +148,7 @@
     },
     {
         "name": "verify_reference_content_APA7",
-        "description": "Lee el contenido real de una fuente web para validación bibliográfica profunda (APA 7). Úsala SIEMPRE que el usuario pregunte si una referencia es 'correcta', 'está bien' o si necesitas verificar autor, año o título. Soporta blockIndices o URLs directas.",
+        "description": "Lee el contenido real de una fuente web concreta para validacion bibliografica profunda (APA 7). Usala cuando ya existe una URL especifica o un bloque Reference especifico y el usuario quiere confirmar autor, ano, titulo, tema o correspondencia de esa fuente. NO la uses para buscar fuentes nuevas ni para sustentar contenido nuevo cuando no hay URL o blockIndices concretos; en ese caso usa web_search.",
         "parameters": {
             "type": "object",
             "properties": {

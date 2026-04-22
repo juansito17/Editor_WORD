@@ -500,6 +500,28 @@ describe('chat tool planner', () => {
         ]);
     });
 
+    it('should use AI judgment to prefer web search over concrete reference validation for new sourced content', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const message = 'Lee todo el documento para que tengas contexto y extiendelo con un plan de mercadeo. Recuerda busca en internet la info que necesites para citar y referenciar en APA 7.';
+
+        const result = await reconcileToolPlanWithAi({
+            message,
+            plannedCalls: [{ name: 'verify_reference_content_APA7', args: { query: 'plan de mercadeo' } }],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'full',
+            availableToolNames: new Set(['web_search', 'verify_reference_content_APA7', 'correct_references']),
+            callModel: vi.fn().mockResolvedValue('{"keepToolNames":[],"needWebSearch":true,"needVerifyLinks":false,"needVerifyReferenceContent":false,"needCorrectReferences":false}'),
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'web_search',
+                args: { query: message },
+            },
+        ]);
+    });
+
     it('should build no-tools retry hints through AI judgment', async () => {
         const { buildNoToolsRetryHintWithAi } = await import('../src/app/api/chat-edit/route');
 
@@ -536,14 +558,24 @@ describe('chat tool planner', () => {
         ]);
     });
 
-    it('should promote full scope to references when the planned tools are clearly reference-specific', async () => {
+    it('should not change edit scope from tool names alone', async () => {
         const { shouldPromoteEditScopeToReferences } = await import('../src/app/api/chat-edit/route');
 
         expect(shouldPromoteEditScopeToReferences(
             'full',
             [{ name: 'verify_links', args: { urls: [] } }],
             true,
-        )).toBe(true);
+        )).toBe(false);
+    });
+
+    it('should not narrow body section edits to references just because sources are requested', async () => {
+        const { shouldPromoteEditScopeToReferences } = await import('../src/app/api/chat-edit/route');
+
+        expect(shouldPromoteEditScopeToReferences(
+            'full',
+            [{ name: 'verify_reference_content_APA7', args: { query: 'plan de mercadeo' } }],
+            true,
+        )).toBe(false);
     });
 
     it('should flag suspicious reference URL domain swaps when the original active URL is replaced', async () => {

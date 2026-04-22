@@ -21,6 +21,17 @@ export type CodexNativeWebSearchMode = 'cached' | 'live';
 export type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
 export type ZaiWebSearchBackend = 'gemini' | 'zai';
 
+export const ZAI_MODEL_OPTIONS = [
+  'glm-5.1',
+  'glm-5',
+  'glm-5-turbo',
+  'glm-4.7',
+  'glm-4.7-flash',
+  'glm-4.7-flashx',
+] as const;
+
+export type ZaiModelId = typeof ZAI_MODEL_OPTIONS[number];
+
 export const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',

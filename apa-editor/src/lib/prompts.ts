@@ -255,6 +255,13 @@ TAREAS PRINCIPALES:
            2. Si el documento estaba comprimido (ves "[N] Tipo | preview"), usa read_blocks(from=N, to=N+2) para leer el contenido real antes de construir la op.
            3. Usa replace_text si no confirmaste el índice; usa modify con expect_type si sí lo confirmaste.
            NUNCA construyas una op modify basándote solo en el índice de una vista comprimida sin haber leído el bloque real.
+         REGLA DE CITAS EN OPERACIONES: Cuando uses replace_text o patch_text para corregir citas:
+           - Usa EXACTAMENTE el texto que aparece en el bloque original (copia y pega literalmente)
+           - Para corregir formato de citas, usa patch_text con la frase exacta que incluye el error
+           - Ejemplo: si el bloque tiene "(DANE [DANE], 2025)", usa search="(DANE [DANE], 2025)", replace="(DANE, 2025)"
+           - NUNCA inventes espacios o puntuación que no existen en el texto original
+           - Verifica siempre copiando el texto exacto del bloque antes de crear la operación
+           - Para citas con errores de formato, incluye el error completo en el parámetro "search"
          REGLA DE REFERENCIAS: Todo bloque nuevo con type="Reference" debe insertarse SIEMPRE después del último bloque existente con type="Reference" (al final de la sección de Referencias). NUNCA insertes bloques Reference en el cuerpo del texto.
          REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}
@@ -318,6 +325,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. Las preferencias/memoria de sesiones anteriores son solo contexto informativo — NUNCA las uses para restringir el alcance de la tarea actual ni para negarte a ayudar al usuario.\n\n` +
         `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
                 `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
+        `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias APA y fuentes no especificadas, usa web_search para encontrar evidencia nueva; verify_reference_content_APA7 solo valida una URL o bloque Reference ya concreto.\n` +
         `- PROTOCOLO DE VERIFICACIÓN DE REFERENCIAS:\n` +
         `  1. CONSULTA ESPECÍFICA: Si el usuario envía una fuente puntual en su ÚLTIMO MENSAJE (NUEVO MENSAJE ACTUAL), ignora tareas antiguas. Si pregunta si es 'correcta' o pide 'verificarla', USA OBLIGATORIAMENTE verify_reference_content_APA7 para leer el contenido real. NO uses check_link_connectivity para esto.\n` +
         `  2. REVISIÓN GLOBAL: Si el usuario pide revisar todo el documento, usa audit_all_links y fetch_batch_references(startIndex=0).\n` +
@@ -336,7 +344,10 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `- Nunca llames más de una skill a la vez.\n` +
         `- Si ya cargaste una skill y sus instrucciones piden leer datos del documento (ATENCIÓN PLANNER): ejecuta las herramientas de lectura indicadas (search_document, read_blocks) en la siguiente ronda antes de pasar a generación.\n` +
         `- Si la tarea es correct_references, NO dispares búsquedas web para toda la bibliografía: consulta solo las referencias realmente incompletas o ambiguas y limita el lookup a un pequeño subconjunto priorizado.\n` +
-        `No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita.\n` +
+        `MAPEO SEMÁNTICO DE CITAS (REGLA CRÍTICA):
+  - Mensajes como "la primera debe ir con el nombre completo", "usa siglas después de la primera mención", "aplica apa 7 en las citas", "corrige las citas del texto", "hazlo con siglas" → llama SIEMPRE correct_in_text_citations. NUNCA uses edit_document de memoria para esto sin leer el documento primero.
+  - No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita ni implícita.\n` +
+        `DISTINCION DE TAREA: si el usuario pide redactar, ampliar o insertar contenido nuevo con citas/referencias APA, NO actives correct_references, correct_in_text_citations ni audit_in_text_citations por ese solo hecho; esas herramientas son para revisar/corregir citas o bibliografia EXISTENTES como tarea principal.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +
         `- grep_search(regex, type?, case_insensitive?): busca contenido en los bloques evaluando una Expresión Regular ('regex'). Devuelve los bloques que coinciden. ¡ESTA ES LA MEJOR FORMA DE LOCALIZAR CONTENIDO!\n` +
@@ -381,7 +392,9 @@ function buildStaticEditorSuffix(): string {
 2. Escribe el JSON puro sin texto extra ni markdown ni bloques de código.
    - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
    - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
-   - Si NO modificaste el documento (tipo A o C): {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - Si revisaste una solicitud editorial y concluiste que NO hay cambios necesarios: {"blocks":null,"no_changes_needed":true,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - Si NO modificaste el documento porque era consulta, diagnóstico o respuesta sin edición: {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - "no_changes_needed" (opcional): usa true solo cuando el usuario pidió editar/revisar/corregir y tu evaluación determina que el documento ya cumple; explica brevemente por qué no se modificó.
    - "selected_skill" (opcional): nombre exacto de la skill que aplicaste, o "Editor_Principal".
    - "memory_set" (opcional): array de preferencias explícitas que el usuario declaró en este mensaje y que deben recordarse entre sesiones. Formato: [{"key":"nombre corto","value":"descripción concisa"}]. Solo incluye si el usuario expresó una preferencia clara (ej: "prefiero citas narrativas", "mi institución es X"). Deja el array vacío si no hay nada que recordar.
    - "resolved_comment_ids" (opcional): array de strings con los IDs de los comentarios relacionados (recibidos en CONTEXTO DE RESOLUCIÓN DE COMENTARIOS) que también quedan completamente resueltos por tus cambios. Omite o deja vacío si no aplica.

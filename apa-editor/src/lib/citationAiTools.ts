@@ -215,6 +215,7 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
         'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
         'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
         'Regla crítica: para CITAS INTRATEXTUALES, devuelve por defecto formato parentético APA 7: (Autor, Año). Evita citas narrativas salvo instrucción explícita del usuario. Usa "&" para dos autores y usa "et al." desde la primera cita cuando haya tres o más autores. NUNCA apliques esta regla de abreviación de autores a los bloques TitlePage (portada).',
+        'REGLA APA 7 — AUTORES CORPORATIVOS CON SIGLA: en la PRIMERA mención en el texto usa el nombre completo seguido de la sigla entre corchetes, p.ej. (Cámara Colombiana de Comercio Electrónico [CCCE], 2025). En las SIGUIENTES menciones usa solo la sigla: (CCCE, 2025). Nunca uses (CCCE [CCCE], 2025) — eso es incorrecto en APA 7.',
         'No cambies significado semántico del párrafo; solo corrige forma de citación y puntuación asociada.',
         'Si existe ambigüedad entre varias referencias posibles, conserva la cita original y reporta la ambigüedad en la explicación.',
         'No modifiques la bibliografía final. Solo puedes sugerir cambios en bloques de texto.',
@@ -279,8 +280,21 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
 }
 
 export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput): Promise<CitationAiCorrectionResult> {
-    if (!requiresCitationReview(input.blocks)) {
-        return { blocks: input.blocks, explanation: 'Citas sin patrones problemáticos, revisión omitida.', modifiedBlocks: 0, updates: [] };
+    // Always run the pure structural pass (first-mention rule, whitespace normalisation, etc.)
+    // regardless of whether the AI model needs to run.
+    const pureResult = correctInTextCitations(input.blocks);
+    const pureModified = countNetModifiedBlocks(input.blocks, pureResult.blocks);
+
+    if (!requiresCitationReview(pureResult.blocks)) {
+        // No broken citation patterns remain — pure pass is sufficient.
+        return {
+            blocks: pureResult.blocks,
+            explanation: pureModified > 0
+                ? `Se aplicaron correcciones estructurales APA 7 (primera mención con nombre completo, espaciado) en ${pureModified} bloque${pureModified === 1 ? '' : 's'}.`
+                : 'Citas sin patrones problemáticos, revisión omitida.',
+            modifiedBlocks: pureModified,
+            updates: [],
+        };
     }
     const internalInput: InternalInvokeCitationAiInput = { ...input, mode: 'correct' };
     const raw = await invokeCitationAi(internalInput);
@@ -299,6 +313,7 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
         return { ...block, text: update.newText };
     });
 
+    // Run the pure pass on top of AI changes to normalise first-mention rule
     const normalized = correctInTextCitations(updatedBlocks);
 
     const netModifiedBlocks = countNetModifiedBlocks(input.blocks, normalized.blocks);

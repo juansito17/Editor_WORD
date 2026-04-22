@@ -51,7 +51,17 @@ type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 type CodexTextVerbosity = 'low' | 'medium' | 'high';
 type CodexNativeWebSearchMode = 'cached' | 'live';
 type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
+type ZaiModelId = 'glm-5.1' | 'glm-5' | 'glm-5-turbo' | 'glm-4.7' | 'glm-4.7-flash' | 'glm-4.7-flashx';
 type ZaiWebSearchBackend = 'gemini' | 'zai';
+
+const ZAI_MODEL_OPTIONS: ZaiModelId[] = [
+  'glm-5.1',
+  'glm-5',
+  'glm-5-turbo',
+  'glm-4.7',
+  'glm-4.7-flash',
+  'glm-4.7-flashx',
+];
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
@@ -433,9 +443,9 @@ export default function Home() {
     const stored = localStorage.getItem('apa-claude-code-model');
     return (CLAUDE_CODE_MODEL_OPTIONS as readonly string[]).includes(stored ?? '') ? stored as ClaudeCodeModelId : DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
   });
-  const [zaiModel, setZaiModel] = useState<string>(() => {
+  const [zaiModel, setZaiModel] = useState<ZaiModelId>(() => {
     if (typeof window === 'undefined') return 'glm-5.1';
-    return localStorage.getItem('apa-zai-model') ?? 'glm-5.1';
+    return (localStorage.getItem('apa-zai-model') ?? 'glm-5.1') as ZaiModelId;
   });
   const [zaiApiKeyInput, setZaiApiKeyInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-zai-api-key') ?? '';
@@ -1552,7 +1562,7 @@ export default function Home() {
           applyComments: autoStructureApplyComments && comments.filter(c => c.status === 'pending').length > 0,
           comments: autoStructureApplyComments ? comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, text: c.text, selection: c.selection })) : undefined,
           disableEvaluator: economyMode ? true : !useEvaluator,
-          disableEnrichment: economyMode ? true : !useCrossRef,
+          disableEnrichment: economyMode ? true : !useCrossRef || aiProvider === 'zai',
           disableRefCorrection: economyMode ? true : !useRefCorrection,
           disableCitationCorrection: economyMode ? true : !useCitationCorrection,
           chunkSize: economyMode ? 5000 : autoStructureChunkSize,

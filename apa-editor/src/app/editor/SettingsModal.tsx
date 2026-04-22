@@ -9,12 +9,14 @@ import {
   GEMINI_CLI_MODEL_OPTIONS,
   GEMINI_REST_MODEL_OPTIONS,
   WEB_SEARCH_MODEL_OPTIONS,
+  ZAI_MODEL_OPTIONS,
   type CodexNativeWebSearchContextSize,
   type CodexNativeWebSearchMode,
   type CodexReasoningEffort,
   type CodexTextVerbosity,
   type GeminiRestModelId,
   type WebSearchModelId,
+  type ZaiModelId,
   type ZaiWebSearchBackend,
 } from './pageHelpers';
 import {
@@ -70,8 +72,8 @@ interface SettingsModalProps {
   setCliUseApiForWebTools: BoolSetter;
   cliFallbackToApiEnabled: boolean;
   setCliFallbackToApiEnabled: BoolSetter;
-  zaiModel: string;
-  setZaiModel: StringSetter;
+  zaiModel: ZaiModelId;
+  setZaiModel: React.Dispatch<React.SetStateAction<ZaiModelId>>;
   zaiApiKeyInput: string;
   setZaiApiKeyInput: StringSetter;
   zaiWebSearchBackend: ZaiWebSearchBackend;
@@ -457,7 +459,7 @@ export function SettingsModal(props: SettingsModalProps) {
 
                   {aiProvider === 'zai' && (
                     <>
-                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-model-input">Modelo Z.AI</label><select id="zai-model-input" value={zaiModel} onChange={e => setZaiModel(e.target.value)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="glm-5.1">GLM-5.1</option><option value="glm-5">GLM-5</option><option value="glm-5-turbo">GLM-5 Turbo</option><option value="glm-4.7">GLM-4.7</option><option value="glm-4.7-flash">GLM-4.7 Flash</option><option value="glm-5v-turbo">GLM-5V-Turbo</option><option value="glm-4.5v">GLM-4.5V</option></select></div>
+                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-model-input">Modelo Z.AI</label><select id="zai-model-input" value={zaiModel} onChange={e => setZaiModel(e.target.value as ZaiModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{ZAI_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model.replace('glm-', 'GLM-').replace('-', ' ')}</option>)}</select></div>
                       <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-api-key-input">API Key (Z.AI / BigModel)</label><input id="zai-api-key-input" type="password" value={zaiApiKeyInput} onChange={e => setZaiApiKeyInput(e.target.value)} placeholder="..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
                       <div className="flex flex-col gap-1.5 mt-3">
                         <label className="text-sm font-medium text-neutral-700" htmlFor="zai-web-search-backend">Búsqueda web del editor</label>

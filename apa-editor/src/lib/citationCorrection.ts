@@ -1,6 +1,8 @@
 type CitationReference = {
     author: string;
     year: string;
+    /** Full institutional name extracted from the reference block text (e.g. "Cámara Colombiana de Comercio Electrónico") */
+    fullName?: string;
 };
 
 export type CitationCorrectionResult = {
@@ -296,20 +298,48 @@ function resolveReference(index: Map<string, CitationReference>, authorCue: stri
     return null;
 }
 
+
+function extractCorporateAcronym(corporate: string): string | null {
+    return corporate.match(/\[([A-ZÁÉÍÓÚÜÑ]{2,15})\]/)?.[1] ?? null;
+}
+
+function corporateMentionKey(corporate: string): string {
+    const acronym = extractCorporateAcronym(corporate);
+    if (acronym) return acronym.toUpperCase();
+    return normalizeCitationKey(corporate);
+}
+
 function isUppercaseAcronym(value: string): boolean {
     return /^[A-ZÁÉÍÓÚÜÑ]{2,10}$/.test(value.trim());
 }
 
-function formatParentheticalAuthor(ref: CitationReference, originalCue: string): string {
-    const authors = splitAuthors(ref.author);
+function formatParentheticalAuthor(ref: CitationReference, originalCue: string, seenCorporate?: Set<string>): string {
+    // When author is a bare acronym and we have a fullName from the reference text, use it
+    const effectiveAuthor = (ref.fullName && /^[A-ZÁÉÍÓÚÜÑ]{2,15}$/.test(ref.author.trim()))
+        ? `${ref.fullName} [${ref.author.trim()}]`
+        : ref.author;
+    const _refForFormat = effectiveAuthor !== ref.author ? { ...ref, author: effectiveAuthor } : ref;
+    const authors = splitAuthors(_refForFormat.author);
     if (authors.length === 0) return originalCue.trim();
 
     if (authors[0].corporate) {
         const corporate = authors[0].corporate.trim().replace(/\.$/, '');
+        const acronym = extractCorporateAcronym(corporate);
+        const mentionKey = corporateMentionKey(corporate);
+        if (seenCorporate) {
+            const isFirst = !seenCorporate.has(mentionKey);
+            seenCorporate.add(mentionKey);
+            if (acronym) {
+                return isFirst
+                    ? `${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()} [${acronym}]`
+                    : acronym;
+            }
+            return corporate.replace(/\s*\[.*?\]\s*/g, '').trim();
+        }
         const bracketed = originalCue.match(/\[[^\]]+\]/)?.[0];
-        const acronym = originalCue.trim().split(/\s+/).at(-1) ?? '';
+        const cueAcronym = originalCue.trim().split(/\s+/).at(-1) ?? '';
         if (bracketed) return `${corporate} ${bracketed}`.trim();
-        if (isUppercaseAcronym(acronym)) return acronym;
+        if (isUppercaseAcronym(cueAcronym)) return cueAcronym;
         return corporate;
     }
 
@@ -319,17 +349,35 @@ function formatParentheticalAuthor(ref: CitationReference, originalCue: string):
     return `${surnames[0]} et al.`;
 }
 
-function _formatNarrativeAuthor(ref: CitationReference, originalCue: string): string {
+function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, seenCorporate?: Set<string>): string {
+    const effectiveAuthor = (ref.fullName && /^[A-ZÁÉÍÓÚÜÑ]{2,15}$/.test(ref.author.trim()))
+        ? `${ref.fullName} [${ref.author.trim()}]`
+        : ref.author;
+    const _refForFormat = effectiveAuthor !== ref.author ? { ...ref, author: effectiveAuthor } : ref;
+    // use _refForFormat below
     const prefixMatch = originalCue.match(/^(segun|según|de acuerdo con|according to)\s+(?:(la|el|los|las)\s+)?/i);
     const prefix = prefixMatch?.[0] ?? '';
-    const authors = splitAuthors(ref.author);
+    const authors = splitAuthors(_refForFormat.author);
     if (authors.length === 0) return originalCue.trim();
 
     if (authors[0].corporate) {
         const corporate = authors[0].corporate.trim().replace(/\.$/, '');
+        const acronym = extractCorporateAcronym(corporate);
+        const mentionKey = corporateMentionKey(corporate);
+        if (seenCorporate) {
+            const isFirst = !seenCorporate.has(mentionKey);
+            seenCorporate.add(mentionKey);
+            if (acronym) {
+                const base = isFirst
+                    ? `${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()} [${acronym}]`
+                    : acronym;
+                return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
+            }
+            return `${prefix}${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()}`.replace(/\s+/g, ' ').trim();
+        }
         const bracketed = originalCue.match(/\[[^\]]+\]/)?.[0];
-        const acronym = originalCue.trim().split(/\s+/).at(-1) ?? '';
-        const base = bracketed ? `${corporate} ${bracketed}`.trim() : isUppercaseAcronym(acronym) ? acronym : corporate;
+        const cueAcronym = originalCue.trim().split(/\s+/).at(-1) ?? '';
+        const base = bracketed ? `${corporate} ${bracketed}`.trim() : isUppercaseAcronym(cueAcronym) ? cueAcronym : corporate;
         return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
     }
 
@@ -348,7 +396,7 @@ function formatLocator(locator?: string): string {
     return trimmed.startsWith(',') ? trimmed : `, ${trimmed}`;
 }
 
-function correctParentheticalCitations(text: string, index: Map<string, CitationReference>): { text: string; changes: number } {
+function correctParentheticalCitations(text: string, index: Map<string, CitationReference>, seenCorporate?: Set<string>): { text: string; changes: number } {
     let changes = 0;
     const corrected = text.replace(PARENTHETICAL_CITATION_RE, (fullMatch, inner) => {
         const parts = String(inner).split(';').map((part: string) => part.trim()).filter(Boolean);
@@ -365,7 +413,7 @@ function correctParentheticalCitations(text: string, index: Map<string, Citation
             if (!ref) return part;
 
             const targetYear = ref.year || yearText;
-            const correctedPart = `${formatParentheticalAuthor(ref, authorCue)}, ${targetYear}${formatLocator(locator)}`;
+            const correctedPart = `${formatParentheticalAuthor(ref, authorCue, seenCorporate)}, ${targetYear}${formatLocator(locator)}`;
             if (correctedPart !== part) changedInMatch = true;
             return correctedPart;
         });
@@ -380,7 +428,7 @@ function correctParentheticalCitations(text: string, index: Map<string, Citation
     return { text: corrected, changes };
 }
 
-function correctNarrativeCitations(text: string, index: Map<string, CitationReference>): { text: string; changes: number } {
+function correctNarrativeCitations(text: string, index: Map<string, CitationReference>, seenCorporate?: Set<string>): { text: string; changes: number } {
     let changes = 0;
     let corrected = text;
     const candidates = findNarrativeCitationCandidates(text);
@@ -390,7 +438,7 @@ function correctNarrativeCitations(text: string, index: Map<string, CitationRefe
         const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (!ref) continue;
 
-        const correctedMatch = `${candidate.authorCue} (${ref.year || candidate.year}${candidate.locator.trim()})`
+        const correctedMatch = `${_formatNarrativeAuthor(ref, candidate.authorCue, seenCorporate)} (${ref.year || candidate.year}${candidate.locator.trim()})`
             .replace(/\(\s+/g, '(')
             .replace(/\s+\)/g, ')');
 
@@ -405,9 +453,9 @@ function correctNarrativeCitations(text: string, index: Map<string, CitationRefe
     return { text: corrected, changes };
 }
 
-function correctBlockText(text: string, index: Map<string, CitationReference>): { text: string; changes: number } {
-    const parenthetical = correctParentheticalCitations(text, index);
-    const narrative = correctNarrativeCitations(parenthetical.text, index);
+function correctBlockText(text: string, index: Map<string, CitationReference>, seenCorporate?: Set<string>): { text: string; changes: number } {
+    const parenthetical = correctParentheticalCitations(text, index, seenCorporate);
+    const narrative = correctNarrativeCitations(parenthetical.text, index, seenCorporate);
     const normalizedText = narrative.text
         .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'gi'), ', $1')
         .replace(/;\s+/g, '; ')
@@ -551,10 +599,11 @@ export function correctInTextCitations(blocks: any[]): CitationCorrectionResult 
 
     let modifiedBlocks = 0;
     let modifiedCitations = 0;
+    const seenCorporate = new Set<string>();
 
     const updatedBlocks = blocks.map(block => {
         if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') {
-            const corrected = correctBlockText(block.text, index);
+            const corrected = correctBlockText(block.text, index, seenCorporate);
             if (corrected.text === block.text) return block;
             modifiedBlocks += 1;
             modifiedCitations += corrected.changes;
@@ -562,7 +611,7 @@ export function correctInTextCitations(blocks: any[]): CitationCorrectionResult 
         }
 
         if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string') {
-            const corrected = correctBlockText(block.metadata.note, index);
+            const corrected = correctBlockText(block.metadata.note, index, seenCorporate);
             if (corrected.text === block.metadata.note) return block;
             modifiedBlocks += 1;
             modifiedCitations += corrected.changes;

@@ -5,9 +5,10 @@ import { cleanSchemaForGemini } from '@/lib/geminiSchema';
 import { collectGeminiApiKeys, parseGeminiAuth } from '@/lib/geminiAuth';
 
 /** Máximo de turnos de usuario conservados en el historial antes de resumir. */
-const MAX_HISTORY_TURNS = 10;
+const MAX_HISTORY_TURNS = 20;
 /** Presupuesto de tokens para el historial. Si se supera, se resume la mitad más antigua. */
-const HISTORY_TOKEN_BUDGET = 40_000;
+const HISTORY_TOKEN_BUDGET = 64_000;
+
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import fs from 'node:fs';
@@ -419,10 +420,10 @@ export function analyzeReferenceUrlDomainChanges(params: {
     };
 }
 
-export function shouldPromoteEditScopeToReferences(currentScope: EditScope, toolCalls: ToolCall[] | null | undefined, hasReferenceBlocks: boolean): boolean {
-    if (currentScope === 'references' || !hasReferenceBlocks) return false;
-    const names = new Set((toolCalls ?? []).map(call => call.name));
-    return ['check_link_connectivity', 'correct_references', 'verify_reference_content_APA7', 'audit_in_text_citations'].some(name => names.has(name));
+export function shouldPromoteEditScopeToReferences(_currentScope: EditScope, _toolCalls: ToolCall[] | null | undefined, _hasReferenceBlocks: boolean): boolean {
+    // Scope is intentionally decided by the LLM scope classifier, not by tool names.
+    // Reference/search tools can support a body edit without changing the edit target.
+    return false;
 }
 
 function buildEffectiveMessage(message: string, history: { role: string; content: string }[]): string {
@@ -1094,13 +1095,18 @@ async function classifyEditScopeLLM(
     blockCount: number,
     callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>,
 ): Promise<EditScope> {
-    // Gate: mensajes cortos con documentos no triviales
-    if (message.length >= 350 || blockCount <= 20) return 'full';
+    // Documents with a trivial number of blocks do not need section narrowing.
+    if (blockCount <= 20) return 'full';
 
     const VALID_SCOPES: EditScope[] = ['full', 'references', 'abstract', 'introduction', 'conclusion'];
 
-    const systemPrompt = 'Eres un clasificador de intención de una sola palabra. Responde ÚNICAMENTE con una de estas palabras: full, references, abstract, introduction, conclusion.';
-    const prompt = `Mensaje del usuario: "${message.slice(0, 300)}"\n\n¿A qué sección apunta este mensaje? Responde una sola palabra.`;
+    const systemPrompt = [
+        'Eres un clasificador semantico de alcance editorial.',
+        'Responde UNICAMENTE con una de estas palabras: full, references, abstract, introduction, conclusion.',
+        'Elige references solo si la modificacion solicitada se limita principalmente a la lista bibliografica o a referencias existentes.',
+        'Si bibliografia, citas, APA o internet son requisitos de apoyo para escribir, ampliar o insertar contenido en el cuerpo del documento, elige full.',
+    ].join('\n');
+    const prompt = `Mensaje completo del usuario:\n${message}\n\nCual es el alcance principal de edicion? Responde una sola palabra.`;
 
     try {
         const result = await callModel(systemPrompt, prompt, AbortSignal.timeout(CLASSIFY_SCOPE_TIMEOUT_MS));
@@ -1145,24 +1151,30 @@ export async function reconcileToolPlanWithAi(params: {
         || asksForReviewSignals
         || params.editScope === 'references';
     if (!shouldValidatePlan) return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
+    const heavyToolFilterPrompt = [
+        'Antes de ejecutar el plan, filtra semanticamente las herramientas planeadas. Devuelve keepToolNames con solo los nombres exactos del plan que si deben ejecutarse.',
+        'correct_references, correct_in_text_citations y audit_in_text_citations son herramientas pesadas globales. Mantenerlas solo si revisar/corregir bibliografia o citas existentes es objetivo principal, no si las citas/referencias son apoyo para redactar contenido nuevo.',
+    ].join(' ');
 
     const systemPrompt = [
+        heavyToolFilterPrompt,
         'Eres un validador de suficiencia para planes de herramientas en un editor académico.',
-        'Tu tarea es decidir si el plan actual es suficiente o si faltan herramientas para verificar referencias y URLs correctamente.',
+        'Tu tarea es decidir si el plan actual es suficiente, si sobran herramientas pesadas y si faltan herramientas para verificar referencias y URLs correctamente.',
         'correct_references: corrige y normaliza la lista de referencias existentes en APA 7 usando evidencia ya obtenida.',
         'check_link_connectivity: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos.',
-        'verify_reference_content_APA7: lee el contenido real de las URLs de las referencias y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando.',
-        'web_search: contrasta en internet si una URL o referencia apunta al destino correcto cuando el usuario pide buscar en internet, necesita evidencia externa adicional o hace falta encontrar el recurso correcto.',
+        'verify_reference_content_APA7: lee el contenido real de URLs o bloques Reference concretos y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando. No encuentra fuentes nuevas por sí sola.',
+        'web_search: busca fuentes nuevas en internet cuando el usuario pide evidencia externa, fuentes reales, referencias nuevas o contenido nuevo sustentado con citas, especialmente si no hay una URL o bloque Reference concreto.',
         'Si ya estás en una tarea de validación o corrección semántica de referencias con check_link_connectivity, web_search, verify_reference_content_APA7 o correct_references, NO agregues grep_search, search_document ni read_blocks: esas herramientas no aportan a esa fase.',
-        'Si el usuario pide agregar referencias nuevas o buscar fuentes nuevas, NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
+        'Si el usuario pide agregar referencias nuevas, buscar fuentes nuevas o redactar contenido nuevo con citas/referencias APA, web_search debe cubrir la búsqueda externa; NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
         'Decide por intención semántica completa del mensaje, no por palabras sueltas.',
         'Activa correct_references solo cuando el usuario realmente quiera que se apliquen cambios en la bibliografía existente; si solo quiere diagnóstico o auditoría, no la actives.',
-        'Si el usuario pide leer el contenido de las fuentes, verificar que la referencia sí trate del tema citado, o comprobar que la URL apunte al documento correcto, verify_reference_content_APA7 es obligatoria.',
+        'Si el usuario pide leer el contenido de fuentes concretas, verificar que una referencia existente sí trate del tema citado, o comprobar que una URL concreta apunte al documento correcto, verify_reference_content_APA7 es obligatoria.',
         'Si el usuario pide solo comprobar accesibilidad de enlaces, check_link_connectivity puede bastar; si pide validación semántica del destino, check_link_connectivity por sí sola es insuficiente.',
         'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
-        'Devuelve exclusivamente JSON válido con esta forma: {"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false}.',
+        'Devuelve exclusivamente JSON válido con esta forma: {"keepToolNames":["tool_name"],"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false}.',
     ].join(' ');
     const prompt = [
+        'Devuelve ademas keepToolNames con los nombres de herramientas ya planeadas que si deben ejecutarse.',
         `Mensaje del usuario: ${JSON.stringify(params.message)}`,
         `Edit scope detectado: ${params.editScope}`,
         `Herramientas ya planeadas: ${JSON.stringify(structurallyValidCalls.map(call => call.name))}`,
@@ -1179,6 +1191,7 @@ export async function reconcileToolPlanWithAi(params: {
             needCorrectReferences?: boolean;
             needVerifyLinks?: boolean;
             needVerifyReferenceContent?: boolean;
+            keepToolNames?: string[];
         } | null;
         if (!parsed) {
             return buildReferenceReconciliationFallback({
@@ -1188,7 +1201,12 @@ export async function reconcileToolPlanWithAi(params: {
             }, structurallyValidCalls);
         }
 
-        const reconciled = [...structurallyValidCalls];
+        const keepNames = Array.isArray(parsed.keepToolNames)
+            ? new Set(parsed.keepToolNames.filter((name): name is string => typeof name === 'string'))
+            : null;
+        const reconciled = keepNames
+            ? structurallyValidCalls.filter(call => keepNames.has(call.name))
+            : [...structurallyValidCalls];
         const plannedNames = new Set(reconciled.map(call => call.name));
 
         if (parsed.needWebSearch && params.availableToolNames.has('web_search') && !plannedNames.has('web_search')) {
@@ -1376,30 +1394,46 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             const searchLower = op.search.toLowerCase();
             const normalizeWS = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 
+            // Normalización de citas para mejor matching
+            const normalizeCitations = (text: string) => {
+                return text
+                    .replace(/\(([A-Z]+)\s*\[\1\]/g, '($1')  // (DANE [DANE] → (DANE
+                    .replace(/,\s*20(\d{2})\)/g, ', 20$1)')  // Fix spacing in years
+                    .replace(/(\d+)%/g, '$1 %')  // Fix spacing in percentages
+                    .replace(/(\d+)\s*billones/g, '$1 billones');  // Fix number spacing
+            };
+            const normalizedSearchWithCitations = normalizeCitations(searchLower);
+
             // Tier 1: exact substring
             let targetIdx = result.findIndex((b: any) =>
-                extractBlockTextForSearch(b).toLowerCase().includes(searchLower)
+                extractBlockTextForSearch(b).toLowerCase().includes(searchLower) ||
+                extractBlockTextForSearch(b).toLowerCase().includes(normalizedSearchWithCitations)
             );
             // Tier 2: normalized whitespace (colapsa múltiples espacios/saltos de línea)
             if (targetIdx === -1) {
                 const normalizedSearch = normalizeWS(op.search);
+                const normalizedSearchCitations = normalizeCitations(normalizedSearch);
                 targetIdx = result.findIndex((b: any) =>
-                    normalizeWS(extractBlockTextForSearch(b)).includes(normalizedSearch)
+                    normalizeWS(extractBlockTextForSearch(b)).includes(normalizedSearch) ||
+                    normalizeWS(extractBlockTextForSearch(b)).includes(normalizedSearchCitations)
                 );
             }
             // Tier 3: anchor match — primeros 60 + últimos 60 chars (para bloques largos)
             if (targetIdx === -1 && op.search.length > 60) {
                 const anchor = searchLower.slice(0, 60);
                 const tail = searchLower.slice(-60);
+                const anchorNormalized = normalizeCitations(anchor);
+                const tailNormalized = normalizeCitations(tail);
                 targetIdx = result.findIndex((b: any) => {
                     const t = extractBlockTextForSearch(b).toLowerCase();
-                    return t.includes(anchor) && t.includes(tail);
+                    return (t.includes(anchor) && t.includes(tail)) ||
+                           (t.includes(anchorNormalized) && t.includes(tailNormalized));
                 });
             }
             // Tier 4: similitud Jaccard — para frases con variaciones menores
             // Inspirado en Cline lineTrimmedFallbackMatch + OpenClaw seekSequence
             if (targetIdx === -1) {
-                const tokenize = (s: string) => s.toLowerCase().replace(/[^\w\s]/g, ' ').split(/\s+/).filter(Boolean);
+                const tokenize = (s: string) => normalizeCitations(s).toLowerCase().replace(/[^\w\s]/g, ' ').split(/\s+/).filter(Boolean);
                 const searchTokens = new Set(tokenize(op.search));
                 if (searchTokens.size >= 8) { // mínimo 8 tokens para evitar falsos positivos
                     let bestScore = 0;
@@ -1418,6 +1452,25 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         targetIdx = bestIdx;
                     }
                 }
+                // Tier 5: similitud de caracteres (Levenshtein-like) para variaciones pequeñas
+                if (targetIdx === -1 && op.search.length > 20) {
+                    const searchClean = normalizeCitations(op.search).replace(/\s+/g, ' ').replace(/[^\w\s]/g, '').toLowerCase();
+                    let bestSimilarity = 0;
+                    let bestIdx = -1;
+                    result.forEach((b: any, i: number) => {
+                        const blockClean = normalizeCitations(extractBlockTextForSearch(b)).replace(/\s+/g, ' ').replace(/[^\w\s]/g, '').toLowerCase();
+                        // Simple similitud de superposición de caracteres
+                        const intersection = searchClean.split('').filter(c => blockClean.includes(c)).length;
+                        const similarity = intersection / Math.max(searchClean.length, blockClean.length);
+                        if (similarity > bestSimilarity && similarity > 0.7) {
+                            bestSimilarity = similarity;
+                            bestIdx = i;
+                        }
+                    });
+                    if (bestSimilarity >= 0.85) {
+                        targetIdx = bestIdx;
+                    }
+                }
             }
 
             if (targetIdx !== -1) {
@@ -1427,7 +1480,10 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     commentIds: op.block.commentIds ?? original?.commentIds,
                 };
             } else {
-                const w = `Op replace_text: ningún bloque contiene "${op.search.slice(0, 60)}${op.search.length > 60 ? '…' : ''}". Op omitida.`;
+                const actualTexts = result.map((b: any, i: number) =>
+                    `[${i}] ${extractBlockTextForSearch(b).slice(0, 100)}`
+                ).join('\n');
+                const w = `Op replace_text: búsqueda "${op.search.slice(0, 60)}..." no encontrada. Textos disponibles:\n${actualTexts.slice(0, 500)}. Op omitida.`;
                 warnings.push(w);
                 warn('applyOps', w);
             }
@@ -1862,8 +1918,15 @@ async function planToolCallsWithRest(
     zaiModels?: ZaiModelId[],
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills);
+
+    const { buildGeminiContents } = require('@/lib/llm/providers/gemini-rest');
+    const contents = buildGeminiContents([
+        ...history,
+        { role: 'user', content: buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) }
+    ]);
+
     const modelSequence = buildPlannerModelSequence(fallbackModels);
     const geminiApiKeys = collectGeminiApiKeys(apiKey);
     const normalizedTools = normalizeGeminiPlannerTools(availableTools);
@@ -1881,13 +1944,14 @@ async function planToolCallsWithRest(
                     method: 'POST',
                     headers: authHeaders,
                     body: JSON.stringify({
-                        contents: [{ role: 'user', parts: [{ text: planningPrompt }] }],
+                        contents,
                         tools: [{ functionDeclarations: normalizedTools }],
                         toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
                         generationConfig: { temperature: 0.0, maxOutputTokens: 1024 },
                     }),
                     signal: AbortSignal.timeout(PLANNER_REST_TIMEOUT_MS),
                 });
+
 
                 if (!res.ok) {
                     warn(`planToolCalls: HTTP ${res.status} for ${modelId}`);
@@ -1937,7 +2001,9 @@ async function planToolCallsWithCli(
     zaiModels?: ZaiModelId[],
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
+
     const cliModels = buildGeminiCliOptions(fallbackModels);
     info(`[planner] CLI model=${cliModels.apiModelId} fallbacks=[${(cliModels.fallbackModelIds ?? []).join(', ')}]`);
     const client = new GeminiCliClient({
@@ -1954,7 +2020,8 @@ async function planToolCallsWithCli(
         const toolCalls: ToolCall[] = [];
         for await (const chunk of client.createMessage(
             findSkill('tool_planner')?.body ?? 'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin function calls.',
-            [{ role: 'user', content: planningPrompt }],
+            [...history, { role: 'user', content: planningPrompt }],
+
             availableTools.map(tool => ({
                 name: tool.name,
                 description: tool.description,
@@ -1986,8 +2053,9 @@ async function planToolCallsWithCli(
     } catch (e) {
         if (canFallbackFromCliToApi(e, cliFallbackToApiEnabled, apiKey) && apiKey) {
             warn('planToolCallsWithCli failed. Falling back to Gemini API planner.');
-            return planToolCallsWithRest(message, selectedText, docTitle, apiKey!, availableTools, fallbackModels, toolContext, memoryContext, executedTools, docHeadings, blockCount, zaiModels, disableEnrichment, skills);
+            return planToolCallsWithRest(message, selectedText, docTitle, apiKey!, availableTools, fallbackModels, toolContext, memoryContext, executedTools, docHeadings, blockCount, zaiModels, disableEnrichment, skills, history);
         }
+
         warn('planToolCallsWithCli failed, skipping planner:', e);
         return null;
     }
@@ -2009,7 +2077,9 @@ async function planToolCallsWithCopilot(
     zaiModels?: ZaiModelId[],
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
+
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills);
 
     try {
@@ -2022,8 +2092,10 @@ async function planToolCallsWithCopilot(
                     role: 'system',
                     content: findSkill('tool_planner')?.body ?? 'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin tool calls.',
                 },
+                ...history,
                 { role: 'user', content: planningPrompt },
             ],
+
             tools: availableTools.map(tool => ({
                 type: 'function',
                 function: {
@@ -2059,7 +2131,10 @@ async function planToolCallsWithClaudeCode(
     blockCount?: number,
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
+
+
     const toolList = availableTools
         .map(t => `- ${t.name}: ${t.description}`)
         .join('\n');
@@ -2073,11 +2148,12 @@ async function planToolCallsWithClaudeCode(
     try {
         const raw = await invokeClaudeCode({
             systemPrompt,
-            prompt: planningPrompt,
+            prompt: `CONTEXTO HISTÓRICO:\n${history.map(m => `${m.role}: ${m.content}`).join('\n')}\n\nMENSAJE ACTUAL:\n${planningPrompt}`,
             claudeCodePath,
             modelId: claudeCodeModel,
             signal: AbortSignal.timeout(45_000),
         });
+
         const jsonMatch = raw.match(/\[[\s\S]*\]/);
         if (!jsonMatch) return null;
         const parsed = JSON.parse(jsonMatch[0]);
@@ -2103,7 +2179,9 @@ async function planToolCallsWithZai(
     blockCount?: number,
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
+
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
@@ -2116,13 +2194,48 @@ async function planToolCallsWithZai(
         info(`[planner] ZAI model=${zaiModels?.[0] ?? 'default'}`);
         const { createProvider } = await import('@/lib/llm/factory');
         const llm = createProvider({ type: 'zai', apiKey, zaiModels });
-        const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
+        const raw = await llm.complete(systemPrompt, [
+            ...history,
+            { role: 'user', content: planningPrompt }
+        ]);
+
         const jsonMatch = raw.match(/\[[\s\S]*\]/);
         if (!jsonMatch) return null;
-        const repaired = jsonrepair(jsonMatch[0]);
-        const parsed = JSON.parse(repaired);
-        if (!Array.isArray(parsed)) return null;
-        return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+
+        try {
+            const repaired = jsonrepair(jsonMatch[0]);
+            const parsed = JSON.parse(repaired);
+            if (!Array.isArray(parsed)) return null;
+            return parsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+        } catch (repairError) {
+            // Fallback: try to extract valid JSON array more robustly
+            warn('jsonrepair failed, attempting fallback extraction:', repairError);
+            try {
+                // Try direct JSON parse first
+                const directParsed = JSON.parse(jsonMatch[0]);
+                if (Array.isArray(directParsed)) {
+                    return directParsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+                }
+            } catch {
+                // Try manual JSON array extraction
+                const start = raw.indexOf('[');
+                const end = raw.lastIndexOf(']');
+                if (start !== -1 && end !== -1 && end > start) {
+                    try {
+                        const extracted = raw.slice(start, end + 1);
+                        // Remove problematic characters that commonly cause JSON parsing issues
+                        const cleaned = extracted.replace(/[^[\]{}":,a-zA-Z0-9.\-_\s]/g, ' ');
+                        const fallbackParsed = JSON.parse(cleaned);
+                        if (Array.isArray(fallbackParsed)) {
+                            return fallbackParsed.filter((p: any) => p?.name).map((p: any) => ({ name: String(p.name), args: (p.args ?? {}) as Record<string, unknown> }));
+                        }
+                    } catch (fallbackError) {
+                        warn('All JSON extraction methods failed:', fallbackError);
+                    }
+                }
+            }
+            return null;
+        }
     } catch (e) {
         warn('planToolCallsWithZai failed, skipping planner:', e);
         return null;
@@ -2146,7 +2259,9 @@ async function planToolCallsWithCodex(
     blockCount?: number,
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
+
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
@@ -2164,17 +2279,21 @@ async function planToolCallsWithCodex(
         try {
             info(`[planner] Codex model=${codexModel ?? 'default'} attempt=${attempt + 1}/${plannerAttempts.length}`);
             const { OpenAICodexProvider } = await import('@/lib/llm/providers/openai-codex');
-            const llm = new OpenAICodexProvider(
-                codexToken,
-                codexModel as any,
-                plannerAttempts[attempt]!.reasoningEffort as any,
-                'low',
-                codexNativeWebSearchEnabled,
-                codexNativeWebSearchMode,
-                undefined,
-                undefined,
-            );
-            const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }], { codexTextVerbosity: 'low' });
+                const llm = new OpenAICodexProvider(
+                    codexToken,
+                    codexModel as any,
+                    plannerAttempts[attempt]!.reasoningEffort as any,
+                    'low',
+                    codexNativeWebSearchEnabled,
+                    codexNativeWebSearchMode,
+                    undefined,
+                    undefined,
+                );
+                const raw = await llm.complete(systemPrompt, [
+                    ...history,
+                    { role: 'user', content: planningPrompt }
+                ], { codexTextVerbosity: 'low' });
+
             const start = raw.indexOf('[');
             const end = raw.lastIndexOf(']');
             if (start === -1 || end === -1 || end < start) return null;
@@ -2216,7 +2335,9 @@ async function planToolCallsWithOllama(
     blockCount?: number,
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
+
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
@@ -2232,7 +2353,11 @@ async function planToolCallsWithOllama(
             baseUrl: ollamaBaseUrl,
             modelId: ollamaModelId,
         });
-        const raw = await llm.complete(systemPrompt, [{ role: 'user', content: planningPrompt }]);
+        const raw = await llm.complete(systemPrompt, [
+            ...history,
+            { role: 'user', content: planningPrompt }
+        ]);
+
         return parsePlannedCallsFromJson(raw);
     } catch (e) {
         warn('planToolCallsWithOllama failed, skipping planner:', e);
@@ -2240,40 +2365,51 @@ async function planToolCallsWithOllama(
     }
 }
 
+type ToolPlanOptions = {
+    provider?: ToolPlannerProvider;
+    apiKey?: string;
+    githubToken?: string;
+    copilotModel?: string;
+    copilotReasoningEffort?: string;
+    fallbackModels?: GeminiRestModelId[];
+    cliFallbackToApiEnabled?: boolean;
+    memoryContext?: string;
+    claudeCodePath?: string;
+    claudeCodeModel?: string;
+    executedTools?: string[];
+    docHeadings?: string[];
+    blockCount?: number;
+    zaiModels?: ZaiModelId[];
+    zaiApiKey?: string;
+    codexToken?: string;
+    codexModel?: string;
+    codexReasoningEffort?: string;
+    codexManagedWebSearchEnabled?: boolean;
+    codexNativeWebSearchEnabled?: boolean;
+    codexNativeWebSearchMode?: 'cached' | 'live';
+    disableEnrichment?: boolean;
+    skills?: import('@/lib/skills').Skill[];
+    ollamaBaseUrl?: string;
+    ollamaModelId?: string;
+    sessionId?: string;
+    history?: import('@/lib/llm').LLMMessage[];
+};
+
 export async function planToolCalls(
     message: string,
-    selectedText: string,
-    docTitle: string,
-    options: {
-        provider?: ToolPlannerProvider;
-        apiKey?: string;
-        githubToken?: string;
-        copilotModel?: string;
-        copilotReasoningEffort?: string;
-        fallbackModels?: GeminiRestModelId[];
-        cliFallbackToApiEnabled?: boolean;
-        memoryContext?: string;
-        claudeCodePath?: string;
-        claudeCodeModel?: string;
-        executedTools?: string[];
-        docHeadings?: string[];
-        blockCount?: number;
-        zaiModels?: ZaiModelId[];
-        zaiApiKey?: string;
-        codexToken?: string;
-        codexModel?: string;
-        codexReasoningEffort?: string;
-        codexManagedWebSearchEnabled?: boolean;
-        codexNativeWebSearchEnabled?: boolean;
-        codexNativeWebSearchMode?: 'cached' | 'live';
-        disableEnrichment?: boolean;
-        skills?: import('@/lib/skills').Skill[];
-        ollamaBaseUrl?: string;
-        ollamaModelId?: string;
-        sessionId?: string;
-    },
-    toolContext: string = '',
+    selectedTextOrDocTitle: string,
+    docTitleOrOptions: string | ToolPlanOptions,
+    optionsOrToolContext?: ToolPlanOptions | string,
+    maybeToolContext: string = '',
 ): Promise<ToolCall[] | null> {
+    const legacySignature = typeof docTitleOrOptions === 'object';
+    const selectedText = legacySignature ? '' : selectedTextOrDocTitle;
+    const docTitle = legacySignature ? selectedTextOrDocTitle : docTitleOrOptions;
+    const options = (legacySignature ? docTitleOrOptions : optionsOrToolContext) as ToolPlanOptions | undefined ?? {};
+    const toolContext = legacySignature
+        ? (typeof optionsOrToolContext === 'string' ? optionsOrToolContext : '')
+        : maybeToolContext;
+
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
     const normalizeWithHeuristic = (plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null => {
@@ -2294,8 +2430,9 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithCopilot(
             message, selectedText, docTitle, options.githubToken!, availableTools, options.copilotModel, options.copilotReasoningEffort,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment), skills,
+            Boolean(options.disableEnrichment), skills, options.history,
         );
+
         return normalizeWithHeuristic(plannedCalls);
     }
 
@@ -2304,8 +2441,9 @@ export async function planToolCalls(
             message, selectedText, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey, Boolean(options.cliFallbackToApiEnabled),
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment), skills,
+            Boolean(options.disableEnrichment), skills, options.history,
         );
+
         return normalizeWithHeuristic(plannedCalls);
     }
 
@@ -2313,17 +2451,19 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithClaudeCode(
             message, selectedText, docTitle, availableTools, options.claudeCodePath, options.claudeCodeModel,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment), skills,
+            Boolean(options.disableEnrichment), skills, options.history,
         );
         return normalizeWithHeuristic(plannedCalls);
     }
+
 
     if (options.provider === 'zai' && (options.zaiApiKey || options.apiKey)) {
         const plannedCalls = await planToolCallsWithZai(
             message, selectedText, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment), skills,
+            Boolean(options.disableEnrichment), skills, options.history,
         );
+
         return normalizeWithHeuristic(plannedCalls);
     }
 
@@ -2339,8 +2479,9 @@ export async function planToolCalls(
             options.codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
             availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment), skills,
+            Boolean(options.disableEnrichment), skills, options.history,
         );
+
         return normalizeWithHeuristic(plannedCalls);
     }
 
@@ -2359,6 +2500,7 @@ export async function planToolCalls(
             blockCount,
             Boolean(options.disableEnrichment),
             skills,
+            options.history,
         );
         return normalizeWithHeuristic(plannedCalls);
     }
@@ -2368,7 +2510,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithRest(
             message, selectedText, docTitle, options.apiKey!, availableTools, fallbackModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment), skills,
+            Boolean(options.disableEnrichment), skills, options.history,
         );
         return normalizeWithHeuristic(plannedCalls);
     }
@@ -2487,7 +2629,7 @@ async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
-    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string },
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         const regexStr = String(call.args.regex ?? '');
@@ -2538,7 +2680,10 @@ async function executeTool(
         const webSearchApiKey = webSearchBackend === 'zai'
             ? runtimeOptions?.zaiApiKey?.trim() || apiKey
             : apiKey;
-        await send({ status: 'searching' });
+        const isZaiProvider = runtimeOptions?.provider === 'zai';
+        const disableEnrichmentForZai = isZaiProvider ? true : (disableEnrichment ?? false);
+        const disableWebSearchForZai = isZaiProvider ? true : (disableEnrichment ?? false);
+        await send({ status: 'searching', disableWebSearch: disableWebSearchForZai });
         try {
             // Usar la query específica del planner si la proveyó; si no, generar queries con LLM
             const plannerQuery = typeof call.args.query === 'string' ? call.args.query.trim() : '';
@@ -3492,7 +3637,7 @@ export async function POST(req: Request) {
                 const loopProgressNote = loopCount > 0
                     ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote}${pendingEditNote}${nextRefNote} Si ya aplicaste todos los cambios con edit_document Y terminaste de procesar TODAS las URLs/iteraciones necesarias, NO llames más herramientas — pasa a generación. De lo contrario, continúa con el siguiente lote.]`
                     : '';
-                const plannedToolCalls = await planToolCalls(effectiveMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
+                const plannedToolCalls = await planToolCalls(intentMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
                     zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
@@ -3519,7 +3664,10 @@ export async function POST(req: Request) {
                     ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
                     ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                     sessionId: typeof sessionId === 'string' ? sessionId : undefined,
-                }, toolContextStr + loopProgressNote + historyContext);
+                    history: recentHistory.map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+                }, toolContextStr + loopProgressNote);
+
+
                 const currentToolCalls = await reconcileToolPlanWithAi({
                     message: effectiveMessage,
                     plannedCalls: plannedToolCalls,
@@ -3529,11 +3677,6 @@ export async function POST(req: Request) {
                     availableToolNames: availablePlannerToolNames,
                     callModel: callModelForSummary,
                 });
-                if (shouldPromoteEditScopeToReferences(editScope, currentToolCalls, Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'))) {
-                    editScope = 'references';
-                    sectionInfo = extractSection('references', blocks);
-                }
-
                 // Filtrar herramientas ya ejecutadas — las repetibles solo se reejecutan con firma distinta
                 // edit_document es siempre repetible: el planificador debe poder llamarla en cada lote
                 const repeatable = new Set(['web_search', 'search_document', 'read_blocks', 'list_document_versions', 'read_version_blocks', 'edit_document', 'verify_reference_content_APA7', 'fetch_batch_references']);
@@ -4353,7 +4496,7 @@ export async function POST(req: Request) {
                     longFormContext,
                     longFormDraftContext,
                     intentMessage,
-                    effectiveMessage,
+                    effectiveMessage: intentMessage, // Usar solo el mensaje actual, el historial irá como mensajes nativos
                     hasDocument,
                     sectionInfo,
                     editScope,
@@ -4369,6 +4512,7 @@ export async function POST(req: Request) {
                     promptVariant: selectPromptVariant(provider),
                     toolContextLength: (documentToolContext ?? '').length,
                 }) + retryGenContext;
+
 
                 // Thinking budget basado en complejidad de la tarea (estilo OpenClaw)
                 // En retry (generationAttempt > 1) se aumenta +4000 para dar más margen al modelo
@@ -4739,6 +4883,22 @@ export async function POST(req: Request) {
                         // Reemplazar tokens __ATTACHED_IMAGE_N__ / __EXISTING_IMG_N__ con base64 real
                         // Pasa los bloques originales (pre-op) para recuperar srcs de imágenes existentes
                         finalBlocks = resolveImageTokens(finalBlocks, chatImages, Array.isArray(blocks) ? blocks : undefined);
+
+                        const noBlockChanges = Array.isArray(blocks) && JSON.stringify(finalBlocks) === JSON.stringify(blocks);
+                        const explicitNoChangesNeeded = parsed?.no_changes_needed === true;
+                        if (noBlockChanges && !explicitNoChangesNeeded && hasDocument && taskType !== 'general_query' && generationAttempt < 2) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            retryGenContext = [
+                                '\n\n[CORRECCION AUTOMATICA: devolviste un documento sin cambios para una solicitud editorial.]',
+                                'La respuesta anterior no inserto, modifico ni elimino ningun bloque.',
+                                'En este intento debes aplicar la instruccion del usuario con ops quirurgicas, o devolver blocks:null con no_changes_needed:true si realmente no hay nada que cambiar.',
+                                `Si debes insertar contenido al final, usa: {"op":"insert","after":${Math.max(0, (blocks?.length ?? 1) - 1)},"block":{...}}`,
+                                'Si debes insertar antes de Referencias, usa el indice del Heading1 "Referencias" mostrado en el documento o en el contexto de lectura.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando - sin cambios', detail: 'La salida era identica al documento original', outcome: 'failed' });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
+                        }
                     }
 
                     // Garantía de longitud para redacción larga: si queda corto, forzar una segunda pasada de expansión.
@@ -4895,14 +5055,22 @@ export async function POST(req: Request) {
                         await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'ok' } });
                     }
 
-                    const opsCount = Array.isArray(parsed?.ops) ? parsed.ops.length : (finalBlocks ? finalBlocks.length : 0);
+                    const changedBlockCount = finalBlocks
+                        ? Array.from({ length: Math.max((blocks ?? []).length, finalBlocks.length) })
+                            .filter((_, i) => JSON.stringify((blocks ?? [])[i] ?? null) !== JSON.stringify(finalBlocks[i] ?? null))
+                            .length
+                        : 0;
+                    const opsCount = Array.isArray(parsed?.ops) ? parsed.ops.length : changedBlockCount;
                     const reflectDetail = finalBlocks
                         ? `${opsCount} operación${opsCount !== 1 ? 'es' : ''} aplicada${opsCount !== 1 ? 's' : ''} al documento`
                         : 'Respuesta generada sin modificar el documento';
+                    const legacyBlocksReflectDetail = finalBlocks && !Array.isArray(parsed?.ops)
+                        ? `${changedBlockCount} bloque${changedBlockCount !== 1 ? 's' : ''} cambiado${changedBlockCount !== 1 ? 's' : ''} (total: ${finalBlocks.length})`
+                        : null;
                     const reflectStep = addStep(chain, {
                         phase: 'reflect',
                         label: finalBlocks ? 'Cambios aplicados' : 'Sin cambios necesarios',
-                        detail: reflectDetail,
+                        detail: legacyBlocksReflectDetail ?? reflectDetail,
                         outcome: 'ok',
                     });
                     await send({ reasoning_step: reflectStep });

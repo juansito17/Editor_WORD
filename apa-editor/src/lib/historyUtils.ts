@@ -13,6 +13,7 @@ export type HistoryMessage = { role: string; content: string };
 /** Caracteres estimados por token (heurística estándar para modelos LLM). */
 const CHARS_PER_TOKEN = 4;
 
+
 // ── Estimación de tokens ──────────────────────────────────────────────────────
 
 /** Estima la cantidad de tokens de un string. */
