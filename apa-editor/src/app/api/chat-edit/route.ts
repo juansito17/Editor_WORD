@@ -183,6 +183,167 @@ function extractRefUrls(blocks: any[]): string[] {
     return [...urls];
 }
 
+function getFetchBatchEndIndex(call: ToolCall, totalReferences: number): number | null {
+    if (call.name !== 'fetch_batch_references') return null;
+    const startRaw = Number(call.args?.startIndex ?? 0);
+    const limitRaw = Number(call.args?.limit ?? 10);
+    const startIndex = Number.isFinite(startRaw) ? Math.max(0, Math.floor(startRaw)) : 0;
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 10;
+    return Math.min(totalReferences, startIndex + limit);
+}
+
+function buildVerificationPendingItems(params: {
+    referenceCount: number;
+    fetchedReferenceEndIndex: number;
+    referenceCorrectionRequested: boolean;
+    referenceCorrectionDone: boolean;
+    correctInTextCitationRequested: boolean;
+    citationCorrectionDone: boolean;
+    auditInTextCitationRequested: boolean;
+    citationAuditDone: boolean;
+}): string[] {
+    const pending: string[] = [];
+    if (
+        params.referenceCount > 0
+        && params.fetchedReferenceEndIndex > 0
+        && params.fetchedReferenceEndIndex < params.referenceCount
+    ) {
+        pending.push(`Solo se leyeron ${params.fetchedReferenceEndIndex}/${params.referenceCount} referencias; no afirmes auditoria completa de fuentes.`);
+    }
+    if (params.referenceCorrectionRequested && !params.referenceCorrectionDone) {
+        pending.push('La correccion final de referencias APA 7 quedo pendiente.');
+    }
+    if (params.correctInTextCitationRequested && !params.citationCorrectionDone) {
+        pending.push('La correccion de citas intratextuales quedo pendiente.');
+    }
+    if (params.auditInTextCitationRequested && !params.citationAuditDone) {
+        pending.push('La auditoria de correspondencia entre citas intratextuales y referencias quedo pendiente.');
+    }
+    return pending;
+}
+
+function appendVerificationLimitations(explanation: string, pendingItems: string[]): string {
+    if (pendingItems.length === 0) return explanation;
+    return [
+        explanation,
+        '',
+        'Limitaciones de la verificacion:',
+        ...pendingItems.map(item => `- ${item}`),
+    ].join('\n');
+}
+
+type ReviewChangeSummary = {
+    explanation?: string;
+    modifiedBlocks?: number;
+    updates?: unknown[];
+};
+
+type CitationAuditSummary = {
+    explanation?: string;
+    totalCitationsReviewed?: number;
+    unmatchedCitations?: number;
+    issues?: unknown[];
+};
+
+function countStructuredReviewChanges(review: ReviewChangeSummary | null | undefined): number {
+    if (!review) return 0;
+    if (Number.isFinite(review.modifiedBlocks)) return Math.max(0, Number(review.modifiedBlocks));
+    return Array.isArray(review.updates) ? review.updates.length : 0;
+}
+
+function pluralizeEs(count: number, singular: string, plural: string = `${singular}s`): string {
+    return count === 1 ? singular : plural;
+}
+
+function getCitationAuditCounts(audit: CitationAuditSummary | null | undefined): { total: number; unmatched: number; issues: number } {
+    if (!audit) return { total: 0, unmatched: 0, issues: 0 };
+    const totalRaw = Number(audit.totalCitationsReviewed ?? 0);
+    const unmatchedRaw = Number(audit.unmatchedCitations ?? 0);
+    return {
+        total: Number.isFinite(totalRaw) ? Math.max(0, totalRaw) : 0,
+        unmatched: Number.isFinite(unmatchedRaw) ? Math.max(0, unmatchedRaw) : 0,
+        issues: Array.isArray(audit.issues) ? audit.issues.length : 0,
+    };
+}
+
+function buildCitationAuditIssuePreview(audit: CitationAuditSummary | null | undefined): string[] {
+    if (!audit || !Array.isArray(audit.issues)) return [];
+    return audit.issues.slice(0, 5).map((issue, index) => {
+        const item = issue && typeof issue === 'object' ? issue as Record<string, unknown> : {};
+        const citationText = typeof item.citationText === 'string' ? item.citationText : `cita ${index + 1}`;
+        const blockIndex = typeof item.blockIndex === 'number' ? `bloque ${item.blockIndex}` : 'bloque sin indice';
+        const reason = typeof item.reason === 'string' ? item.reason : 'sin detalle adicional';
+        return `- ${blockIndex}: ${citationText} (${reason})`;
+    });
+}
+
+function buildCitationAuditEditorContext(audit: CitationAuditSummary): string {
+    const { total, unmatched, issues } = getCitationAuditCounts(audit);
+    const issueLines = buildCitationAuditIssuePreview(audit);
+    return [
+        '',
+        'PENDIENTES DE AUDITORIA DE CITAS PARA EL EDITOR PRINCIPAL:',
+        `Se revisaron ${total} citas. Quedan ${unmatched} citas sin correspondencia exacta y ${issues} problemas por resolver.`,
+        'Instrucciones:',
+        '- Corrige el texto, la cita intratextual o la referencia afectada cuando la evidencia permita resolverlo.',
+        '- Si una afirmacion esta sobreatribuida, elimina o matiza la afirmacion; no inventes respaldo.',
+        '- Si falta metadato bibliografico verificable, ajusta la referencia y la cita para que coincidan.',
+        '- Si no hay evidencia suficiente para corregir, deja el pendiente visible en la explicacion final.',
+        issueLines.length > 0 ? 'Primeros pendientes:' : '',
+        ...issueLines,
+    ].filter(Boolean).join('\n');
+}
+
+function buildCombinedReviewExplanation(params: {
+    referenceCorrection?: ReviewChangeSummary | null;
+    citationCorrection?: ReviewChangeSummary | null;
+    citationAudit?: CitationAuditSummary | null;
+}): string {
+    const sections: string[] = [];
+
+    if (params.referenceCorrection) {
+        const changed = countStructuredReviewChanges(params.referenceCorrection);
+        sections.push(changed > 0
+            ? `Referencias: se reviso la bibliografia con la evidencia recuperada y se aplicaron ajustes APA 7 en ${changed} ${pluralizeEs(changed, 'bloque')}.`
+            : 'Referencias: se reviso la bibliografia con la evidencia recuperada y no se detectaron cambios formales pendientes.');
+    }
+
+    if (params.citationCorrection) {
+        const changed = countStructuredReviewChanges(params.citationCorrection);
+        sections.push(changed > 0
+            ? `Citas intratextuales: se normalizo el formato APA 7 en ${changed} ${pluralizeEs(changed, 'bloque')}.`
+            : 'Citas intratextuales: se reviso el formato APA 7 y no se requirieron cambios de texto.');
+    }
+
+    if (params.citationAudit) {
+        const { total, unmatched, issues } = getCitationAuditCounts(params.citationAudit);
+        const totalPrefix = total > 0 ? `se revisaron ${total} ${pluralizeEs(total, 'cita')} y ` : '';
+        if (unmatched > 0 || issues > 0) {
+            sections.push(`Auditoria final de citas: ${totalPrefix}quedan ${unmatched} ${pluralizeEs(unmatched, 'cita')} sin correspondencia exacta y ${issues} ${pluralizeEs(issues, 'problema')} por revisar. No se debe presentar esta tarea como validacion completa hasta resolver esos pendientes.`);
+            const preview = buildCitationAuditIssuePreview(params.citationAudit);
+            if (preview.length > 0) {
+                sections.push([
+                    'Primeros pendientes detectados:',
+                    ...preview,
+                ].join('\n'));
+            }
+        } else {
+            sections.push(`Auditoria final de citas: ${totalPrefix}no quedaron citas huerfanas ni problemas de correspondencia pendientes.`);
+        }
+    }
+
+    if (sections.length > 0) {
+        sections.push('Estado final: la auditoria mas reciente es la fuente de verdad para decidir si la verificacion quedo completa o parcial.');
+        return sections.join('\n\n');
+    }
+
+    return [
+        params.referenceCorrection?.explanation,
+        params.citationCorrection?.explanation,
+        params.citationAudit?.explanation,
+    ].filter(Boolean).join('\n\n');
+}
+
 function normalizeTextForMatching(value: string): string {
     const normalized = value.normalize('NFD').toLowerCase();
     let interim = '';
@@ -347,6 +508,98 @@ function buildToolExecutionKey(call: ToolCall): string {
     }
 
     return `${call.name}:${JSON.stringify(args)}`;
+}
+
+function hasNonEmptyStringArrayArg(call: ToolCall, key: string): boolean {
+    const value = call.args?.[key];
+    return Array.isArray(value) && value.some(item => typeof item === 'string' && item.trim().length > 0);
+}
+
+function hasRunnableEditOps(call: ToolCall): boolean {
+    return call.name !== 'edit_document' || (Array.isArray(call.args?.ops) && call.args.ops.length > 0);
+}
+
+type ToolExecutionStatus = 'planned' | 'running' | 'succeeded' | 'failed' | 'skipped';
+
+type ToolExecutionRecord = {
+    key: string;
+    name: string;
+    loop: number;
+    status: ToolExecutionStatus;
+    argsPreview: string;
+    startedAt?: number;
+    durationMs?: number;
+    resultLength?: number;
+    error?: string;
+};
+
+function previewToolArgs(args: Record<string, unknown> | undefined): string {
+    if (!args || Object.keys(args).length === 0) return '{}';
+    const raw = JSON.stringify(args);
+    return raw.length > 180 ? `${raw.slice(0, 180)}...` : raw;
+}
+
+function recordToolExecution(
+    records: ToolExecutionRecord[],
+    byKey: Map<string, ToolExecutionRecord>,
+    call: ToolCall,
+    status: ToolExecutionStatus,
+    loop: number,
+    detail: { resultLength?: number; error?: string } = {},
+): ToolExecutionRecord {
+    const key = buildToolExecutionKey(call);
+    let record = byKey.get(key);
+    if (!record) {
+        record = {
+            key,
+            name: call.name,
+            loop,
+            status: 'planned',
+            argsPreview: previewToolArgs(call.args),
+        };
+        records.push(record);
+        byKey.set(key, record);
+    }
+
+    if (status === 'running' && !record.startedAt) {
+        record.startedAt = Date.now();
+    }
+    if (status === 'succeeded' || status === 'failed' || status === 'skipped') {
+        record.durationMs = record.startedAt ? Date.now() - record.startedAt : record.durationMs;
+    }
+    record.status = status;
+    if (typeof detail.resultLength === 'number') record.resultLength = detail.resultLength;
+    if (detail.error) record.error = detail.error;
+    return record;
+}
+
+function buildToolExecutionEvidence(records: ToolExecutionRecord[]): string[] {
+    if (records.length === 0) return ['- Herramientas planeadas: ninguna.'];
+
+    const counts = records.reduce((acc, record) => {
+        acc[record.status] = (acc[record.status] ?? 0) + 1;
+        return acc;
+    }, {} as Record<ToolExecutionStatus, number>);
+    const succeededNames = records
+        .filter(record => record.status === 'succeeded')
+        .map(record => record.name);
+    const incomplete = records.filter(record => record.status !== 'succeeded');
+
+    return [
+        `- Herramientas planeadas: ${records.length}.`,
+        `- Herramientas con resultado real: ${counts.succeeded ?? 0}${succeededNames.length > 0 ? ` (${Array.from(new Set(succeededNames)).join(', ')})` : ''}.`,
+        `- Herramientas sin resultado exitoso: ${incomplete.length > 0 ? incomplete.map(record => `${record.name}:${record.status}${record.error ? ` (${record.error.slice(0, 80)})` : ''}`).join(' | ') : 'ninguna'}.`,
+    ];
+}
+
+function buildToolExecutionPendingItems(records: ToolExecutionRecord[]): string[] {
+    return records
+        .filter(record => record.status !== 'succeeded')
+        .map(record => {
+            if (record.status === 'failed') return `La herramienta ${record.name} fallo; no afirmes que esa parte quedo completada.`;
+            if (record.status === 'skipped') return `La herramienta ${record.name} no produjo resultado util; no uses esa parte como evidencia.`;
+            return `La herramienta ${record.name} quedo en estado ${record.status}; no afirmes que esa accion termino.`;
+        });
 }
 
 function shouldRetryPlannerWebSearchWithGeneratedQueries(plannerQuery: string, userMessage: string, result: { sources?: Array<{ uri?: string }> }): boolean {
@@ -1135,7 +1388,11 @@ export async function reconcileToolPlanWithAi(params: {
     if (
         !params.availableToolNames.has('correct_references')
         && !params.availableToolNames.has('check_link_connectivity')
+        && !params.availableToolNames.has('audit_all_links')
         && !params.availableToolNames.has('verify_reference_content_APA7')
+        && !params.availableToolNames.has('fetch_batch_references')
+        && !params.availableToolNames.has('correct_in_text_citations')
+        && !params.availableToolNames.has('audit_in_text_citations')
         && !params.availableToolNames.has('web_search')
     ) {
         return structurallyValidCalls.length > 0 ? structurallyValidCalls : null;
@@ -1143,7 +1400,7 @@ export async function reconcileToolPlanWithAi(params: {
 
     const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
     const asksForReviewSignals = structurallyValidCalls.some(call =>
-        ['web_search', 'check_link_connectivity', 'verify_reference_content_APA7', 'correct_references', 'audit_in_text_citations'].includes(call.name),
+        ['web_search', 'check_link_connectivity', 'audit_all_links', 'verify_reference_content_APA7', 'fetch_batch_references', 'correct_references', 'correct_in_text_citations', 'audit_in_text_citations'].includes(call.name),
     );
     const shouldValidatePlan = droppedInvalidCalls
         || structurallyValidCalls.length === 0
@@ -1161,6 +1418,11 @@ export async function reconcileToolPlanWithAi(params: {
         'Eres un validador de suficiencia para planes de herramientas en un editor académico.',
         'Tu tarea es decidir si el plan actual es suficiente, si sobran herramientas pesadas y si faltan herramientas para verificar referencias y URLs correctamente.',
         'correct_references: corrige y normaliza la lista de referencias existentes en APA 7 usando evidencia ya obtenida.',
+        'correct_in_text_citations: corrige citas intratextuales existentes en APA 7 usando como fuente de verdad la bibliografia final.',
+        'audit_in_text_citations: audita citas intratextuales existentes contra la bibliografia final y reporta correspondencias faltantes o ambiguas.',
+        'audit_all_links: extrae automaticamente todas las URLs de las referencias del documento y verifica si responden.',
+        'fetch_batch_references: lee por lotes el contenido real de las referencias del documento para barridos generales.',
+        'Regla de alcance: para barridos generales usa audit_all_links y fetch_batch_references; reserva check_link_connectivity y verify_reference_content_APA7 para URLs o blockIndices concretos.',
         'check_link_connectivity: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos.',
         'verify_reference_content_APA7: lee el contenido real de URLs o bloques Reference concretos y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando. No encuentra fuentes nuevas por sí sola.',
         'web_search: busca fuentes nuevas en internet cuando el usuario pide evidencia externa, fuentes reales, referencias nuevas o contenido nuevo sustentado con citas, especialmente si no hay una URL o bloque Reference concreto.',
@@ -1171,7 +1433,9 @@ export async function reconcileToolPlanWithAi(params: {
         'Si el usuario pide leer el contenido de fuentes concretas, verificar que una referencia existente sí trate del tema citado, o comprobar que una URL concreta apunte al documento correcto, verify_reference_content_APA7 es obligatoria.',
         'Si el usuario pide solo comprobar accesibilidad de enlaces, check_link_connectivity puede bastar; si pide validación semántica del destino, check_link_connectivity por sí sola es insuficiente.',
         'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
-        'Devuelve exclusivamente JSON válido con esta forma: {"keepToolNames":["tool_name"],"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false}.',
+        'Si el usuario pide validar o corregir la correspondencia entre citas intratextuales y referencias finales, decide si hacen falta correct_in_text_citations y/o audit_in_text_citations.',
+        'Cuando el objetivo combine validacion de fuentes/referencias con cumplimiento APA 7 del contenido citado, el plan debe cubrir ambos niveles: bibliografia final y citas intratextuales. No basta con correct_references.',
+        'Devuelve exclusivamente JSON valido con esta forma: {"keepToolNames":["tool_name"],"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false,"needCorrectInTextCitations":true|false,"needAuditInTextCitations":true|false}.',
     ].join(' ');
     const prompt = [
         'Devuelve ademas keepToolNames con los nombres de herramientas ya planeadas que si deben ejecutarse.',
@@ -1189,6 +1453,8 @@ export async function reconcileToolPlanWithAi(params: {
         ) as {
             needWebSearch?: boolean;
             needCorrectReferences?: boolean;
+            needCorrectInTextCitations?: boolean;
+            needAuditInTextCitations?: boolean;
             needVerifyLinks?: boolean;
             needVerifyReferenceContent?: boolean;
             keepToolNames?: string[];
@@ -1204,20 +1470,45 @@ export async function reconcileToolPlanWithAi(params: {
         const keepNames = Array.isArray(parsed.keepToolNames)
             ? new Set(parsed.keepToolNames.filter((name): name is string => typeof name === 'string'))
             : null;
-        const reconciled = keepNames
+        let reconciled = keepNames
             ? structurallyValidCalls.filter(call => keepNames.has(call.name))
             : [...structurallyValidCalls];
+        reconciled = reconciled.filter(call =>
+            call.name !== 'check_link_connectivity' || hasNonEmptyStringArrayArg(call, 'urls')
+        );
+        if (params.availableToolNames.has('fetch_batch_references')) {
+            reconciled = reconciled.filter(call => {
+                if (call.name !== 'verify_reference_content_APA7') return true;
+                const args = (call.args && typeof call.args === 'object') ? call.args : {};
+                const hasBlockIndices = Array.isArray(args.blockIndices) && args.blockIndices.length > 0;
+                const hasUrls = Array.isArray(args.urls) && args.urls.some(url => typeof url === 'string' && url.trim());
+                return hasBlockIndices || hasUrls;
+            });
+        }
         const plannedNames = new Set(reconciled.map(call => call.name));
 
         if (parsed.needWebSearch && params.availableToolNames.has('web_search') && !plannedNames.has('web_search')) {
-            reconciled.push({ name: 'web_search', args: { query: params.message } });
+            // Fix #5: No pasar el mensaje completo del usuario como query de búsqueda web.
+            // Si el mensaje es una instrucción meta (ej. "verifica que..."), una query vacía
+            // activa la generación de queries por LLM en executeTool, que produce resultados mucho
+            // más relevantes que buscar la instrucción literal.
+            reconciled.push({ name: 'web_search', args: {} });
             plannedNames.add('web_search');
         }
-        if (parsed.needVerifyLinks && params.availableToolNames.has('check_link_connectivity') && !plannedNames.has('check_link_connectivity')) {
-            reconciled.push({ name: 'check_link_connectivity', args: { urls: [] } });
-            plannedNames.add('check_link_connectivity');
+        if (parsed.needVerifyLinks) {
+            if (params.availableToolNames.has('audit_all_links') && !plannedNames.has('audit_all_links')) {
+                reconciled.push({ name: 'audit_all_links', args: {} });
+                plannedNames.add('audit_all_links');
+            }
         }
         if (
+            parsed.needVerifyReferenceContent
+            && params.availableToolNames.has('fetch_batch_references')
+            && !plannedNames.has('fetch_batch_references')
+        ) {
+            reconciled.push({ name: 'fetch_batch_references', args: { query: params.message, startIndex: 0, limit: 10 } });
+            plannedNames.add('fetch_batch_references');
+        } else if (
             parsed.needVerifyReferenceContent
             && params.availableToolNames.has('verify_reference_content_APA7')
             && !plannedNames.has('verify_reference_content_APA7')
@@ -1229,9 +1520,17 @@ export async function reconcileToolPlanWithAi(params: {
             reconciled.push({ name: 'correct_references', args: {} });
             plannedNames.add('correct_references');
         }
+        if (parsed.needCorrectInTextCitations && params.availableToolNames.has('correct_in_text_citations') && !plannedNames.has('correct_in_text_citations')) {
+            reconciled.push({ name: 'correct_in_text_citations', args: {} });
+            plannedNames.add('correct_in_text_citations');
+        }
+        if (parsed.needAuditInTextCitations && params.availableToolNames.has('audit_in_text_citations') && !plannedNames.has('audit_in_text_citations')) {
+            reconciled.push({ name: 'audit_in_text_citations', args: {} });
+            plannedNames.add('audit_in_text_citations');
+        }
 
         const hasSemanticReferenceWork = params.editScope === 'references' && reconciled.some(call =>
-            ['check_link_connectivity', 'web_search', 'verify_reference_content_APA7', 'correct_references'].includes(call.name),
+            ['check_link_connectivity', 'audit_all_links', 'web_search', 'verify_reference_content_APA7', 'fetch_batch_references', 'correct_references', 'correct_in_text_citations', 'audit_in_text_citations'].includes(call.name),
         );
         if (hasSemanticReferenceWork) {
             return reconciled.filter(call => !inspectionOnlyToolNames.has(call.name));
@@ -1770,7 +2069,79 @@ function sanitizePlannedCall(call: ToolCall): ToolCall | null {
         return { ...call, args: { ...args, query } };
     }
 
+    if (call.name === 'check_link_connectivity') {
+        const urls = Array.isArray(args.urls)
+            ? (args.urls as unknown[])
+                .map(item => typeof item === 'string' ? item.trim() : '')
+                .filter(Boolean)
+            : [];
+        if (urls.length === 0) return null;
+        return { ...call, args: { ...args, urls } };
+    }
+
+    if (call.name === 'edit_document' && !hasRunnableEditOps({ ...call, args })) {
+        return null;
+    }
+
     return { ...call, args };
+}
+
+function getDeclaredSchemaValidationError(call: ToolCall, declaration: ToolDeclaration | undefined): string | null {
+    if (!declaration) return `Herramienta no disponible: ${call.name}`;
+    const args = (call.args && typeof call.args === 'object' && !Array.isArray(call.args))
+        ? call.args as Record<string, unknown>
+        : {};
+    const parameters = declaration.parameters ?? { type: 'object' as const };
+    const properties = (parameters.properties && typeof parameters.properties === 'object')
+        ? parameters.properties as Record<string, { type?: string; minItems?: number }>
+        : {};
+    const required = Array.isArray(parameters.required) ? parameters.required : [];
+
+    for (const field of required) {
+        const value = args[field];
+        const property = properties[field];
+        if (value === undefined || value === null) {
+            return `${call.name}.${field} es requerido`;
+        }
+        if (property?.type === 'string' && !normalizePlannerTextArg(value)) {
+            return `${call.name}.${field} debe ser texto no vacio`;
+        }
+        if (property?.type === 'array') {
+            const minItems = Number.isFinite(property.minItems) ? Number(property.minItems) : 1;
+            if (!Array.isArray(value) || value.length < minItems) {
+                return `${call.name}.${field} debe contener al menos ${minItems} elemento${minItems === 1 ? '' : 's'}`;
+            }
+        }
+    }
+
+    for (const [field, property] of Object.entries(properties)) {
+        const value = args[field];
+        if (value === undefined || value === null || property?.type !== 'array') continue;
+        const minItems = Number.isFinite(property.minItems) ? Number(property.minItems) : 0;
+        if (minItems > 0 && (!Array.isArray(value) || value.length < minItems)) {
+            return `${call.name}.${field} debe contener al menos ${minItems} elemento${minItems === 1 ? '' : 's'}`;
+        }
+    }
+
+    return null;
+}
+
+function filterToolCallsByDeclaredSchema(
+    calls: ToolCall[] | null | undefined,
+    declarations: ToolDeclaration[],
+): ToolCall[] | null {
+    if (!calls || calls.length === 0) return null;
+    const declarationsByName = new Map(declarations.map(tool => [tool.name, tool]));
+    const valid: ToolCall[] = [];
+    for (const call of calls) {
+        const error = getDeclaredSchemaValidationError(call, declarationsByName.get(call.name));
+        if (error) {
+            info(`[planner] descartando llamada inválida por schema: ${error}`);
+            continue;
+        }
+        valid.push(call);
+    }
+    return valid.length > 0 ? valid : null;
 }
 
 function normalizePlannedCalls(plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null {
@@ -1816,7 +2187,7 @@ function buildReferenceReconciliationFallback(params: {
     const normalized = normalizePlannedCalls(plannedCalls) ?? [];
     if (normalized.length === 0) return null;
 
-    const semanticToolNames = new Set(['check_link_connectivity', 'web_search', 'verify_reference_content_APA7', 'correct_references']);
+    const semanticToolNames = new Set(['check_link_connectivity', 'audit_all_links', 'web_search', 'verify_reference_content_APA7', 'fetch_batch_references', 'correct_references']);
     const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
     const clarificationToolNames = new Set(['ask_clarification']);
     const hasSemanticReferenceWork = normalized.some(call => semanticToolNames.has(call.name));
@@ -1825,6 +2196,15 @@ function buildReferenceReconciliationFallback(params: {
     );
 
     let reconciled = normalized.filter(call => !clarificationToolNames.has(call.name));
+    if (params.availableToolNames.has('fetch_batch_references')) {
+        reconciled = reconciled.filter(call => {
+            if (call.name !== 'verify_reference_content_APA7') return true;
+            const args = (call.args && typeof call.args === 'object') ? call.args : {};
+            const hasBlockIndices = Array.isArray(args.blockIndices) && args.blockIndices.length > 0;
+            const hasUrls = Array.isArray(args.urls) && args.urls.some(url => typeof url === 'string' && url.trim());
+            return hasBlockIndices || hasUrls;
+        });
+    }
     const plannedNames = new Set(reconciled.map(call => call.name));
 
     if (params.editScope === 'references' && (hasSemanticReferenceWork || hasOnlyInspectionOrClarification)) {
@@ -1832,15 +2212,18 @@ function buildReferenceReconciliationFallback(params: {
         plannedNames.clear();
         for (const call of reconciled) plannedNames.add(call.name);
 
-        if (params.availableToolNames.has('check_link_connectivity') && !plannedNames.has('check_link_connectivity')) {
-            reconciled.push({ name: 'check_link_connectivity', args: { urls: [] } });
-            plannedNames.add('check_link_connectivity');
+        if (params.availableToolNames.has('audit_all_links') && !plannedNames.has('audit_all_links')) {
+            reconciled.push({ name: 'audit_all_links', args: {} });
+            plannedNames.add('audit_all_links');
         }
         if (params.availableToolNames.has('web_search') && !plannedNames.has('web_search')) {
             reconciled.push({ name: 'web_search', args: { query: params.message } });
             plannedNames.add('web_search');
         }
-        if (params.availableToolNames.has('verify_reference_content_APA7') && !plannedNames.has('verify_reference_content_APA7')) {
+        if (params.availableToolNames.has('fetch_batch_references') && !plannedNames.has('fetch_batch_references')) {
+            reconciled.push({ name: 'fetch_batch_references', args: { query: params.message, startIndex: 0, limit: 10 } });
+            plannedNames.add('fetch_batch_references');
+        } else if (params.availableToolNames.has('verify_reference_content_APA7') && !plannedNames.has('verify_reference_content_APA7')) {
             reconciled.push({ name: 'verify_reference_content_APA7', args: { query: params.message, urls: [] } });
             plannedNames.add('verify_reference_content_APA7');
         }
@@ -2414,7 +2797,8 @@ export async function planToolCalls(
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
     const normalizeWithHeuristic = (plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null => {
         const normalized = normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
-        if (normalized && normalized.length > 0) return normalized;
+        const schemaValid = filterToolCallsByDeclaredSchema(normalized, availableTools);
+        if (schemaValid && schemaValid.length > 0) return schemaValid;
         return buildHeuristicToolPlan(message, {
             sessionId: options.sessionId,
             availableToolNames: availableToolNamesSet,
@@ -2567,7 +2951,7 @@ function logToolCall(toolName: string, durationMs: number, resultLen: number, ar
             detail = ' [historial]';
         } else if (toolName === 'read_version_blocks') {
             detail = ` [version: ${args.versionId ?? 'latest'}${args.type ? `, type: ${args.type}` : ''}${args.query ? `, query: "${args.query}"` : ''}]`;
-        } else if (toolName === 'verify_reference_content_APA7') {
+        } else if (toolName === 'verify_reference_content_APA7' || toolName === 'fetch_batch_references') {
             detail = ` [query: "${args.query ?? ''}", start: ${args.startIndex ?? 0}, limit: ${args.limit ?? 5}]`;
         } else if (typeof args === 'object' && Object.keys(args).length > 0) {
             // Fallback para herramientas con otros argumentos
@@ -2595,11 +2979,14 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
     read_version_blocks: 20_000,
     search_document: 8_000,
     resolve_doi: 6_000,
+    audit_all_links: 6_000,
     check_link_connectivity: 6_000,
     verify_reference_content_APA7: 30_000,
+    fetch_batch_references: 30_000,
     edit_document: 1_000,
 };
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
+const AGGREGATE_TOOL_CONTEXT_LIMIT = 90_000;
 
 function guardToolResult(result: string, toolName: string): string {
     const limit = TOOL_RESULT_LIMITS[toolName] ?? DEFAULT_TOOL_RESULT_LIMIT;
@@ -2616,6 +3003,20 @@ function guardToolResult(result: string, toolName: string): string {
 
     warn(`guardToolResult: resultado de "${toolName}" truncado (${result.length} → ${limit} chars)`);
     return `${head}\n\n[...${omitted} caracteres omitidos...]\n\n${tail}`;
+}
+
+function guardAggregateToolContext(context: string, reason: string): string {
+    if (context.length <= AGGREGATE_TOOL_CONTEXT_LIMIT) return context;
+
+    const headChars = Math.floor(AGGREGATE_TOOL_CONTEXT_LIMIT * 0.45);
+    const tailChars = AGGREGATE_TOOL_CONTEXT_LIMIT - headChars;
+    const omitted = context.length - AGGREGATE_TOOL_CONTEXT_LIMIT;
+    warn(`guardAggregateToolContext: contexto de herramientas truncado para ${reason} (${context.length} -> ${AGGREGATE_TOOL_CONTEXT_LIMIT} chars)`);
+    return [
+        context.slice(0, headChars),
+        `\n\n[...${omitted} caracteres de resultados de herramientas anteriores omitidos para preservar presupuesto de contexto...]\n\n`,
+        context.slice(context.length - tailChars),
+    ].join('');
 }
 
 /** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
@@ -2765,11 +3166,17 @@ async function executeTool(
         }
     }
 
-    if (call.name === 'check_link_connectivity' || call.name === 'check_link_connectivity') {
+    if (call.name === 'check_link_connectivity' || call.name === 'audit_all_links') {
         await send({ status: 'verifying' });
         try {
-            const urlsArg = call.name === 'check_link_connectivity' && Array.isArray(call.args.urls) ? (call.args.urls as string[]) : [];
-            const urlsToCheck = call.name === 'check_link_connectivity' ? extractRefUrls(blocks) : urlsArg;
+            const urlsArg = Array.isArray(call.args.urls)
+                ? (call.args.urls as unknown[])
+                    .map(url => typeof url === 'string' ? url.trim() : '')
+                    .filter(url => url.startsWith('http://') || url.startsWith('https://'))
+                : [];
+            const urlsToCheck = Array.from(new Set(
+                call.name === 'audit_all_links' ? extractRefUrls(blocks) : urlsArg
+            ));
             
             if (urlsToCheck.length === 0) {
                 await send({ status: 'thinking' });
@@ -2786,7 +3193,7 @@ async function executeTool(
                     phase: 'execute',
                     label,
                     detail: urlsArg.length === 0 ? 'Extracción automática de todo el documento. ' + hostnames.join(', ') : hostnames.join(', '),
-                    toolName: 'check_link_connectivity',
+                    toolName: call.name,
                     status: 'running',
                 });
                 await send({ reasoning_step: verifyStep });
@@ -2807,7 +3214,7 @@ async function executeTool(
             ].join('\n');
         } catch (e) {
             await send({ status: 'thinking' });
-            warn('check_link_connectivity tool failed:', e);
+            warn(`${call.name} tool failed:`, e);
             return 'No se pudieron verificar los links en este momento.';
         }
     }
@@ -3270,13 +3677,13 @@ async function executeTool(
     if (call.name === 'edit_document') {
         const rawOps = call.args?.ops;
         if (!Array.isArray(rawOps) || rawOps.length === 0) {
-            return ''; // Falls to empty result handling
+            return 'Error: edit_document requiere un arreglo ops con al menos una operación ejecutable.';
         }
         return `Se recibió un lote de ${rawOps.length} operaciones. Este resultado es confirmatorio, la aplicación a la RAM de tu sesión ocurre de inmediato dentro del loop principal.`;
     }
 
     warn(`executeTool: herramienta desconocida "${call.name}"`);
-    return '';
+    return `Error: herramienta desconocida "${call.name}".`;
 }
 
 /** Re-export de executeTool para tests unitarios. No usar en producción. */
@@ -3587,13 +3994,21 @@ export async function POST(req: Request) {
             let loopCount = 0;
             let consecutiveEmptyRounds = 0; // AR-3: rondas sin herramientas o sin resultados útiles
             const MAX_CONSECUTIVE_EMPTY_ROUNDS = 2;
+            let loopExitReason = 'max_loops';
             const documentReadRanges = new Set<string>(); // AR-4: rangos de bloques ya leídos
             const fetchedBlockIndices = new Set<number>(); // índices ya leídos con JSON completo (search_document full_json)
             let recommendedNextReferenceIndex = 0; // Seguimiento estricto de paginación para referencias
             const executedToolNames: string[] = [];
             const executedToolKeys = new Set<string>();
+            const toolExecutionRecords: ToolExecutionRecord[] = [];
+            const toolExecutionByKey = new Map<string, ToolExecutionRecord>();
             const loopDetectionState = createLoopDetectionState();
             const cumulativePlannerOps: any[] = [];
+            let fetchedReferenceEndIndex = 0;
+            let referenceCorrectionRequested = false;
+            let inTextCitationValidationRequested = false;
+            let correctInTextCitationRequested = false;
+            let auditInTextCitationRequested = false;
 
             invalidateSkillsCache(); // Útil para reflejar cambios en archivos .md de skills inmediatamente
 
@@ -3628,7 +4043,7 @@ export async function POST(req: Request) {
                 const readRangesNote = documentReadRanges.size > 0
                     ? ` Rangos ya leídos: ${Array.from(documentReadRanges).join(', ')}.`
                     : '';
-                const pendingEditNote = cumulativePlannerOps.length === 0 && !executedToolNames.includes('edit_document') && executedToolNames.some(n => ['verify_reference_content_APA7', 'web_fetch'].includes(n))
+                const pendingEditNote = cumulativePlannerOps.length === 0 && !executedToolNames.includes('edit_document') && executedToolNames.some(n => ['verify_reference_content_APA7', 'fetch_batch_references', 'web_fetch'].includes(n))
                     ? ' ⚠️ ATENCIÓN: ya leíste contenido de URLs pero aún NO has llamado edit_document. DEBES llamar edit_document en esta ronda para aplicar las correcciones encontradas. No pasar a generación sin haber aplicado los cambios.'
                     : '';
                 const nextRefNote = recommendedNextReferenceIndex > 0
@@ -3637,6 +4052,7 @@ export async function POST(req: Request) {
                 const loopProgressNote = loopCount > 0
                     ? `\n\n[ESTADO DEL BUCLE: ronda ${loopCount + 1}/${dynamicMaxLoops}. Contexto acumulado: ${toolContextStr.length} chars. Herramientas ya usadas: ${executedToolNames.join(', ') || 'ninguna'}.${readRangesNote}${pendingEditNote}${nextRefNote} Si ya aplicaste todos los cambios con edit_document Y terminaste de procesar TODAS las URLs/iteraciones necesarias, NO llames más herramientas — pasa a generación. De lo contrario, continúa con el siguiente lote.]`
                     : '';
+                const plannerToolContext = guardAggregateToolContext(toolContextStr + loopProgressNote, 'planner');
                 const plannedToolCalls = await planToolCalls(intentMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
                     provider,
                     apiKey: effectiveApiKey,
@@ -3665,7 +4081,7 @@ export async function POST(req: Request) {
                     ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                     sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                     history: recentHistory.map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
-                }, toolContextStr + loopProgressNote);
+                }, plannerToolContext);
 
 
                 const currentToolCalls = await reconcileToolPlanWithAi({
@@ -3684,6 +4100,18 @@ export async function POST(req: Request) {
                     if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
                     return !executedToolKeys.has(buildToolExecutionKey(c));
                 });
+                if ((currentToolCalls ?? []).some(call => call.name === 'correct_references')) {
+                    referenceCorrectionRequested = true;
+                }
+                if ((currentToolCalls ?? []).some(call => call.name === 'correct_in_text_citations' || call.name === 'audit_in_text_citations')) {
+                    inTextCitationValidationRequested = true;
+                }
+                if ((currentToolCalls ?? []).some(call => call.name === 'correct_in_text_citations')) {
+                    correctInTextCitationRequested = true;
+                }
+                if ((currentToolCalls ?? []).some(call => call.name === 'audit_in_text_citations')) {
+                    auditInTextCitationRequested = true;
+                }
 
                 // Patrón Cline: si el planner planificó search_document y read_blocks en la misma ronda,
                 // descartar los read_blocks — el próximo loop tendrá el resultado del search y podrá
@@ -3715,7 +4143,96 @@ export async function POST(req: Request) {
                     return !allCovered;
                 });
 
-                info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} — tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
+                const citationToolNames = new Set(['correct_in_text_citations', 'audit_in_text_citations', 'enforce_parenthetical_citations']);
+                const hasReferenceBatchThisRound = callsToRun.some(call => call.name === 'fetch_batch_references');
+                if (
+                    referenceCount > 0
+                    && fetchedReferenceEndIndex > 0
+                    && fetchedReferenceEndIndex < referenceCount
+                    && !hasReferenceBatchThisRound
+                    && availablePlannerToolNames.has('fetch_batch_references')
+                ) {
+                    // Fix #1: Usar una query neutra de verificación APA 7 en lugar del mensaje
+                    // crudo del usuario. El mensaje puede ser una instrucción meta (ej. "Verifica
+                    // que toda la info aqui citada...") que no sirve como criterio de extracción
+                    // de pasajes relevantes. Una query corta y específica produce mejores pasajes.
+                    callsToRun.push({
+                        name: 'fetch_batch_references',
+                        args: { startIndex: fetchedReferenceEndIndex, limit: 10 },
+                    });
+                }
+
+                const plannedReferenceFetchEnd = Math.max(
+                    fetchedReferenceEndIndex,
+                    ...callsToRun
+                        .map(call => getFetchBatchEndIndex(call, referenceCount))
+                        .filter((value): value is number => typeof value === 'number'),
+                );
+                const referenceBatchWorkActive = referenceCount > 0 && (fetchedReferenceEndIndex > 0 || callsToRun.some(call => call.name === 'fetch_batch_references'));
+                const referenceBatchesCompleteAfterRound = !referenceBatchWorkActive || plannedReferenceFetchEnd >= referenceCount;
+                if (referenceBatchWorkActive && !referenceBatchesCompleteAfterRound) {
+                    if (callsToRun.some(call => call.name === 'correct_references' || citationToolNames.has(call.name))) {
+                        info(`[loop] Posponiendo correcciones finales hasta completar lotes de referencias (${plannedReferenceFetchEnd}/${referenceCount})`);
+                    }
+                    callsToRun = callsToRun.filter(call =>
+                        call.name !== 'correct_references'
+                        && !citationToolNames.has(call.name)
+                        && !call.name.startsWith('skill_')
+                    );
+                }
+
+                if (
+                    referenceCorrectionRequested
+                    && referenceBatchWorkActive
+                    && fetchedReferenceEndIndex >= referenceCount
+                    && !referenceCorrectionResult
+                    && availablePlannerToolNames.has('correct_references')
+                    && !callsToRun.some(call => call.name === 'correct_references')
+                    && !executedToolNames.includes('correct_references')
+                ) {
+                    callsToRun.push({ name: 'correct_references', args: {} });
+                }
+
+                if (inTextCitationValidationRequested) {
+                    const referenceCorrectionPending = referenceCorrectionRequested && !referenceCorrectionResult;
+                    if (referenceCorrectionPending) {
+                        callsToRun = callsToRun.filter(call => !citationToolNames.has(call.name));
+                    } else if (referenceCorrectionResult) {
+                        if (
+                            correctInTextCitationRequested
+                            && availablePlannerToolNames.has('correct_in_text_citations')
+                            && !executedToolNames.includes('correct_in_text_citations')
+                            && !callsToRun.some(call => call.name === 'correct_in_text_citations')
+                        ) {
+                            callsToRun.push({ name: 'correct_in_text_citations', args: {} });
+                        }
+                        if (
+                            auditInTextCitationRequested
+                            && availablePlannerToolNames.has('audit_in_text_citations')
+                            && !executedToolNames.includes('audit_in_text_citations')
+                            && !callsToRun.some(call => call.name === 'audit_in_text_citations')
+                        ) {
+                            callsToRun.push({ name: 'audit_in_text_citations', args: {} });
+                        }
+                    }
+                }
+
+                const toolOrder = new Map<string, number>([
+                    ['web_search', 10],
+                    ['audit_all_links', 20],
+                    ['check_link_connectivity', 20],
+                    ['fetch_batch_references', 30],
+                    ['verify_reference_content_APA7', 30],
+                    ['correct_references', 40],
+                    ['correct_in_text_citations', 50],
+                    ['audit_in_text_citations', 60],
+                ]);
+                callsToRun.sort((a, b) => (toolOrder.get(a.name) ?? 100) - (toolOrder.get(b.name) ?? 100));
+                const beforeDroppingEmptyEdits = callsToRun.length;
+                callsToRun = callsToRun.filter(hasRunnableEditOps);
+                if (callsToRun.length !== beforeDroppingEmptyEdits) {
+                    info('[loop] Descartando edit_document sin ops ejecutables');
+                }
 
                 if (!longFormToolApplied && aiLongFormPlan && !callsToRun.some(call => call.name === 'plan_long_form_writing')) {
                     callsToRun = [
@@ -3729,6 +4246,7 @@ export async function POST(req: Request) {
                         },
                     ];
                 }
+                info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} final tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
 
                 if (callsToRun.length === 0) {
                     // FN-3: en la primera iteración, verificar si el planner omitió herramientas necesarias
@@ -3766,7 +4284,7 @@ export async function POST(req: Request) {
                                 ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
                                 ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
                                 sessionId: typeof sessionId === 'string' ? sessionId : undefined,
-                            }, toolContextStr + hint);
+                            }, guardAggregateToolContext(toolContextStr + hint, 'planner-retry'));
                             const reconciledRetry = await reconcileToolPlanWithAi({
                                 message: effectiveMessage,
                                 plannedCalls: retriedCalls,
@@ -3786,16 +4304,19 @@ export async function POST(req: Request) {
                             } else {
                                 const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                                 await send({ reasoning_step: doneStep });
+                                loopExitReason = 'no_tools_after_retry';
                                 break;
                             }
                         } else {
                             const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                             await send({ reasoning_step: doneStep });
+                            loopExitReason = 'no_tools_after_hint';
                             break;
                         }
                     } else {
                         const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                         await send({ reasoning_step: doneStep });
+                        loopExitReason = 'no_tools_planned';
                         break;
                     }
                 }
@@ -3807,6 +4328,7 @@ export async function POST(req: Request) {
                         const loopWarnStep = addStep(chain, { phase: 'plan', label: 'Bucle detectado — generando respuesta', detail: loopCheck.message ?? '', outcome: 'partial' });
                         await send({ thought: loopCheck.message ?? 'Bucle detectado.', reasoning_step: loopWarnStep });
                         toolContextStr += `\n\n${loopCheck.message}`;
+                        loopExitReason = 'loop_detected';
                         break;
                     }
                     if (loopCheck.level === 'warning') {
@@ -3853,7 +4375,8 @@ export async function POST(req: Request) {
                         return { label: 'Búsqueda web', detail: q };
                     }
                     if (name === 'check_link_connectivity') return { label: 'Verificar enlaces', detail: '' };
-                    if (name === 'verify_reference_content_APA7') {
+                    if (name === 'audit_all_links') return { label: 'Auditar enlaces', detail: 'Todas las referencias' };
+                    if (name === 'verify_reference_content_APA7' || name === 'fetch_batch_references') {
                         const start = Number(arg.startIndex ?? 0);
                         const limit = Number(arg.limit ?? 5);
                         return { label: 'Leer referencias', detail: `índices [${start} a ${start + limit - 1}]` };
@@ -3887,6 +4410,7 @@ export async function POST(req: Request) {
                 };
                 const plannedSteps: Map<object, ReasoningStep> = new Map();
                 for (const call of callsToRun) {
+                    recordToolExecution(toolExecutionRecords, toolExecutionByKey, call, 'planned', loopCount + 1);
                     const { label, detail } = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
                     const ps = addStep(chain, { phase: 'execute', label, toolName: call.name, status: 'pending', detail });
                     await send({ reasoning_step: ps });
@@ -3896,6 +4420,8 @@ export async function POST(req: Request) {
 
                 // Helper para transicionar el step pre-emitido de pending → running → done
                 const markStep = async (callRef: object, status: 'running' | 'completed') => {
+                    const call = callRef as ToolCall;
+                    recordToolExecution(toolExecutionRecords, toolExecutionByKey, call, status === 'running' ? 'running' : 'succeeded', loopCount + 1);
                     const ps = plannedSteps.get(callRef);
                     if (ps) await send({ reasoning_step: { ...ps, status, outcome: status === 'completed' ? 'ok' as const : undefined } });
                 };
@@ -3935,6 +4461,7 @@ export async function POST(req: Request) {
                                 ...llmToolProviderInput,
                                 userMessage: effectiveMessage,
                             });
+                            blocks = citationCorrectionResult.blocks;
                             logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
@@ -3948,6 +4475,7 @@ export async function POST(req: Request) {
                             await send({ status: 'reviewing_citations', thought: 'Ajustando las citas intratextuales al formato parentético (Autor, Año)...', reasoning_step: parStep });
                             const t0par = Date.now();
                             parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
+                            blocks = parentheticalCitationResult.blocks;
                             logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
@@ -3965,7 +4493,7 @@ export async function POST(req: Request) {
                                 ...llmToolProviderInput,
                                 userMessage: effectiveMessage,
                             });
-                            logToolCall(call.name, Date.now() - t0audit, 0, call.args);
+                            logToolCall(call.name, Date.now() - t0audit, citationAuditResult?.explanation?.length ?? 0, call.args);
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
@@ -4009,6 +4537,7 @@ export async function POST(req: Request) {
                                 lookupContext: combinedReferenceContext,
                                 disableEnrichment,
                             });
+                            blocks = referenceCorrectionResult.blocks;
                             logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
@@ -4087,6 +4616,7 @@ export async function POST(req: Request) {
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
                             toolContextStr += `\n\n━━━ HERRAMIENTA: edit_document ━━━\nResultado: ${editResult}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`;
+                            toolContextStr = guardAggregateToolContext(toolContextStr, 'edit-document-result');
                             recordToolCallResults(loopDetectionState, [call], [editResult]);
                             executedAny = true;
                             await markStep(call, 'completed');
@@ -4110,6 +4640,7 @@ export async function POST(req: Request) {
                         );
                         if (!rawResult) {
                             logToolCall(call.name, Date.now() - toolStartMs, 0, call.args, 'resultado vacío');
+                            recordToolExecution(toolExecutionRecords, toolExecutionByKey, call, 'skipped', loopCount + 1, { error: 'resultado vacio' });
                             finalizeStep(chain, toolExecStep.stepIndex, 'skipped');
                             continue;
                         }
@@ -4128,8 +4659,9 @@ export async function POST(req: Request) {
                             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
                         ].join('\n');
                         toolContextStr += toolResultEntry;
+                        toolContextStr = guardAggregateToolContext(toolContextStr, 'tool-result');
 
-                        if (call.name === 'verify_reference_content_APA7') {
+                        if (call.name === 'verify_reference_content_APA7' || call.name === 'fetch_batch_references') {
                             const match = result.match(/Nuevo startIndex sugerido para la siguiente iteración: (\d+)/);
                             if (match && match[1]) {
                                 recommendedNextReferenceIndex = Math.max(recommendedNextReferenceIndex, Number(match[1]));
@@ -4139,6 +4671,13 @@ export async function POST(req: Request) {
                         // search_document y read_blocks → también van al documentToolContext
                         // para que el editor principal los vea en modo lazy (docs grandes)
                         // Deduplicar: evitar lecturas duplicadas (patrón Cline + dedup de rango solapante)
+                        if (call.name === 'fetch_batch_references') {
+                            const batchEnd = getFetchBatchEndIndex(call, referenceCount);
+                            if (typeof batchEnd === 'number') {
+                                fetchedReferenceEndIndex = Math.max(fetchedReferenceEndIndex, batchEnd);
+                            }
+                        }
+
                         if (call.name === 'search_document' || call.name === 'read_blocks') {
                             const dedupKey = `${call.name}:${JSON.stringify(call.args)}`;
                             // Para read_blocks: si el rango nuevo está contenido en uno ya leído, no agregar
@@ -4202,10 +4741,10 @@ export async function POST(req: Request) {
                         } else if (call.name === 'web_search') {
                             webContext += `\n\n${result}`;
                             await markStep(call, 'completed');
-                        } else if (call.name === 'check_link_connectivity') {
+                        } else if (call.name === 'check_link_connectivity' || call.name === 'audit_all_links') {
                             verifyContext += `\n\n${result}`;
                             await markStep(call, 'completed');
-                        } else if (call.name === 'verify_reference_content_APA7') {
+                        } else if (call.name === 'verify_reference_content_APA7' || call.name === 'fetch_batch_references') {
                             referenceContentContext += `\n\n${result}`;
                             await markStep(call, 'completed');
                         } else if (call.name === 'resolve_doi') {
@@ -4239,14 +4778,90 @@ export async function POST(req: Request) {
                         const detail = String((toolErr as any)?.message ?? toolErr ?? 'error desconocido');
                         warn(`[tool] ${call.name} failed: ${detail}`);
                         logToolCall(call.name, 0, 0, call.args, detail);
+                        recordToolExecution(toolExecutionRecords, toolExecutionByKey, call, 'failed', loopCount + 1, { error: detail });
                         toolContextStr += `\n\n[HERRAMIENTA ${call.name} FALLÓ]: ${detail}`;
                         recordToolCallResults(loopDetectionState, [call], [`ERROR: ${detail}`]);
                         const planned = plannedSteps.get(call);
                         if (planned) {
-                            await send({ reasoning_step: { ...planned, status: 'completed' } });
+                            await send({ reasoning_step: { ...planned, status: 'completed', outcome: 'failed' } });
                         }
                         await send({ status: 'thinking' });
                     }
+                }
+
+                if (
+                    referenceCount > 0
+                    && fetchedReferenceEndIndex > 0
+                    && fetchedReferenceEndIndex < referenceCount
+                    && loopCount < dynamicMaxLoops - 1
+                ) {
+                    info(`[loop] Posponiendo correcciones finales hasta completar lotes de referencias (${fetchedReferenceEndIndex}/${referenceCount})`);
+                    // Fix #3: En lugar de volver al inicio del while y re-invocar al planner
+                    // completo (que puede planificar cosas distintas o desorienfarse), inyectamos
+                    // directamente la siguiente llamada al lote y continuamos sin replanning.
+                    // Esto garantiza que el barrido secuencial es determinista y no desperdicia
+                    // un loop extra en planning.
+                    if (availablePlannerToolNames.has('fetch_batch_references')) {
+                        const nextBatchCall: ToolCall = {
+                            name: 'fetch_batch_references',
+                            args: { startIndex: fetchedReferenceEndIndex, limit: 10 },
+                        };
+                        const batchEnd = getFetchBatchEndIndex(nextBatchCall, referenceCount);
+                        const rawBatchResult = await executeTool(
+                            nextBatchCall,
+                            blocks ?? [],
+                            effectiveApiKey,
+                            webSearchPrimaryModel as WebSearchModelId | undefined,
+                            send,
+                            effectiveMessage,
+                            docTitle,
+                            chain,
+                            disableEnrichment,
+                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), sessionId: typeof sessionId === 'string' ? sessionId : undefined, webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
+                        );
+                        if (rawBatchResult) {
+                            const batchResult = guardToolResult(rawBatchResult, 'fetch_batch_references');
+                            logToolCall('fetch_batch_references', 0, batchResult.length, nextBatchCall.args);
+                            referenceContentContext += `\n\n${batchResult}`;
+                            const matchNext = batchResult.match(/Nuevo startIndex sugerido para la siguiente iteraci[oó]n: (\d+)/);
+                            if (matchNext && matchNext[1]) {
+                                recommendedNextReferenceIndex = Math.max(recommendedNextReferenceIndex, Number(matchNext[1]));
+                            }
+                            if (typeof batchEnd === 'number') {
+                                fetchedReferenceEndIndex = Math.max(fetchedReferenceEndIndex, batchEnd);
+                            }
+                        }
+                    }
+                    consecutiveEmptyRounds = 0;
+                    loopCount++;
+                    continue;
+                }
+
+                if (
+                    referenceCorrectionRequested
+                    && fetchedReferenceEndIndex >= referenceCount
+                    && !referenceCorrectionResult
+                    && loopCount < dynamicMaxLoops - 1
+                ) {
+                    info('[loop] Continuando para ejecutar correct_references antes de generar');
+                    consecutiveEmptyRounds = 0;
+                    loopCount++;
+                    continue;
+                }
+
+                if (
+                    inTextCitationValidationRequested
+                    && (
+                        (correctInTextCitationRequested && !citationCorrectionResult)
+                        || (auditInTextCitationRequested && !citationAuditResult)
+                    )
+                    && (!referenceCorrectionRequested || referenceCorrectionResult)
+                    && loopCount < dynamicMaxLoops - 1
+                ) {
+                    info('[loop] Continuando para ejecutar herramientas de citas intratextuales antes de generar');
+                    consecutiveEmptyRounds = 0;
+                    loopCount++;
+                    continue;
                 }
 
                 // AR-3: detectar rondas sin progreso real (checkNoProgressWarning analiza hashes)
@@ -4256,6 +4871,7 @@ export async function POST(req: Request) {
                     if (consecutiveEmptyRounds >= MAX_CONSECUTIVE_EMPTY_ROUNDS) {
                         await send({ thought: noProgressMsg });
                         toolContextStr += `\n\n${noProgressMsg}`;
+                        loopExitReason = 'no_progress';
                         break;
                     }
                     toolContextStr += `\n\n${noProgressMsg}`;
@@ -4264,10 +4880,12 @@ export async function POST(req: Request) {
                 }
 
                 if (citationCorrectionResult || citationAuditResult || referenceCorrectionResult || parentheticalCitationResult) {
+                    loopExitReason = 'specialized_tool_result';
                     break;
                 }
 
                 if (!executedAny) {
+                    loopExitReason = 'no_tools_executed';
                     break;
                 }
 
@@ -4382,33 +5000,124 @@ export async function POST(req: Request) {
                 ].join('\n');
             }
 
-            if (parentheticalCitationResult) {
+            const buildCurrentPendingItems = () => [
+                ...buildToolExecutionPendingItems(toolExecutionRecords),
+                ...buildVerificationPendingItems({
+                    referenceCount,
+                    fetchedReferenceEndIndex,
+                    referenceCorrectionRequested,
+                    referenceCorrectionDone: Boolean(referenceCorrectionResult),
+                    correctInTextCitationRequested,
+                    citationCorrectionDone: Boolean(citationCorrectionResult),
+                    auditInTextCitationRequested,
+                    citationAuditDone: Boolean(citationAuditResult),
+                }),
+            ];
+
+            const finalCitationAuditCounts = getCitationAuditCounts(citationAuditResult);
+            const hasUnresolvedCitationAudit = finalCitationAuditCounts.unmatched > 0 || finalCitationAuditCounts.issues > 0;
+            if (hasUnresolvedCitationAudit && citationAuditResult) {
+                const auditEditorContext = buildCitationAuditEditorContext(citationAuditResult);
+                toolContextStr += `\n\n${auditEditorContext}`;
+                toolContextStr = guardAggregateToolContext(toolContextStr, 'citation-audit-pending');
+                const pendingAuditStep = addStep(chain, {
+                    phase: 'reflect',
+                    label: 'Pendientes de citas detectados',
+                    detail: `${finalCitationAuditCounts.unmatched} cita${finalCitationAuditCounts.unmatched !== 1 ? 's' : ''} sin correspondencia exacta`,
+                    outcome: 'partial',
+                });
+                await send({ reasoning_step: pendingAuditStep });
+            }
+
+            if (parentheticalCitationResult && !hasUnresolvedCitationAudit) {
                 const modCount = parentheticalCitationResult.modifiedBlocks ?? 0;
                 const explanation = modCount > 0
                     ? `Convertí las citas intratextuales al formato parentético APA 7 (Autor, Año). Bloques modificados: ${modCount}.`
                     : 'Revisé las citas intratextuales y ya estaban en formato parentético APA 7.';
                 const parReflect = addStep(chain, { phase: 'reflect', label: 'Citas parentéticas revisadas', detail: modCount > 0 ? `${modCount} bloque${modCount !== 1 ? 's' : ''} con citas corregido${modCount !== 1 ? 's' : ''}` : 'Citas ya en formato correcto', outcome: 'ok' });
-                await send({ reasoning_step: parReflect, blocks: parentheticalCitationResult.blocks, explanation, citationReview: parentheticalCitationResult });
+                await send({
+                    reasoning_step: parReflect,
+                    blocks: parentheticalCitationResult.blocks,
+                    explanation: appendVerificationLimitations(explanation, buildCurrentPendingItems()),
+                    citationReview: parentheticalCitationResult,
+                    ...(referenceCorrectionResult ? { referenceReview: referenceCorrectionResult } : {}),
+                });
                 return;
             }
 
-            if (citationCorrectionResult) {
-                const citCount = citationCorrectionResult.blocks?.length ?? 0;
-                const citReflect = addStep(chain, { phase: 'reflect', label: 'Citas en el texto corregidas', detail: `Citas APA 7 corregidas · ${citCount} bloque${citCount !== 1 ? 's' : ''}`, outcome: 'ok' });
-                await send({ reasoning_step: citReflect, blocks: citationCorrectionResult.blocks, explanation: citationCorrectionResult.explanation, citationReview: citationCorrectionResult });
+            if (citationCorrectionResult && !hasUnresolvedCitationAudit) {
+                const citModifiedCount = countStructuredReviewChanges(citationCorrectionResult);
+                const auditCounts = getCitationAuditCounts(citationAuditResult);
+                const citationOutcome = auditCounts.unmatched > 0 || auditCounts.issues > 0 ? 'partial' : 'ok';
+                const citReflect = addStep(chain, {
+                    phase: 'reflect',
+                    label: citationOutcome === 'partial' ? 'Citas revisadas con pendientes' : 'Citas en el texto revisadas',
+                    detail: citModifiedCount > 0
+                        ? `${citModifiedCount} bloque${citModifiedCount !== 1 ? 's' : ''} con citas ajustado${citModifiedCount !== 1 ? 's' : ''}${citationOutcome === 'partial' ? `; ${auditCounts.unmatched} cita${auditCounts.unmatched !== 1 ? 's' : ''} pendiente${auditCounts.unmatched !== 1 ? 's' : ''}` : ''}`
+                        : 'Sin cambios pendientes en citas intratextuales',
+                    outcome: citationOutcome
+                });
+                const combinedExplanation = buildCombinedReviewExplanation({
+                    referenceCorrection: referenceCorrectionResult,
+                    citationCorrection: citationCorrectionResult,
+                    citationAudit: citationAuditResult,
+                });
+                await send({
+                    reasoning_step: citReflect,
+                    blocks: citationCorrectionResult.blocks,
+                    explanation: appendVerificationLimitations(combinedExplanation, buildCurrentPendingItems()),
+                    citationReview: citationCorrectionResult,
+                    ...(citationAuditResult ? { citationAudit: citationAuditResult } : {}),
+                    ...(referenceCorrectionResult ? { referenceReview: referenceCorrectionResult } : {}),
+                });
                 return;
             }
 
-            if (citationAuditResult) {
-                const auditReflect = addStep(chain, { phase: 'reflect', label: 'Auditoría completada', detail: `${citationAuditResult.issues?.length ?? 0} problema${(citationAuditResult.issues?.length ?? 0) !== 1 ? 's' : ''} encontrado${(citationAuditResult.issues?.length ?? 0) !== 1 ? 's' : ''}`, outcome: 'ok' });
-                await send({ reasoning_step: auditReflect, explanation: citationAuditResult.explanation, citationAudit: citationAuditResult });
+            if (citationAuditResult && !hasUnresolvedCitationAudit) {
+                const auditCounts = getCitationAuditCounts(citationAuditResult);
+                const auditOutcome = auditCounts.unmatched > 0 || auditCounts.issues > 0 ? 'partial' : 'ok';
+                const auditReflect = addStep(chain, {
+                    phase: 'reflect',
+                    label: auditOutcome === 'partial' ? 'Auditoría con pendientes' : 'Auditoría completada',
+                    detail: `${auditCounts.issues} problema${auditCounts.issues !== 1 ? 's' : ''} encontrado${auditCounts.issues !== 1 ? 's' : ''}`,
+                    outcome: auditOutcome
+                });
+                const combinedExplanation = buildCombinedReviewExplanation({
+                    referenceCorrection: referenceCorrectionResult,
+                    citationAudit: citationAuditResult,
+                });
+                // Fix #4: Cuando auditamos citas después de también haber corregido referencias
+                // y/o citas en el texto, debemos enviar el estado más actualizado de los bloques.
+                // Prioridad: citationCorrectionResult.blocks > referenceCorrectionResult.blocks > blocks
+                const auditFinalBlocks = citationCorrectionResult?.blocks ?? referenceCorrectionResult?.blocks ?? blocks;
+                await send({
+                    reasoning_step: auditReflect,
+                    ...(referenceCorrectionResult || citationCorrectionResult ? { blocks: auditFinalBlocks } : {}),
+                    explanation: appendVerificationLimitations(combinedExplanation, buildCurrentPendingItems()),
+                    citationAudit: citationAuditResult,
+                    ...(referenceCorrectionResult ? { referenceReview: referenceCorrectionResult } : {}),
+                    ...(citationCorrectionResult ? { citationReview: citationCorrectionResult } : {}),
+                });
                 return;
             }
 
-            if (referenceCorrectionResult) {
+            if (referenceCorrectionResult && !hasUnresolvedCitationAudit) {
                 const refCount = referenceCorrectionResult.blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
-                const refReflect = addStep(chain, { phase: 'reflect', label: 'Referencias corregidas', detail: `${refCount} referencia${refCount !== 1 ? 's' : ''} corregida${refCount !== 1 ? 's' : ''}`, outcome: 'ok' });
-                await send({ reasoning_step: refReflect, blocks: referenceCorrectionResult.blocks, explanation: referenceCorrectionResult.explanation, referenceReview: referenceCorrectionResult });
+                const refModifiedCount = countStructuredReviewChanges(referenceCorrectionResult);
+                const refReflect = addStep(chain, {
+                    phase: 'reflect',
+                    label: 'Referencias revisadas',
+                    detail: refModifiedCount > 0
+                        ? `${refModifiedCount} bloque${refModifiedCount !== 1 ? 's' : ''} de referencia ajustado${refModifiedCount !== 1 ? 's' : ''}`
+                        : `${refCount} referencia${refCount !== 1 ? 's' : ''} revisada${refCount !== 1 ? 's' : ''} sin cambios pendientes`,
+                    outcome: 'ok'
+                });
+                await send({
+                    reasoning_step: refReflect,
+                    blocks: referenceCorrectionResult.blocks,
+                    explanation: appendVerificationLimitations(referenceCorrectionResult.explanation, buildCurrentPendingItems()),
+                    referenceReview: referenceCorrectionResult,
+                });
                 return;
             }
 
@@ -4477,13 +5186,21 @@ export async function POST(req: Request) {
 
                 const executedSkillNames = Array.from(new Set(executedToolNames.filter(name => name.startsWith('skill_'))))
                     .map(name => name.replace(/^skill_/, ''));
+                const pendingVerificationItems = buildCurrentPendingItems();
+                const toolExecutionEvidence = buildToolExecutionEvidence(toolExecutionRecords);
                 const executionEvidenceContext = [
                     '\nEVIDENCIA DE EJECUCIÓN REAL:',
+                    `- Motivo de salida del bucle de herramientas: ${loopExitReason}.`,
+                    ...toolExecutionEvidence,
                     `- Herramientas ejecutadas con éxito: ${executedToolNames.length > 0 ? executedToolNames.join(', ') : 'ninguna'}.`,
-                    `- Verificación HTTP de URLs: ${executedToolNames.includes('check_link_connectivity') ? 'sí' : 'no'}.`,
+                    `- Verificación HTTP de URLs: ${executedToolNames.some(name => name === 'check_link_connectivity' || name === 'audit_all_links') ? 'sí' : 'no'}.`,
                     `- Búsqueda web con fuentes: ${webContext ? 'sí' : 'no'}.`,
-                    `- Lectura del contenido de URLs: ${executedToolNames.includes('verify_reference_content_APA7') ? 'sí' : 'no'}.`,
+                    `- Lectura del contenido de URLs: ${executedToolNames.some(name => name === 'verify_reference_content_APA7' || name === 'fetch_batch_references') ? 'sí' : 'no'}.`,
                     `- Corrección formal de referencias: ${referenceCorrectionResult ? 'sí' : 'no'}.`,
+                    `- Barrido de referencias leidas: ${referenceCount > 0 && fetchedReferenceEndIndex > 0 ? `${Math.min(fetchedReferenceEndIndex, referenceCount)}/${referenceCount}` : 'no iniciado'}.`,
+                    `- Correccion de citas intratextuales: ${citationCorrectionResult ? 'si' : 'no'}.`,
+                    `- Auditoria de citas intratextuales: ${citationAuditResult ? 'si' : 'no'}.`,
+                    `- Obligaciones pendientes: ${pendingVerificationItems.length > 0 ? pendingVerificationItems.join(' | ') : 'ninguna'}.`,
                     `- Skills realmente cargadas: ${executedSkillNames.length > 0 ? executedSkillNames.join(', ') : 'ninguna'}.`,
                     'REGLA CRÍTICA: En la explicación final, NO afirmes acciones que no estén respaldadas por la evidencia anterior. Si no se ejecutó correct_references, no digas que corregiste APA 7. Si no hubo fuentes web suficientes, no afirmes validación semántica total.',
                 ].join('\n');
@@ -5096,10 +5813,11 @@ export async function POST(req: Request) {
                     const warningsSuffix = opsWarnings.length > 0
                         ? `\n\n⚠️ Ops no aplicadas (usa search_document para localizar los bloques correctos en el próximo intento):\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
                         : '';
+                    const finalExplanation = appendVerificationLimitations(explanation, pendingVerificationItems);
 
                     await send({
                         blocks: finalBlocks,
-                        explanation: explanation + warningsSuffix,
+                        explanation: finalExplanation + warningsSuffix,
                         ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
                         ...(newComments.length > 0 ? { newComments } : {}),
                         ...(editedComments.length > 0 ? { editedComments } : {}),

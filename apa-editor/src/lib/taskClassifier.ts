@@ -84,10 +84,20 @@ export function classifyTaskComplexity(
     const extraForLargeDoc = blockCount && blockCount > 40 ? 2 : 0;
     const extraForResearch = needsResearch ? 3 : 0; // Subimos de 2 a 3
     const extraForFullReview = needsFullReview ? 2 : 0;
-    const extraForReferences = referenceCount && referenceCount > 10 ? Math.min(6, Math.floor(referenceCount / 5)) : 0;
     const reductionForSimple = isSimpleEdit ? 1 : 0;
 
-    const maxLoops = Math.min(15, Math.max(2,
+    // Fix #6: Escalar maxLoops con los lotes necesarios para barrer todas las referencias
+    // (ceil(refs / 10)). Se suman 4 loops fijos para herramientas terminales
+    // (correct_references, correct_in_text_citations, audit_in_text_citations, planning).
+    // El cap sube de 15 a 20 para documentos con muchas referencias.
+    const referenceBatches = referenceCount && referenceCount > 10
+        ? Math.ceil(referenceCount / 10)
+        : 0;
+    const extraForReferences = referenceBatches > 0
+        ? Math.min(10, referenceBatches + 4)
+        : 0;
+
+    const maxLoops = Math.min(20, Math.max(2,
         baseLoops + extraForLargeDoc + extraForResearch + extraForFullReview + extraForReferences - reductionForSimple,
     ));
 
@@ -115,6 +125,8 @@ export function buildVisibleTaskSteps(
     for (const tool of plannedToolNames) {
         if (tool === 'web_search') steps.push(`Buscar información en internet`);
         else if (tool === 'check_link_connectivity') steps.push(`Verificar estado HTTP de los enlaces`);
+        else if (tool === 'audit_all_links') steps.push(`Auditar estado HTTP de todos los enlaces`);
+        else if (tool === 'fetch_batch_references') steps.push(`Leer contenido de fuentes por lotes`);
         else if (tool === 'resolve_doi') steps.push(`Resolver metadatos DOI vía Crossref`);
         else if (tool === 'correct_in_text_citations') steps.push(`Revisar y corregir citas intratextuales`);
         else if (tool === 'audit_in_text_citations') steps.push(`Auditar consistencia de citas`);

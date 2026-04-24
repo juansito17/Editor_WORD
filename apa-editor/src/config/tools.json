@@ -189,7 +189,7 @@
                     "description": "Cantidad a procesar. Opcional (por defecto 10)."
                 }
             },
-            "required": ["query", "startIndex"]
+            "required": ["startIndex"]
         }
     },
     {

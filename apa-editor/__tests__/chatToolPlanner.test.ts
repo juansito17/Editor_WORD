@@ -299,8 +299,8 @@ describe('chat tool planner', () => {
                 type: 'tool_calls',
                 tool_call: {
                     function: {
-                        name: 'verify_links',
-                        arguments: JSON.stringify({ urls: [] }),
+                        name: 'audit_all_links',
+                        arguments: JSON.stringify({}),
                     },
                 },
             };
@@ -313,8 +313,8 @@ describe('chat tool planner', () => {
 
         expect(result).toEqual([
             {
-                name: 'verify_links',
-                args: { urls: [] },
+                name: 'audit_all_links',
+                args: {},
             },
         ]);
         expect(createMessageMock).toHaveBeenCalledTimes(1);
@@ -428,8 +428,8 @@ describe('chat tool planner', () => {
         createCopilotChatCompletionMock.mockResolvedValue({ id: 'copilot-planner-response' });
         extractCopilotToolCallsMock.mockReturnValue([
             {
-                name: 'verify_links',
-                args: { urls: [] },
+                name: 'audit_all_links',
+                args: {},
             },
         ]);
 
@@ -442,8 +442,8 @@ describe('chat tool planner', () => {
 
         expect(result).toEqual([
             {
-                name: 'verify_links',
-                args: { urls: [] },
+                name: 'audit_all_links',
+                args: {},
             },
         ]);
         expect(createCopilotChatCompletionMock).toHaveBeenCalledTimes(1);
@@ -480,8 +480,8 @@ describe('chat tool planner', () => {
             hasReferenceBlocks: true,
             hasDocument: true,
             editScope: 'full',
-            availableToolNames: new Set(['web_search', 'verify_links', 'correct_references']),
-            callModel: vi.fn().mockResolvedValue('{"needWebSearch":true,"needVerifyLinks":true,"needCorrectReferences":true}'),
+            availableToolNames: new Set(['web_search', 'audit_all_links', 'fetch_batch_references', 'correct_references']),
+            callModel: vi.fn().mockResolvedValue('{"needWebSearch":true,"needVerifyLinks":true,"needVerifyReferenceContent":true,"needCorrectReferences":true}'),
         });
 
         expect(result).toEqual([
@@ -490,8 +490,16 @@ describe('chat tool planner', () => {
                 args: { query: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet' },
             },
             {
-                name: 'verify_links',
-                args: { urls: [] },
+                name: 'audit_all_links',
+                args: {},
+            },
+            {
+                name: 'fetch_batch_references',
+                args: {
+                    query: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet',
+                    startIndex: 0,
+                    limit: 10,
+                },
             },
             {
                 name: 'correct_references',
@@ -519,6 +527,49 @@ describe('chat tool planner', () => {
                 name: 'web_search',
                 args: { query: message },
             },
+        ]);
+    });
+
+    it('should use batch reference fetching instead of untargeted concrete reference validation', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const message = 'Verifica que toda la info citada sea correcta y que las fuentes existan';
+
+        const result = await reconcileToolPlanWithAi({
+            message,
+            plannedCalls: [{ name: 'verify_reference_content_APA7', args: { query: message } }],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'references',
+            availableToolNames: new Set(['verify_reference_content_APA7', 'fetch_batch_references']),
+            callModel: vi.fn().mockResolvedValue('{"keepToolNames":["verify_reference_content_APA7"],"needVerifyReferenceContent":true}'),
+        });
+
+        expect(result).toEqual([
+            {
+                name: 'fetch_batch_references',
+                args: { query: message, startIndex: 0, limit: 10 },
+            },
+        ]);
+    });
+
+    it('should add in-text citation tools from AI judgment', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const message = 'Revisa el documento con criterio académico completo';
+
+        const result = await reconcileToolPlanWithAi({
+            message,
+            plannedCalls: [{ name: 'correct_references', args: {} }],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'full',
+            availableToolNames: new Set(['correct_references', 'correct_in_text_citations', 'audit_in_text_citations']),
+            callModel: vi.fn().mockResolvedValue('{"keepToolNames":["correct_references"],"needCorrectInTextCitations":true,"needAuditInTextCitations":true}'),
+        });
+
+        expect(result).toEqual([
+            { name: 'correct_references', args: {} },
+            { name: 'correct_in_text_citations', args: {} },
+            { name: 'audit_in_text_citations', args: {} },
         ]);
     });
 
@@ -563,7 +614,7 @@ describe('chat tool planner', () => {
 
         expect(shouldPromoteEditScopeToReferences(
             'full',
-            [{ name: 'verify_links', args: { urls: [] } }],
+            [{ name: 'audit_all_links', args: {} }],
             true,
         )).toBe(false);
     });

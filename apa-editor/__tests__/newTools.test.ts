@@ -154,6 +154,62 @@ describe('executeTool — web_fetch', () => {
     });
 });
 
+describe('executeTool - link auditing', () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('check_link_connectivity verifica solo las URLs explicitas', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.verifyUrls).mockResolvedValueOnce([
+            { url: 'https://example.com/explicit', alive: true, status: 200 },
+        ]);
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor. (2024). Titulo. https://example.com/document-url' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'check_link_connectivity', args: { urls: ['https://example.com/explicit'] } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(referenceTools.verifyUrls).toHaveBeenCalledWith(['https://example.com/explicit']);
+        expect(result).toContain('https://example.com/explicit');
+        expect(result).not.toContain('https://example.com/document-url');
+    });
+
+    it('audit_all_links extrae URLs de todas las referencias del documento', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.verifyUrls).mockResolvedValueOnce([
+            { url: 'https://example.com/a', alive: true, status: 200 },
+            { url: 'https://example.org/b', alive: false, status: 404 },
+        ]);
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Paragraph', text: 'Texto con https://example.net/no-reference que no debe auditarse.' },
+            { type: 'Reference', text: 'Autor, A. (2024). A. https://example.com/a' },
+            { type: 'Reference', text: 'Autor, B. (2024). B. https://example.org/b.' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'audit_all_links', args: {} },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(referenceTools.verifyUrls).toHaveBeenCalledWith(['https://example.com/a', 'https://example.org/b']);
+        expect(result).toContain('https://example.com/a');
+        expect(result).toContain('https://example.org/b');
+        expect(result).not.toContain('https://example.net/no-reference');
+    });
+});
+
 // ── Tests: ask_clarification ──────────────────────────────────────────────────
 
 describe('executeTool — ask_clarification', () => {

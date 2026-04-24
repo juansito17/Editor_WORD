@@ -3,8 +3,9 @@
  * Extracción de texto de PDFs y resolución de DOIs/URLs para generar referencias APA 7.
  */
 
-import { warn, info } from './logger';
+import { info } from './logger';
 import { collectGeminiApiKeys, parseGeminiAuth } from './geminiAuth';
+import path from 'node:path';
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -237,7 +238,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     const article = reader.parse();
     if (article?.textContent) return { text: normalizeWhitespace(article.textContent).slice(0, 12000), title: article.title || metadata.title || url, metadata };
   } catch {}
-  let text = stripTags(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ''));
+  const text = stripTags(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ''));
   return { text: normalizeWhitespace(decodeHtmlEntities(text)).slice(0, 8000), title: metadata.title || url, metadata };
 }
 
@@ -248,7 +249,12 @@ function normalizeWhitespace(s: string): string { return s.replace(/[ \t]+/g, ' 
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs' as any);
   await import('pdfjs-dist/legacy/build/pdf.worker.mjs' as any);
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer), disableWorker: true }).promise;
+  const standardFontDataUrl = path.join(process.cwd(), 'node_modules', 'pdfjs-dist', 'standard_fonts') + path.sep;
+  const pdf = await pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    disableWorker: true,
+    standardFontDataUrl,
+  }).promise;
   const parts: string[] = [];
   for (let i = 1; i <= Math.min(pdf.numPages, maxPages); i++) {
     const content = await (await pdf.getPage(i)).getTextContent();
