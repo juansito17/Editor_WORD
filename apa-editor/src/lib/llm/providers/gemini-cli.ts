@@ -63,8 +63,15 @@ export class GeminiCliProvider implements LLMProvider {
                 role: m.role as 'user' | 'assistant',
                 content: m.content,
             }));
-            for await (const chunk of client.createMessage(system, cliMessages)) {
-                if (chunk.type === 'text' && chunk.text) yield chunk.text;
+            if (typeof (client as any).createMessage === 'function') {
+                for await (const chunk of (client as any).createMessage(system, cliMessages)) {
+                    if (chunk.type === 'text' && chunk.text) yield chunk.text;
+                }
+            } else if (typeof (client as any).generateContent === 'function') {
+                const result = await (client as any).generateContent(system, cliMessages);
+                if (typeof result?.text === 'string') yield result.text;
+            } else {
+                throw new Error('Gemini CLI client does not expose createMessage or generateContent');
             }
         } catch (error) {
             if (!canFallbackFromCliToApi(error, this.cliFallbackToApiEnabled, this.apiKey)) {

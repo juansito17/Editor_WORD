@@ -12,7 +12,15 @@
 
 // Removed OpenAI import to avoid SDK side-effects
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
-import { warn } from '@/lib/logger';
+import { info, warn } from '@/lib/logger';
+import { CodexAgentToolAccumulator, encodeCodexToolCallChunk } from './codex/agent-transport';
+import { resolveCodexCredential } from './codex/credentials';
+import { discoverCodexModels, normalizeCodexModelId } from './codex/models';
+import {
+    applyCodexPayloadPolicy,
+    isInvalidCodexReplayError,
+    normalizeCodexServiceTier,
+} from './codex/payload-policy';
 
 export const OPENAI_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex';
 
@@ -190,12 +198,26 @@ function isExternallyAbortedCodexRequest(error: unknown, signal?: AbortSignal): 
     return Boolean(signal?.aborted) && isAbortLikeCodexError(error);
 }
 
-function isCodexControlChunk(chunk: string): boolean {
-    return chunk.startsWith(CONTROL_CHUNK_PREFIX);
+function describeCodexTools(tools: unknown): { count: number; names: string[] } {
+    if (!Array.isArray(tools)) return { count: 0, names: [] };
+    const names = tools
+        .map(tool => {
+            if (!tool || typeof tool !== 'object') return undefined;
+            const record = tool as Record<string, any>;
+            if (record.type === 'function') return String(record.name ?? record.function?.name ?? '').trim();
+            if (record.type) return String(record.type);
+            return undefined;
+        })
+        .filter((name): name is string => Boolean(name));
+    return { count: tools.length, names: names.slice(0, 12) };
 }
 
-function isInvalidCodexReplayError(_errorText: string): boolean {
-    return false;
+function isCodexExpiredTokenResponse(errorText: string, status: number): boolean {
+    return status === 401 && /token_expired|authentication token is expired|expired/i.test(errorText);
+}
+
+function isCodexControlChunk(chunk: string): boolean {
+    return chunk.startsWith(CONTROL_CHUNK_PREFIX);
 }
 
 async function collectCodexStream(gen: AsyncGenerator<string>): Promise<string> {
@@ -240,6 +262,29 @@ export function resolveCodexTokens(tokenOverride?: string): string[] {
         }
     }
     return tokens;
+}
+
+async function resolveCodexAuthHeaders(tokenOverride?: string, options?: LLMStreamOptions): Promise<{
+    tokens: string[];
+    accountId?: string;
+    source?: string;
+}> {
+    const credential = await resolveCodexCredential(tokenOverride);
+    if (credential?.refreshedCredentials) {
+        info(`[openai-codex] credentials refreshed source=${credential.source} accountId=${credential.refreshedCredentials.accountId ? 'present' : 'none'}`);
+        options?.onCodexCredentialsRefreshed?.(credential.refreshedCredentials);
+    }
+    if (credential?.accessToken) {
+        return {
+            tokens: [credential.accessToken],
+            accountId: credential.accountId,
+            source: credential.source,
+        };
+    }
+    return {
+        tokens: resolveCodexTokens(tokenOverride),
+        accountId: typeof process !== 'undefined' ? process.env.CODEX_ACCOUNT_ID?.trim() || undefined : undefined,
+    };
 }
 
 /**
@@ -312,6 +357,7 @@ function buildCodexInput(
 
 export class OpenAICodexProvider implements LLMProvider {
     private readonly model: OpenAICodexModelId;
+    private readonly tokenOverride?: string;
     private readonly tokens: string[];
     private readonly reasoningEffort: OpenAICodexReasoningEffort;
     private readonly textVerbosity: OpenAICodexTextVerbosity;
@@ -319,6 +365,7 @@ export class OpenAICodexProvider implements LLMProvider {
     private readonly nativeWebSearchMode: OpenAICodexNativeSearchMode;
     private readonly nativeWebSearchAllowedDomains?: string[];
     private readonly nativeWebSearchContextSize?: OpenAICodexNativeSearchContextSize;
+    private readonly serviceTier?: 'auto' | 'default' | 'flex' | 'priority';
 
     constructor(
         tokenOverride?: string,
@@ -329,15 +376,18 @@ export class OpenAICodexProvider implements LLMProvider {
         nativeWebSearchMode: OpenAICodexNativeSearchMode = DEFAULT_CODEX_NATIVE_SEARCH_MODE,
         nativeWebSearchAllowedDomains?: string[],
         nativeWebSearchContextSize?: OpenAICodexNativeSearchContextSize,
+        serviceTier?: 'auto' | 'default' | 'flex' | 'priority',
     ) {
+        this.tokenOverride = tokenOverride;
         this.tokens = resolveCodexTokens(tokenOverride);
-        this.model = model;
+        this.model = normalizeCodexModelId(model) as OpenAICodexModelId;
         this.reasoningEffort = normalizeCodexReasoningEffort(reasoningEffort);
         this.textVerbosity = normalizeCodexTextVerbosity(textVerbosity);
         this.nativeWebSearchEnabled = nativeWebSearchEnabled;
         this.nativeWebSearchMode = normalizeCodexNativeSearchMode(nativeWebSearchMode);
         this.nativeWebSearchAllowedDomains = nativeWebSearchAllowedDomains;
         this.nativeWebSearchContextSize = nativeWebSearchContextSize;
+        this.serviceTier = serviceTier;
     }
 
     async *stream(
@@ -346,7 +396,10 @@ export class OpenAICodexProvider implements LLMProvider {
         _options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
         const includeThoughts = _options?.includeThoughts !== false;
-        if (this.tokens.length === 0) {
+        const effectiveTokenOverride = (_options as any)?.codexToken ?? this.tokenOverride;
+        let auth = await resolveCodexAuthHeaders(effectiveTokenOverride, _options);
+        let tokens = auth.tokens.length > 0 ? auth.tokens : this.tokens;
+        if (tokens.length === 0) {
             throw new Error(
                 'OpenAI Codex: no OAuth token disponible. ' +
                 'Configura OPENAI_CODEX_TOKEN en las variables de entorno o en la configuración del proveedor.',
@@ -367,74 +420,64 @@ export class OpenAICodexProvider implements LLMProvider {
             'x-apa-turn-id': turnId,
             'OpenAI-Beta': 'responses=experimental',
         };
+        if (auth.accountId) {
+            headers['ChatGPT-Account-Id'] = auth.accountId;
+        }
 
         const body: Record<string, unknown> = {
             model: this.model as string,
             instructions: system?.trim() || 'You are a helpful assistant.',
-            input: buildCodexInput(messages, _options?.images),
-            reasoning: { effort: this.reasoningEffort, summary: 'auto' },
-            text: { verbosity: normalizeCodexTextVerbosity((_options as any)?.codexTextVerbosity ?? this.textVerbosity) },
-            stream: true,
+            input: Array.isArray(_options?.codexInputItems)
+                ? _options.codexInputItems
+                : buildCodexInput(messages, _options?.images),
             store: false, // Requerido explícitamente por el shim de Codex
-            prompt_cache_key: requestSessionId,
-            include: ["reasoning.encrypted_content"],
         };
         const fullInput = body.input;
-        let usePreviousResponseId = false;
+        let usePreviousResponseId = Boolean(_options?.resumeSessionId?.trim());
         let resumeFallbackApplied = false;
-        let finalTools: unknown[] = [];
-        if (Array.isArray((_options as any)?.tools)) {
-            finalTools = (_options as any).tools.map((t: any) => {
-                 if (t.type === 'function' && t.function?.parameters) {
-                     return {
-                         ...t,
-                         function: {
-                             ...t.function,
-                             strict: true,
-                             parameters: {
-                                 ...t.function.parameters,
-                                 additionalProperties: false
-                             }
-                         }
-                     };
-                 }
-                 return t;
-            });
+        applyCodexPayloadPolicy(body, {
+            reasoningEffort: this.reasoningEffort,
+            textVerbosity: normalizeCodexTextVerbosity((_options as any)?.codexTextVerbosity ?? this.textVerbosity),
+            serviceTier: normalizeCodexServiceTier((_options as any)?.codexServiceTier) ?? this.serviceTier,
+            promptCacheKey: requestSessionId,
+            previousResponseId: _options?.resumeSessionId,
+            nativeWebSearchEnabled: this.nativeWebSearchEnabled,
+            nativeWebSearchMode: this.nativeWebSearchMode,
+            nativeWebSearchAllowedDomains: this.nativeWebSearchAllowedDomains,
+            nativeWebSearchContextSize: this.nativeWebSearchContextSize,
+            requestedTools: Array.isArray((_options as any)?.tools) ? (_options as any).tools : undefined,
+        });
+        if (usePreviousResponseId && !Array.isArray(_options?.codexInputItems) && Array.isArray(body.input) && body.input.length > 0) {
+            body.input = [body.input[body.input.length - 1]];
         }
-
-        if (this.nativeWebSearchEnabled) {
-            const tool: any = {
-                type: 'web_search',
-                external_web_access: this.nativeWebSearchMode === 'live',
-            };
-            if (this.nativeWebSearchAllowedDomains && this.nativeWebSearchAllowedDomains.length > 0) {
-                tool.filters = { allowed_domains: this.nativeWebSearchAllowedDomains };
-            }
-            if (this.nativeWebSearchContextSize) {
-                tool.search_context_size = this.nativeWebSearchContextSize;
-            }
-            finalTools.push(tool);
-        }
-
-        if (finalTools.length > 0) {
-            body.tools = finalTools;
-            body.tool_choice = "auto";
-            body.parallel_tool_calls = true;
-        }
+        const toolSummary = describeCodexTools(body.tools);
+        info(
+            `[openai-codex] request model=${body.model} authSource=${auth.source ?? 'legacy'} ` +
+            `tokens=${tokens.length} accountId=${auth.accountId ? 'present' : 'none'} ` +
+            `replay=${usePreviousResponseId ? 'previous_response_id' : 'full_context'} ` +
+            `inputItems=${Array.isArray(body.input) ? body.input.length : 1} ` +
+            `tools=${toolSummary.count}${toolSummary.names.length ? ` [${toolSummary.names.join(', ')}${toolSummary.count > toolSummary.names.length ? ', ...' : ''}]` : ''} ` +
+            `nativeWeb=${this.nativeWebSearchEnabled ? this.nativeWebSearchMode : 'off'} ` +
+            `serviceTier=${String((body as any).service_tier ?? this.serviceTier ?? 'default')}`,
+        );
 
         let response: Response | null = null;
         let lastError: Error | null = null;
+        let expiredOverrideFallbackApplied = false;
         const maxRetries = 3;
         const baseDelayMs = 1500;
 
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                const currentToken = this.tokens[currentTokenIndex];
-                headers['Authorization'] = `Bearer ${currentToken}`;
-                headers['x-apa-turn-attempt'] = attempt.toString();
+                const currentToken = tokens[currentTokenIndex];
+                const requestHeaders = {
+                    ...headers,
+                    Authorization: `Bearer ${currentToken}`,
+                    'x-apa-turn-attempt': attempt.toString(),
+                };
                 response = await fetch(url, {
                     method: 'POST',
-                    headers,
+                    headers: requestHeaders,
                     body: JSON.stringify(body),
                     signal: _options?.signal ?? AbortSignal.timeout(600_000),
                 });
@@ -445,12 +488,33 @@ export class OpenAICodexProvider implements LLMProvider {
 
                 const errorText = await response.text();
                 if (
+                    isCodexExpiredTokenResponse(errorText, response.status) &&
+                    !expiredOverrideFallbackApplied &&
+                    (auth.source === 'override' || auth.source === 'override-json') &&
+                    (process.env.OPENAI_CODEX_CREDENTIALS_JSON?.trim() || process.env.CODEX_CLI_CREDENTIALS_JSON?.trim() || process.env.OPENAI_CODEX_TOKEN?.trim() || process.env.CODEX_OAUTH_TOKEN?.trim())
+                ) {
+                    const fallbackAuth = await resolveCodexAuthHeaders(undefined, _options);
+                    if (fallbackAuth.tokens.length > 0 && fallbackAuth.tokens[0] !== tokens[currentTokenIndex]) {
+                        warn('[Codex Provider] token override expirado; reintentando con credenciales de entorno/CLI.');
+                        info(`[openai-codex] auth fallback source=${auth.source ?? 'unknown'} -> ${fallbackAuth.source ?? 'legacy'} tokens=${fallbackAuth.tokens.length}`);
+                        auth = fallbackAuth;
+                        tokens = fallbackAuth.tokens;
+                        currentTokenIndex = 0;
+                        if (auth.accountId) {
+                            headers['ChatGPT-Account-Id'] = auth.accountId;
+                        }
+                        expiredOverrideFallbackApplied = true;
+                        continue;
+                    }
+                }
+                if (
                     (response.status === 400 || response.status === 404 || response.status === 422) &&
                     usePreviousResponseId &&
                     !resumeFallbackApplied &&
                     isInvalidCodexReplayError(errorText)
                 ) {
                     warn('[Codex Provider] previous_response_id inválido/expirado; reintentando sin continuidad y con contexto completo');
+                    info('[openai-codex] replay fallback previous_response_id -> full_context');
                     body.input = fullInput;
                     delete body.previous_response_id;
                     usePreviousResponseId = false;
@@ -473,9 +537,9 @@ export class OpenAICodexProvider implements LLMProvider {
                 const err = buildCodexError(friendlyMessage || `Codex API error [${response.status}]: ${errorText || '(no body)'}`, response.status);
                 
                 const kind = (err as any).codexFailureKind;
-                if ((kind === 'rate_limit' || kind === 'auth') && this.tokens.length > 1) {
+                if ((kind === 'rate_limit' || kind === 'auth') && tokens.length > 1) {
                     warn(`[Codex Provider] Token rechazado (${kind}), index ${currentTokenIndex}, rotando auth para reintento...`);
-                     currentTokenIndex = (currentTokenIndex + 1) % this.tokens.length;
+                     currentTokenIndex = (currentTokenIndex + 1) % tokens.length;
                      (err as any).retryable = true; // Forzar el retry tras rotar!
                 }
 
@@ -513,6 +577,7 @@ export class OpenAICodexProvider implements LLMProvider {
         let buffer = '';
         let shouldTerminateStream = false;
         let emittedSessionId: string | undefined;
+        const toolAccumulator = new CodexAgentToolAccumulator();
 
         try {
             while (true) {
@@ -542,9 +607,16 @@ export class OpenAICodexProvider implements LLMProvider {
                     }
 
                     const type = typeof event.type === 'string' ? event.type : '';
+                    const toolCall = toolAccumulator.ingest(event);
+                    if (toolCall) {
+                        info(`[openai-codex] tool_call name=${toolCall.name} id=${toolCall.id}`);
+                        await _options?.onToolCall?.(toolCall);
+                        yield encodeCodexToolCallChunk(toolCall);
+                    }
                     const responseId = extractCodexResponseId(event);
                     if (responseId && responseId !== emittedSessionId) {
                         emittedSessionId = responseId;
+                        info(`[openai-codex] response_id=${responseId}`);
                         _options?.onSessionId?.(responseId);
                     }
 
@@ -633,6 +705,7 @@ export const openaiCodexDefinition = {
         codexTextVerbosity: normalizeCodexTextVerbosity(
             typeof body.codexTextVerbosity === 'string' ? body.codexTextVerbosity : undefined,
         ),
+        codexServiceTier: normalizeCodexServiceTier(body.codexServiceTier) ?? normalizeCodexServiceTier(process.env.OPENAI_CODEX_SERVICE_TIER),
         codexNativeWebSearchEnabled: body.codexNativeWebSearchEnabled === true,
         codexNativeWebSearchMode: normalizeCodexNativeSearchMode(
             typeof body.codexNativeWebSearchMode === 'string' ? body.codexNativeWebSearchMode : undefined,
@@ -649,5 +722,8 @@ export const openaiCodexDefinition = {
         config.codexNativeWebSearchMode as OpenAICodexNativeSearchMode | undefined,
         config.codexNativeWebSearchAllowedDomains as string[] | undefined,
         config.codexNativeWebSearchContextSize as OpenAICodexNativeSearchContextSize | undefined,
+        config.codexServiceTier as 'auto' | 'default' | 'flex' | 'priority' | undefined,
     ),
 };
+
+export { discoverCodexModels, normalizeCodexModelId };

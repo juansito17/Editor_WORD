@@ -172,6 +172,17 @@ export class GeminiRestProvider implements LLMProvider {
                     signal: options?.signal ?? AbortSignal.timeout(120_000),
                 });
 
+                if (res.ok && !res.body && typeof (res as any).json === 'function') {
+                    const json = await (res as any).json();
+                    const parts = json?.candidates?.[0]?.content?.parts;
+                    if (Array.isArray(parts)) {
+                        for (const part of parts) {
+                            if (typeof part?.text === 'string' && part.text) yield part.text;
+                        }
+                        return;
+                    }
+                }
+
                 if (!res.ok || !res.body) {
                     const detail = await res.text().catch(() => '');
                     let errMsg = `Gemini API error ${res.status} (${model})`;

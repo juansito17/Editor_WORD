@@ -4,6 +4,8 @@
  */
 
 import type { OpenAICodexTextVerbosity } from './providers/openai-codex';
+import type { CodexAgentToolCall } from './providers/codex/agent-transport';
+import type { CodexOAuthCredentials } from './providers/codex/credentials';
 
 export type {
     OpenAICodexModelId,
@@ -48,6 +50,10 @@ export interface LLMStreamOptions {
     codexToken?: string;
     /** OpenAI Codex: control fino de longitud/detalle de la respuesta */
     codexTextVerbosity?: OpenAICodexTextVerbosity;
+    codexServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
+    codexInputItems?: unknown[];
+    onCodexCredentialsRefreshed?: (credentials: CodexOAuthCredentials) => void;
+    onToolCall?: (call: CodexAgentToolCall) => void | Promise<void>;
     /** AbortSignal para cancelar la petición en curso */
     signal?: AbortSignal;
     /**

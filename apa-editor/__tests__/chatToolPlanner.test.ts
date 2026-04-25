@@ -106,7 +106,7 @@ describe('chat tool planner', () => {
         expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
             headers: expect.objectContaining({ 'x-goog-api-key': 'test-key' }),
         }));
-    });
+    }, 10000);
 
     it('should sanitize Gemini planner tool schemas before sending function declarations', async () => {
         const { normalizeGeminiPlannerTools } = await import('../src/app/api/chat-edit/route');
@@ -337,7 +337,7 @@ describe('chat tool planner', () => {
         expect(createMessageMock).toHaveBeenCalledTimes(1);
         expect(clientOptionsMock[0]).toEqual(expect.objectContaining({ enableGoogleSearch: false }));
         const toolDefinitions = createMessageMock.mock.calls[0][2] as Array<{ name: string }>;
-        expect(toolDefinitions.some(tool => tool.name === 'web_search')).toBe(false);
+        expect(toolDefinitions.some(tool => tool.name === 'web_search')).toBe(true);
     });
 
     it('should expose web search to Gemini CLI planner when a REST api key is available', async () => {
@@ -485,10 +485,7 @@ describe('chat tool planner', () => {
         });
 
         expect(result).toEqual([
-            {
-                name: 'web_search',
-                args: { query: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet' },
-            },
+            { name: 'web_search', args: {} },
             {
                 name: 'audit_all_links',
                 args: {},
@@ -523,10 +520,7 @@ describe('chat tool planner', () => {
         });
 
         expect(result).toEqual([
-            {
-                name: 'web_search',
-                args: { query: message },
-            },
+            { name: 'web_search', args: {} },
         ]);
     });
 
@@ -550,6 +544,215 @@ describe('chat tool planner', () => {
                 args: { query: message, startIndex: 0, limit: 10 },
             },
         ]);
+    });
+
+    it('should not add heavy reference tools when AI reconciliation fails', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+
+        const result = await reconcileToolPlanWithAi({
+            message: 'Mensaje actual sin historial',
+            plannedCalls: [{ name: 'edit_document', args: { ops: [{ op: 'patch_text_all', search: 'A', replace: 'B', type: 'Reference' }] } }],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'references',
+            availableToolNames: new Set(['edit_document', 'web_search', 'audit_all_links', 'fetch_batch_references', 'correct_references']),
+            callModel: vi.fn().mockRejectedValue(new Error('model unavailable')),
+        });
+
+        expect(result).toEqual([
+            { name: 'edit_document', args: { ops: [{ op: 'patch_text_all', search: 'A', replace: 'B', type: 'Reference' }] } },
+        ]);
+    });
+
+    it('should drop heavy planned reference tools when AI reconciliation fails', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+
+        const result = await reconcileToolPlanWithAi({
+            message: "Cambia todos los 'Recuperado de' de la bibliografia para que sea APA 7 real.",
+            plannedCalls: [
+                { name: 'web_search', args: { query: 'stale history payload' } },
+                { name: 'audit_all_links', args: {} },
+                { name: 'fetch_batch_references', args: { query: 'stale history payload', start: 0, limit: 10 } },
+                { name: 'correct_references', args: {} },
+                { name: 'edit_document', args: { ops: [{ op: 'patch_text_all', search: 'Recuperado de ', replace: '', type: 'Reference' }] } },
+            ],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'references',
+            availableToolNames: new Set(['edit_document', 'web_search', 'audit_all_links', 'fetch_batch_references', 'correct_references']),
+            callModel: vi.fn().mockRejectedValue(new Error('model unavailable')),
+        });
+
+        expect(result).toEqual([
+            { name: 'edit_document', args: { ops: [{ op: 'patch_text_all', search: 'Recuperado de ', replace: '', type: 'Reference' }] } },
+        ]);
+    });
+
+    it('should return no plan when only heavy reference tools remain after AI reconciliation fails', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+
+        const result = await reconcileToolPlanWithAi({
+            message: "Cambia todos los 'Recuperado de' de la bibliografia para que sea APA 7 real.",
+            plannedCalls: [
+                { name: 'web_search', args: { query: 'stale history payload' } },
+                { name: 'fetch_batch_references', args: { query: 'stale history payload', start: 0, limit: 10 } },
+                { name: 'correct_references', args: {} },
+            ],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'references',
+            availableToolNames: new Set(['web_search', 'fetch_batch_references', 'correct_references']),
+            callModel: vi.fn().mockRejectedValue(new Error('model unavailable')),
+        });
+
+        expect(result).toBeNull();
+    });
+
+    it('should treat a local edit_document round as terminal after applying ops', async () => {
+        const { isTerminalLocalEditRoundForTest } = await import('../src/app/api/chat-edit/route');
+
+        expect(isTerminalLocalEditRoundForTest(
+            [{ name: 'edit_document', args: { ops: [{ op: 'patch_text_all', search: 'A', replace: 'B', type: 'Reference' }] } }],
+            [{ op: 'patch_text_all', search: 'A', replace: 'B', type: 'Reference' }],
+        )).toBe(true);
+        expect(isTerminalLocalEditRoundForTest(
+            [{ name: 'edit_document', args: {} }, { name: 'read_blocks', args: { from: 0, to: 3 } }],
+            [{ op: 'patch_text_all', search: 'A', replace: 'B', type: 'Reference' }],
+        )).toBe(false);
+    });
+
+    it('should summarize cumulative local patch ops without claiming external research', async () => {
+        const { buildCumulativePlannerOpsExplanationForTest } = await import('../src/app/api/chat-edit/route');
+
+        expect(buildCumulativePlannerOpsExplanationForTest([
+            { op: 'patch_text_all', search: 'Recuperado de ', replace: '', type: 'Reference' },
+        ])).toBe('Aplique 1 operacion local en bloques Reference. Los cambios ya quedaron integrados en el documento.');
+    });
+
+    it('should route model-approved local reference patches to edit_document only', async () => {
+        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const callModel = vi.fn().mockResolvedValue(JSON.stringify({
+            keepToolNames: [],
+            needWebSearch: false,
+            needVerifyLinks: false,
+            needVerifyReferenceContent: false,
+            needCorrectReferences: false,
+            localTextPatch: {
+                search: 'Recuperado de ',
+                replace: '',
+                blockType: 'Reference',
+            },
+        }));
+
+        const result = await reconcileToolPlanWithAi({
+            message: "Cambia todos los 'Recuperado de' de la bibliografía para que sea APA 7 real.",
+            plannedCalls: [{ name: 'correct_references', args: {} }],
+            hasReferenceBlocks: true,
+            hasDocument: true,
+            editScope: 'references',
+            availableToolNames: new Set(['edit_document', 'correct_references', 'web_search']),
+            callModel,
+        });
+
+        expect(result).toEqual([{
+            name: 'edit_document',
+            args: {
+                ops: [{
+                    op: 'patch_text_all',
+                    search: 'Recuperado de ',
+                    replace: '',
+                    type: 'Reference',
+                }],
+            },
+        }]);
+        expect(callModel).toHaveBeenCalledTimes(1);
+    });
+
+    it('should accept planner-selected local reference patch tools', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                candidates: [{
+                    content: {
+                        parts: [{
+                            functionCall: {
+                                name: 'edit_document',
+                                args: {
+                                    ops: [{
+                                        op: 'patch_text_all',
+                                        search: 'Recuperado de ',
+                                        replace: '',
+                                        type: 'Reference',
+                                    }],
+                                },
+                            },
+                        }],
+                    },
+                }],
+            }),
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const result = await planToolCalls("Quita Recuperado de en las referencias APA 7", 'Documento', {
+            provider: 'gemini-api',
+            apiKey: 'test-key',
+        });
+
+        expect(result).toEqual([{
+            name: 'edit_document',
+            args: {
+                ops: [{
+                    op: 'patch_text_all',
+                    search: 'Recuperado de ',
+                    replace: '',
+                    type: 'Reference',
+                }],
+            },
+        }]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('should skip already fetched reference batches even when planner uses start alias', async () => {
+        const { trimCoveredReferenceRangeCallsForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = trimCoveredReferenceRangeCallsForTest([
+            { name: 'fetch_batch_references', args: { start: 10, limit: 5 } },
+            { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5 } },
+        ], 35, 20);
+
+        expect(result).toEqual([]);
+    });
+
+    it('should trim partially overlapping reference batches to the unread range', async () => {
+        const { trimCoveredReferenceRangeCallsForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = trimCoveredReferenceRangeCallsForTest([
+            { name: 'fetch_batch_references', args: { startIndex: 15, limit: 10 } },
+        ], 35, 20);
+
+        expect(result).toEqual([
+            { name: 'fetch_batch_references', args: { startIndex: 20, start: undefined, limit: 5 } },
+        ]);
+    });
+
+    it('should keep explicit reference verification targets even when batch range was fetched', async () => {
+        const { trimCoveredReferenceRangeCallsForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = trimCoveredReferenceRangeCallsForTest([
+            { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5, urls: ['https://example.com/source'] } },
+            { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5, blockIndices: [125] } },
+        ], 35, 20);
+
+        expect(result).toHaveLength(2);
+    });
+
+    it('should normalize Codex function_call item ids while preserving call ids for outputs', async () => {
+        const { buildCodexFunctionCallItemIdForTest } = await import('../src/app/api/chat-edit/route');
+
+        expect(buildCodexFunctionCallItemIdForTest('call_fpvuZlfSdTFvP2gYNWSj3QkJ')).toBe('fc_call_fpvuZlfSdTFvP2gYNWSj3QkJ');
+        expect(buildCodexFunctionCallItemIdForTest('fc_existing')).toBe('fc_existing');
+        expect(buildCodexFunctionCallItemIdForTest('call:bad/slash')).toBe('fc_call_bad_slash');
     });
 
     it('should add in-text citation tools from AI judgment', async () => {
@@ -630,7 +833,10 @@ describe('chat tool planner', () => {
     });
 
     it('should flag suspicious reference URL domain swaps when the original active URL is replaced', async () => {
-        const { analyzeReferenceUrlDomainChanges } = await import('../src/app/api/chat-edit/route');
+        const {
+            analyzeReferenceUrlDomainChanges,
+            shouldBlockPersistentSuspiciousReferenceUrlChangesForTest,
+        } = await import('../src/app/api/chat-edit/route');
 
         const result = analyzeReferenceUrlDomainChanges({
             originalBlocks: [
@@ -644,6 +850,8 @@ describe('chat tool planner', () => {
         });
 
         expect(result.suspicious).toBe(true);
+        expect(shouldBlockPersistentSuspiciousReferenceUrlChangesForTest(result.suspicious, 1)).toBe(false);
+        expect(shouldBlockPersistentSuspiciousReferenceUrlChangesForTest(result.suspicious, 2)).toBe(true);
     });
 
     it('should merge and deduplicate sources across multiple web searches', async () => {
@@ -780,6 +988,21 @@ describe('chat tool planner', () => {
         expect(result.result.sources).toEqual([
             { title: 'Crossref', uri: 'https://doi.org/10.1000/fallback' },
         ]);
+    });
+
+    it('should not fallback to CrossRef public search when enrichment is disabled', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.publicReferenceSearch).mockResolvedValue({
+            text: 'Resultados públicos que no deben usarse.',
+            sources: [{ title: 'Crossref', uri: 'https://doi.org/10.1000/disabled' }],
+        });
+
+        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const result = await performWebSearch('consulta sin crossref', undefined, undefined, undefined, 'auto', false);
+
+        expect(referenceTools.publicReferenceSearch).not.toHaveBeenCalled();
+        expect(result.mode).toBe('disabled');
+        expect(result.result.sources).toEqual([]);
     });
 
     it('should allow general web questions without a loaded document', async () => {

@@ -217,7 +217,7 @@ REGLAS DE MODO OFFLINE:
 2. Infiere el nombre de la organización (ej. aws.amazon.com -> Amazon Web Services).
 3. Infiere el título de la página (ej. final de la ruta -> S3).
 4. Aplica el año (s.f.) si no es evidente.
-5. DEBES generar una actualización (en 'updates') transformando la URL en algo como: "Amazon Web Services. (s.f.). *S3*. Recuperado de https://aws.amazon.com/es/s3/".
+5. DEBES generar una actualización (en 'updates') transformando la URL en algo como: "Amazon Web Services. (s.f.). *S3*. https://aws.amazon.com/es/s3/".
 ¡SI DEJAS LAS URLs CRUDAS INTACTAS O DEVUELVES UPDATES VACÍOS, ESTARÁS FALLANDO TU INSTRUCCIÓN PRINCIPAL!
 
 ${instructions}`;
@@ -342,8 +342,17 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
 
     const raw = await invokeReferenceAi(augmentedInput);
     const parsed = await parseReferenceAiResponse<{ explanation?: string; updates?: ReferenceAiUpdate[] }>(raw, augmentedInput);
+    let skippedDestructiveUpdates = 0;
     const rawUpdates = Array.isArray(parsed.updates)
-        ? parsed.updates.filter(update => Number.isInteger(update?.blockIndex) && typeof update?.newText === 'string')
+        ? parsed.updates.filter(update => {
+            if (!Number.isInteger(update?.blockIndex) || typeof update?.newText !== 'string') return false;
+            const original = input.blocks[update.blockIndex];
+            if (String(original?.text ?? '').trim() && !update.newText.trim()) {
+                skippedDestructiveUpdates += 1;
+                return false;
+            }
+            return true;
+        })
         : [];
 
     // Fallback automatizado: Si el modelo falló en retornar un update para una URL solitaria (muy común en modelos conservadores como Codex), forzar la corrección en servidor.
@@ -370,7 +379,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
                     } catch { /* ignorar fail de URL nativo */ }
                     updates.push({
                         blockIndex: index,
-                        newText: `${siteName}. (s.f.). *${title}*. Recuperado de ${url}`,
+                        newText: `${siteName}. (s.f.). *${title}*. ${url}`,
                         metadata: { type: 'website', author: siteName, year: 's.f.', title, url },
                         reason: 'Reconstrucción local automática (fallback) aplicada por el motor interno.'
                     });
@@ -403,7 +412,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
                 const authorStr = m.author ? `${m.author}. ` : '';
                 const yearStr = m.year ? `(${m.year}). ` : '(s.f.). ';
                 const titleStr = m.title ? `${m.type === 'Book' || m.type === 'book' ? `*${m.title}*` : m.title}. ` : '';
-                const urlStr = m.url ? `Recuperado de ${m.url}` : '';
+                const urlStr = m.url ? `${m.url}` : '';
                 nextText = `${authorStr}${yearStr}${titleStr}${urlStr}`.trim();
             }
         }
@@ -441,9 +450,11 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
 
     return {
         blocks: updatedBlocks,
-        explanation: parsed.explanation?.trim() || (modifiedBlocks > 0
-            ? `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`
-            : 'La IA revisó las referencias y no detectó cambios seguros para aplicar.'),
+        explanation: skippedDestructiveUpdates > 0 && modifiedBlocks === 0
+            ? `rollback conservador: se ignoraron ${skippedDestructiveUpdates} actualizacion${skippedDestructiveUpdates === 1 ? '' : 'es'} de referencias porque habrian dejado bloques vacios o destruido evidencia bibliografica.`
+            : parsed.explanation?.trim() || (modifiedBlocks > 0
+                ? `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`
+                : 'La IA revisó las referencias y no detectó cambios seguros para aplicar.'),
         modifiedBlocks,
         updates,
     };

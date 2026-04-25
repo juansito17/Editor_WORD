@@ -39,6 +39,7 @@ import {
     canFallbackFromCliToApi,
     DEFAULT_GEMINI_REST_FALLBACK_MODELS,
 } from '@/lib/llm';
+import { buildGeminiContents } from '@/lib/llm/providers/gemini-rest';
 import type { LLMMessage } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { loadSkills, findSkill, selectSkillByTriggers, invalidateSkillsCache } from '@/lib/skills';
@@ -185,11 +186,61 @@ function extractRefUrls(blocks: any[]): string[] {
 
 function getFetchBatchEndIndex(call: ToolCall, totalReferences: number): number | null {
     if (call.name !== 'fetch_batch_references') return null;
-    const startRaw = Number(call.args?.startIndex ?? 0);
+    const startRaw = Number(call.args?.startIndex ?? call.args?.start ?? 0);
     const limitRaw = Number(call.args?.limit ?? 10);
     const startIndex = Number.isFinite(startRaw) ? Math.max(0, Math.floor(startRaw)) : 0;
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 10;
     return Math.min(totalReferences, startIndex + limit);
+}
+
+function getReferenceRange(call: ToolCall, totalReferences: number): { startIndex: number; limit: number; endIndex: number } | null {
+    if (call.name !== 'fetch_batch_references' && call.name !== 'verify_reference_content_APA7') return null;
+    const startRaw = Number(call.args?.startIndex ?? call.args?.start ?? 0);
+    const limitRaw = Number(call.args?.limit ?? 10);
+    const startIndex = Number.isFinite(startRaw) ? Math.max(0, Math.floor(startRaw)) : 0;
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 10;
+    return {
+        startIndex,
+        limit,
+        endIndex: Math.min(totalReferences, startIndex + limit),
+    };
+}
+
+export function trimCoveredReferenceRangeCallsForTest(
+    calls: ToolCall[],
+    referenceCount: number,
+    fetchedReferenceEndIndex: number,
+): ToolCall[] {
+    if (referenceCount <= 0 || fetchedReferenceEndIndex <= 0) return calls;
+    return calls.flatMap(call => {
+        if (call.name !== 'fetch_batch_references' && call.name !== 'verify_reference_content_APA7') return [call];
+        const hasExplicitTargets = call.name === 'verify_reference_content_APA7'
+            && (
+                (Array.isArray(call.args?.urls) && call.args.urls.some(url => typeof url === 'string' && url.trim()))
+                || (Array.isArray(call.args?.blockIndices) && call.args.blockIndices.length > 0)
+            );
+        if (hasExplicitTargets) return [call];
+        const range = getReferenceRange(call, referenceCount);
+        if (!range) return [call];
+        if (range.endIndex <= fetchedReferenceEndIndex) {
+            info(`[loop] Descartando ${call.name}(${range.startIndex}-${range.endIndex - 1}) - rango de referencias ya leido`);
+            return [];
+        }
+        if (range.startIndex < fetchedReferenceEndIndex) {
+            const trimmedLimit = Math.max(1, range.endIndex - fetchedReferenceEndIndex);
+            info(`[loop] Recortando ${call.name}(${range.startIndex}-${range.endIndex - 1}) a ${fetchedReferenceEndIndex}-${range.endIndex - 1}`);
+            return [{
+                ...call,
+                args: {
+                    ...call.args,
+                    startIndex: fetchedReferenceEndIndex,
+                    start: undefined,
+                    limit: trimmedLimit,
+                },
+            }];
+        }
+        return [call];
+    });
 }
 
 function buildVerificationPendingItems(params: {
@@ -497,10 +548,26 @@ function buildToolExecutionKey(call: ToolCall): string {
     }
 
     if (call.name === 'verify_reference_content_APA7') {
-        const startIndex = Number(args.startIndex ?? 0);
+        const startIndex = Number(args.startIndex ?? args.start ?? 0);
+        const limit = Number(args.limit ?? 10);
+        const urls = Array.isArray(args.urls)
+            ? (args.urls as unknown[])
+                .map(item => typeof item === 'string' ? item.trim() : '')
+                .filter(Boolean)
+                .sort()
+            : [];
+        const blockIndices = Array.isArray(args.blockIndices)
+            ? (args.blockIndices as unknown[]).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
+            : [];
         // NORMALIZACIÓN CRÍTICA: Ignoramos el query para evitar que cambios sutiles de texto
         // permitan a la IA repetir el mismo rango en la misma sesión.
-        return `${call.name}:${startIndex}`;
+        return `${call.name}:${startIndex}:${limit}:${blockIndices.join(',')}:${urls.join('|')}`;
+    }
+
+    if (call.name === 'fetch_batch_references') {
+        const startIndex = Number(args.startIndex ?? args.start ?? 0);
+        const limit = Number(args.limit ?? 10);
+        return `${call.name}:${startIndex}:${limit}`;
     }
 
     if (call.name === 'read_version_blocks') {
@@ -517,6 +584,33 @@ function hasNonEmptyStringArrayArg(call: ToolCall, key: string): boolean {
 
 function hasRunnableEditOps(call: ToolCall): boolean {
     return call.name !== 'edit_document' || (Array.isArray(call.args?.ops) && call.args.ops.length > 0);
+}
+
+export function buildLocalReferenceTextPatchPlanForTest(patch: {
+    search?: unknown;
+    replace?: unknown;
+    blockType?: unknown;
+}): ToolCall[] | null {
+    const search = typeof patch.search === 'string' ? patch.search : '';
+    const replace = typeof patch.replace === 'string' ? patch.replace : '';
+    const blockType = typeof patch.blockType === 'string' ? patch.blockType : 'Reference';
+    if (!search) return null;
+    return [{
+        name: 'edit_document',
+        args: {
+            ops: [{
+                op: 'patch_text_all',
+                search,
+                replace,
+                type: blockType,
+            }],
+        },
+    }];
+}
+
+export function buildCodexFunctionCallItemIdForTest(callId: string): string {
+    const normalized = callId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+    return normalized.startsWith('fc_') ? normalized : `fc_${normalized}`;
 }
 
 type ToolExecutionStatus = 'planned' | 'running' | 'succeeded' | 'failed' | 'skipped';
@@ -673,6 +767,10 @@ export function analyzeReferenceUrlDomainChanges(params: {
     };
 }
 
+export function shouldBlockPersistentSuspiciousReferenceUrlChangesForTest(suspicious: boolean, generationAttempt: number, maxGenerationAttempts = 2): boolean {
+    return suspicious && generationAttempt >= maxGenerationAttempts;
+}
+
 export function shouldPromoteEditScopeToReferences(_currentScope: EditScope, _toolCalls: ToolCall[] | null | undefined, _hasReferenceBlocks: boolean): boolean {
     // Scope is intentionally decided by the LLM scope classifier, not by tool names.
     // Reference/search tools can support a body edit without changing the edit target.
@@ -715,9 +813,10 @@ function buildHeuristicToolPlan(
     message: string,
     options: { sessionId?: string; availableToolNames?: Set<string> },
 ): ToolCall[] | null {
+    const toolNames = options.availableToolNames ?? new Set<string>();
+
     if (!options.sessionId || !isHistoryRestoreRequest(message)) return null;
 
-    const toolNames = options.availableToolNames ?? new Set<string>();
     if (toolNames.has('read_version_blocks')) {
         return [{
             name: 'read_version_blocks',
@@ -1411,6 +1510,7 @@ export async function reconcileToolPlanWithAi(params: {
     const heavyToolFilterPrompt = [
         'Antes de ejecutar el plan, filtra semanticamente las herramientas planeadas. Devuelve keepToolNames con solo los nombres exactos del plan que si deben ejecutarse.',
         'correct_references, correct_in_text_citations y audit_in_text_citations son herramientas pesadas globales. Mantenerlas solo si revisar/corregir bibliografia o citas existentes es objetivo principal, no si las citas/referencias son apoyo para redactar contenido nuevo.',
+        'Si la tarea puede resolverse como una sustitucion textual local y segura en un tipo de bloque concreto, prefiere una edicion local con edit_document en vez de una herramienta pesada global.',
     ].join(' ');
 
     const systemPrompt = [
@@ -1418,6 +1518,7 @@ export async function reconcileToolPlanWithAi(params: {
         'Eres un validador de suficiencia para planes de herramientas en un editor académico.',
         'Tu tarea es decidir si el plan actual es suficiente, si sobran herramientas pesadas y si faltan herramientas para verificar referencias y URLs correctamente.',
         'correct_references: corrige y normaliza la lista de referencias existentes en APA 7 usando evidencia ya obtenida.',
+        'edit_document: aplica cambios locales exactos al documento. Para sustituciones textuales simples y seguras en referencias, devuelve localTextPatch con search, replace y blockType.',
         'correct_in_text_citations: corrige citas intratextuales existentes en APA 7 usando como fuente de verdad la bibliografia final.',
         'audit_in_text_citations: audita citas intratextuales existentes contra la bibliografia final y reporta correspondencias faltantes o ambiguas.',
         'audit_all_links: extrae automaticamente todas las URLs de las referencias del documento y verifica si responden.',
@@ -1435,7 +1536,7 @@ export async function reconcileToolPlanWithAi(params: {
         'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
         'Si el usuario pide validar o corregir la correspondencia entre citas intratextuales y referencias finales, decide si hacen falta correct_in_text_citations y/o audit_in_text_citations.',
         'Cuando el objetivo combine validacion de fuentes/referencias con cumplimiento APA 7 del contenido citado, el plan debe cubrir ambos niveles: bibliografia final y citas intratextuales. No basta con correct_references.',
-        'Devuelve exclusivamente JSON valido con esta forma: {"keepToolNames":["tool_name"],"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false,"needCorrectInTextCitations":true|false,"needAuditInTextCitations":true|false}.',
+        'Devuelve exclusivamente JSON valido con esta forma: {"keepToolNames":["tool_name"],"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false,"needCorrectInTextCitations":true|false,"needAuditInTextCitations":true|false,"localTextPatch":{"search":"texto exacto","replace":"texto reemplazo","blockType":"Reference"}|null}.',
     ].join(' ');
     const prompt = [
         'Devuelve ademas keepToolNames con los nombres de herramientas ya planeadas que si deben ejecutarse.',
@@ -1458,6 +1559,7 @@ export async function reconcileToolPlanWithAi(params: {
             needVerifyLinks?: boolean;
             needVerifyReferenceContent?: boolean;
             keepToolNames?: string[];
+            localTextPatch?: { search?: unknown; replace?: unknown; blockType?: unknown } | null;
         } | null;
         if (!parsed) {
             return buildReferenceReconciliationFallback({
@@ -1473,6 +1575,10 @@ export async function reconcileToolPlanWithAi(params: {
         let reconciled = keepNames
             ? structurallyValidCalls.filter(call => keepNames.has(call.name))
             : [...structurallyValidCalls];
+        const localTextPatchPlan = parsed.localTextPatch && params.availableToolNames.has('edit_document')
+            ? buildLocalReferenceTextPatchPlanForTest(parsed.localTextPatch)
+            : null;
+        if (localTextPatchPlan) return localTextPatchPlan;
         reconciled = reconciled.filter(call =>
             call.name !== 'check_link_connectivity' || hasNonEmptyStringArrayArg(call, 'urls')
         );
@@ -1538,7 +1644,7 @@ export async function reconcileToolPlanWithAi(params: {
 
         return reconciled.length > 0 ? reconciled : null;
     } catch (error) {
-        warn('reconcileToolPlanWithAi failed, using deterministic fallback:', error);
+        warn('reconcileToolPlanWithAi failed, using conservative fallback:', error);
         return buildReferenceReconciliationFallback({
             message: params.message,
             editScope: params.editScope,
@@ -1786,6 +1892,35 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 warnings.push(w);
                 warn('applyOps', w);
             }
+        } else if (op.op === 'patch_text_all' && typeof op.search === 'string' && typeof op.replace === 'string') {
+            const expectedType = typeof op.type === 'string' ? op.type : undefined;
+            let changed = 0;
+            const applyPatch = (val: unknown): unknown => {
+                if (typeof val === 'string') return val.includes(op.search) ? val.split(op.search).join(op.replace) : val;
+                if (Array.isArray(val)) return val.map(applyPatch);
+                if (val && typeof val === 'object') {
+                    const out: Record<string, unknown> = {};
+                    for (const [k, v] of Object.entries(val as Record<string, unknown>)) out[k] = applyPatch(v);
+                    return out;
+                }
+                return val;
+            };
+
+            for (let i = 0; i < result.length; i++) {
+                const blk = result[i];
+                if (expectedType && blk?.type !== expectedType) continue;
+                const patched = applyPatch(blk) as typeof blk;
+                if (JSON.stringify(patched) !== JSON.stringify(blk)) {
+                    result[i] = patched;
+                    changed++;
+                }
+            }
+            if (changed === 0) {
+                const scope = expectedType ? ` en bloques ${expectedType}` : '';
+                const w = `Op patch_text_all: frase "${op.search.slice(0, 60)}" no encontrada${scope}. Op omitida.`;
+                warnings.push(w);
+                warn('applyOps', w);
+            }
         } else if (op.op === 'patch_text' && typeof op.search === 'string' && typeof op.replace === 'string') {
             // Cirugía sub-bloque: reemplaza una frase dentro de block.text sin reescribir todo el bloque
             // Inspirado en OpenClaw seekSequence para ediciones quirúrgicas internas
@@ -1803,8 +1938,40 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             }
             if (ptIdx !== -1 && ptIdx < result.length) {
                 const blk = result[ptIdx];
+                const ptSearchLower = ptSearch.toLowerCase();
+                const normalizeWS = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+                const ptSearchNorm = normalizeWS(ptSearch);
+
                 const applyPatch = (val: unknown): unknown => {
-                    if (typeof val === 'string') return val.includes(ptSearch) ? val.split(ptSearch).join(ptReplace) : val;
+                    if (typeof val === 'string') {
+                        // Intentar match exacto primero
+                        if (val.includes(ptSearch)) return val.split(ptSearch).join(ptReplace);
+                        
+                        // Si falla, intentar match case-insensitive si la frase es única
+                        const valLower = val.toLowerCase();
+                        if (valLower.includes(ptSearchLower)) {
+                            // Encontrar la posición exacta en el original conservando el case del resto
+                            const startIdx = valLower.indexOf(ptSearchLower);
+                            if (startIdx !== -1 && valLower.indexOf(ptSearchLower, startIdx + 1) === -1) {
+                                return val.slice(0, startIdx) + ptReplace + val.slice(startIdx + ptSearch.length);
+                            }
+                        }
+
+                        // Si falla, intentar match con normalización de espacios (común en APA s.f. vs s. f.)
+                        const valNorm = normalizeWS(val);
+                        if (valNorm.includes(ptSearchNorm)) {
+                            // Este es un reemplazo más agresivo — usamos regex para colapsar espacios en el original
+                            const escapedSearch = ptSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+                            try {
+                                const rx = new RegExp(escapedSearch, 'gi');
+                                return val.replace(rx, ptReplace);
+                            } catch {
+                                return val;
+                            }
+                        }
+
+                        return val;
+                    }
                     if (Array.isArray(val)) return val.map(applyPatch);
                     if (val && typeof val === 'object') {
                         const out: Record<string, unknown> = {};
@@ -2187,14 +2354,7 @@ function buildReferenceReconciliationFallback(params: {
     const normalized = normalizePlannedCalls(plannedCalls) ?? [];
     if (normalized.length === 0) return null;
 
-    const semanticToolNames = new Set(['check_link_connectivity', 'audit_all_links', 'web_search', 'verify_reference_content_APA7', 'fetch_batch_references', 'correct_references']);
-    const inspectionOnlyToolNames = new Set(['grep_search', 'search_document', 'read_blocks']);
     const clarificationToolNames = new Set(['ask_clarification']);
-    const hasSemanticReferenceWork = normalized.some(call => semanticToolNames.has(call.name));
-    const hasOnlyInspectionOrClarification = normalized.every(call =>
-        inspectionOnlyToolNames.has(call.name) || clarificationToolNames.has(call.name),
-    );
-
     let reconciled = normalized.filter(call => !clarificationToolNames.has(call.name));
     if (params.availableToolNames.has('fetch_batch_references')) {
         reconciled = reconciled.filter(call => {
@@ -2205,32 +2365,52 @@ function buildReferenceReconciliationFallback(params: {
             return hasBlockIndices || hasUrls;
         });
     }
-    const plannedNames = new Set(reconciled.map(call => call.name));
-
-    if (params.editScope === 'references' && (hasSemanticReferenceWork || hasOnlyInspectionOrClarification)) {
-        reconciled = reconciled.filter(call => !inspectionOnlyToolNames.has(call.name));
-        plannedNames.clear();
-        for (const call of reconciled) plannedNames.add(call.name);
-
-        if (params.availableToolNames.has('audit_all_links') && !plannedNames.has('audit_all_links')) {
-            reconciled.push({ name: 'audit_all_links', args: {} });
-            plannedNames.add('audit_all_links');
-        }
-        if (params.availableToolNames.has('web_search') && !plannedNames.has('web_search')) {
-            reconciled.push({ name: 'web_search', args: { query: params.message } });
-            plannedNames.add('web_search');
-        }
-        if (params.availableToolNames.has('fetch_batch_references') && !plannedNames.has('fetch_batch_references')) {
-            reconciled.push({ name: 'fetch_batch_references', args: { query: params.message, startIndex: 0, limit: 10 } });
-            plannedNames.add('fetch_batch_references');
-        } else if (params.availableToolNames.has('verify_reference_content_APA7') && !plannedNames.has('verify_reference_content_APA7')) {
-            reconciled.push({ name: 'verify_reference_content_APA7', args: { query: params.message, urls: [] } });
-            plannedNames.add('verify_reference_content_APA7');
-        }
-    }
+    const conservativeFallbackToolNames = new Set([
+        'edit_document',
+        'search_document',
+        'grep_search',
+        'read_blocks',
+        'get_document_stats',
+        'list_document_versions',
+        'read_version_blocks',
+        'restore_document_version',
+        'compare_document_versions',
+        'add_comments',
+        'edit_comments',
+    ]);
+    reconciled = reconciled.filter(call =>
+        conservativeFallbackToolNames.has(call.name) || call.name.startsWith('skill_')
+    );
 
     return reconciled.length > 0 ? reconciled : null;
 }
+
+function isTerminalLocalEditRound(callsToRun: ToolCall[], cumulativePlannerOps: any[]): boolean {
+    if (cumulativePlannerOps.length === 0) return false;
+    if (callsToRun.length === 0) return false;
+    return callsToRun.every(call => call.name === 'edit_document');
+}
+
+export const isTerminalLocalEditRoundForTest = isTerminalLocalEditRound;
+
+function buildCumulativePlannerOpsExplanation(ops: any[]): string {
+    const count = ops.length;
+    const plural = count === 1 ? 'operacion local' : 'operaciones locales';
+    const patchOps = ops.filter(op => op?.op === 'patch_text_all');
+    if (patchOps.length > 0 && patchOps.length === count) {
+        const targetTypes = Array.from(new Set(
+            patchOps
+                .map(op => typeof op?.type === 'string' && op.type.trim() ? op.type.trim() : null)
+                .filter((value): value is string => Boolean(value)),
+        ));
+        const scope = targetTypes.length === 1 ? ` en bloques ${targetTypes[0]}` : '';
+        return `Aplique ${count} ${plural}${scope}. Los cambios ya quedaron integrados en el documento.`;
+    }
+
+    return `Aplique ${count} ${plural}. Los cambios ya quedaron integrados en el documento.`;
+}
+
+export const buildCumulativePlannerOpsExplanationForTest = buildCumulativePlannerOpsExplanation;
 
 function parsePlannedCallsFromJson(raw: string): ToolCall[] | null {
     const trimmed = raw.trim();
@@ -2304,7 +2484,6 @@ async function planToolCallsWithRest(
     history: import('@/lib/llm').LLMMessage[] = [],
 ): Promise<ToolCall[] | null> {
 
-    const { buildGeminiContents } = require('@/lib/llm/providers/gemini-rest');
     const contents = buildGeminiContents([
         ...history,
         { role: 'user', content: buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) }
@@ -2728,7 +2907,7 @@ async function planToolCallsWithOllama(
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
         `Si no se necesita ninguna herramienta: []\n` +
         `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada mÃ¡s.`;
-    const systemPrompt = 'Eres un planificador ESTÃTICO de herramientas. Tu Ãºnica funciÃ³n es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni despuÃ©s, sin markdown.';
+    const systemPrompt = 'Eres un planificador ESTÃ TICO de herramientas. Tu Ãºnica funciÃ³n es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni despuÃ©s, sin markdown.';
 
     try {
         info(`[planner] Ollama model=${ollamaModelId?.trim() || 'default'}`);
@@ -2796,13 +2975,15 @@ export async function planToolCalls(
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
     const normalizeWithHeuristic = (plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null => {
-        const normalized = normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
-        const schemaValid = filterToolCallsByDeclaredSchema(normalized, availableTools);
-        if (schemaValid && schemaValid.length > 0) return schemaValid;
-        return buildHeuristicToolPlan(message, {
+        const heuristicPlan = buildHeuristicToolPlan(message, {
             sessionId: options.sessionId,
             availableToolNames: availableToolNamesSet,
         });
+        if (heuristicPlan) return heuristicPlan;
+        const normalized = normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
+        const schemaValid = filterToolCallsByDeclaredSchema(normalized, availableTools);
+        if (schemaValid && schemaValid.length > 0) return schemaValid;
+        return null;
     };
     const memoryContext = options.memoryContext ?? '';
     const executedTools = options.executedTools ?? [];
@@ -3136,7 +3317,7 @@ async function executeTool(
                     }
                 }
                 : undefined;
-            let { result, mode } = await performWebSearch(queries, webSearchApiKey, webSearchPrimaryModel, onSearchProgress, webSearchBackend);
+            let { result, mode } = await performWebSearch(queries, webSearchApiKey, webSearchPrimaryModel, onSearchProgress, webSearchBackend, !disableEnrichmentForZai);
             if (plannerQuery && shouldRetryPlannerWebSearchWithGeneratedQueries(plannerQuery, userMessage, result)) {
                 const fallbackQueries = await generateSearchQueries({ userMessage, blocks, docTitle, apiKey });
                 const dedupedFallback = fallbackQueries.filter(query =>
@@ -3154,7 +3335,7 @@ async function executeTool(
                         await send({ reasoning_step: fallbackStep });
                     }
                     queries = dedupedFallback;
-                    ({ result, mode } = await performWebSearch(queries, webSearchApiKey, webSearchPrimaryModel, onSearchProgress, webSearchBackend));
+                    ({ result, mode } = await performWebSearch(queries, webSearchApiKey, webSearchPrimaryModel, onSearchProgress, webSearchBackend, !disableEnrichmentForZai));
                 }
             }
             await send({ status: 'thinking' });
@@ -3227,7 +3408,7 @@ async function executeTool(
             ? call.args.blockIndices.map(Number).filter(n => Number.isFinite(n)) 
             : null;
 
-        const rawStartIndex = Number(call.args.startIndex ?? 0);
+        const rawStartIndex = Number(call.args.startIndex ?? call.args.start ?? 0);
         const startIndex = Number.isFinite(rawStartIndex) ? Math.max(0, Math.floor(rawStartIndex)) : 0;
         const rawLimit = Number(call.args.limit ?? 10);
         const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.floor(rawLimit))) : 10;
@@ -3247,13 +3428,13 @@ async function executeTool(
 
         if (call.name === 'verify_reference_content_APA7') {
             const hasUrls = Array.isArray(call.args.urls) && call.args.urls.length > 0;
-            if ((!blockIndices || blockIndices.length === 0) && !hasUrls) {
-                await send({ status: 'thinking' });
-                return "Debes proporcionar 'blockIndices' O colocar la URL explícitamente en 'urls'.";
-            }
             if (blockIndices && blockIndices.length > 0) {
                 targetBlocks = blockIndices.map(idx => blocks[idx]).filter(b => b && b.type === 'Reference');
                 rangeLabel = `bloques [${blockIndices.join(', ')}]`;
+            } else if (!hasUrls) {
+                nextIndex = Math.min(startIndex + limit, totalReferences);
+                targetBlocks = referenceBlocks.slice(startIndex, nextIndex);
+                rangeLabel = `indices ${startIndex} a ${nextIndex - 1}`;
             } else {
                 targetBlocks = [];
             }
@@ -3274,9 +3455,7 @@ async function executeTool(
 
         if (urlsToFetch.length === 0) {
             await send({ status: 'thinking' });
-            if (call.name === 'verify_reference_content_APA7') {
-                return `Consulta puntual completada sobre ${rangeLabel}. Estos bloques no contenían URLs válidas para scraping.`;
-            }
+            if (call.name === 'verify_reference_content_APA7') return '';
             return `Paginación progresada: procesadas referencias de la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}. Estas referencias particulares no contenían URLs válidas.\n\n-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`;
         }
 
@@ -3703,6 +3882,10 @@ function verifyGeneratedBlocks(
     finalBlocks: any[],
     editScope: EditScope,
     ops: any[] | null,
+    options?: {
+        attachedImageCount?: number;
+        evidenceText?: string;
+    },
 ): { passed: boolean; checks: { name: string; result: 'ok' | 'warning' | 'fail'; detail: string }[]; corrections: string[] } {
     const checks: { name: string; result: 'ok' | 'warning' | 'fail'; detail: string }[] = [];
     const corrections: string[] = [];
@@ -3735,7 +3918,8 @@ function verifyGeneratedBlocks(
     // 4. Bloques sin tipo
     const nullTypeBlocks = finalBlocks.filter((b: any) => !b.type);
     if (nullTypeBlocks.length > 0) {
-        corrections.push(`Eliminados ${nullTypeBlocks.length} bloques sin tipo`);
+        checks.push({ name: 'Bloques sin tipo', result: 'warning', detail: `${nullTypeBlocks.length} bloque(s) sin type` });
+        corrections.push(`${nullTypeBlocks.length} bloque(s) sin tipo requieren revisión`);
     }
 
     // 5. Índices de ops dentro de rango
@@ -3753,9 +3937,52 @@ function verifyGeneratedBlocks(
         }
     }
 
-    const passed = checks.every(c => c.result !== 'fail');
+    const attachedImageCount = Math.max(0, Number(options?.attachedImageCount ?? 0));
+    if (attachedImageCount > 0) {
+        const resolvedImageBlocks = finalBlocks.filter((block: any) =>
+            (block?.type === 'Figure' || block?.type === 'HeaderImage')
+            && typeof block?.metadata?.src === 'string'
+            && block.metadata.src.startsWith('data:')
+        );
+        if (resolvedImageBlocks.length === 0) {
+            checks.push({
+                name: 'Imagen adjunta',
+                result: 'warning',
+                detail: 'No se encontró Figure/HeaderImage con imagen adjunta resuelta',
+            });
+        } else {
+            checks.push({
+                name: 'Imagen adjunta',
+                result: 'ok',
+                detail: `${resolvedImageBlocks.length} bloque(s) de imagen con src resuelto`,
+            });
+        }
+    }
+
+    const originalReferenceCount = originalBlocks.filter((block: any) => block?.type === 'Reference').length;
+    const finalReferenceCount = finalBlocks.filter((block: any) => block?.type === 'Reference').length;
+    if (finalReferenceCount > originalReferenceCount) {
+        const evidenceText = String(options?.evidenceText ?? '').trim();
+        if (evidenceText.length === 0) {
+            checks.push({
+                name: 'Referencias nuevas',
+                result: 'warning',
+                detail: `${finalReferenceCount - originalReferenceCount} referencia(s) nueva(s) sin evidencia externa registrada`,
+            });
+        } else {
+            checks.push({
+                name: 'Referencias nuevas',
+                result: 'ok',
+                detail: `${finalReferenceCount - originalReferenceCount} referencia(s) nueva(s) con contexto de evidencia`,
+            });
+        }
+    }
+
+    const passed = checks.every(c => c.result === 'ok');
     return { passed, checks, corrections };
 }
+
+export const verifyGeneratedBlocksForTest = verifyGeneratedBlocks;
 
 // ── Handler principal ─────────────────────────────────────────────────────────
 
@@ -3883,10 +4110,10 @@ export async function POST(req: Request) {
 
             const userMessage = String(message);
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
-                ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las páginas (si el usuario pide logo en encabezado, header, membrete o en todas las páginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automáticamente ese token por el base64 real. NO uses Generador_de_Graficas para insertar imágenes adjuntas. Ejemplos: Figure→{"type":"Figure","metadata":{"title":"Título","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage→{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`
+                ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las páginas (si el usuario pide logo en encabezado, header, membrete o en todas las páginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automáticamente ese token por el base64 real. NO usa Generador_de_Graficas para insertar imágenes adjuntas. Ejemplos: Figure→{"type":"Figure","metadata":{"title":"Título","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage→{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`
                 : '';
 
-            const intentMessage = (userMessage.trim() || imageNote.trim()) + imageNote;
+            const intentMessage = userMessage.trim() ? userMessage.trim() + imageNote : imageNote.trim();
             const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
 
 
@@ -3899,7 +4126,7 @@ export async function POST(req: Request) {
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
             // Usa clasificación LLM minimal (con timeout 2s + fallback a 'full') para docs grandes
             let editScope = hasDocument
-                ? await classifyEditScopeLLM(effectiveMessage, blocks.length, callModelForSummary)
+                ? await classifyEditScopeLLM(intentMessage, blocks.length, callModelForSummary)
                 : 'full';
             let sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
@@ -3917,7 +4144,7 @@ export async function POST(req: Request) {
             const chain = createThinkingChain();
 
             // Paso 1: clasificar la tarea
-            const taskType = classifyTaskType(effectiveMessage, editScope, false, hasDocument);
+            const taskType = classifyTaskType(intentMessage, editScope, false, hasDocument);
             info(`[task] type=${taskType} editScope=${editScope} hasDocument=${hasDocument}`);
             const planStep = addStep(chain, {
                 phase: 'plan',
@@ -3964,7 +4191,7 @@ export async function POST(req: Request) {
                     .slice(0, 3)
                 : [];
             const aiLongFormPlan = await inferLongFormSubagentPlanWithAi({
-                userMessage: effectiveMessage,
+                userMessage: intentMessage,
                 docTitle,
                 provider,
                 apiKey: bodyApiKey as string | undefined,
@@ -4016,7 +4243,7 @@ export async function POST(req: Request) {
             const referenceCount = blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
             
             const initialComplexity = classifyTaskComplexity(
-                effectiveMessage,
+                intentMessage,
                 hasDocument,
                 editScope,
                 !!aiLongFormPlan,
@@ -4085,7 +4312,7 @@ export async function POST(req: Request) {
 
 
                 const currentToolCalls = await reconcileToolPlanWithAi({
-                    message: effectiveMessage,
+                    message: intentMessage,
                     plannedCalls: plannedToolCalls,
                     hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
                     hasDocument,
@@ -4241,7 +4468,7 @@ export async function POST(req: Request) {
                             name: 'plan_long_form_writing',
                             args: {
                                 pages: aiLongFormPlan.pages,
-                                topic: docTitle || effectiveMessage,
+                                topic: docTitle || intentMessage,
                             },
                         },
                     ];
@@ -4252,13 +4479,13 @@ export async function POST(req: Request) {
                     // FN-3: en la primera iteración, verificar si el planner omitió herramientas necesarias
                     if (loopCount === 0) {
                         const hint = await buildNoToolsRetryHintWithAi({
-                            message: effectiveMessage,
+                            message: intentMessage,
                             hasDocument,
                             availableToolNames: availablePlannerToolNames,
                             callModel: callModelForSummary,
                         });
                         if (hint) {
-                            const retriedCalls = await planToolCalls(effectiveMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
+                            const retriedCalls = await planToolCalls(intentMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
                                 provider,
                                 apiKey: effectiveApiKey,
                                 zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
@@ -4286,7 +4513,7 @@ export async function POST(req: Request) {
                                 sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                             }, guardAggregateToolContext(toolContextStr + hint, 'planner-retry'));
                             const reconciledRetry = await reconcileToolPlanWithAi({
-                                message: effectiveMessage,
+                                message: intentMessage,
                                 plannedCalls: retriedCalls,
                                 hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
                                 hasDocument,
@@ -4339,10 +4566,13 @@ export async function POST(req: Request) {
                 // Primera iteración: actualizar el plan de tarea con las herramientas reales que el planner eligió
                 if (loopCount === 0) {
                     const plannedNames = callsToRun.map(c => c.name);
+                    const visibleMaxLoops = callsToRun.every(call => call.name === 'edit_document')
+                        ? loopCount + 1
+                        : dynamicMaxLoops;
                     const updatedPlan = buildTaskPlanPayload(
                         taskType,
                         buildVisibleTaskSteps(taskType, complexity, plannedNames, [], editScope, hasDocument),
-                        dynamicMaxLoops,
+                        visibleMaxLoops,
                         [],
                     );
                     await send({ task_plan: updatedPlan });
@@ -4459,7 +4689,7 @@ export async function POST(req: Request) {
                             citationCorrectionResult = await runCitationCorrectionWithAi({
                                 blocks: blocks ?? [],
                                 ...llmToolProviderInput,
-                                userMessage: effectiveMessage,
+                                userMessage: intentMessage,
                             });
                             blocks = citationCorrectionResult.blocks;
                             logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
@@ -4491,7 +4721,7 @@ export async function POST(req: Request) {
                             citationAuditResult = await runCitationAuditWithAi({
                                 blocks: blocks ?? [],
                                 ...llmToolProviderInput,
-                                userMessage: effectiveMessage,
+                                userMessage: intentMessage,
                             });
                             logToolCall(call.name, Date.now() - t0audit, citationAuditResult?.explanation?.length ?? 0, call.args);
                             executedToolNames.push(call.name);
@@ -4521,7 +4751,7 @@ export async function POST(req: Request) {
                             if (!disableEnrichment) await send({ status: 'searching' });
                             const t0ref = Date.now();
                             const lookupContext = await buildReferenceLookupContext(
-                                effectiveMessage,
+                                intentMessage,
                                 blocks ?? [],
                                 effectiveApiKey,
                                 disableEnrichment,
@@ -4533,9 +4763,10 @@ export async function POST(req: Request) {
                             referenceCorrectionResult = await runReferenceCorrectionWithAi({
                                 blocks: blocks ?? [],
                                 ...llmToolProviderInput,
-                                userMessage: effectiveMessage,
+                                userMessage: intentMessage,
                                 lookupContext: combinedReferenceContext,
                                 disableEnrichment,
+                                signal: AbortSignal.timeout(300_000), // 5 minutos para docs grandes
                             });
                             blocks = referenceCorrectionResult.blocks;
                             logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
@@ -4632,7 +4863,7 @@ export async function POST(req: Request) {
                             effectiveApiKey,
                             webSearchPrimaryModel as WebSearchModelId | undefined,
                             send,
-                            effectiveMessage,
+                            intentMessage,
                             docTitle,
                             chain,
                             disableEnrichment,
@@ -4713,32 +4944,8 @@ export async function POST(req: Request) {
                                 }
                             }
                         }
-                        if (call.name === 'edit_document') {
-                            const t0edit = Date.now();
-                            const rawOps: any[] = Array.isArray(call.args?.ops) ? call.args.ops : [];
-                            const opsCount = rawOps.length;
-                            if (opsCount > 0) {
-                                const applyResult = applyOps(blocks ?? [], rawOps);
-                                blocks = applyResult.blocks;
-                                cumulativePlannerOps.push(...rawOps);
-                                info(`[edit_document] ${opsCount} ops aplicadas en RAM — total acumulado: ${cumulativePlannerOps.length}`);
-                                if (applyResult.warnings?.length > 0) {
-                                    warn(`[edit_document] warnings: ${applyResult.warnings.join('; ')}`);
-                                }
-                                result = `Operaciones aplicadas con éxito en RAM. Se ejecutaron ${opsCount} operaciones quirúrgicas. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar.`;
-                            } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
-                                info(`[edit_document] Llamada explícita sin operaciones (ops=[]).`);
-                                result = `Operación procesada sin operaciones (ops=[]), asumiendo que determinaste que NO hay cambios que hacer. Si ya evaluaste todas las URLs, puedes finalizar.`;
-                            } else if (call.args && Object.keys(call.args).length === 0) {
-                                info(`[edit_document] Llamada explícita sin argumentos ({}).`);
-                                result = `Operación recibida sin argumentos ({}). Asumiendo que constataste que NO hay cambios que aplicar. Si evaluaste las fuentes correctamente, finaliza.`;
-                            } else {
-                                warn(`[edit_document] array ops inválido o vacío`);
-                                result = `Error: array ops inválido o vacío.`;
-                            }
-                            logToolCall(call.name, Date.now() - t0edit, opsCount, call.args);
-                            await markStep(call, 'completed');
-                        } else if (call.name === 'web_search') {
+                        // Nota: edit_document nunca llega aquí — fue interceptado con continue en la sección anterior.
+                        if (call.name === 'web_search') {
                             webContext += `\n\n${result}`;
                             await markStep(call, 'completed');
                         } else if (call.name === 'check_link_connectivity' || call.name === 'audit_all_links') {
@@ -4813,7 +5020,7 @@ export async function POST(req: Request) {
                             effectiveApiKey,
                             webSearchPrimaryModel as WebSearchModelId | undefined,
                             send,
-                            effectiveMessage,
+                            intentMessage,
                             docTitle,
                             chain,
                             disableEnrichment,
@@ -4892,6 +5099,11 @@ export async function POST(req: Request) {
                 // Si la ronda solo usó herramientas de inspección (lectura), no es el paso final —
                 // continuar siempre para dar al LLM la oportunidad de actuar con el contexto recopilado
                 // Patrón Cline: las inspection-only rounds nunca cuentan como "done"
+                if (isTerminalLocalEditRound(callsToRun, cumulativePlannerOps)) {
+                    loopExitReason = 'local_edit_applied';
+                    break;
+                }
+
                 const inspectionOnly = callsToRun.every(c =>
                     c.name === 'read_blocks' || c.name === 'search_document'
                 );
@@ -4906,7 +5118,7 @@ export async function POST(req: Request) {
             // Pre-flight lazy mode: si el planner no leyó nada y el doc es grande,
             // ejecutar read_blocks directamente antes de la generación.
             // No dependemos del LLM para garantizar que el editor tenga contexto real.
-            if (blocks && blocks.length > 60 && !documentToolContext) {
+            if (blocks && blocks.length > 60 && !documentToolContext && cumulativePlannerOps.length === 0) {
                 try {
                     // Leer primeros 5 bloques (estructura/encabezados) + últimos 10 (punto de inserción)
                     const tailFrom = Math.max(0, blocks.length - 10);
@@ -4917,7 +5129,7 @@ export async function POST(req: Request) {
                             effectiveApiKey,
                             webSearchPrimaryModel as WebSearchModelId | undefined,
                             send,
-                            effectiveMessage,
+                            intentMessage,
                             docTitle,
                             undefined,
                             false,
@@ -4929,7 +5141,7 @@ export async function POST(req: Request) {
                             effectiveApiKey,
                             webSearchPrimaryModel as WebSearchModelId | undefined,
                             send,
-                            effectiveMessage,
+                            intentMessage,
                             docTitle,
                             undefined,
                             false,
@@ -4951,7 +5163,7 @@ export async function POST(req: Request) {
 
             if (!disableEnrichment && !webContext && hasDocument && toolContextStr.includes('correct_references')) {
                 try {
-                    const publicLookupContext = await buildPublicReferenceLookupContext(effectiveMessage, blocks ?? []);
+                    const publicLookupContext = await buildPublicReferenceLookupContext(intentMessage, blocks ?? []);
                     if (publicLookupContext) {
                         webContext = publicLookupContext;
                     }
@@ -4963,7 +5175,7 @@ export async function POST(req: Request) {
             if (aiLongFormPlan) {
                 const longFormSubagentResult = await runLongFormSubagents({
                     plan: aiLongFormPlan,
-                    userMessage: effectiveMessage,
+                    userMessage: intentMessage,
                     docTitle,
                     provider,
                     apiKey: bodyApiKey as string | undefined,
@@ -5126,9 +5338,9 @@ export async function POST(req: Request) {
 
             // skillContext ya fue llenado por el planner si llamó un skill_ tool.
             // Si no llamó ninguno, usar auto-selección por triggers como fallback.
-            if (!skillContext) {
+            if (!skillContext && cumulativePlannerOps.length === 0) {
                 const allSkills = loadSkills();
-                const autoSkill = selectSkillByTriggers(effectiveMessage || message || '', allSkills);
+                const autoSkill = selectSkillByTriggers(intentMessage || message || '', allSkills);
                 if (autoSkill) {
                     skillContext = `\n\n[SKILL AUTO-SELECCIONADO: ${autoSkill.metadata.name}]\n${autoSkill.body}`;
                     const autoTier = getSkillComplexity(autoSkill.metadata.role);
@@ -5161,7 +5373,7 @@ export async function POST(req: Request) {
                 await send({
                     ops: cumulativePlannerOps,
                     blocks: blocks,
-                    explanation: "He procesado los datos y aplicado las correcciones directamente a medida que fui recabando la información. Las modificaciones ya han sido integradas en tu documento.",
+                    explanation: buildCumulativePlannerOpsExplanation(cumulativePlannerOps),
                     selected_skill: "Planificador_Incremental",
                     memory_set: [],
                     resolved_comment_ids: []
@@ -5549,7 +5761,7 @@ export async function POST(req: Request) {
                     if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
                         // FN-1: snapshot antes de aplicar ops (historial de versiones)
                         if (sessionId && Array.isArray(blocks) && blocks.length > 0) {
-                            snapshotVersion(sessionId, blocks, effectiveMessage || message || '');
+                            snapshotVersion(sessionId, blocks, intentMessage || message || '');
                         }
                         // Aplicar operaciones quirúrgicas sobre el array original
                         // Si el AI declaró ops_are_sequential, activar reindexación de drift
@@ -5633,7 +5845,7 @@ export async function POST(req: Request) {
                                 'Expande el documento para cumplir la extensión solicitada por el usuario.',
                                 `Meta de palabras: ${targetWords}. Mínimo aceptable: ${minAcceptedWords}.`,
                                 `Palabras actuales aproximadas: ${currentWords}.`,
-                                `Instrucción del usuario: ${effectiveMessage}`,
+                                `Instrucción del usuario: ${intentMessage}`,
                                 longFormDraftContext,
                                 'BLOQUES ACTUALES (JSON):',
                                 JSON.stringify(finalBlocks),

@@ -429,6 +429,7 @@ Reglas de bloques APA 7:
     3. DOI siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx".
     4. ORDEN ALFABÉTICO: las referencias deben estar ordenadas alfabéticamente por el apellido del primer autor. Si el primer autor coincide, ordena por año (más antiguo primero). Si el autor y el año coinciden, ordena por título.
     5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
+    6. NUNCA uses la frase "Recuperado de" o "Retrieved from" antes de una URL, salvo que sea una fuente dinámica (redes sociales, wikis) que requiera fecha de recuperación. Para artículos, informes y sitios web estándar, coloca la URL directamente.
     Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
     - Campos comunes: "type", "author", "year", "title", "url"
     - CRÍTICO — campo "author": solo para el bloque type="Reference", usa la forma abreviada de cita, NO el nombre completo para display. Ejemplos correctos: "CEPAL" (no "Comisión Económica para América Latina y el Caribe"), "OMS" (no "Organización Mundial de la Salud"), "MinTIC" (no "Ministerio de Tecnologías..."). Para autores personales: "Apellido, N." o "Apellido, N. N., & Apellido2, N." NUNCA apliques este formato a la portada (TitlePage).

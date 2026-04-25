@@ -1,0 +1,117 @@
+export type CodexModelInfo = {
+    id: string;
+    label: string;
+    reasoning: boolean;
+    input: Array<'text' | 'image'>;
+    contextWindow?: number;
+    maxOutputTokens?: number;
+};
+
+export const STATIC_CODEX_MODELS: CodexModelInfo[] = [
+    { id: 'gpt-5.5', label: 'gpt-5.5', reasoning: true, input: ['text', 'image'], contextWindow: 400_000, maxOutputTokens: 128_000 },
+    { id: 'gpt-5.5-pro', label: 'gpt-5.5-pro', reasoning: true, input: ['text', 'image'], contextWindow: 400_000, maxOutputTokens: 128_000 },
+    { id: 'gpt-5.4', label: 'gpt-5.4', reasoning: true, input: ['text', 'image'], contextWindow: 400_000, maxOutputTokens: 128_000 },
+    { id: 'gpt-5.4-mini', label: 'gpt-5.4-mini', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-5.3-codex', label: 'gpt-5.3-codex', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-5.3-codex-spark', label: 'gpt-5.3-codex-spark', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-5.3', label: 'gpt-5.3', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-5.2-codex', label: 'gpt-5.2-codex', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-5.2', label: 'gpt-5.2', reasoning: true, input: ['text', 'image'] },
+    { id: 'o3', label: 'o3', reasoning: true, input: ['text'] },
+];
+
+const LEGACY_MODEL_ALIASES: Record<string, string> = {
+    'gpt-5.4-codex': 'gpt-5.4',
+};
+
+let cachedDynamicModels: { fetchedAt: number; models: CodexModelInfo[] } | null = null;
+
+function parseConfiguredModels(value: string | undefined): CodexModelInfo[] {
+    if (!value?.trim()) return [];
+    return value
+        .split(',')
+        .map(item => item.trim())
+        .filter(Boolean)
+        .map(id => ({ id: normalizeCodexModelId(id), label: normalizeCodexModelId(id), reasoning: true, input: ['text', 'image'] as Array<'text' | 'image'> }));
+}
+
+function normalizeModelRecord(record: unknown): CodexModelInfo | null {
+    if (!record || typeof record !== 'object') return null;
+    const obj = record as Record<string, unknown>;
+    const rawId = typeof obj.id === 'string'
+        ? obj.id
+        : typeof obj.name === 'string'
+            ? obj.name
+            : undefined;
+    if (!rawId?.trim()) return null;
+    const id = normalizeCodexModelId(rawId);
+    const input = Array.isArray(obj.input)
+        ? obj.input.filter((item): item is 'text' | 'image' => item === 'text' || item === 'image')
+        : ['text', 'image'] as Array<'text' | 'image'>;
+    return {
+        id,
+        label: typeof obj.label === 'string' ? obj.label : id,
+        reasoning: obj.reasoning !== false,
+        input: input.length > 0 ? input : ['text'],
+        contextWindow: typeof obj.contextWindow === 'number' ? obj.contextWindow : undefined,
+        maxOutputTokens: typeof obj.maxOutputTokens === 'number' ? obj.maxOutputTokens : undefined,
+    };
+}
+
+export function normalizeCodexModelId(model: string | undefined): string {
+    const trimmed = model?.trim() || 'gpt-5.4';
+    return LEGACY_MODEL_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+}
+
+export async function discoverCodexModels(options?: {
+    token?: string;
+    baseUrl?: string;
+    fetchImpl?: typeof fetch;
+    cacheTtlMs?: number;
+}): Promise<CodexModelInfo[]> {
+    const configured = parseConfiguredModels(process.env.OPENAI_CODEX_MODELS);
+    const fallback = configured.length > 0 ? configured : STATIC_CODEX_MODELS;
+    const cacheTtlMs = options?.cacheTtlMs ?? 10 * 60_000;
+    if (cachedDynamicModels && Date.now() - cachedDynamicModels.fetchedAt < cacheTtlMs) {
+        return cachedDynamicModels.models;
+    }
+
+    const token = options?.token?.trim();
+    if (!token) return fallback;
+
+    const fetchImpl = options?.fetchImpl ?? fetch;
+    const baseUrl = (options?.baseUrl ?? 'https://chatgpt.com/backend-api/codex').replace(/\/+$/, '');
+    try {
+        const res = await fetchImpl(`${baseUrl}/models`, {
+            headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: 'application/json',
+                originator: 'apa-editor',
+                version: '1.0.0',
+                'User-Agent': 'apa-editor/1.0.0',
+            },
+            signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) return fallback;
+        const parsed = await res.json() as unknown;
+        const records = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray((parsed as { data?: unknown })?.data)
+                ? (parsed as { data: unknown[] }).data
+                : Array.isArray((parsed as { models?: unknown })?.models)
+                    ? (parsed as { models: unknown[] }).models
+                    : [];
+        const models = records.map(normalizeModelRecord).filter((item): item is CodexModelInfo => Boolean(item));
+        if (models.length === 0) return fallback;
+        cachedDynamicModels = { fetchedAt: Date.now(), models };
+        return models;
+    } catch {
+        return fallback;
+    }
+}
+
+export function isKnownCodexModel(model: string, models: CodexModelInfo[] = STATIC_CODEX_MODELS): boolean {
+    const normalized = normalizeCodexModelId(model);
+    return models.some(item => item.id === normalized);
+}
+

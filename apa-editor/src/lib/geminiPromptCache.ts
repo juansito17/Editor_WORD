@@ -4,6 +4,12 @@ import type { GeminiRestModelId } from './llm/types';
 
 const GEMINI_PROMPT_CACHE_TTL_SECONDS = 1800;
 const GEMINI_PROMPT_CACHE_GRACE_MS = 60_000;
+/** Minimum estimated tokens required by the Gemini Caching API (actual limit = 1024). */
+const GEMINI_CACHE_MIN_TOKENS = 1_100; // ~10 % headroom above the API minimum
+/** Rough token estimator: Gemini tokenises at ~4 chars per token on average. */
+function estimateTokens(text: string): number {
+    return Math.ceil(text.length / 4);
+}
 
 type GeminiPromptCacheEntry = {
     name: string;
@@ -22,11 +28,18 @@ export function supportsGeminiExplicitPromptCache(model: GeminiRestModelId): boo
 
 export function getGeminiPromptCacheMinChars(model: GeminiRestModelId): number {
     if (model.includes('pro')) return 14_000;
-    return 4_000;
+    // Raised from 4 000 to 5 000 chars so the estimated token count (chars/4) is
+    // safely above the API minimum of 1 024 tokens even for dense ASCII text.
+    return 5_000;
 }
 
 export function shouldUseGeminiPromptCache(model: GeminiRestModelId, system: string): boolean {
-    return supportsGeminiExplicitPromptCache(model) && system.trim().length >= getGeminiPromptCacheMinChars(model);
+    const trimmed = system.trim();
+    if (!supportsGeminiExplicitPromptCache(model)) return false;
+    if (trimmed.length < getGeminiPromptCacheMinChars(model)) return false;
+    // Secondary guard: abort if the estimated token count is below the API minimum.
+    if (estimateTokens(trimmed) < GEMINI_CACHE_MIN_TOKENS) return false;
+    return true;
 }
 
 function buildGeminiPromptCacheKey(model: GeminiRestModelId, authKey: string, system: string): string {

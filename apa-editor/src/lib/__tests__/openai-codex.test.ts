@@ -19,13 +19,17 @@ function sseResponse(events: string[]) {
 }
 
 describe('OpenAICodexProvider', () => {
+    const originalEnv = { ...process.env };
+
     beforeEach(() => {
         vi.stubGlobal('fetch', vi.fn());
+        process.env = { ...originalEnv };
     });
 
     afterEach(() => {
         vi.useRealTimers();
         vi.restoreAllMocks();
+        process.env = { ...originalEnv };
     });
 
     it('omite reasoning y frames internos al completar', async () => {
@@ -109,7 +113,7 @@ describe('OpenAICodexProvider', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('ignora resumeSessionId en el backend directo de Codex', async () => {
+    it('usa resumeSessionId como previous_response_id y reduce el input al ultimo turno', async () => {
         const fetchMock = global.fetch as any;
         fetchMock.mockResolvedValue(
             sseResponse([
@@ -125,7 +129,8 @@ describe('OpenAICodexProvider', () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-        expect(payload.previous_response_id).toBeUndefined();
+        expect(payload.previous_response_id).toBe('resp_prev_123');
+        expect(payload.input).toHaveLength(1);
     });
 
     it('captura response.id y lo reporta por onSessionId', async () => {
@@ -205,5 +210,206 @@ describe('OpenAICodexProvider', () => {
                 search_context_size: 'high',
             },
         ]);
+    });
+
+    it('reintenta con contexto completo si previous_response_id expiro', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 404,
+                text: async () => '{"error":{"message":"previous_response_id not found"}}',
+            })
+            .mockResolvedValueOnce(
+                sseResponse([
+                    '{"type":"response.output_text.delta","delta":"ok"}',
+                    '[DONE]',
+                ]),
+            );
+
+        const provider = new OpenAICodexProvider('token-test');
+        await expect(
+            provider.complete('sys', [
+                { role: 'user', content: 'prev' },
+                { role: 'assistant', content: 'prev ok' },
+                { role: 'user', content: 'hola' },
+            ], { resumeSessionId: 'resp_prev_123' }),
+        ).resolves.toBe('ok');
+
+        const firstPayload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        const secondPayload = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+        expect(firstPayload.previous_response_id).toBe('resp_prev_123');
+        expect(firstPayload.input).toHaveLength(1);
+        expect(secondPayload.previous_response_id).toBeUndefined();
+        expect(secondPayload.input).toHaveLength(3);
+    });
+
+    it('emite tool calls nativos del transporte agente', async () => {
+        (global.fetch as any).mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_item.added","item":{"type":"function_call","name":"search_document","call_id":"call_123"}}',
+                '{"type":"response.function_call_arguments.delta","call_id":"call_123","delta":"{\\"query\\":"}',
+                '{"type":"response.function_call_arguments.done","call_id":"call_123","arguments":"{\\"query\\":\\"APA\\"}"}',
+                '{"type":"response.output_text.delta","delta":"listo"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        const toolCalls: unknown[] = [];
+        const chunks: string[] = [];
+        for await (const chunk of provider.stream('sys', [{ role: 'user', content: 'hola' }], {
+            onToolCall: call => { toolCalls.push(call); },
+        })) {
+            chunks.push(chunk);
+        }
+
+        expect(toolCalls).toEqual([{ id: 'call_123', name: 'search_document', argumentsJson: '{"query":"APA"}' }]);
+        expect(chunks.some(chunk => chunk.startsWith('\x00TOOL_CALL\x00'))).toBe(true);
+        expect(chunks.at(-1)).toBe('listo');
+    });
+
+    it('emite tool calls cuando Codex entrega function_call completo en output_item.done', async () => {
+        (global.fetch as any).mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_item.done","item":{"type":"function_call","name":"fetch_batch_references","call_id":"call_done","arguments":"{\\"startIndex\\":10,\\"limit\\":10}"}}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        const toolCalls: unknown[] = [];
+        const chunks: string[] = [];
+        for await (const chunk of provider.stream('sys', [{ role: 'user', content: 'hola' }], {
+            onToolCall: call => { toolCalls.push(call); },
+        })) {
+            chunks.push(chunk);
+        }
+
+        expect(toolCalls).toEqual([{ id: 'call_done', name: 'fetch_batch_references', argumentsJson: '{"startIndex":10,"limit":10}' }]);
+        expect(chunks).toEqual(['\x00TOOL_CALL\x00{"id":"call_done","name":"fetch_batch_references","argumentsJson":"{\\"startIndex\\":10,\\"limit\\":10}"}']);
+    });
+
+    it('normaliza function tools al formato Responses nativo', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_text.delta","delta":"ok"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        await provider.complete('sys', [{ role: 'user', content: 'hola' }], {
+            tools: [{
+                type: 'function',
+                function: {
+                    name: 'search_document',
+                    description: 'Busca',
+                    parameters: { type: 'object', properties: { query: { type: 'string' } } },
+                },
+            }],
+        });
+
+        const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(payload.tools).toEqual([{
+            type: 'function',
+            name: 'search_document',
+            description: 'Busca',
+            strict: true,
+            parameters: {
+                type: 'object',
+                properties: { query: { type: 'string' } },
+                required: ['query'],
+                additionalProperties: false,
+            },
+        }]);
+    });
+
+    it('refresca credenciales JSON pegadas antes de llamar Codex', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock
+            .mockResolvedValueOnce({
+                ok: true,
+                text: async () => JSON.stringify({
+                    access_token: 'fresh-access',
+                    refresh_token: 'fresh-refresh',
+                    expires_in: 3600,
+                    account_id: 'acct-1',
+                }),
+            })
+            .mockResolvedValueOnce(
+                sseResponse([
+                    '{"type":"response.output_text.delta","delta":"ok"}',
+                    '[DONE]',
+                ]),
+            );
+
+        const expiredJson = JSON.stringify({
+            access: 'expired-access',
+            refresh: 'refresh-token',
+            expires: Date.now() - 1000,
+            accountId: 'acct-1',
+        });
+        const provider = new OpenAICodexProvider(expiredJson);
+        const refreshed: unknown[] = [];
+
+        await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }], {
+            onCodexCredentialsRefreshed: credentials => { refreshed.push(credentials); },
+        })).resolves.toBe('ok');
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer fresh-access');
+        expect(fetchMock.mock.calls[1][1].headers['ChatGPT-Account-Id']).toBe('acct-1');
+        expect(refreshed).toHaveLength(1);
+    });
+
+    it('acepta credenciales JSON del CLI con tokens anidados', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_text.delta","delta":"ok"}',
+                '[DONE]',
+            ]),
+        );
+
+        const cliJson = JSON.stringify({
+            auth_mode: 'chatgpt',
+            tokens: {
+                access_token: 'nested-access',
+                refresh_token: 'nested-refresh',
+                account_id: 'acct-nested',
+            },
+        });
+        const provider = new OpenAICodexProvider(cliJson);
+
+        await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer nested-access');
+        expect(fetchMock.mock.calls[0][1].headers['ChatGPT-Account-Id']).toBe('acct-nested');
+    });
+
+    it('si el token pegado expiro, cae a credenciales de entorno disponibles', async () => {
+        process.env.OPENAI_CODEX_TOKEN = 'env-fresh-token';
+        const fetchMock = global.fetch as any;
+        fetchMock
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 401,
+                text: async () => '{"error":{"code":"token_expired","message":"Provided authentication token is expired."}}',
+            })
+            .mockResolvedValueOnce(
+                sseResponse([
+                    '{"type":"response.output_text.delta","delta":"ok"}',
+                    '[DONE]',
+                ]),
+            );
+
+        const provider = new OpenAICodexProvider('expired-ui-token');
+        await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
+
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer expired-ui-token');
+        expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer env-fresh-token');
     });
 });

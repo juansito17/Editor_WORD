@@ -57,6 +57,34 @@ vi.mock('@/lib/documentVersionStore', () => ({
 
 const noopSend = async () => {};
 
+describe('applyOps - text patches', () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    it('aplica patch_text_all solo sobre bloques del tipo indicado', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+
+        const result = applyOps([
+            { type: 'Paragraph', text: 'No tocar Recuperado de aqui.' },
+            { type: 'Reference', text: 'Autor. (2024). Titulo. Recuperado de https://example.com/a' },
+            { type: 'Reference', text: 'Otro. (2023). Titulo. Recuperado de https://example.com/b' },
+        ], [{
+            op: 'patch_text_all',
+            search: 'Recuperado de ',
+            replace: '',
+            type: 'Reference',
+        }]);
+
+        expect(result.warnings).toEqual([]);
+        expect(result.blocks).toEqual([
+            { type: 'Paragraph', text: 'No tocar Recuperado de aqui.' },
+            { type: 'Reference', text: 'Autor. (2024). Titulo. https://example.com/a' },
+            { type: 'Reference', text: 'Otro. (2023). Titulo. https://example.com/b' },
+        ]);
+    }, 10000);
+});
+
 // ── Tests: web_fetch ──────────────────────────────────────────────────────────
 
 describe('executeTool — web_fetch', () => {
@@ -207,6 +235,81 @@ describe('executeTool - link auditing', () => {
         expect(result).toContain('https://example.com/a');
         expect(result).toContain('https://example.org/b');
         expect(result).not.toContain('https://example.net/no-reference');
+    });
+});
+
+describe('executeTool - reference content tools', () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('fetch_batch_references respeta el alias start para paginar referencias', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente consultada',
+            text: 'Contenido sobre comercio electronico y datos verificables de la fuente.',
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = Array.from({ length: 12 }, (_, index) => ({
+            type: 'Reference',
+            text: `Autor ${index}. (2024). Titulo ${index}. https://example.com/ref-${index}`,
+        }));
+
+        const result = await executeToolForTest(
+            { name: 'fetch_batch_references', args: { query: 'comercio electronico', start: 10, limit: 2 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(2);
+        expect(referenceTools.fetchUrlText).toHaveBeenNthCalledWith(1, 'https://example.com/ref-10');
+        expect(referenceTools.fetchUrlText).toHaveBeenNthCalledWith(2, 'https://example.com/ref-11');
+        expect(result).toContain('procesadas referencias desde la 10 a la 11');
+    });
+
+    it('verify_reference_content_APA7 acepta paginacion cuando el planner envia start y limit', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente puntual',
+            text: 'La fuente contiene autor, ano, titulo y evidencia relevante para validar APA 7.',
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor 0. (2024). Cero. https://example.com/ref-0' },
+            { type: 'Reference', text: 'Autor 1. (2024). Uno. https://example.com/ref-1' },
+            { type: 'Reference', text: 'Autor 2. (2024). Dos. https://example.com/ref-2' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'verify_reference_content_APA7', args: { query: 'autor ano titulo', start: 1, limit: 1 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(1);
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledWith('https://example.com/ref-1');
+        expect(result).not.toContain("Debes proporcionar 'blockIndices'");
+        expect(result).toContain('https://example.com/ref-1');
+    });
+
+    it('verify_reference_content_APA7 no produce OK util cuando el rango no tiene URLs', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor 0. (2024). Cero sin enlace.' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'verify_reference_content_APA7', args: { query: 'autor ano titulo', start: 0, limit: 1 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(referenceTools.fetchUrlText).not.toHaveBeenCalled();
+        expect(result).toBe('');
     });
 });
 

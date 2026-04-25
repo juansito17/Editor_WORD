@@ -19,6 +19,18 @@ export type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type CodexTextVerbosity = 'low' | 'medium' | 'high';
 export type CodexNativeWebSearchMode = 'cached' | 'live';
 export type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
+export const CODEX_MODEL_OPTIONS = [
+  'gpt-5.5',
+  'gpt-5.5-pro',
+  'gpt-5.4',
+  'gpt-5.4-mini',
+  'gpt-5.3-codex',
+  'gpt-5.3-codex-spark',
+  'gpt-5.3',
+  'gpt-5.2-codex',
+  'gpt-5.2',
+  'o3',
+] as const;
 export type ZaiWebSearchBackend = 'gemini' | 'zai';
 
 export const ZAI_MODEL_OPTIONS = [

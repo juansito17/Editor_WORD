@@ -266,7 +266,14 @@
                             "type": {
                                 "type": "string",
                                 "enum": [
-                                    "replace_text"
+                                    "replace_text",
+                                    "Reference"
+                                ]
+                            },
+                            "op": {
+                                "type": "string",
+                                "enum": [
+                                    "patch_text_all"
                                 ]
                             },
                             "blockIndex": {
@@ -277,13 +284,15 @@
                             },
                             "newText": {
                                 "type": "string"
+                            },
+                            "search": {
+                                "type": "string"
+                            },
+                            "replace": {
+                                "type": "string"
                             }
                         },
-                        "required": [
-                            "type",
-                            "oldText",
-                            "newText"
-                        ]
+                        "required": []
                     }
                 }
             },

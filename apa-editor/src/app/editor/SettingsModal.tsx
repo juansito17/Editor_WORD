@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle, ChevronDown, Loader2, RefreshCw, X } from 'lucide-react';
 import { type AiProviderId } from '@/lib/llm/registry';
 import { fetchOllamaModels } from '@/lib/llm/providers/ollama';
 import { OLLAMA_DEFAULT_BASE_URL, OLLAMA_DEFAULT_MODEL, OLLAMA_SUGGESTED_MODELS } from '@/lib/llm/types';
 import {
   buildOllamaModelOptions,
+  CODEX_MODEL_OPTIONS,
   DEFAULT_ZAI_WEB_SEARCH_BACKEND,
   GEMINI_CLI_MODEL_OPTIONS,
   GEMINI_REST_MODEL_OPTIONS,
@@ -274,6 +275,33 @@ export function SettingsModal(props: SettingsModalProps) {
   const [ollamaDiscoverError, setOllamaDiscoverError] = useState<string | null>(null);
   const ollamaModelOptions = buildOllamaModelOptions(ollamaModelInput, ollamaDiscoveredModels);
   const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
+  const [codexDiscoveredModels, setCodexDiscoveredModels] = useState<string[]>([]);
+  const codexModelOptions = Array.from(new Set([codexModelInput, ...codexDiscoveredModels, ...CODEX_MODEL_OPTIONS].filter(Boolean)));
+
+  useEffect(() => {
+    if (!isOpen || aiProvider !== 'openai-codex') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/codex-models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codexToken: codexTokenInput.trim() || undefined }),
+        });
+        if (!res.ok) return;
+        const payload = await res.json() as { models?: Array<{ id?: string }> };
+        const models = (payload.models ?? [])
+          .map(model => model.id?.trim())
+          .filter((model): model is string => Boolean(model));
+        if (!cancelled && models.length > 0) {
+          setCodexDiscoveredModels(models);
+        }
+      } catch {
+        // El selector conserva los modelos estáticos si la cuenta/backend no expone catálogo.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [aiProvider, codexTokenInput, isOpen]);
 
   const updateOllamaBaseUrl = (value: string) => {
     setOllamaBaseUrl(value);
@@ -550,7 +578,7 @@ export function SettingsModal(props: SettingsModalProps) {
 
                   {aiProvider === 'openai-codex' && (
                     <>
-                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">Modelo Codex</label><select id="codex-model-input" value={codexModelInput} onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="gpt-5.4">gpt-5.4</option><option value="gpt-5.4-mini">gpt-5.4-mini</option><option value="gpt-5.3-codex">gpt-5.3-codex</option><option value="gpt-5.3-codex-spark">gpt-5.3-codex-spark</option><option value="gpt-5.2-codex">gpt-5.2-codex</option><option value="gpt-5.2">gpt-5.2</option><option value="gpt-5.1-codex-max">gpt-5.1-codex-max</option><option value="gpt-5.1-codex-mini">gpt-5.1-codex-mini</option><option value="gpt-5.3">gpt-5.3</option><option value="o3">o3</option></select></div>
+                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">Modelo Codex</label><select id="codex-model-input" value={codexModelInput} onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{codexModelOptions.map(model => <option key={model} value={model}>{model}</option>)}</select></div>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-reasoning-effort-input">Nivel de razonamiento</label><select id="codex-reasoning-effort-input" value={codexReasoningEffort} onChange={e => { const value = e.target.value as CodexReasoningEffort; setCodexReasoningEffort(value); localStorage.setItem('apa-codex-reasoning-effort', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo</option><option value="medium">Medio</option><option value="high">Alto</option><option value="xhigh">Extremadamente alto</option></select></div>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-text-verbosity-input">Nivel de detalle</label><select id="codex-text-verbosity-input" value={codexTextVerbosity} onChange={e => { const value = e.target.value as CodexTextVerbosity; setCodexTextVerbosity(value); localStorage.setItem('apa-codex-text-verbosity', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo</option><option value="medium">Medio</option><option value="high">Alto</option></select></div>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-token-input">Token OAuth de OpenAI</label><input id="codex-token-input" type="password" value={codexTokenInput} onChange={e => { setCodexTokenInput(e.target.value); localStorage.setItem('apa-codex-token', e.target.value); }} placeholder="eyJ... (access_token de ~/.codex/auth.json)" className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>

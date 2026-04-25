@@ -40,7 +40,7 @@ export type SearchProgressEvent =
     | { type: 'provider_fallback'; from: string; to: string };
 
 export type WebSearchBackend = 'auto' | 'gemini' | 'zai';
-export type WebSearchMode = 'google' | 'public' | 'zai';
+export type WebSearchMode = 'google' | 'public' | 'zai' | 'disabled';
 
 // ── Domain tier policy ────────────────────────────────────────────────────────
 
@@ -354,7 +354,14 @@ function normalizedToSearchContextResult(normalized: WebSearchNormalizedResult):
     return { text: normalized.text, sources: normalized.sources };
 }
 
-export async function performWebSearch(queryOrQueries: string | string[], apiKey?: string, preferredModel?: WebSearchModelId, onProgress?: (event: SearchProgressEvent) => void, backend: WebSearchBackend = 'auto'): Promise<{ result: SearchContextResult; mode: WebSearchMode }> {
+export async function performWebSearch(
+    queryOrQueries: string | string[],
+    apiKey?: string,
+    preferredModel?: WebSearchModelId,
+    onProgress?: (event: SearchProgressEvent) => void,
+    backend: WebSearchBackend = 'auto',
+    allowPublicCrossRefFallback: boolean = true,
+): Promise<{ result: SearchContextResult; mode: WebSearchMode }> {
     const queries = dedupeSearchQueries(Array.isArray(queryOrQueries) ? queryOrQueries : [queryOrQueries]);
     if (queries.length === 0) throw new Error('La consulta de búsqueda no puede estar vacía.');
     const fallbackOrigin = backend === 'zai' ? 'zai' : 'gemini';
@@ -372,6 +379,7 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
             }));
             const entries = settled.filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled').map(s => s.value);
             if (entries.length > 0) {
+                info('performWebSearch: mode=zai');
                 return { result: await enrichWebSearchResult(mergeWebSearchResults(entries), entries[0].query, undefined, onProgress), mode: 'zai' };
             }
         } catch (error) { warn('performWebSearch: ZAI failed', error); }
@@ -387,7 +395,10 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
         const quotaError = settled.find(s => s.status === 'rejected' && isGeminiQuotaExceededError(s.reason));
         if (!quotaError) {
             const entries = settled.filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled').map(s => s.value);
-            if (entries.length > 0) return { result: await enrichWebSearchResult(mergeWebSearchResults(entries), entries[0].query, apiKey, onProgress), mode: 'google' };
+            if (entries.length > 0) {
+                info('performWebSearch: mode=google');
+                return { result: await enrichWebSearchResult(mergeWebSearchResults(entries), entries[0].query, apiKey, onProgress), mode: 'google' };
+            }
         }
     }
 
@@ -401,8 +412,22 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
                 return { query, result };
             }));
             const altEntries = altSettled.filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled').map(s => s.value);
-            if (altEntries.length > 0) return { result: await enrichWebSearchResult(mergeWebSearchResults(altEntries), altEntries[0].query, apiKey, onProgress), mode: 'google' };
+            if (altEntries.length > 0) {
+                info('performWebSearch: mode=google');
+                return { result: await enrichWebSearchResult(mergeWebSearchResults(altEntries), altEntries[0].query, apiKey, onProgress), mode: 'google' };
+            }
         } catch (err) { warn(`performWebSearch: alternative provider failed`, err); }
+    }
+
+    if (!allowPublicCrossRefFallback) {
+        info('performWebSearch: public CrossRef fallback disabled');
+        return {
+            result: {
+                text: 'No se pudo completar la busqueda web: no hay proveedor web disponible y el enriquecimiento CrossRef esta deshabilitado.',
+                sources: [],
+            },
+            mode: 'disabled',
+        };
     }
 
     onProgress?.({ type: 'provider_fallback', from: fallbackOrigin, to: 'crossref' });
@@ -413,11 +438,21 @@ export async function performWebSearch(queryOrQueries: string | string[], apiKey
         return { query, result };
     }));
     const publicEntries = publicSettled.filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled').map(s => s.value);
+    info('performWebSearch: mode=public');
     if (publicEntries.length === 0) return { result: { text: 'No se pudo completar la búsqueda externa.', sources: [] }, mode: 'public' };
     return { result: await enrichWebSearchResult(mergeWebSearchResults(publicEntries), queries[0], apiKey, onProgress), mode: 'public' };
 }
 
 export function buildWebSearchContext(result: SearchContextResult, mode: WebSearchMode): string {
+    if (mode === 'disabled') {
+        return [
+            'BUSQUEDA WEB NO EJECUTADA:',
+            'INSTRUCCIONES: No inventes fuentes ni URLs. Usa solo la informacion disponible en el documento y en el chat.',
+            '',
+            result.text.slice(0, 6000),
+        ].join('\n');
+    }
+
     const sourcesList = result.sources.slice(0, 8).map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`).join('\n');
     const excerpts = (result.sourceExcerpts ?? []).map((entry, index) => {
         const metaLines = [];

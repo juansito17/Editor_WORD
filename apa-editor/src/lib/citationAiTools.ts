@@ -283,33 +283,19 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
     // Always run the pure structural pass (first-mention rule, whitespace normalisation, etc.)
     // regardless of whether the AI model needs to run.
     const pureResult = correctInTextCitations(input.blocks);
-    const pureModified = countNetModifiedBlocks(input.blocks, pureResult.blocks);
 
-    if (!requiresCitationReview(pureResult.blocks)) {
-        // No broken citation patterns remain — pure pass is sufficient.
-        return {
-            blocks: pureResult.blocks,
-            explanation: pureModified > 0
-                ? `Se aplicaron correcciones estructurales APA 7 (primera mención con nombre completo, espaciado) en ${pureModified} bloque${pureModified === 1 ? '' : 's'}.`
-                : 'Citas sin patrones problemáticos, revisión omitida.',
-            modifiedBlocks: pureModified,
-            updates: [],
-        };
-    }
-    const internalInput: InternalInvokeCitationAiInput = { ...input, mode: 'correct' };
+    const internalInput: InternalInvokeCitationAiInput = { ...input, blocks: pureResult.blocks, mode: 'correct' };
     const raw = await invokeCitationAi(internalInput);
     const parsed = await parseCitationAiResponse<{ explanation?: string; updates?: CitationAiUpdate[] }>(raw, internalInput);
     const updates = Array.isArray(parsed.updates)
         ? parsed.updates.filter(update => Number.isInteger(update?.blockIndex) && typeof update?.newText === 'string')
         : [];
 
-    let modifiedBlocks = 0;
-    const updatedBlocks = input.blocks.map((block, index) => {
+    const updatedBlocks = pureResult.blocks.map((block, index) => {
         const update = updates.find(item => item.blockIndex === index);
         if (!update) return block;
         if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') return block;
         if (update.newText === block.text) return block;
-        modifiedBlocks += 1;
         return { ...block, text: update.newText };
     });
 
@@ -320,8 +306,8 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
 
     return {
         blocks: normalized.blocks,
-        explanation: parsed.explanation?.trim() || (modifiedBlocks > 0
-            ? `La IA revisó las citas intratextuales y aplicó cambios en ${modifiedBlocks} bloque${modifiedBlocks === 1 ? '' : 's'}.`
+        explanation: parsed.explanation?.trim() || (netModifiedBlocks > 0
+            ? `La IA revisó las citas intratextuales y aplicó cambios en ${netModifiedBlocks} bloque${netModifiedBlocks === 1 ? '' : 's'}.`
             : 'La IA revisó las citas intratextuales y no detectó cambios seguros para aplicar.'),
         modifiedBlocks: netModifiedBlocks,
         updates,

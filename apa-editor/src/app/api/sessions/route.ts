@@ -74,6 +74,7 @@ function removeFromIndex(id: string) {
 
 function readSessionMeta(filePath: string): SessionSummary | null {
   try {
+    const stat = fs.statSync(filePath);
     const fd = fs.openSync(filePath, 'r');
     const readSize = 16384;
     const buf = Buffer.alloc(readSize);
@@ -103,14 +104,22 @@ function readSessionMeta(filePath: string): SessionSummary | null {
       title: extractStr('title'),
       docTitle: extractStr('docTitle'),
       createdAt: extractNum('createdAt'),
-      updatedAt: extractNum('updatedAt') ?? extractNum('lastMessageAt'),
-      lastMessageAt: extractNum('lastMessageAt'),
+      updatedAt: extractNum('updatedAt') ?? extractNum('lastMessageAt') ?? stat.mtimeMs,
+      lastMessageAt: extractNum('lastMessageAt') ?? stat.mtimeMs,
       favorite: extractBool('favorite'),
       messageCount: 0,
     };
   } catch {
     return null;
   }
+}
+
+function sessionSortTime(session: SessionSummary): number {
+  return session.updatedAt ?? session.lastMessageAt ?? session.createdAt ?? 0;
+}
+
+function sessionIdFromFile(fileName: string): string {
+  return fileName.replace(/\.json$/i, '');
 }
 
 async function buildIndex(): Promise<SessionSummary[]> {
@@ -130,7 +139,7 @@ async function buildIndex(): Promise<SessionSummary[]> {
       }
     }
 
-    summaries.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    summaries.sort((a, b) => sessionSortTime(b) - sessionSortTime(a));
     await writeIndex(summaries);
     info(`[sessions] buildIndex complete: ${summaries.length} entries`);
     return summaries;
@@ -141,11 +150,31 @@ async function buildIndex(): Promise<SessionSummary[]> {
 }
 
 async function readAllSessions(forceRebuild = false): Promise<SessionSummary[]> {
-  // Force rebuild if requested or if index doesn't exist
   if (forceRebuild || !fs.existsSync(INDEX_FILE)) {
     return await buildIndex();
   }
-  return readIndex().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith('.json') && f !== '_index.json');
+  const fileIds = new Set(files.map(sessionIdFromFile));
+  const indexedById = new Map(readIndex().filter(s => s?.id && fileIds.has(s.id)).map(s => [s.id, s]));
+  let changed = indexedById.size !== readIndex().length;
+
+  for (const fileName of files) {
+    const id = sessionIdFromFile(fileName);
+    if (indexedById.has(id)) continue;
+    const summary = readSessionMeta(path.join(DATA_DIR, fileName));
+    if (summary) {
+      indexedById.set(summary.id, summary);
+      changed = true;
+    }
+  }
+
+  const sessions = Array.from(indexedById.values()).sort((a, b) => sessionSortTime(b) - sessionSortTime(a));
+  if (changed || sessions.length !== files.length) {
+    await writeIndex(sessions);
+  }
+  return sessions;
 }
 
 
