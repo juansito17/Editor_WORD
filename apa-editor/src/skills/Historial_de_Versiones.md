@@ -2,7 +2,7 @@
 name: Historial_de_Versiones
 role: restorative
 maxLoops: 1
-triggers: ["restaura", "recupera", "deja las que estaban", "vuelve a poner", "tenía antes", "historial de versiones"]
+triggers: []
 description: Úsalo para recuperar información, referencias, párrafos o datos que se hayan perdido en ediciones anteriores del documento o que el usuario mencione como "anteriores".
 planner_hints: "Usar cuando el usuario menciona contenido 'anterior', 'que se borró', 'que tenía antes' o pide recuperar algo de versiones previas. NO usar para ediciones o mejoras — es exclusivamente para restauración de contenido perdido."
 ---

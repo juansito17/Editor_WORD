@@ -3,7 +3,7 @@
  * Extracción de texto de PDFs y resolución de DOIs/URLs para generar referencias APA 7.
  */
 
-import { info } from './logger';
+import { info, warn } from './logger';
 import { collectGeminiApiKeys, parseGeminiAuth } from './geminiAuth';
 import path from 'node:path';
 
@@ -223,21 +223,31 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     return { text, title: url.split('/').pop() || url };
   }
   const html = await res.text();
+  info(`fetchUrlText: content retrieved from ${url} (${html.length} chars)`);
   const metadata: UrlContentMetadata = {};
-  try {
-    const { JSDOM } = await import('jsdom');
-    const { Readability } = await import('@mozilla/readability');
-    const dom = new JSDOM(html, { url });
-    const doc = dom.window.document;
-    metadata.title = (doc.querySelector('title')?.textContent?.trim() || doc.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim()) || undefined;
-    metadata.author = (doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || doc.querySelector('meta[property="article:author"]')?.getAttribute('content')?.trim()) || undefined;
-    metadata.date = (doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content')?.trim() || doc.querySelector('time')?.getAttribute('datetime')?.trim()) || undefined;
-    metadata.siteName = doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content')?.trim() || undefined;
 
-    const reader = new Readability(doc);
-    const article = reader.parse();
-    if (article?.textContent) return { text: normalizeWhitespace(article.textContent).slice(0, 12000), title: article.title || metadata.title || url, metadata };
-  } catch {}
+  // Optimizacion: Si el HTML es masivo (>600KB), JSDOM puede colgar el proceso o consumir demasiada RAM.
+  // En esos casos saltamos directamente al extractor liviano.
+  if (html.length > 600_000) {
+    warn(`fetchUrlText: HTML too large (${html.length} chars) for JSDOM, using lightweight fallback for ${url}`);
+  } else {
+    try {
+      const { JSDOM } = await import('jsdom');
+      const { Readability } = await import('@mozilla/readability');
+      const dom = new JSDOM(html, { url });
+      const doc = dom.window.document;
+      metadata.title = (doc.querySelector('title')?.textContent?.trim() || doc.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim()) || undefined;
+      metadata.author = (doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || doc.querySelector('meta[property="article:author"]')?.getAttribute('content')?.trim()) || undefined;
+      metadata.date = (doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content')?.trim() || doc.querySelector('time')?.getAttribute('datetime')?.trim()) || undefined;
+      metadata.siteName = doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content')?.trim() || undefined;
+
+      const reader = new Readability(doc);
+      const article = reader.parse();
+      if (article?.textContent) return { text: normalizeWhitespace(article.textContent).slice(0, 12000), title: article.title || metadata.title || url, metadata };
+    } catch (e) {
+      warn(`fetchUrlText: JSDOM/Readability failed for ${url}:`, e);
+    }
+  }
   const text = stripTags(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ''));
   return { text: normalizeWhitespace(decodeHtmlEntities(text)).slice(0, 8000), title: metadata.title || url, metadata };
 }

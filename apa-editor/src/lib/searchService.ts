@@ -396,8 +396,10 @@ export async function performWebSearch(
         if (!quotaError) {
             const entries = settled.filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled').map(s => s.value);
             if (entries.length > 0) {
-                info('performWebSearch: mode=google');
-                return { result: await enrichWebSearchResult(mergeWebSearchResults(entries), entries[0].query, apiKey, onProgress), mode: 'google' };
+                info(`performWebSearch: mode=google - starting enrichment for ${queries.length} queries`);
+                const enrichedResult = await enrichWebSearchResult(mergeWebSearchResults(entries), entries[0].query, apiKey, onProgress);
+                info('performWebSearch: mode=google - enrichment completed');
+                return { result: enrichedResult, mode: 'google' };
             }
         }
     }
@@ -481,4 +483,3 @@ export function buildWebSearchContext(result: SearchContextResult, mode: WebSear
         excerpts
     ].filter(Boolean).join('\n');
 }
-

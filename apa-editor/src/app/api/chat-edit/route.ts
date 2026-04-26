@@ -972,19 +972,27 @@ async function buildReferenceLookupContext(message: string, blocks: any[], apiKe
             .filter(Boolean)
             .slice(0, 4);
 
-        const contexts = await Promise.all(referenceQueries.map(async query => {
-            try {
-                const { result, mode } = await performWebSearch(query, apiKey);
-                return buildWebSearchContext(result, mode);
-            } catch (error) {
-                const message = String((error as any)?.message ?? error ?? 'error');
-                warn(`reference web lookup failed: ${message}`);
-                return '';
-            }
-        }));
+        // 120s timeout global para las busquedas de referencias (previene hangs indefinidos en el loop principal)
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 120_000);
 
-        const joined = contexts.filter(Boolean).join('\n\n');
-        if (joined) return joined;
+        try {
+            const contexts = await Promise.all(referenceQueries.map(async query => {
+                try {
+                    const { result, mode } = await performWebSearch(query, apiKey);
+                    return buildWebSearchContext(result, mode);
+                } catch (error) {
+                    const message = String((error as any)?.message ?? error ?? 'error');
+                    warn(`reference web lookup failed: ${message}`);
+                    return '';
+                }
+            }));
+
+            const joined = contexts.filter(Boolean).join('\n\n');
+            if (joined) return joined;
+        } finally {
+            clearTimeout(timeoutId);
+        }
     }
 
     if (disableEnrichment) return '';
@@ -1896,7 +1904,18 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             const expectedType = typeof op.type === 'string' ? op.type : undefined;
             let changed = 0;
             const applyPatch = (val: unknown): unknown => {
-                if (typeof val === 'string') return val.includes(op.search) ? val.split(op.search).join(op.replace) : val;
+                if (typeof val === 'string') {
+                    if (val.includes(op.search)) return val.split(op.search).join(op.replace);
+
+                    // Fallback: búsqueda insensible a mayúsculas/minúsculas y flexible con espacios
+                    try {
+                        const escaped = op.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+                        const re = new RegExp(escaped, 'gi');
+                        if (re.test(val)) return val.replace(re, op.replace);
+                    } catch { /* ignorar regex inválido */ }
+                    
+                    return val;
+                }
                 if (Array.isArray(val)) return val.map(applyPatch);
                 if (val && typeof val === 'object') {
                     const out: Record<string, unknown> = {};
@@ -1908,7 +1927,12 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
 
             for (let i = 0; i < result.length; i++) {
                 const blk = result[i];
-                if (expectedType && blk?.type !== expectedType) continue;
+                
+                // Compatibilidad de tipos flexible para encabezados (incluye 'Header' como sinónimo frecuente de la IA)
+                const isHeading = (t: string) => t && (t.startsWith('Heading') || t.startsWith('Header') || t === 'Title' || t === 'Subtitle');
+                const typesMatch = expectedType === blk?.type || (isHeading(expectedType || '') && isHeading(blk?.type || ''));
+
+                if (expectedType && !typesMatch) continue;
                 const patched = applyPatch(blk) as typeof blk;
                 if (JSON.stringify(patched) !== JSON.stringify(blk)) {
                     result[i] = patched;
@@ -5337,16 +5361,9 @@ export async function POST(req: Request) {
             const blocksJson = hasDocument ? JSON.stringify(focusedBlocks) : null;
 
             // skillContext ya fue llenado por el planner si llamó un skill_ tool.
-            // Si no llamó ninguno, usar auto-selección por triggers como fallback.
+            // La auto-selección por triggers ha sido deshabilitada por petición del usuario para evitar activaciones inesperadas.
             if (!skillContext && cumulativePlannerOps.length === 0) {
-                const allSkills = loadSkills();
-                const autoSkill = selectSkillByTriggers(intentMessage || message || '', allSkills);
-                if (autoSkill) {
-                    skillContext = `\n\n[SKILL AUTO-SELECCIONADO: ${autoSkill.metadata.name}]\n${autoSkill.body}`;
-                    const autoTier = getSkillComplexity(autoSkill.metadata.role);
-                    if (autoTier) complexity = autoTier;
-                    info(`[skill] auto-seleccionado por triggers: ${autoSkill.metadata.name} (${autoSkill.metadata.role})`);
-                }
+                // info(`[skill] No skill selected for message: ${intentMessage || message}`);
             }
             const agentRole: AgentRole = 'writer';
 

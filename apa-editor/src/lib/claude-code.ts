@@ -124,14 +124,16 @@ async function* runClaudeProcess(options: {
         ));
     });
 
+    let stdoutSnapshot = '';
     proc.on('close', (code, signal) => {
         if (code === 0 || (code === null && signal)) {
             // code=null + signal means killed by OS signal (e.g. SIGTERM from AbortSignal timeout) — treat as cancellation, not error
             exitResolve();
         } else {
+            const errorDetail = stderrOutput || stdoutSnapshot;
             exitReject(new Error(
                 `Claude Code terminó con código ${code}.` +
-                (stderrOutput ? ` stderr: ${stderrOutput.slice(0, 300)}` : '')
+                (errorDetail ? ` output: ${errorDetail.slice(0, 300)}` : '')
             ));
         }
     });
@@ -141,7 +143,9 @@ async function* runClaudeProcess(options: {
         let yieldedAnyText = false;
 
         for await (const chunk of proc.stdout) {
-            buffer += chunk.toString();
+            const chunkStr = chunk.toString();
+            stdoutSnapshot = (stdoutSnapshot + chunkStr).slice(-1000);
+            buffer += chunkStr;
             const lines = buffer.split('\n');
             buffer = lines.pop() ?? '';
 
