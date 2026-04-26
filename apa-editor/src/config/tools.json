@@ -236,6 +236,14 @@
         }
     },
     {
+        "name": "find_unused_references",
+        "description": "Encuentra referencias en la bibliografia final que NO son citadas en ningun bloque de texto del documento. Devuelve los indices de los bloques Reference huerfanos (sin citas en el cuerpo). Usala cuando el usuario pida eliminar referencias no usadas, limpiar la bibliografia, o detectar fuentes sobrantes.",
+        "parameters": {
+            "type": "object",
+            "properties": {}
+        }
+    },
+    {
         "name": "edit_chart",
         "description": "Edita o actualiza los datos, tipo o diseño de una gráfica existente en el documento. Úsala cuando el usuario pida cambiar, corregir o ajustar una gráfica. Las gráficas se almacenan en bloques Figure con un campo chartSpec; para editar, debes leer ese bloque, modificar el chartSpec y enviar un nuevo bloque chart-request en su lugar.",
         "parameters": {
@@ -253,7 +261,7 @@
     },
     {
         "name": "edit_document",
-        "description": "Aplica operaciones de reemplazo de texto al documento en memoria, sin esperar al editor principal. Úsala justo después de fetch_reference_content para corregir referencias cuyo contenido web difiere de la referencia actual. FORMATO OBLIGATORIO del parámetro 'ops': array de objetos con estos campos exactos: {\"type\": \"replace_text\", \"oldText\": \"<texto actual a reemplazar>\", \"newText\": \"<texto corregido>\"}. Ejemplo: ops=[{\"type\":\"replace_text\",\"oldText\":\"Auraba. (s.f.). Soluciones.\",\"newText\":\"A Urabá Logística. (1998). *Operaciones*. Recuperado de...\"}]. NO incluyas blockIndex. NUNCA uses campos 'operation', 'scope', 'operation_type'.",
+        "description": "Aplica correcciones textuales PUNTUALES a referencias en el documento, sin esperar al editor principal. SOLO para ajustes pequeños en bloques Reference (corregir un autor, año, título o URL tras verificar la fuente real). NO la uses para: añadir secciones nuevas, insertar párrafos, crear tablas, ni reemplazar bloques que no sean Reference. Para eso está el editor principal (devolvé ops en el JSON final). FORMATO OBLIGATORIO: ops=[{\"type\":\"replace_text\",\"oldText\":\"<frase exacta del bloque>\",\"newText\":\"<texto corregido>\"}]. El oldText debe ser una frase LITERAL del bloque Reference (10-200 caracteres). El newText debe ser similar en longitud al oldText.",
         "parameters": {
             "type": "object",
             "properties": {

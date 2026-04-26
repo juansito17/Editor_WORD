@@ -15,6 +15,7 @@ import {
   Undo2,
   User,
   X,
+  Check,
 } from 'lucide-react';
 import { ChatInputArea, type ChatInputAreaHandle } from './ChatInputArea';
 import {
@@ -478,17 +479,8 @@ function MessageProcessCard({
         ? 'text-sky-600'
         : 'text-neutral-600';
 
-  const sortedSteps = [...steps].sort((a, b) => {
-    const order = {
-      running: 0,
-      pending: 1,
-      failed: 2,
-      completed: 3,
-    };
-    const stateDiff = order[getDisplayStepState(a, msgFinished)] - order[getDisplayStepState(b, msgFinished)];
-    if (stateDiff !== 0) return stateDiff;
-    return a.stepIndex - b.stepIndex;
-  });
+  // Orden estrictamente cronológico
+  const sortedSteps = [...steps].sort((a, b) => a.stepIndex - b.stepIndex);
 
   return (
     <div className="mb-2 rounded-lg border border-neutral-200 text-xs overflow-hidden font-mono">
@@ -556,34 +548,59 @@ function MessageProcessCard({
           )}
 
           {sortedSteps.length > 0 && (
-            <div className="space-y-1">
+            <div className="relative pl-1.5 space-y-3 py-1">
               {sortedSteps.map((step, stepIdx) => {
                 const safeStepLabel = repairVisibleText(step.label);
                 const safeStepDetail = repairVisibleText(step.detail);
                 const state = getDisplayStepState(step, msgFinished);
-                const tone = state === 'failed'
+                
+                const isLast = stepIdx === sortedSteps.length - 1;
+                
+                // Iconos y colores según el estado
+                const statusColor = state === 'failed'
+                  ? 'bg-amber-100 border-amber-400 text-amber-600'
+                  : state === 'running'
+                    ? 'bg-blue-100 border-blue-500 text-blue-600'
+                    : state === 'completed'
+                      ? 'bg-emerald-100 border-emerald-500 text-emerald-600'
+                      : 'bg-neutral-100 border-neutral-300 text-neutral-400';
+                      
+                const textColor = state === 'failed'
                   ? 'text-amber-700'
                   : state === 'running'
-                    ? 'text-blue-600'
+                    ? 'text-blue-700'
                     : state === 'completed'
-                      ? 'text-emerald-600'
+                      ? 'text-neutral-800'
                       : 'text-neutral-500';
-                const bullet = state === 'failed'
-                  ? '!'
-                  : state === 'running'
-                    ? '...'
-                    : state === 'completed'
-                      ? '?'
-                      : '•';
 
                 return (
-                  <div key={`${step.stepIndex}-${stepIdx}`} className="rounded-md border border-neutral-100 bg-white px-2 py-1.5">
-                    <div className={`flex items-start gap-2 text-[10px] ${tone}`}>
-                      <span className="mt-0.5 shrink-0 font-semibold">{bullet}</span>
-                      <div className="min-w-0">
-                        <div className="font-medium">{safeStepLabel}</div>
-                        {safeStepDetail && <p className="mt-0.5 text-neutral-400 whitespace-pre-wrap">{safeStepDetail}</p>}
+                  <div key={`${step.stepIndex}-${stepIdx}`} className="relative flex items-start gap-2.5">
+                    {/* Columna izquierda: Icono y línea */}
+                    <div className="relative flex flex-col items-center w-5 shrink-0">
+                      <div className={`flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] ${statusColor} z-10 bg-white`}>
+                        {state === 'failed' ? (
+                          <span className="text-[10px] font-bold">!</span>
+                        ) : state === 'running' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : state === 'completed' ? (
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        ) : (
+                          <div className="h-1.5 w-1.5 rounded-full bg-neutral-300" />
+                        )}
                       </div>
+                      {!isLast && (
+                        <div className={`absolute top-5 w-[2px] h-[calc(100%+12px)] ${state === 'completed' ? 'bg-emerald-200' : 'bg-neutral-200'}`} />
+                      )}
+                    </div>
+
+                    {/* Columna derecha: Contenido del paso */}
+                    <div className={`flex-1 text-[11px] min-w-0 pt-0.5 pb-2 ${textColor}`}>
+                      <div className={`font-medium ${state === 'running' ? 'font-semibold text-blue-700' : ''}`}>{safeStepLabel}</div>
+                      {safeStepDetail && (
+                        <p className={`mt-1 whitespace-pre-wrap ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} bg-white/50 rounded-sm leading-relaxed`}>
+                          {safeStepDetail}
+                        </p>
+                      )}
                     </div>
                   </div>
                 );

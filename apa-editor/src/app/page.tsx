@@ -353,6 +353,7 @@ export default function Home() {
   const lastThinkingFlushRef = useRef<number>(0);
   const streamedTextRef = useRef<string>('');
   const lastDeltaFlushRef = useRef<number>(0);
+  const streamingActiveRef = useRef<boolean>(false);
   const [uploadPendingFile, setUploadPendingFile] = useState<File | null>(null);
   const [showUploadModeDialog, setShowUploadModeDialog] = useState(false);
   // • Medición real de alturas para paginación fiel •
@@ -1185,6 +1186,9 @@ export default function Home() {
   const saveSessionsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!currentSessionId || chatThread.length === 0) return;
+    // Evitar setSessions durante streaming activo para prevenir cascadas de re-renders
+    // que pueden exceder el límite de profundidad de actualizaciones de React.
+    if (streamingActiveRef.current) return;
     setSessions(prev => {
       const existing = prev.find(s => s.id === currentSessionId);
       const session: ChatSession = {
@@ -1888,6 +1892,8 @@ ${baseMsg}` : ''}`
     // Insertar placeholder de pensando • se reemplazar• con la respuesta animada
     setChatthread(prev => [...prev, { role: 'assistant', content: '__thinking__' }]);
 
+    streamingActiveRef.current = true;
+
     try {
       const response = await fetch('/api/chat-edit', {
         method: 'POST',
@@ -2417,7 +2423,10 @@ ${baseMsg}` : ''}`
       }
     } finally {
       abortControllerRef.current = null;
+      streamingActiveRef.current = false;
       setIsChatting(false);
+      // Forzar re-render para que el efecto de sesión guarde el estado final
+      setChatthread(prev => [...prev]);
     }
   };
 
@@ -2957,6 +2966,33 @@ ${baseMsg}` : ''}`
               )}
             </div>
           </div>
+
+          {/* Banner de cambios resaltados */}
+          {highlightedBlocks.size > 0 && (
+            <div className="mb-4 flex w-full max-w-204 items-center justify-between rounded-lg border-2 border-amber-400 bg-amber-50 px-5 py-3 shadow-md animate-in fade-in slide-in-from-top-2">
+              <div className="flex items-center gap-3">
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-400 text-white text-sm font-bold">
+                  {highlightedBlocks.size}
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-amber-900">
+                    {highlightedBlocks.size === 1
+                      ? '1 bloque modificado'
+                      : `${highlightedBlocks.size} bloques modificados`}
+                  </p>
+                  <p className="text-xs text-amber-700">
+                    Los cambios estan resaltados en amarillo. Revisa cada bloque antes de exportar.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={(e) => { e.stopPropagation(); setHighlightedBlocks(new Set()); setChangedBlockTexts(new Map()); }}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-100 transition-colors"
+              >
+                Entendido
+              </button>
+            </div>
+          )}
 
           {/* Overlay de carga flotante */}
           {isProcessing && (

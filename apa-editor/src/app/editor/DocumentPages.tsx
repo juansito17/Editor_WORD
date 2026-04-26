@@ -204,12 +204,13 @@ export function DocumentPages({
                       : isHighlighted
                         ? {
                             position: 'relative',
-                            borderLeft: '3px solid rgb(99,102,241)',
+                            borderLeft: '4px solid rgb(217,119,6)',
                             paddingLeft: '10px',
-                            marginLeft: '-13px',
+                            marginLeft: '-14px',
                             background:
-                              'linear-gradient(to right, rgba(99,102,241,0.07) 0%, rgba(99,102,241,0.02) 60%, transparent 100%)',
+                              'linear-gradient(to right, rgba(251,191,36,0.35) 0%, rgba(251,191,36,0.18) 50%, rgba(251,191,36,0.04) 100%)',
                             borderRadius: '0 4px 4px 0',
+                            boxShadow: 'inset 0 0 0 1px rgba(251,191,36,0.15)',
                           }
                         : undefined;
 

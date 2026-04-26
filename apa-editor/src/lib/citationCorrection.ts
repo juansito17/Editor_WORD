@@ -3,6 +3,8 @@ type CitationReference = {
     year: string;
     /** Full institutional name extracted from the reference block text (e.g. "Cámara Colombiana de Comercio Electrónico") */
     fullName?: string;
+    /** Block index of the Reference block this entry came from. */
+    blockIndex?: number;
 };
 
 export type CitationCorrectionResult = {
@@ -227,11 +229,12 @@ function buildReferenceIndex(blocks: any[]): Map<string, CitationReference> {
     const index = new Map<string, CitationReference>();
 
     blocks
-        .filter(block => block?.type === 'Reference' && block?.metadata?.author && block?.metadata?.year)
-        .forEach(block => {
+        .forEach((block, blockIndex) => {
+            if (block?.type !== 'Reference' || !block?.metadata?.author || !block?.metadata?.year) return;
             const ref: CitationReference = {
                 author: String(block.metadata.author).trim(),
                 year: String(block.metadata.year).trim(),
+                blockIndex,
             };
 
             const normYear = ref.year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
@@ -691,4 +694,99 @@ export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorr
     });
 
     return { blocks: updatedBlocks, modifiedBlocks, modifiedCitations };
+}
+
+export type UnusedReference = {
+    blockIndex: number;
+    author: string;
+    year: string;
+    referenceText: string;
+};
+
+export type UnusedReferencesResult = {
+    unusedReferences: UnusedReference[];
+    totalReferences: number;
+};
+
+/** Encuentra referencias en la bibliografia que NO son citadas en ningun bloque de texto.
+ *  Usa el mismo motor de deteccion de citas que auditInTextCitations:
+ *  PARENTHETICAL_CITATION_RE + findNarrativeCitationCandidates + resolveReference. */
+export function findUnusedReferences(blocks: any[]): UnusedReferencesResult {
+    const refBlocks = blocks
+        .map((block, index) => ({ block, index }))
+        .filter(({ block }) => block?.type === 'Reference' && block?.metadata?.author && block?.metadata?.year);
+
+    if (refBlocks.length === 0) {
+        return { unusedReferences: [], totalReferences: 0 };
+    }
+
+    // Build reference index (identical to the one used by audit/correction)
+    const index = buildReferenceIndex(blocks);
+
+    // Track which reference block indices are cited at least once
+    const citedIndices = new Set<number>();
+
+    // Process all text blocks using the same extraction as auditInTextCitations
+    for (let bi = 0; bi < blocks.length; bi++) {
+        const block = blocks[bi];
+
+        const texts: string[] = [];
+        if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') texts.push(String(block.text));
+        if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string') texts.push(String(block.metadata.note));
+
+        for (const sourceText of texts) {
+            const narrativeRanges = getNarrativeCitationRanges(sourceText);
+
+            // 1. Parenthetical citations (same extraction as auditParentheticalCitations)
+            const regex = cloneRegex(PARENTHETICAL_CITATION_RE);
+            let match: RegExpExecArray | null;
+            while ((match = regex.exec(sourceText)) !== null) {
+                const start = match.index;
+                const end = start + match[0].length;
+                if (narrativeRanges.some(r => start >= r.start && end <= r.end)) continue;
+
+                const inner = match[1];
+                const parts = String(inner).split(';').map((p: string) => p.trim()).filter(Boolean);
+
+                for (const part of parts) {
+                    const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
+                    if (!yearMatch) continue;
+
+                    const yearText = yearMatch[1];
+                    const authorCue = part.slice(0, yearMatch.index).replace(/,\s*$/, '').trim();
+                    if (!authorCue) continue;
+
+                    const ref = resolveReference(index, authorCue, yearText);
+                    if (ref && typeof ref.blockIndex === 'number') {
+                        citedIndices.add(ref.blockIndex);
+                    }
+                }
+            }
+
+            // 2. Narrative citations (same extraction as auditNarrativeCitations)
+            for (const candidate of findNarrativeCitationCandidates(sourceText)) {
+                const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
+                if (ref && typeof ref.blockIndex === 'number') {
+                    citedIndices.add(ref.blockIndex);
+                }
+            }
+        }
+    }
+
+    const unused: UnusedReference[] = [];
+    for (const { block, index: blockIndex } of refBlocks) {
+        if (!citedIndices.has(blockIndex)) {
+            unused.push({
+                blockIndex,
+                author: String(block.metadata.author).trim(),
+                year: String(block.metadata.year).trim(),
+                referenceText: String(block.text ?? '').slice(0, 120),
+            });
+        }
+    }
+
+    return {
+        unusedReferences: unused,
+        totalReferences: refBlocks.length,
+    };
 }

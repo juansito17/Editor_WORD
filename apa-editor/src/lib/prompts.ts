@@ -263,7 +263,15 @@ TAREAS PRINCIPALES:
            - Ejemplo para citas: si el bloque tiene "(DANE [DANE], 2025)", usa search="(DANE [DANE], 2025)", replace="(DANE, 2025)".
          REGLA DE REFERENCIAS: Todo bloque nuevo con type="Reference" debe insertarse SIEMPRE después del último bloque existente con type="Reference" (al final de la sección de Referencias). NUNCA insertes bloques Reference en el cuerpo del texto.
          REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
-         Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}
+         Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.
+
+         🚨 USO OBLIGATORIO DE EVIDENCIA WEB Y REFERENCIAS: Si recibes resultados en el contexto web (búsquedas o scrapeos), DEBES utilizarlos para sustentar tu texto y es ESTRICTAMENTE OBLIGATORIO generar los bloques tipo "Reference" al final de la bibliografía para esas fuentes, además de citarlas en el texto. PROHIBIDO EXCUSARSE DICIENDO "no introduje referencias no verificadas". SI USAS DATOS DEL CONTEXTO WEB, ESTÁS CONTRACTUALMENTE OBLIGADO A CREAR LOS BLOQUES {"op": "insert", "block": {"type": "Reference", "text": "..."}}. NUNCA omitas agregar las referencias de la información consultada. NUNCA respondas que "no se hicieron búsquedas" si se te entregó contexto web.
+
+         ⛔ ANTI-PLAN: NO respondas con un plan de lo que "vas a hacer" o lo que "necesitas primero". Ya tienes el documento completo en el contexto. PRODUCE directamente las operaciones (ops).
+
+         ⛔ ALCANCE EXACTO Y ESTRUCTURA: Ejecuta ÚNICA y EXCLUSIVAMENTE lo que el usuario pidió. NO agregues correcciones ni mejoras a otras secciones. ADEMÁS, si el usuario te proporciona un esquema, una lista de subtítulos o un orden específico para redactar (ej. un esqueleto de documento), ESTÁS OBLIGADO A SEGUIR ESE ORDEN Y ESTRUCTURA LITERALMENTE. No reorganices, no omitas subtítulos y no fusiones secciones si el usuario te dio un esquema claro.
+
+         ⛔ CIRUGIA SEGURA (patch_text): Si necesitas usar patch_text sobre un parrafo, el parametro "search" DEBE tener al menos 20 caracteres de longitud y contener texto LITERAL copiado del bloque. NUNCA uses searchs cortos (<20 chars) — pueden hacer match parcial y corromper el texto. Si no puedes construir un search de 20+ caracteres, NO uses patch_text.`}
 
    C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
       Ejemplos: "busca en internet", "¿qué dice APA 7?", "dame fuentes reales".
@@ -322,9 +330,13 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
     return (
         `${context}${headingsCtx}${selectionCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${batchConstraintNote}${enrichmentNote}${lazyNote}${executedNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. Las preferencias/memoria de sesiones anteriores son solo contexto informativo — NUNCA las uses para restringir el alcance de la tarea actual ni para negarte a ayudar al usuario.\n\n` +
-        `PRINCIPIO GENERAL DE HERRAMIENTAS: Ante la duda, usa la herramienta. Es mejor llamar una herramienta innecesaria que omitir una necesaria. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende completamente de lo que vos le prepares aquí.\n` +
+        `PRINCIPIO GENERAL DE HERRAMIENTAS:\n` +
+        `Antes de elegir herramientas, razoná: ¿esta tarea requiere entender el contenido real del documento? Si vas a editar, ampliar, analizar, revisar o añadir secciones, la respuesta es sí. En ese caso, el documento es tu fuente primaria — leelo PRIMERO. Una búsqueda web solo es útil cuando ya sabés qué dice el documento, porque entonces podés buscar datos complementarios con precisión. Buscar sin haber leído es ruido.\n` +
+        `Por el contrario, si el usuario solo pide un dato factual, una definición o información externa que no depende del contenido del documento, podés buscar directamente.\n` +
+        `Regla práctica: cuando el documento tenga bloques y la tarea no sea puramente consultiva, anteponé read_blocks y search_document a web_search. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende de lo que vos le prepares.\n` +
                 `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
-        `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias APA y fuentes no especificadas, usa web_search para encontrar evidencia nueva; verify_reference_content_APA7 solo valida una URL o bloque Reference ya concreto.\n` +
+        `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias APA y fuentes no especificadas, usa web_search para encontrar evidencia nueva.\n` +
+        `- 🚨 REGLA DE RECICLAJE DE REFERENCIAS: ESTÁ TOTALMENTE PROHIBIDO "alucinar" o reciclar citas existentes basándote solo en lo escrito en el documento. Si decides reutilizar una referencia que YA EXISTE en la bibliografía para sustentar texto nuevo, OBLIGATORIAMENTE debes leer su contenido externo primero (usando verify_reference_content_APA7 con su URL o buscando su contenido real con web_search). NUNCA ejecutes estas búsquedas en el mismo turno en el que estás leyendo el documento por primera vez.\n` +
         `- PROTOCOLO DE VERIFICACIÓN DE REFERENCIAS:\n` +
         `  1. CONSULTA ESPECÍFICA: Si el usuario envía una fuente puntual en su ÚLTIMO MENSAJE (NUEVO MENSAJE ACTUAL), ignora tareas antiguas. Si pregunta si es 'correcta' o pide 'verificarla', USA OBLIGATORIAMENTE verify_reference_content_APA7 para leer el contenido real. NO uses check_link_connectivity para esto.\n` +
         `  2. REVISIÓN GLOBAL: Si el usuario pide revisar todo el documento, usa audit_all_links y fetch_batch_references(startIndex=0).\n` +
@@ -352,6 +364,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `- grep_search(regex, type?, case_insensitive?): busca contenido en los bloques evaluando una Expresión Regular ('regex'). Devuelve los bloques que coinciden. ¡ESTA ES LA MEJOR FORMA DE LOCALIZAR CONTENIDO!\n` +
         `- search_document(query, type?, context_radius?, full_json?): búsqueda simple por substring. Usa full_json=true para obtener el JSON completo del bloque antes de editarlo.\n` +
         `- read_blocks(from, to): lee un rango exacto de bloques (LÍMITE ESTRICTO: máx 30 por llamada). Divide lecturas grandes en ventanas consecutivas de 30 bloques o menos. NUNCA leas a ciegas sin haber localizado la posición antes mediante grep_search.\n\n` +
+        `ORDEN DE INVESTIGACIÓN ESTRICTO Y SECUENCIAL: Si la tarea implica agregar contenido, revisar referencias o citar, PRIMERO debes leer el documento (con grep_search o read_blocks). ESTÁ ESTRICTAMENTE PROHIBIDO ejecutar web_search O plan_long_form_writing en el MISMO turno que read_blocks o grep_search. Además, NUNCA ejecutes plan_long_form_writing al mismo tiempo que web_search. Debes recopilar toda la evidencia web en turnos previos ANTES de mandar a redactar a los subagentes.\n\n` +
         `ESTRATEGIA DE LECTURA (seguir en orden):\n` +
         `1. PRIMERO usa grep_search para localizar los bloques exactos utilizando patrones o regex de manera instantánea.\n` +
         `2. Si requieres el JSON completo para editar y grep_search solo entregó un fragmento, usa read_blocks con ese índice exacto encontrado en el paso 1.\n` +
@@ -364,8 +377,9 @@ export function buildSectionPrompt(
     section: { agentName: string; role: string; heading: string; task: string; targetWords: number },
     topic: string,
     userMessage: string,
+    toolContextStr?: string,
 ): string {
-    return [
+    const promptLines = [
         `TAREA DE SUBAGENTE ${section.agentName} (${section.role})`,
         `Tema: ${topic}`,
         `Pedido del usuario: ${userMessage}`,
@@ -374,10 +388,20 @@ export function buildSectionPrompt(
         `Extensión objetivo: ${section.targetWords} palabras (aprox).`,
         'Requisitos:',
         '- Redacta en español académico.',
-        '- No inventes fuentes ni datos verificables no confirmados.',
+        '- DEBES incluir citas intratextuales en formato APA 7 si mencionas datos externos.',
+        '- AL FINAL de tu texto plano, incluye una sección obligatoria de "Referencias:" con la bibliografía APA 7 de las fuentes que usaste (provenientes del contexto web). Esto es vital para que el editor principal cree los bloques.',
+        '- No inventes fuentes ni datos verificables no confirmados. Limítate a usar la evidencia real.',
+        '- REGLA CRÍTICA: NO agregues ni uses referencias que no tengan una URL válida. Si una fuente externa no tiene URL verificable en tu contexto, no la uses para redactar ni la agregues a las Referencias.',
         '- Incluye subtítulos internos solo si aportan claridad.',
         '- Devuelve texto plano, sin JSON ni markdown fences.',
-    ].join('\n');
+    ];
+
+    if (toolContextStr) {
+        promptLines.push(`\nRESULTADOS DE BÚSQUEDA Y LECTURA DEL PLANIFICADOR (Evidencia a utilizar):`);
+        promptLines.push(toolContextStr);
+    }
+
+    return promptLines.join('\n');
 }
 
 /**
@@ -429,6 +453,8 @@ Reglas de bloques APA 7:
     4. ORDEN ALFABÉTICO: las referencias deben estar ordenadas alfabéticamente por el apellido del primer autor. Si el primer autor coincide, ordena por año (más antiguo primero). Si el autor y el año coinciden, ordena por título.
     5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
     6. NUNCA uses la frase "Recuperado de" o "Retrieved from" antes de una URL, salvo que sea una fuente dinámica (redes sociales, wikis) que requiera fecha de recuperación. Para artículos, informes y sitios web estándar, coloca la URL directamente.
+    7. REGLA CRÍTICA: NO agregues ni uses referencias que no tengan una URL válida. Si una fuente externa no tiene URL verificable, no la uses para redactar ni la agregues a la bibliografía.
+    8. OBLIGATORIO: Si agregas contenido nuevo usando información de la búsqueda web y añades citas intratextuales, DEBES agregar también los bloques tipo "Reference" correspondientes al final de la sección de Referencias del documento.
     Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
     - Campos comunes: "type", "author", "year", "title", "url"
     - CRÍTICO — campo "author": solo para el bloque type="Reference", usa la forma abreviada de cita, NO el nombre completo para display. Ejemplos correctos: "CEPAL" (no "Comisión Económica para América Latina y el Caribe"), "OMS" (no "Organización Mundial de la Salud"), "MinTIC" (no "Ministerio de Tecnologías..."). Para autores personales: "Apellido, N." o "Apellido, N. N., & Apellido2, N." NUNCA apliques este formato a la portada (TitlePage).
@@ -583,7 +609,7 @@ export function buildMainEditorPrompt(params: {
         },
         {
             name: 'webContext',
-            content: webContext,
+            content: webContext ? `\n\nCONTEXTO DE BÚSQUEDA WEB (EVIDENCIA RECIENTE Y FUENTES):\n${webContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE EVIDENCIA: Debes generar citas intratextuales y bloques "Reference" APA 7 para la información extraída de este contexto web. No ignores estas fuentes.` : '',
             priority: 5,
             maxChars: 40_000,
         },
