@@ -36,6 +36,7 @@ import { claudeCodeDefinition } from './providers/claude-code';
 import { zaiDefinition } from './providers/zai';
 import { openaiCodexDefinition } from './providers/openai-codex';
 import { ollamaDefinition } from './providers/ollama';
+import { deepseekDefinition } from './providers/deepseek';
 
 /**
  * Array central de providers disponibles.
@@ -49,6 +50,7 @@ export const PROVIDER_REGISTRY: ProviderDefinition[] = [
     zaiDefinition,
     openaiCodexDefinition,
     ollamaDefinition,
+    deepseekDefinition,
 ];
 
 /**
@@ -63,6 +65,7 @@ export const PROVIDER_IDS = [
     'zai',
     'openai-codex',
     'ollama',
+    'deepseek',
 ] as const;
 
 export type AiProviderId = typeof PROVIDER_IDS[number];

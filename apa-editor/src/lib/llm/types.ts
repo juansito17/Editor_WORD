@@ -22,6 +22,9 @@ export {
     hasCodexToken,
 } from './providers/openai-codex';
 
+export type { DeepSeekModelId } from './providers/deepseek';
+export { DEEPSEEK_DEFAULT_MODEL } from './providers/deepseek';
+
 export interface LLMMessage {
     role: 'user' | 'assistant';
     content: string;

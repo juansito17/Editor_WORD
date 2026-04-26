@@ -319,7 +319,7 @@ function getCitationAuditCounts(audit: CitationAuditSummary | null | undefined):
 
 function buildCitationAuditIssuePreview(audit: CitationAuditSummary | null | undefined): string[] {
     if (!audit || !Array.isArray(audit.issues)) return [];
-    return audit.issues.slice(0, 5).map((issue, index) => {
+    return audit.issues.slice(0, 20).map((issue, index) => {
         const item = issue && typeof issue === 'object' ? issue as Record<string, unknown> : {};
         const citationText = typeof item.citationText === 'string' ? item.citationText : `cita ${index + 1}`;
         const blockIndex = typeof item.blockIndex === 'number' ? `bloque ${item.blockIndex}` : 'bloque sin indice';
@@ -1155,6 +1155,7 @@ async function inferLongFormSubagentPlanWithAi(params: {
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    deepseekModel?: string;
     signal?: AbortSignal;
 }): Promise<LongFormSubagentPlan | null> {
     const plannerSkill = findSkill('longform_planner');
@@ -1239,6 +1240,7 @@ async function generateWithProvider(params: {
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    deepseekModel?: string;
     signal?: AbortSignal;
 }): Promise<string> {
     const llm = createProvider({
@@ -1262,6 +1264,7 @@ async function generateWithProvider(params: {
         codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
         ollamaBaseUrl: params.ollamaBaseUrl,
         ollamaModelId: params.ollamaModelId,
+        deepseekModel: params.deepseekModel,
     });
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }], { signal: params.signal });
 }
@@ -1291,6 +1294,7 @@ export async function runLongFormSubagents(params: {
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    deepseekModel?: string;
     signal?: AbortSignal;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
@@ -1374,6 +1378,7 @@ export async function runLongFormSubagents(params: {
                         codexNativeWebSearchContextSize: params.codexNativeWebSearchContextSize,
                         ollamaBaseUrl: params.ollamaBaseUrl,
                         ollamaModelId: params.ollamaModelId,
+                        deepseekModel: params.deepseekModel,
                     }),
                     timeoutMs,
                     `subagente ${section.agentName}`,
@@ -1724,8 +1729,25 @@ export async function buildNoToolsRetryHintWithAi(params: {
  *   - {op:"move", from:N, to:N}            — mueve el bloque de `from` a `to`
  */
 // Extrae todo el texto plano de un bloque (recursivo, para búsqueda por contenido)
+function normalizeUnicode(text: string): string {
+    return text
+        .replace(/“/g, '"')   // left double quote  "
+        .replace(/”/g, '"')   // right double quote "
+        .replace(/‘/g, "'")   // left single quote  '
+        .replace(/’/g, "'")   // right single quote '
+        .replace(/–/g, '-')   // en dash
+        .replace(/—/g, '-')   // em dash
+        .replace(/ /g, ' ')   // non-breaking space
+        .replace(/­/g, '')    // soft hyphen
+        .replace(/…/g, '...') // horizontal ellipsis
+        .replace(/•/g, '-')   // bullet
+        .replace(/·/g, '-')   // middle dot
+        .replace(/​/g, '')    // zero-width space
+        .replace(/﻿/g, '');   // BOM/zero-width no-break space
+}
+
 function extractBlockTextForSearch(obj: any): string {
-    if (typeof obj === 'string') return obj;
+    if (typeof obj === 'string') return normalizeUnicode(obj);
     if (Array.isArray(obj)) return obj.map(extractBlockTextForSearch).join(' ');
     if (obj && typeof obj === 'object') return Object.values(obj).map(extractBlockTextForSearch).join(' ');
     return '';
@@ -1795,17 +1817,26 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     warn('applyOps', w);
                 } else {
                     const original = result[op.index];
-                    result[op.index] = {
-                        ...op.block,
-                        commentIds: op.block.commentIds ?? original?.commentIds,
-                    };
+                    // Guard: evitar reemplazo destructivo de contenido textual
+                    const origText = typeof original?.text === 'string' ? original.text : '';
+                    const newText = typeof op.block?.text === 'string' ? op.block.text : '';
+                    if (origText.length > 100 && newText.length < origText.length * 0.15 && newText.length < 60) {
+                        const w = `Op modify[${op.index}]: rechazada por riesgo de pérdida de contenido (original ${origText.length} chars → nuevo ${newText.length} chars).`;
+                        warnings.push(w);
+                        warn('applyOps', w);
+                    } else {
+                        result[op.index] = {
+                            ...op.block,
+                            commentIds: op.block.commentIds ?? original?.commentIds,
+                        };
+                    }
                 }
             }
         } else if (op.op === 'replace_text' && typeof op.search === 'string' && op.block) {
             // Encuentra el primer bloque cuyo contenido contiene la frase buscada
-            // Multi-tier fallback inspirado en Cline's lineTrimmedFallbackMatch + blockAnchorFallbackMatch
-            const searchLower = op.search.toLowerCase();
-            const normalizeWS = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+            // Multi-tier fallback: exact → whitespace → anchor → keyword → fuzzy
+            const searchLower = normalizeUnicode(op.search).toLowerCase();
+            const normalizeWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, ' ').trim().toLowerCase();
 
             // Normalización de citas para mejor matching
             const normalizeCitations = (text: string) => {
@@ -1843,55 +1874,33 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                            (t.includes(anchorNormalized) && t.includes(tailNormalized));
                 });
             }
-            // Tier 4: similitud Jaccard — para frases con variaciones menores
-            // Inspirado en Cline lineTrimmedFallbackMatch + OpenClaw seekSequence
+            // Tier 4: keyword fallback — si el search fue fabricado de memoria,
+            // buscar el bloque que contenga las 3+ palabras clave mas largas
             if (targetIdx === -1) {
-                const tokenize = (s: string) => normalizeCitations(s).toLowerCase().replace(/[^\w\s]/g, ' ').split(/\s+/).filter(Boolean);
-                const searchTokens = new Set(tokenize(op.search));
-                if (searchTokens.size >= 8) { // mínimo 8 tokens para evitar falsos positivos
-                    let bestScore = 0;
-                    let bestIdx = -1;
-                    let secondScore = 0;
-                    result.forEach((b: any, i: number) => {
-                        const blockTokens = new Set(tokenize(extractBlockTextForSearch(b)));
-                        const intersection = [...searchTokens].filter(t => blockTokens.has(t)).length;
-                        const union = new Set([...searchTokens, ...blockTokens]).size;
-                        const jaccard = union > 0 ? intersection / union : 0;
-                        if (jaccard > bestScore) { secondScore = bestScore; bestScore = jaccard; bestIdx = i; }
-                        else if (jaccard > secondScore) { secondScore = jaccard; }
+                const keyWords = searchLower.split(/\s+/).filter((w: string) => w.length > 5).slice(0, 5);
+                if (keyWords.length >= 3) {
+                    targetIdx = result.findIndex((b: any) => {
+                        const t = extractBlockTextForSearch(b).toLowerCase();
+                        return keyWords.every((kw: string) => t.includes(kw));
                     });
-                    // Usar solo si hay un claro ganador (> 0.82) y no hay ambigüedad (segundo < 0.65)
-                    if (bestScore >= 0.82 && secondScore < 0.65) {
-                        targetIdx = bestIdx;
-                    }
-                }
-                // Tier 5: similitud de caracteres (Levenshtein-like) para variaciones pequeñas
-                if (targetIdx === -1 && op.search.length > 20) {
-                    const searchClean = normalizeCitations(op.search).replace(/\s+/g, ' ').replace(/[^\w\s]/g, '').toLowerCase();
-                    let bestSimilarity = 0;
-                    let bestIdx = -1;
-                    result.forEach((b: any, i: number) => {
-                        const blockClean = normalizeCitations(extractBlockTextForSearch(b)).replace(/\s+/g, ' ').replace(/[^\w\s]/g, '').toLowerCase();
-                        // Simple similitud de superposición de caracteres
-                        const intersection = searchClean.split('').filter(c => blockClean.includes(c)).length;
-                        const similarity = intersection / Math.max(searchClean.length, blockClean.length);
-                        if (similarity > bestSimilarity && similarity > 0.7) {
-                            bestSimilarity = similarity;
-                            bestIdx = i;
-                        }
-                    });
-                    if (bestSimilarity >= 0.85) {
-                        targetIdx = bestIdx;
-                    }
                 }
             }
 
             if (targetIdx !== -1) {
                 const original = result[targetIdx];
-                result[targetIdx] = {
-                    ...op.block,
-                    commentIds: op.block.commentIds ?? original?.commentIds,
-                };
+                // Guard: evitar reemplazo destructivo de contenido textual
+                const origTextReplace = typeof original?.text === 'string' ? original.text : '';
+                const newTextReplace = typeof op.block?.text === 'string' ? op.block.text : '';
+                if (origTextReplace.length > 100 && newTextReplace.length < origTextReplace.length * 0.15 && newTextReplace.length < 60) {
+                    const w = `Op replace_text[${targetIdx}]: rechazada por riesgo de pérdida de contenido (original ${origTextReplace.length} chars → nuevo ${newTextReplace.length} chars).`;
+                    warnings.push(w);
+                    warn('applyOps', w);
+                } else {
+                    result[targetIdx] = {
+                        ...op.block,
+                        commentIds: op.block.commentIds ?? original?.commentIds,
+                    };
+                }
             } else {
                 const actualTexts = result.map((b: any, i: number) =>
                     `[${i}] ${extractBlockTextForSearch(b).slice(0, 100)}`
@@ -1905,15 +1914,21 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             let changed = 0;
             const applyPatch = (val: unknown): unknown => {
                 if (typeof val === 'string') {
-                    if (val.includes(op.search)) return val.split(op.search).join(op.replace);
+                    const normalizedVal = normalizeUnicode(val);
+                    const normalizedSearch = normalizeUnicode(op.search);
+                    if (normalizedVal.includes(normalizedSearch)) {
+                        // Case-insensitive replace preserving original casing
+                        const idx = normalizedVal.indexOf(normalizedSearch);
+                        return val.slice(0, idx) + op.replace + val.slice(idx + op.search.length);
+                    }
 
                     // Fallback: búsqueda insensible a mayúsculas/minúsculas y flexible con espacios
                     try {
-                        const escaped = op.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+                        const escaped = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
                         const re = new RegExp(escaped, 'gi');
-                        if (re.test(val)) return val.replace(re, op.replace);
+                        if (re.test(normalizedVal)) return normalizedVal.replace(re, op.replace);
                     } catch { /* ignorar regex inválido */ }
-                    
+
                     return val;
                 }
                 if (Array.isArray(val)) return val.map(applyPatch);
@@ -1951,30 +1966,55 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             const ptSearch = op.search;
             const ptReplace = op.replace;
             let ptIdx = typeof op.index === 'number' ? op.index : -1;
-            // Si no se provee index, buscarlo por contenido (misma lógica 3-tier de replace_text)
+            // Si no se provee index, buscarlo por contenido (misma lógica multi-tier de replace_text)
             if (ptIdx === -1 || ptIdx >= result.length) {
-                const searchLow = ptSearch.toLowerCase();
-                const normalizeWS = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+                const searchLow = normalizeUnicode(ptSearch).toLowerCase();
+                const normalizeWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, ' ').trim().toLowerCase();
+                // Tier 1: exact substring
                 ptIdx = result.findIndex((b: any) => extractBlockTextForSearch(b).toLowerCase().includes(searchLow));
+                // Tier 2: normalized whitespace
                 if (ptIdx === -1) {
                     ptIdx = result.findIndex((b: any) => normalizeWS(extractBlockTextForSearch(b)).includes(normalizeWS(ptSearch)));
+                }
+                // Tier 3: anchor match (primeros 60 + últimos 60 chars)
+                if (ptIdx === -1 && ptSearch.length > 60) {
+                    const anchor = searchLow.slice(0, 60);
+                    const tail = searchLow.slice(-60);
+                    ptIdx = result.findIndex((b: any) => {
+                        const t = extractBlockTextForSearch(b).toLowerCase();
+                        return (t.includes(anchor) && t.includes(tail));
+                    });
+                }
+                // Tier 4: búsqueda por palabras clave (3+ palabras más largas del search)
+                if (ptIdx === -1) {
+                    const keyWords = searchLow.split(/\s+/).filter((w: string) => w.length > 5).slice(0, 5);
+                    if (keyWords.length >= 3) {
+                        ptIdx = result.findIndex((b: any) => {
+                            const t = extractBlockTextForSearch(b).toLowerCase();
+                            return keyWords.every((kw: string) => t.includes(kw));
+                        });
+                    }
                 }
             }
             if (ptIdx !== -1 && ptIdx < result.length) {
                 const blk = result[ptIdx];
-                const ptSearchLower = ptSearch.toLowerCase();
-                const normalizeWS = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+                const ptSearchLower = normalizeUnicode(ptSearch).toLowerCase();
+                const normalizeWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, ' ').trim().toLowerCase();
                 const ptSearchNorm = normalizeWS(ptSearch);
 
                 const applyPatch = (val: unknown): unknown => {
                     if (typeof val === 'string') {
-                        // Intentar match exacto primero
-                        if (val.includes(ptSearch)) return val.split(ptSearch).join(ptReplace);
-                        
+                        // Intentar match exacto primero (normalizado para manejar comillas curvas, guiones, etc.)
+                        const valNorm = normalizeUnicode(val);
+                        const searchNorm = normalizeUnicode(ptSearch);
+                        if (valNorm.includes(searchNorm)) {
+                            const idx = valNorm.indexOf(searchNorm);
+                            return val.slice(0, idx) + ptReplace + val.slice(idx + ptSearch.length);
+                        }
+
                         // Si falla, intentar match case-insensitive si la frase es única
-                        const valLower = val.toLowerCase();
+                        const valLower = valNorm.toLowerCase();
                         if (valLower.includes(ptSearchLower)) {
-                            // Encontrar la posición exacta en el original conservando el case del resto
                             const startIdx = valLower.indexOf(ptSearchLower);
                             if (startIdx !== -1 && valLower.indexOf(ptSearchLower, startIdx + 1) === -1) {
                                 return val.slice(0, startIdx) + ptReplace + val.slice(startIdx + ptSearch.length);
@@ -1982,10 +2022,9 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         }
 
                         // Si falla, intentar match con normalización de espacios (común en APA s.f. vs s. f.)
-                        const valNorm = normalizeWS(val);
-                        if (valNorm.includes(ptSearchNorm)) {
-                            // Este es un reemplazo más agresivo — usamos regex para colapsar espacios en el original
-                            const escapedSearch = ptSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+                        const valWSNorm = normalizeWS(val);
+                        if (valWSNorm.includes(ptSearchNorm)) {
+                            const escapedSearch = normalizeUnicode(ptSearch).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
                             try {
                                 const rx = new RegExp(escapedSearch, 'gi');
                                 return val.replace(rx, ptReplace);
@@ -2914,6 +2953,7 @@ async function planToolCallsWithOllama(
     availableTools: ToolDeclaration[],
     ollamaBaseUrl?: string,
     ollamaModelId?: string,
+    deepseekModel?: string,
     toolContext: string = '',
     memoryContext: string = '',
     executedTools: string[] = [],
@@ -2951,6 +2991,48 @@ async function planToolCallsWithOllama(
     }
 }
 
+async function planToolCallsWithDeepSeek(
+    message: string,
+    selectedText: string,
+    docTitle: string,
+    availableTools: ToolDeclaration[],
+    deepseekApiKey?: string,
+    deepseekModel?: string,
+    toolContext: string = '',
+    memoryContext: string = '',
+    executedTools: string[] = [],
+    docHeadings: string[] = [],
+    blockCount?: number,
+    disableEnrichment: boolean = false,
+    skills?: import('@/lib/skills').Skill[],
+    history: import('@/lib/llm').LLMMessage[] = [],
+): Promise<ToolCall[] | null> {
+
+    const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
+        `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
+        `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
+        `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
+        `Si no se necesita ninguna herramienta: []\n` +
+        `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada más.`;
+    const systemPrompt = 'Eres un planificador ESTÁTICO de herramientas. Tu única función es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni después, sin markdown.';
+
+    try {
+        const modelName = deepseekModel?.trim() || 'deepseek-chat';
+        info(`[planner] DeepSeek model=${modelName}`);
+        const llm = createProvider({ type: 'deepseek', apiKey: deepseekApiKey, deepseekModel: modelName });
+        const raw = await llm.complete(systemPrompt, [
+            ...history,
+            { role: 'user', content: planningPrompt }
+        ]);
+
+        return parsePlannedCallsFromJson(raw);
+    } catch (e) {
+        warn('planToolCallsWithDeepSeek failed, skipping planner:', e);
+        return null;
+    }
+}
+
 type ToolPlanOptions = {
     provider?: ToolPlannerProvider;
     apiKey?: string;
@@ -2977,6 +3059,8 @@ type ToolPlanOptions = {
     skills?: import('@/lib/skills').Skill[];
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    deepseekModel?: string;
+    deepseekApiKey?: string;
     sessionId?: string;
     history?: import('@/lib/llm').LLMMessage[];
 };
@@ -3082,6 +3166,27 @@ export async function planToolCalls(
             availableTools,
             options.ollamaBaseUrl,
             options.ollamaModelId,
+            options.deepseekModel,
+            toolContext,
+            memoryContext,
+            executedTools,
+            docHeadings,
+            blockCount,
+            Boolean(options.disableEnrichment),
+            skills,
+            options.history,
+        );
+        return normalizeWithHeuristic(plannedCalls);
+    }
+
+    if (options.provider === 'deepseek' && options.deepseekApiKey) {
+        const plannedCalls = await planToolCallsWithDeepSeek(
+            message,
+            selectedText,
+            docTitle,
+            availableTools,
+            options.deepseekApiKey,
+            options.deepseekModel,
             toolContext,
             memoryContext,
             executedTools,
@@ -4050,6 +4155,7 @@ export async function POST(req: Request) {
         codexNativeWebSearchContextSize,
         ollamaBaseUrl,
         ollamaModelId,
+        deepseekModel,
     } = await req.json();
 
     // Resolver token Codex: prioridad request body → variable de entorno
@@ -4237,6 +4343,7 @@ export async function POST(req: Request) {
                 codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
                 ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
                 ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
             });
 
             let toolContextStr = '';
@@ -4330,6 +4437,8 @@ export async function POST(req: Request) {
                     skills: loadedSkills,
                     ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
                     ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                    deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
+                    deepseekApiKey: provider === 'deepseek' ? (bodyApiKey as string | undefined) : undefined,
                     sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                     history: recentHistory.map(m => ({ role: m.role as 'user' | 'assistant', content: m.content })),
                 }, plannerToolContext);
@@ -4351,13 +4460,24 @@ export async function POST(req: Request) {
                     if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
                     return !executedToolKeys.has(buildToolExecutionKey(c));
                 });
-                if ((currentToolCalls ?? []).some(call => call.name === 'correct_references')) {
+                // Evitar lotes duplicados de fetch/verify de referencias ya cubiertas
+                callsToRun = trimCoveredReferenceRangeCallsForTest(callsToRun, referenceCount, fetchedReferenceEndIndex);
+                // Solo filtrar correct_references/correct_in_text_citations si no hay auditoria
+                // (ni actual ni ya ejecutada) que las respalde
+                const hasAuditThisRound = callsToRun.some(c => c.name === 'audit_in_text_citations')
+                    || (currentToolCalls ?? []).some(c => c.name === 'audit_in_text_citations');
+                const auditAlreadyRan = auditInTextCitationRequested && citationAuditResult;
+                if (!hasAuditThisRound && !auditAlreadyRan) {
+                    callsToRun = callsToRun.filter(c => c.name !== 'correct_references' && c.name !== 'correct_in_text_citations');
+                }
+                // Solo activar flags para herramientas que NO fueron filtradas
+                if (callsToRun.some(call => call.name === 'correct_references')) {
                     referenceCorrectionRequested = true;
                 }
-                if ((currentToolCalls ?? []).some(call => call.name === 'correct_in_text_citations' || call.name === 'audit_in_text_citations')) {
+                if (callsToRun.some(call => call.name === 'correct_in_text_citations' || call.name === 'audit_in_text_citations')) {
                     inTextCitationValidationRequested = true;
                 }
-                if ((currentToolCalls ?? []).some(call => call.name === 'correct_in_text_citations')) {
+                if (callsToRun.some(call => call.name === 'correct_in_text_citations')) {
                     correctInTextCitationRequested = true;
                 }
                 if ((currentToolCalls ?? []).some(call => call.name === 'audit_in_text_citations')) {
@@ -4448,14 +4568,27 @@ export async function POST(req: Request) {
                     const referenceCorrectionPending = referenceCorrectionRequested && !referenceCorrectionResult;
                     if (referenceCorrectionPending) {
                         callsToRun = callsToRun.filter(call => !citationToolNames.has(call.name));
-                    } else if (referenceCorrectionResult) {
+                    } else {
+                        // Sin correccion de referencias pendiente (ya ejecutada o no solicitada):
+                        // asegurar que las herramientas de citas esten presentes si se necesitan
+                        const auditHasIssues = citationAuditResult && (
+                            (citationAuditResult.unmatchedCitations ?? 0) > 0 ||
+                            (citationAuditResult.issues?.length ?? 0) > 0
+                        );
+                        // Si la auditoria encontro issues, forzar correccion aunque el planner
+                        // no la haya incluido originalmente
+                        const forceCorrection = auditHasIssues && !citationCorrectionResult;
                         if (
-                            correctInTextCitationRequested
+                            (correctInTextCitationRequested || forceCorrection)
                             && availablePlannerToolNames.has('correct_in_text_citations')
                             && !executedToolNames.includes('correct_in_text_citations')
                             && !callsToRun.some(call => call.name === 'correct_in_text_citations')
                         ) {
                             callsToRun.push({ name: 'correct_in_text_citations', args: {} });
+                            if (forceCorrection) {
+                                correctInTextCitationRequested = true;
+                                info('[loop] Auditoria encontro issues — agregando correct_in_text_citations');
+                            }
                         }
                         if (
                             auditInTextCitationRequested
@@ -4534,6 +4667,8 @@ export async function POST(req: Request) {
                                 skills: loadedSkills,
                                 ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
                                 ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                                deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
+                                deepseekApiKey: provider === 'deepseek' ? (bodyApiKey as string | undefined) : undefined,
                                 sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                             }, guardAggregateToolContext(toolContextStr + hint, 'planner-retry'));
                             const reconciledRetry = await reconcileToolPlanWithAi({
@@ -4717,6 +4852,15 @@ export async function POST(req: Request) {
                             });
                             blocks = citationCorrectionResult.blocks;
                             logToolCall(call.name, Date.now() - t0cit, citationCorrectionResult?.blocks?.length ?? 0, call.args);
+                            const citModifiedCount = countStructuredReviewChanges(citationCorrectionResult);
+                            toolContextStr += [
+                                '',
+                                `━━━ HERRAMIENTA: ${call.name} ━━━`,
+                                `Resultado: ${citModifiedCount > 0 ? `${citModifiedCount} bloques con citas ajustados` : 'Sin cambios pendientes en citas intratextuales'}.`,
+                                `Explicación: ${citationCorrectionResult?.explanation ?? 'Revisión completada.'}`,
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].join('\n');
+                            toolContextStr = guardAggregateToolContext(toolContextStr, 'tool-result');
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
@@ -4731,6 +4875,14 @@ export async function POST(req: Request) {
                             parentheticalCitationResult = enforceParentheticalInTextCitations(blocks ?? []);
                             blocks = parentheticalCitationResult.blocks;
                             logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
+                            const parModCount = parentheticalCitationResult?.modifiedBlocks ?? 0;
+                            toolContextStr += [
+                                '',
+                                `━━━ HERRAMIENTA: ${call.name} ━━━`,
+                                `Resultado: ${parModCount > 0 ? `${parModCount} bloques ajustados a formato parentético` : 'Citas ya estaban en formato parentético APA 7'}.`,
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].join('\n');
+                            toolContextStr = guardAggregateToolContext(toolContextStr, 'tool-result');
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
@@ -4748,6 +4900,16 @@ export async function POST(req: Request) {
                                 userMessage: intentMessage,
                             });
                             logToolCall(call.name, Date.now() - t0audit, citationAuditResult?.explanation?.length ?? 0, call.args);
+                            const auditCounts = getCitationAuditCounts(citationAuditResult);
+                            const auditLines = buildCitationAuditIssuePreview(citationAuditResult);
+                            toolContextStr += [
+                                '',
+                                `━━━ HERRAMIENTA: ${call.name} ━━━`,
+                                `Resultado: ${auditCounts.total} citas revisadas, ${auditCounts.unmatched} sin correspondencia, ${auditCounts.issues} problemas.`,
+                                auditLines.length > 0 ? `Pendientes detectados:\n${auditLines.join('\n')}` : '',
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].filter(Boolean).join('\n');
+                            toolContextStr = guardAggregateToolContext(toolContextStr, 'tool-result');
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
@@ -4794,6 +4956,15 @@ export async function POST(req: Request) {
                             });
                             blocks = referenceCorrectionResult.blocks;
                             logToolCall(call.name, Date.now() - t0ref, referenceCorrectionResult?.blocks?.length ?? 0, call.args);
+                            const refModCount = countStructuredReviewChanges(referenceCorrectionResult);
+                            toolContextStr += [
+                                '',
+                                `━━━ HERRAMIENTA: ${call.name} ━━━`,
+                                `Resultado: ${refModCount > 0 ? `${refModCount} referencias ajustadas` : 'Sin cambios pendientes en referencias'}.`,
+                                `Explicación: ${referenceCorrectionResult?.explanation ?? 'Revisión completada.'}`,
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].join('\n');
+                            toolContextStr = guardAggregateToolContext(toolContextStr, 'tool-result');
                             executedToolNames.push(call.name);
                             executedToolKeys.add(buildToolExecutionKey(call));
                             executedAny = true;
@@ -5111,8 +5282,19 @@ export async function POST(req: Request) {
                 }
 
                 if (citationCorrectionResult || citationAuditResult || referenceCorrectionResult || parentheticalCitationResult) {
-                    loopExitReason = 'specialized_tool_result';
-                    break;
+                    // Si la auditoria encontró issues y el usuario pidió correccion pero
+                    // correct_in_text_citations aun no se ejecuto, continuar para ejecutarla
+                    const auditFoundIssues = citationAuditResult && (citationAuditResult.unmatchedCitations ?? citationAuditResult.issues?.length ?? 0) > 0;
+                    const correctionStillNeeded = correctInTextCitationRequested && !citationCorrectionResult && auditFoundIssues;
+                    if (correctionStillNeeded && loopCount < dynamicMaxLoops - 1) {
+                        info('[loop] Auditoria encontro issues — continuando para ejecutar correct_in_text_citations');
+                        consecutiveEmptyRounds = 0;
+                        loopCount++;
+                        continue;
+                    } else {
+                        loopExitReason = 'specialized_tool_result';
+                        break;
+                    }
                 }
 
                 if (!executedAny) {
@@ -5263,6 +5445,13 @@ export async function POST(req: Request) {
                     outcome: 'partial',
                 });
                 await send({ reasoning_step: pendingAuditStep });
+                // Las citas huérfanas pueden estar en párrafos del cuerpo, no solo en referencias.
+                // Expandir el scope a 'full' para que el generator pueda tocar cualquier bloque.
+                if (sectionInfo) {
+                    info(`[scope] Expandiendo editScope de "${editScope}" a "full" por ${finalCitationAuditCounts.unmatched} citas huérfanas`);
+                    editScope = 'full';
+                    sectionInfo = null;
+                }
             }
 
             if (parentheticalCitationResult && !hasUnresolvedCitationAudit) {
@@ -5281,7 +5470,10 @@ export async function POST(req: Request) {
                 return;
             }
 
-            if (citationCorrectionResult && !hasUnresolvedCitationAudit) {
+            if (citationCorrectionResult) {
+                // Enviar los bloques corregidos aunque la auditoria tenga pendientes.
+                // Las correcciones que SI se pudieron hacer son validas y deben aplicarse.
+                // Los pendientes se reportan en la explicacion para revision manual.
                 const citModifiedCount = countStructuredReviewChanges(citationCorrectionResult);
                 const auditCounts = getCitationAuditCounts(citationAuditResult);
                 const citationOutcome = auditCounts.unmatched > 0 || auditCounts.issues > 0 ? 'partial' : 'ok';
@@ -5325,7 +5517,7 @@ export async function POST(req: Request) {
                 // Fix #4: Cuando auditamos citas después de también haber corregido referencias
                 // y/o citas en el texto, debemos enviar el estado más actualizado de los bloques.
                 // Prioridad: citationCorrectionResult.blocks > referenceCorrectionResult.blocks > blocks
-                const auditFinalBlocks = citationCorrectionResult?.blocks ?? referenceCorrectionResult?.blocks ?? blocks;
+                const auditFinalBlocks = (citationCorrectionResult as any)?.blocks ?? (referenceCorrectionResult as any)?.blocks ?? blocks;
                 await send({
                     reasoning_step: auditReflect,
                     ...(referenceCorrectionResult || citationCorrectionResult ? { blocks: auditFinalBlocks } : {}),
@@ -5337,7 +5529,7 @@ export async function POST(req: Request) {
                 return;
             }
 
-            if (referenceCorrectionResult && !hasUnresolvedCitationAudit) {
+            if (referenceCorrectionResult) {
                 const refCount = referenceCorrectionResult.blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
                 const refModifiedCount = countStructuredReviewChanges(referenceCorrectionResult);
                 const refReflect = addStep(chain, {
@@ -5428,11 +5620,19 @@ export async function POST(req: Request) {
                     `- Corrección formal de referencias: ${referenceCorrectionResult ? 'sí' : 'no'}.`,
                     `- Barrido de referencias leidas: ${referenceCount > 0 && fetchedReferenceEndIndex > 0 ? `${Math.min(fetchedReferenceEndIndex, referenceCount)}/${referenceCount}` : 'no iniciado'}.`,
                     `- Correccion de citas intratextuales: ${citationCorrectionResult ? 'si' : 'no'}.`,
-                    `- Auditoria de citas intratextuales: ${citationAuditResult ? 'si' : 'no'}.`,
+                    `- Auditoria de citas intratextuales: ${citationAuditResult ? `sí (${finalCitationAuditCounts.total} revisadas, ${finalCitationAuditCounts.unmatched} sin correspondencia, ${finalCitationAuditCounts.issues} problemas)` : 'no'}.`,
                     `- Obligaciones pendientes: ${pendingVerificationItems.length > 0 ? pendingVerificationItems.join(' | ') : 'ninguna'}.`,
                     `- Skills realmente cargadas: ${executedSkillNames.length > 0 ? executedSkillNames.join(', ') : 'ninguna'}.`,
                     'REGLA CRÍTICA: En la explicación final, NO afirmes acciones que no estén respaldadas por la evidencia anterior. Si no se ejecutó correct_references, no digas que corregiste APA 7. Si no hubo fuentes web suficientes, no afirmes validación semántica total.',
-                ].join('\n');
+                    citationAuditResult && (finalCitationAuditCounts.unmatched > 0 || finalCitationAuditCounts.issues > 0)
+                        ? [
+                            `\nPRIORIDAD: La auditoría encontró ${finalCitationAuditCounts.unmatched} citas sin correspondencia exacta y ${finalCitationAuditCounts.issues} problemas. DEBES INTENTAR CORREGIRLAS en los bloques del documento usando ops quirúrgicas. No ignores estos hallazgos. Cada cita huérfana debe ser resuelta o reportada como pendiente explícito en la explicación final.`,
+                            'DETALLE DE CITAS HUÉRFANAS (datos precisos para corregir):',
+                            ...buildCitationAuditIssuePreview(citationAuditResult),
+                            'INSTRUCCIÓN: Para cada cita arriba listada, busca el bloque por su índice, verifica si la cita coincide con alguna referencia por autor/año, y aplica la corrección con op modify o replace_text. Si no encuentras correspondencia, márcalo como pendiente en la explicación.',
+                        ].join('\n')
+                        : '',
+                ].filter(Boolean).join('\n');
 
                 const prompt = buildMainEditorPrompt({
                     webContext,
@@ -5502,6 +5702,7 @@ export async function POST(req: Request) {
                     codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
                     ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
                     ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                    deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
                 });
                 // Pasar historial como array nativo + prompt actual como último mensaje
                 const editorMessages: LLMMessage[] = [

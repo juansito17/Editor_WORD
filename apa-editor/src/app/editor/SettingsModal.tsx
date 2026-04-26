@@ -7,6 +7,7 @@ import {
   buildOllamaModelOptions,
   CODEX_MODEL_OPTIONS,
   DEFAULT_ZAI_WEB_SEARCH_BACKEND,
+  DEEPSEEK_MODEL_OPTIONS,
   GEMINI_CLI_MODEL_OPTIONS,
   GEMINI_REST_MODEL_OPTIONS,
   WEB_SEARCH_MODEL_OPTIONS,
@@ -15,6 +16,7 @@ import {
   type CodexNativeWebSearchMode,
   type CodexReasoningEffort,
   type CodexTextVerbosity,
+  type DeepSeekModelId,
   type GeminiRestModelId,
   type WebSearchModelId,
   type ZaiModelId,
@@ -79,6 +81,10 @@ interface SettingsModalProps {
   setZaiApiKeyInput: StringSetter;
   zaiWebSearchBackend: ZaiWebSearchBackend;
   setZaiWebSearchBackend: React.Dispatch<React.SetStateAction<ZaiWebSearchBackend>>;
+  deepseekModel: DeepSeekModelId;
+  setDeepseekModel: React.Dispatch<React.SetStateAction<DeepSeekModelId>>;
+  deepseekApiKeyInput: string;
+  setDeepseekApiKeyInput: StringSetter;
   ollamaBaseUrl: string;
   setOllamaBaseUrl: StringSetter;
   ollamaModelInput: string;
@@ -201,6 +207,10 @@ export function SettingsModal(props: SettingsModalProps) {
     setZaiApiKeyInput,
     zaiWebSearchBackend,
     setZaiWebSearchBackend,
+    deepseekModel,
+    setDeepseekModel,
+    deepseekApiKeyInput,
+    setDeepseekApiKeyInput,
     ollamaBaseUrl,
     setOllamaBaseUrl,
     ollamaModelInput,
@@ -267,7 +277,9 @@ export function SettingsModal(props: SettingsModalProps) {
             ? 'GPT Codex (ChatGPT backend)'
             : aiProvider === 'ollama'
               ? 'Ollama (local/cloud)'
-              : 'GitHub Copilot (VS Code / OpenAI-compatible)';
+              : aiProvider === 'deepseek'
+                ? 'DeepSeek (API)'
+                : 'GitHub Copilot (VS Code / OpenAI-compatible)';
 
   // Estado local para el descubrimiento de modelos Ollama
   const [ollamaDiscovering, setOllamaDiscovering] = useState(false);
@@ -373,6 +385,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     ['zai', 'Z.AI (GLM)', 'Usa los modelos GLM-5/GLM-4 de Z.AI.'],
                     ['openai-codex', 'GPT Codex', 'Usa el backend de ChatGPT (chatgpt.com).'],
                     ['ollama', 'Ollama (local/cloud)', 'Modelos locales o cloud: llama, gemma, deepseek y más. Sin API key.'],
+                    ['deepseek', 'DeepSeek', 'DeepSeek Chat y Reasoner vía API oficial. OpenAI-compatible.'],
                   ].map(([value, title, description], index) => (
                     <label key={value} className={`flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all ${index === 0 ? 'mt-3' : ''}`}>
                       <input
@@ -576,6 +589,46 @@ export function SettingsModal(props: SettingsModalProps) {
                     </>
                   )}
 
+                  {aiProvider === 'deepseek' && (
+                    <>
+                      <div className="flex flex-col gap-1.5 mt-3">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="deepseek-model-input">Modelo DeepSeek</label>
+                        <select
+                          id="deepseek-model-input"
+                          value={deepseekModel}
+                          onChange={e => {
+                            setDeepseekModel(e.target.value as DeepSeekModelId);
+                            localStorage.setItem('apa-deepseek-model', e.target.value);
+                          }}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                        >
+                          {DEEPSEEK_MODEL_OPTIONS.map(model => (
+                            <option key={model} value={model}>
+                              {model === 'deepseek-chat' ? 'DeepSeek Chat (rápido, sin razonamiento)' : 'DeepSeek Reasoner (con razonamiento)'}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="deepseek-api-key-input">API Key (DeepSeek)</label>
+                        <input
+                          id="deepseek-api-key-input"
+                          type="password"
+                          value={deepseekApiKeyInput}
+                          onChange={e => {
+                            setDeepseekApiKeyInput(e.target.value);
+                            localStorage.setItem('apa-deepseek-api-key', e.target.value.trim());
+                          }}
+                          placeholder="sk-..."
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        />
+                      </div>
+                      <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-xs text-blue-800">
+                        API key gratuita en <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer" className="underline">platform.deepseek.com</a>. Precios: $0.28/M input, $0.42/M output.
+                      </div>
+                    </>
+                  )}
+
                   {aiProvider === 'openai-codex' && (
                     <>
                       <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">Modelo Codex</label><select id="codex-model-input" value={codexModelInput} onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{codexModelOptions.map(model => <option key={model} value={model}>{model}</option>)}</select></div>
@@ -592,10 +645,10 @@ export function SettingsModal(props: SettingsModalProps) {
                     </>
                   )}
 
-                  {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) || (aiProvider === 'zai' && zaiWebSearchBackend === 'gemini')) && (
+                  {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || aiProvider === 'deepseek' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) || (aiProvider === 'zai' && zaiWebSearchBackend === 'gemini')) && (
                     <>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">{aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key para búsqueda web (Google AI Studio)'}</label><input id="api-key-input" type="password" value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} placeholder="AIzaSy..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
-                      {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || aiProvider === 'ollama') && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">Modelo auxiliar para búsquedas web (Google)</label><select id="web-search-primary-model" value={webSearchPrimaryModel} onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{WEB_SEARCH_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
+                      {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || aiProvider === 'deepseek') && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">Modelo auxiliar para búsquedas web (Google)</label><select id="web-search-primary-model" value={webSearchPrimaryModel} onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{WEB_SEARCH_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
                       {aiProvider === 'gemini-api' && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="gemini-api-primary-model">Modelo principal de Gemini API (global)</label><select id="gemini-api-primary-model" value={getGeminiApiPrimaryModel()} onChange={e => setGeminiApiPrimaryModel(e.target.value as GeminiRestModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{GEMINI_REST_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
                       {aiProvider === 'gemini-cli' && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="gemini-cli-primary-model">Modelo principal de Gemini CLI (global)</label><select id="gemini-cli-primary-model" value={getGeminiCliPrimaryModel()} onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{GEMINI_CLI_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
                     </>

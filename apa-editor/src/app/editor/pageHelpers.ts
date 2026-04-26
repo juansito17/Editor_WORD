@@ -44,6 +44,13 @@ export const ZAI_MODEL_OPTIONS = [
 
 export type ZaiModelId = typeof ZAI_MODEL_OPTIONS[number];
 
+export const DEEPSEEK_MODEL_OPTIONS = [
+  'deepseek-chat',
+  'deepseek-reasoner',
+] as const;
+
+export type DeepSeekModelId = typeof DEEPSEEK_MODEL_OPTIONS[number];
+
 export const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',

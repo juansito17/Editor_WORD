@@ -53,6 +53,7 @@ type CodexNativeWebSearchMode = 'cached' | 'live';
 type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
 type ZaiModelId = 'glm-5.1' | 'glm-5' | 'glm-5-turbo' | 'glm-4.7' | 'glm-4.7-flash' | 'glm-4.7-flashx';
 type ZaiWebSearchBackend = 'gemini' | 'zai';
+type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner';
 
 const ZAI_MODEL_OPTIONS: ZaiModelId[] = [
   'glm-5.1',
@@ -61,6 +62,11 @@ const ZAI_MODEL_OPTIONS: ZaiModelId[] = [
   'glm-4.7',
   'glm-4.7-flash',
   'glm-4.7-flashx',
+];
+
+const DEEPSEEK_MODEL_OPTIONS: DeepSeekModelId[] = [
+  'deepseek-chat',
+  'deepseek-reasoner',
 ];
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
@@ -343,6 +349,10 @@ export default function Home() {
   const applyApaAbortControllerRef = useRef<AbortController | null>(null);
   const lastSentImagesRef = useRef<{ data: string; mimeType: string }[] | null>(null);
   const solvingCommentRef = useRef<Comment | null>(null);
+  const thinkingStreamRef = useRef<string>('');
+  const lastThinkingFlushRef = useRef<number>(0);
+  const streamedTextRef = useRef<string>('');
+  const lastDeltaFlushRef = useRef<number>(0);
   const [uploadPendingFile, setUploadPendingFile] = useState<File | null>(null);
   const [showUploadModeDialog, setShowUploadModeDialog] = useState(false);
   // • Medición real de alturas para paginación fiel •
@@ -449,6 +459,14 @@ export default function Home() {
   });
   const [zaiApiKeyInput, setZaiApiKeyInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-zai-api-key') ?? '';
+    return '';
+  });
+  const [deepseekModel, setDeepseekModel] = useState<DeepSeekModelId>(() => {
+    if (typeof window === 'undefined') return 'deepseek-chat';
+    return (localStorage.getItem('apa-deepseek-model') ?? 'deepseek-chat') as DeepSeekModelId;
+  });
+  const [deepseekApiKeyInput, setDeepseekApiKeyInput] = useState(() => {
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-deepseek-api-key') ?? '';
     return '';
   });
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState(() => {
@@ -750,6 +768,8 @@ export default function Home() {
     localStorage.setItem('apa-codex-native-web-search-domains', codexNativeWebSearchAllowedDomainsInput);
     localStorage.setItem('apa-zai-model', zaiModel);
     localStorage.setItem('apa-zai-api-key', zaiApiKeyInput.trim());
+    localStorage.setItem('apa-deepseek-model', deepseekModel);
+    localStorage.setItem('apa-deepseek-api-key', deepseekApiKeyInput.trim());
     localStorage.setItem('apa-ollama-base-url', ollamaBaseUrl.trim());
     localStorage.setItem('apa-ollama-model', ollamaModelInput.trim());
     setApiKeySaved(true);
@@ -813,6 +833,7 @@ export default function Home() {
     if (aiProvider === 'github-copilot') return getAuxiliaryApiKey();
     if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
     if (aiProvider === 'zai') return localStorage.getItem('apa-zai-api-key')?.trim() || undefined;
+    if (aiProvider === 'deepseek') return localStorage.getItem('apa-deepseek-api-key')?.trim() || undefined;
     if (aiProvider === 'ollama') return 'ollama-local'; // Ollama no usa key real, pero previene errores de validación
     // Para otros proveedores (claude-code, etc.): enviar la key auxiliar si está configurada,
     // ya que la búsqueda web siempre requiere Gemini API key independientemente del proveedor principal.
@@ -1546,9 +1567,10 @@ export default function Home() {
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
+          deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek') ? getAuxiliaryApiKey() || undefined : undefined,
           webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
@@ -1898,9 +1920,10 @@ ${baseMsg}` : ''}`
           claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
           codexSessionId: aiProvider === 'openai-codex' ? codexSessionId : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
+          deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek') ? getAuxiliaryApiKey() || undefined : undefined,
           webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : undefined,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
@@ -1929,6 +1952,8 @@ ${baseMsg}` : ''}`
       let buffer = '';
       let streamedText = '';
       let finalExplanation = '';
+      streamedTextRef.current = '';
+      lastDeltaFlushRef.current = 0;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -1996,7 +2021,10 @@ ${baseMsg}` : ''}`
             }
 
             // Pensamiento en streaming tiempo real (🤔 Thinking... estilo Claude Code)
+            // Usa ref + throttle para evitar saturar React con miles de updates por token
             if (payload.thinking_start) {
+              thinkingStreamRef.current = '';
+              lastThinkingFlushRef.current = 0;
               setChatthread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
@@ -2007,17 +2035,26 @@ ${baseMsg}` : ''}`
               });
             }
             if (payload.thinking_delta && typeof payload.thinking_delta === 'string') {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last?.role === 'assistant') {
-                  next[next.length - 1] = { ...last, thinkingStream: (last.thinkingStream ?? '') + payload.thinking_delta };
-                }
-                return next;
-              });
-              scrollToBottom();
+              thinkingStreamRef.current += payload.thinking_delta;
+              const now = performance.now();
+              if (now - lastThinkingFlushRef.current > 80) {
+                lastThinkingFlushRef.current = now;
+                const snap = thinkingStreamRef.current;
+                setChatthread(prev => {
+                  const next = [...prev];
+                  const last = next[next.length - 1];
+                  if (last?.role === 'assistant') {
+                    next[next.length - 1] = { ...last, thinkingStream: snap };
+                  }
+                  return next;
+                });
+                scrollToBottom();
+              }
             }
             if (payload.thinking_end && typeof payload.thinking_end === 'string') {
+              const finalSnap = thinkingStreamRef.current;
+              thinkingStreamRef.current = '';
+              lastThinkingFlushRef.current = 0;
               setChatthread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
@@ -2105,15 +2142,22 @@ ${baseMsg}` : ''}`
             }
 
             // Delta: texto en tiempo real desde el modelo
+            // Usa ref + throttle (50ms) para evitar miles de state updates por segundo
             if (payload.delta) {
               streamedText += payload.delta;
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                next[next.length - 1] = { ...last, role: 'assistant', content: streamedText };
-                return next;
-              });
-              scrollToBottom();
+              streamedTextRef.current = streamedText;
+              const now = performance.now();
+              if (now - lastDeltaFlushRef.current > 50) {
+                lastDeltaFlushRef.current = now;
+                const snap = streamedTextRef.current;
+                setChatthread(prev => {
+                  const next = [...prev];
+                  const last = next[next.length - 1];
+                  next[next.length - 1] = { ...last, role: 'assistant', content: snap };
+                  return next;
+                });
+                scrollToBottom();
+              }
             }
 
             // Estado de búsqueda web
@@ -2307,6 +2351,36 @@ ${baseMsg}` : ''}`
             }
           } catch { /* ignorar líneas malformadas */ }
         }
+      }
+
+      // Flush final: commitear cualquier delta de texto pendiente en el ref
+      if (streamedTextRef.current) {
+        const pendingText = streamedTextRef.current;
+        streamedTextRef.current = '';
+        setChatthread(prev => {
+          const last = prev[prev.length - 1];
+          if (last?.role === 'assistant') {
+            const next = [...prev];
+            next[next.length - 1] = { ...last, content: pendingText || last.content };
+            return next;
+          }
+          return prev;
+        });
+      }
+
+      // Flush final: commitear cualquier thinking delta pendiente en el ref
+      if (thinkingStreamRef.current) {
+        const pendingSnap = thinkingStreamRef.current;
+        thinkingStreamRef.current = '';
+        setChatthread(prev => {
+          const last = prev[prev.length - 1];
+          if (last?.role === 'assistant') {
+            const next = [...prev];
+            next[next.length - 1] = { ...last, thinkingStream: pendingSnap };
+            return next;
+          }
+          return prev;
+        });
       }
 
       // Si después de todo el stream el úúltimo mensaje qued• en estado thinking, poner fallback
@@ -2534,6 +2608,10 @@ ${baseMsg}` : ''}`
         setZaiApiKeyInput={setZaiApiKeyInput}
         zaiWebSearchBackend={zaiWebSearchBackend}
         setZaiWebSearchBackend={setZaiWebSearchBackend}
+        deepseekModel={deepseekModel}
+        setDeepseekModel={setDeepseekModel}
+        deepseekApiKeyInput={deepseekApiKeyInput}
+        setDeepseekApiKeyInput={setDeepseekApiKeyInput}
         ollamaBaseUrl={ollamaBaseUrl}
         setOllamaBaseUrl={setOllamaBaseUrl}
         ollamaModelInput={ollamaModelInput}

@@ -255,13 +255,12 @@ TAREAS PRINCIPALES:
            2. Si el documento estaba comprimido (ves "[N] Tipo | preview"), usa read_blocks(from=N, to=N+2) para leer el contenido real antes de construir la op.
            3. Usa replace_text si no confirmaste el índice; usa modify con expect_type si sí lo confirmaste.
            NUNCA construyas una op modify basándote solo en el índice de una vista comprimida sin haber leído el bloque real.
-         REGLA DE CITAS EN OPERACIONES: Cuando uses replace_text o patch_text para corregir citas:
-           - Usa EXACTAMENTE el texto que aparece en el bloque original (copia y pega literalmente)
-           - Para corregir formato de citas, usa patch_text con la frase exacta que incluye el error
-           - Ejemplo: si el bloque tiene "(DANE [DANE], 2025)", usa search="(DANE [DANE], 2025)", replace="(DANE, 2025)"
-           - NUNCA inventes espacios o puntuación que no existen en el texto original
-           - Verifica siempre copiando el texto exacto del bloque antes de crear la operación
-           - Para citas con errores de formato, incluye el error completo en el parámetro "search"
+           REGLA CRITICA DE BUSQUEDA (replace_text y patch_text): El parametro "search" DEBE ser una subcadena EXACTA que aparezca textualmente en el bloque original del documento.
+           - LEE el bloque real con read_blocks ANTES de construir la operacion y COPIA el texto literalmente.
+           - NUNCA reconstruyas el search de memoria ni generes una aproximacion (ej: no escribas "Comunicacio" si el bloque dice "Comunicaciones").
+           - NUNCA inventes espacios, puntuacion, acentos ni mayusculas que no esten en el texto original.
+           - Prefiere copiar frases largas (10+ palabras) como search; mientras mas larga la frase, mas seguro el anclaje.
+           - Ejemplo para citas: si el bloque tiene "(DANE [DANE], 2025)", usa search="(DANE [DANE], 2025)", replace="(DANE, 2025)".
          REGLA DE REFERENCIAS: Todo bloque nuevo con type="Reference" debe insertarse SIEMPRE después del último bloque existente con type="Reference" (al final de la sección de Referencias). NUNCA insertes bloques Reference en el cuerpo del texto.
          REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.`}

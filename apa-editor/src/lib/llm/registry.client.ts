@@ -96,6 +96,14 @@ export const PROVIDER_UI_REGISTRY: ProviderUIDefinition[] = [
             codexNativeWebSearchAllowedDomains: config.codexNativeWebSearchAllowedDomains || undefined,
         }),
     },
+    {
+        id: 'deepseek',
+        label: 'DeepSeek',
+        description: 'DeepSeek API (OpenAI-compatible)',
+        localStorageKeys: { apiKey: 'apa-deepseek-api-key', deepseekModel: 'apa-deepseek-model' },
+        defaults: {},
+        buildPayload: (config) => ({ apiKey: config.apiKey || undefined, deepseekModel: config.deepseekModel || undefined }),
+    },
 ];
 
 export function getProviderUI(id: string | undefined): ProviderUIDefinition | undefined {

@@ -74,6 +74,7 @@ type FormatApaRequest = {
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
+    deepseekModel?: string;
 };
 
 function getErrorMessage(error: unknown): string {
@@ -136,9 +137,10 @@ async function invokeModel(
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high',
     ollamaBaseUrl?: string,
     ollamaModelId?: string,
+    deepseekModel?: string,
 ): Promise<string> {
     const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId });
+    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId, deepseekModel });
     return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
 }
 
@@ -292,6 +294,7 @@ export async function POST(req: Request) {
         codexNativeWebSearchContextSize,
         ollamaBaseUrl,
         ollamaModelId,
+        deepseekModel,
     } = await req.json() as FormatApaRequest;
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
@@ -356,6 +359,7 @@ export async function POST(req: Request) {
                         codexNativeWebSearchContextSize,
                         ollamaBaseUrl,
                         ollamaModelId,
+                        deepseekModel,
                     );
 
                     let actorBlocks = null;
@@ -401,6 +405,7 @@ export async function POST(req: Request) {
                                     codexNativeWebSearchContextSize,
                                     ollamaBaseUrl,
                                     ollamaModelId,
+                                    deepseekModel,
                                 );
 
                                 verifiedBlocksForChunk = parseBlocksJson(verificationResult);
@@ -470,6 +475,7 @@ export async function POST(req: Request) {
                                     codexNativeWebSearchContextSize,
                                     ollamaBaseUrl,
                                     ollamaModelId,
+                                    deepseekModel,
                                     signal,
                                     userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
                                         'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
@@ -511,6 +517,7 @@ export async function POST(req: Request) {
                                     codexNativeWebSearchContextSize,
                                     ollamaBaseUrl,
                                     ollamaModelId,
+                                    deepseekModel,
                                     signal,
                                     userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                                 }),
@@ -579,6 +586,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             codexNativeWebSearchContextSize,
                             ollamaBaseUrl,
                             ollamaModelId,
+                            deepseekModel,
                         );
 
                         const cleaned = stripCodeFences(rawCommentResult);
