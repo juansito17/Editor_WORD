@@ -269,6 +269,8 @@ TAREAS PRINCIPALES:
 
          ⛔ ANTI-PLAN: NO respondas con un plan de lo que "vas a hacer" o lo que "necesitas primero". Ya tienes el documento completo en el contexto. PRODUCE directamente las operaciones (ops).
 
+         ⛔ ANTI-ALUCINACION: Si en la explicacion describes cambios que hiciste (ej: "modifique la nota de la tabla", "cambie el texto de..."), ESTAS OBLIGADO a incluir las operaciones correspondientes en "ops" o "blocks". Si devuelves blocks:null u omites ops, la explicacion NO debe mencionar ninguna modificacion. Dicho a la inversa: si no vas a emitir operaciones, NO digas que hiciste cambios.
+
          ⛔ ALCANCE EXACTO Y ESTRUCTURA: Ejecuta ÚNICA y EXCLUSIVAMENTE lo que el usuario pidió. NO agregues correcciones ni mejoras a otras secciones. ADEMÁS, si el usuario te proporciona un esquema, una lista de subtítulos o un orden específico para redactar (ej. un esqueleto de documento), ESTÁS OBLIGADO A SEGUIR ESE ORDEN Y ESTRUCTURA LITERALMENTE. No reorganices, no omitas subtítulos y no fusiones secciones si el usuario te dio un esquema claro.
 
          ⛔ CIRUGIA SEGURA (patch_text): Si necesitas usar patch_text sobre un parrafo, el parametro "search" DEBE tener al menos 20 caracteres de longitud y contener texto LITERAL copiado del bloque. NUNCA uses searchs cortos (<20 chars) — pueden hacer match parcial y corromper el texto. Si no puedes construir un search de 20+ caracteres, NO uses patch_text.`}
@@ -325,7 +327,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
 
     // Instrucción explícita para docs grandes/medianos
     const lazyNote = blockCount && blockCount > LAZY_DOC_THRESHOLD
-        ? `⚠️ DOCUMENTO GRANDE (${blockCount} bloques): el editor principal solo recibe un índice resumido del documento. DEBES usar read_blocks o search_document para que el editor vea el contenido real que necesita. read_blocks tiene un LÍMITE ESTRICTO de 30 bloques por llamada, así que divide cualquier lectura amplia en ventanas consecutivas de máximo 30 bloques (por ejemplo read_blocks(0,29), read_blocks(30,59), etc.) hasta cubrir todos los bloques relevantes para la tarea. Si la tarea requiere leer TODO el documento (resumen, análisis global, revisión completa), planifica suficientes llamadas read_blocks consecutivas para cubrir los ${blockCount} bloques en su totalidad.\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
+        ? `🚨 DOCUMENTO GRANDE (${blockCount} bloques) — MODO LAZY ACTIVADO: el editor principal solo recibe un índice resumido (TOC). NO PUEDE VER el contenido real de los bloques por sí mismo. ESTÁ TERMINANTEMENTE PROHIBIDO devolver una lista de herramientas vacía ([]) si la tarea es de edición, revisión o modificación del documento. DEBES incluir al menos grep_search o read_blocks para localizar y leer los bloques relevantes antes de la generación. Sin herramientas de lectura, el editor adivinará el contenido y fallará.\nread_blocks tiene un LÍMITE ESTRICTO de 30 bloques por llamada, así que divide cualquier lectura amplia en ventanas consecutivas de máximo 30 bloques (por ejemplo read_blocks(0,29), read_blocks(30,59), etc.).\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n`
         : '';
     return (
         `${context}${headingsCtx}${selectionCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${batchConstraintNote}${enrichmentNote}${lazyNote}${executedNote}` +
@@ -336,7 +338,9 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `Regla práctica: cuando el documento tenga bloques y la tarea no sea puramente consultiva, anteponé read_blocks y search_document a web_search. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende de lo que vos le prepares.\n` +
                 `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
         `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias APA y fuentes no especificadas, usa web_search para encontrar evidencia nueva.\n` +
+        `- 🚨 CALIDAD DE QUERIES WEB: Al buscar referencias para una empresa, producto o entidad, NUNCA busques el texto de la cita ("Nota. Información de X (s.f.)"). Busca informacion REAL: nombre de la empresa + sector + palabra clave. Ej: para Mercado Libre busca "Mercado Libre e-commerce marketplace Latinoamérica estadísticas" o "Mercado Libre empresa origen año fundación". Para Wassabi busca "Wassabi plataforma e-learning Colombia". La query debe servir para encontrar una fuente citable, no para encontrar la frase que vas a escribir.\n` +
         `- 🚨 REGLA DE RECICLAJE DE REFERENCIAS: ESTÁ TOTALMENTE PROHIBIDO "alucinar" o reciclar citas existentes basándote solo en lo escrito en el documento. Si decides reutilizar una referencia que YA EXISTE en la bibliografía para sustentar texto nuevo, OBLIGATORIAMENTE debes leer su contenido externo primero (usando verify_reference_content_APA7 con su URL o buscando su contenido real con web_search). NUNCA ejecutes estas búsquedas en el mismo turno en el que estás leyendo el documento por primera vez.\n` +
+        `- 🚨 REGLA DE EVIDENCIA NEGATIVA: Si ejecutaste grep_search para buscar una referencia por nombre (ej: grep_search(regex="Mercado Libre", type="Reference")) y el resultado tiene menos de 100 caracteres o dice "No se encontraron coincidencias", SIGNIFICA QUE ESA REFERENCIA NO EXISTE en el documento. En ese caso, NO la cites — debes usar "Elaboración propia" o indicar que no hay fuente. NUNCA sustituyas una referencia no encontrada por otra que "te suena" o "podría aplicar". Solo puedes citar referencias que aparezcan EXPLÍCITAMENTE en los resultados de grep_search o read_blocks con el nombre exacto buscado.\n` +
         `- PROTOCOLO DE VERIFICACIÓN DE REFERENCIAS:\n` +
         `  1. CONSULTA ESPECÍFICA: Si el usuario envía una fuente puntual en su ÚLTIMO MENSAJE (NUEVO MENSAJE ACTUAL), ignora tareas antiguas. Si pregunta si es 'correcta' o pide 'verificarla', USA OBLIGATORIAMENTE verify_reference_content_APA7 para leer el contenido real. NO uses check_link_connectivity para esto.\n` +
         `  2. REVISIÓN GLOBAL: Si el usuario pide revisar todo el documento, usa audit_all_links y fetch_batch_references(startIndex=0).\n` +
@@ -369,7 +373,9 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `1. PRIMERO usa grep_search para localizar los bloques exactos utilizando patrones o regex de manera instantánea.\n` +
         `2. Si requieres el JSON completo para editar y grep_search solo entregó un fragmento, usa read_blocks con ese índice exacto encontrado en el paso 1.\n` +
         `3. REGLA ANTI-SCAN-LINEAL: ESTÁ TOTALMENTE PROHIBIDO intentar encontrar información leyendo rangos aleatorios como 0-30 o 30-60. Si no sabes dónde está el contenido, usa obligatoriamente grep_search.\n` +
-        `4. REGLA SECUENCIAL: NO ordenes herramientas de búsqueda (grep_search) y herramientas de lectura profunda (read_blocks, fetch_reference_content) en la misma respuesta si la segunda depende de los resultados de la primera. Primero localiza el índice, y en el turno posterior ejecuta la lectura o el fetch exacto.`
+        `4. REGLA SECUENCIAL: NO ordenes herramientas de búsqueda (grep_search) y herramientas de lectura profunda (read_blocks, fetch_reference_content) en la misma respuesta si la segunda depende de los resultados de la primera. Primero localiza el índice, y en el turno posterior ejecuta la lectura o el fetch exacto.\n` +
+        `5. REGLA DE TABLAS Y FIGURAS: Si la tarea es editar la nota al pie, titulo, o cualquier metadata de un bloque Table o Figure, y el grep_search mostro el texto truncado (\"...\"), DEBES planificar read_blocks(from=indice, to=indice) en el siguiente turno para obtener el JSON completo. El editor NECESITA el texto literal exacto del metadata.note — NUNCA dejes que lo adivine.\n` +
+        `6. REGLA DE CITACION EN NOTAS: Si la tarea implica citar referencias en una nota de tabla/figura, DEBES planificar read_blocks para LOS BLOQUES REFERENCE ENCONTRADOS (no solo las tablas). El editor necesita ver el author y year exactos del metadata de cada Reference para construir la cita APA. Si un grep_search por nombre de referencia devuelve menos de 100 chars, esa referencia NO EXISTE; indicalo claramente al editor para que use "Elaboración propia".`
     );
 }
 
@@ -411,6 +417,9 @@ export function buildSectionPrompt(
  */
 function buildStaticEditorSuffix(): string {
     return `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
+
+⚠️ ANTES DE GENERAR: Revisa que cada palabra y número estén separados por espacio. En español, los números siempre llevan espacio alrededor: "en 2018", "de 300", "abril 25", "a 5", "con 17", "Vargas, 2022", "(Autor, 2020)". NUNCA: "en2018", "abril25", "Vargas,2022".
+
 1. Escribe exactamente en su propia línea, sin nada antes: ---JSON---
 2. Escribe el JSON puro sin texto extra ni markdown ni bloques de código.
    - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}

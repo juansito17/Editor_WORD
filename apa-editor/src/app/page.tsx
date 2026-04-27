@@ -2434,6 +2434,46 @@ ${baseMsg}` : ''}`
   handleSubmitRef.current = handleChatSubmit;
   handlePasteRef.current = handleChatPaste;
 
+  const handleEnhancePrompt = async (currentValue: string): Promise<string> => {
+    try {
+      const response = await fetch('/api/enhance-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: currentValue,
+          history: chatThread.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '' })),
+          provider: aiProvider,
+          apiKey: aiProvider === 'gemini-api' ? apiKeyInput : aiProvider === 'zai' ? zaiApiKeyInput : aiProvider === 'deepseek' ? deepseekApiKeyInput : undefined,
+          githubToken: githubCopilotTokenInput,
+          copilotModel: githubCopilotModel,
+          copilotReasoningEffort: githubCopilotReasoningEffort,
+          fallbackModels: geminiCliFallbackModels,
+          cliFallbackToApiEnabled: cliFallbackToApiEnabled,
+          claudeCodePath: claudeCodePath,
+          claudeCodeModel: claudeCodeModel,
+          zaiModels: [zaiModel],
+          codexToken: codexTokenInput,
+          codexModel: codexModelInput,
+          codexReasoningEffort: codexReasoningEffort,
+          codexNativeWebSearchEnabled: codexNativeWebSearchEnabled,
+          codexNativeWebSearchMode: codexNativeWebSearchMode,
+          codexNativeWebSearchAllowedDomains: codexNativeWebSearchAllowedDomainsInput ? codexNativeWebSearchAllowedDomainsInput.split(',').map(d => d.trim()) : undefined,
+          codexNativeWebSearchContextSize: codexNativeWebSearchContextSize,
+          ollamaBaseUrl: ollamaBaseUrl,
+          ollamaModelId: ollamaModelInput,
+          deepseekModel: deepseekModel,
+        }),
+      });
+
+      if (!response.ok) throw new Error('Error al mejorar el prompt');
+      const data = await response.json();
+      return data.enhancedPrompt || currentValue;
+    } catch (err) {
+      console.error(err);
+      return currentValue;
+    }
+  };
+
   const handleDownloadDocx = async () => {
     if (!result?.blocks) return;
 
@@ -3092,6 +3132,7 @@ ${baseMsg}` : ''}`
           stableOnValueChange={stableOnValueChange}
           resultBlocksExist={Boolean(result?.blocks)}
           onStop={() => abortControllerRef.current?.abort()}
+          onEnhancePrompt={handleEnhancePrompt}
         />
       </main>
 

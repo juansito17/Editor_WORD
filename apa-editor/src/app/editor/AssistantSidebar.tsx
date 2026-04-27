@@ -80,6 +80,7 @@ interface AssistantSidebarProps {
   stableOnValueChange: (value: string) => void;
   resultBlocksExist: boolean;
   onStop: () => void;
+  onEnhancePrompt?: (currentValue: string) => Promise<string>;
 }
 
 export function AssistantSidebar({
@@ -123,6 +124,7 @@ export function AssistantSidebar({
   stableOnValueChange,
   resultBlocksExist,
   onStop,
+  onEnhancePrompt,
 }: AssistantSidebarProps) {
   if (!isOpen) return null;
 
@@ -438,6 +440,7 @@ export function AssistantSidebar({
                 placeholder={resultBlocksExist ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
                 hasAttachment={Boolean(chatAttachment || chatImageAttachment.length)}
                 onStop={onStop}
+                onEnhancePrompt={onEnhancePrompt}
               />
             </div>
           </form>

@@ -1529,8 +1529,20 @@ async function classifyEditScopeLLM(
     const systemPrompt = [
         'Eres un clasificador semantico de alcance editorial.',
         'Responde UNICAMENTE con una de estas palabras: full, references, abstract, introduction, conclusion.',
-        'Elige references solo si la modificacion solicitada se limita principalmente a la lista bibliografica o a referencias existentes.',
-        'Si bibliografia, citas, APA o internet son requisitos de apoyo para escribir, ampliar o insertar contenido en el cuerpo del documento, elige full.',
+        '',
+        'GUIA PARA CADA SCOPE:',
+        '- full: modificaciones en el cuerpo del documento (parrafos, tablas, figuras, titulos, notas al pie, etc.) o en multiples secciones. Es la opcion por defecto — si tienes duda, elige full.',
+        '- references: SOLO cuando el usuario pide editar directamente los bloques de la bibliografia final (Reference blocks). Ej: "corrige el formato APA de las referencias", "normaliza los DOIs".',
+        '- abstract: SOLO cuando el usuario pide editar especificamente el resumen/abstract del documento.',
+        '- introduction: SOLO cuando el usuario pide editar especificamente la introduccion.',
+        '- conclusion: SOLO cuando el usuario pide editar especificamente la conclusion.',
+        '',
+        'EJEMPLOS CLAVE:',
+        '"cambia la nota al pie de la tabla" → full (es editar metadata de Table, no la bibliografia)',
+        '"en la tabla, reemplaza Elaboracion propia por citas" → full',
+        '"corrige las referencias bibliograficas" → references',
+        '"arregla el resumen" → abstract',
+        'Si el mensaje menciona "tabla", "nota al pie", "Figura", "Heading" o cualquier bloque que no sea Reference/Abstract/Introduccion/Conclusion: elige full.',
     ].join('\n');
     const prompt = `Mensaje completo del usuario:\n${message}\n\nCual es el alcance principal de edicion? Responde una sola palabra.`;
 
@@ -1584,7 +1596,8 @@ export async function reconcileToolPlanWithAi(params: {
     const heavyToolFilterPrompt = [
         'Antes de ejecutar el plan, filtra semanticamente las herramientas planeadas. Devuelve keepToolNames con solo los nombres exactos del plan que si deben ejecutarse.',
         'correct_references, correct_in_text_citations y audit_in_text_citations son herramientas pesadas globales. Mantenerlas solo si revisar/corregir bibliografia o citas existentes es objetivo principal, no si las citas/referencias son apoyo para redactar contenido nuevo.',
-        'Si la tarea puede resolverse como una sustitucion textual local y segura en un tipo de bloque concreto, prefiere una edicion local con edit_document en vez de una herramienta pesada global.',
+        'Si la tarea puede resolverse como una sustitucion textual local y segura en un tipo de bloque concreto, prefiere una edicion local con edit_document o el editor principal (patch_text) en vez de una herramienta pesada global.',
+        'CASO CONCRETO: Si el usuario pide modificar la nota al pie de una tabla (metadata.note de bloques Table), usa SIEMPRE edit_document con patch_text o deja que el editor principal lo haga con replace_text — NUNCA actives correct_references para esto.',
     ].join(' ');
 
     const systemPrompt = [
@@ -1605,6 +1618,8 @@ export async function reconcileToolPlanWithAi(params: {
         'Si el usuario pide agregar referencias nuevas, buscar fuentes nuevas o redactar contenido nuevo con citas/referencias APA, web_search debe cubrir la búsqueda externa; NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
         'Decide por intención semántica completa del mensaje, no por palabras sueltas.',
         'Activa correct_references solo cuando el usuario realmente quiera que se apliquen cambios en la bibliografía existente; si solo quiere diagnóstico o auditoría, no la actives.',
+        'NUNCA actives correct_references cuando el usuario pida editar notas al pie de tablas, figuras, o cualquier metadata.note/note de un bloque que no sea Reference. Ej: "cambia la nota de la tabla" → no uses correct_references; el editor principal debe usar patch_text o replace_text sobre el metadata.note del bloque Table.',
+        'Si el mensaje menciona "tabla", "nota al pie", "nota de la tabla" o "Nota.", la operación es sobre bloques Table, NO sobre bloques Reference — no actives correct_references ni correct_in_text_citations.',
         'Si el usuario pide leer el contenido de fuentes concretas, verificar que una referencia existente sí trate del tema citado, o comprobar que una URL concreta apunte al documento correcto, verify_reference_content_APA7 es obligatoria.',
         'Si el usuario pide solo comprobar accesibilidad de enlaces, check_link_connectivity puede bastar; si pide validación semántica del destino, check_link_connectivity por sí sola es insuficiente.',
         'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
@@ -1730,6 +1745,7 @@ export async function reconcileToolPlanWithAi(params: {
 export async function buildNoToolsRetryHintWithAi(params: {
     message: string;
     hasDocument: boolean;
+    blockCount?: number;
     availableToolNames: Set<string>;
     callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>;
 }): Promise<string | null> {
@@ -1745,11 +1761,13 @@ export async function buildNoToolsRetryHintWithAi(params: {
         'Eres un validador de recuperación para un planner que devolvió cero herramientas.',
         'Debes decidir si conviene reintentar el planner con un recordatorio sobre lectura del documento, búsqueda web o ambos.',
         'Razona por intención del usuario y suficiencia del plan, no por palabras sueltas.',
+        'REGLA CLAVE: Si el documento tiene mas de 60 bloques, el editor principal solo recibe un indice resumido (TOC) y NO puede ver el contenido real de los bloques. En ese caso, si el usuario pide cualquier edicion, el planner DEBE incluir herramientas de lectura (grep_search, search_document o read_blocks). Siempre elige retry:true y needDocumentRead:true en ese escenario.',
         'Devuelve exclusivamente JSON válido con esta forma: {"retry":true|false,"needDocumentRead":true|false,"needWebSearch":true|false}.',
     ].join(' ');
     const prompt = [
         `Mensaje del usuario: ${JSON.stringify(params.message)}`,
         `Hay documento disponible: ${params.hasDocument ? 'sí' : 'no'}`,
+        `Cantidad de bloques: ${params.blockCount ?? 'desconocida'}${params.blockCount && params.blockCount > 60 ? ' (MODO LAZY — el editor solo ve un indice TOC, no el contenido real)' : ''}`,
         `Herramientas disponibles: ${JSON.stringify(Array.from(params.availableToolNames).sort())}`,
         'El planner devolvió []. Decide si un reintento con recordatorio sería útil.',
     ].join('\n');
@@ -3457,9 +3475,27 @@ async function executeTool(
             const textToSearch = String(typeof b.text === 'string' ? b.text : extractBlockTextForSearch(b));
             const metadataToSearch = b.metadata ? JSON.stringify(b.metadata) : '';
 
-            if (regex.test(textToSearch) || regex.test(metadataToSearch)) {
-                const preview = textToSearch.length > 0 ? textToSearch.slice(0, 150) : metadataToSearch.slice(0, 150);
-                hits.push(`[Índice: ${i}] (${b.type}) -> "${preview}${preview.length >= 150 ? '...' : ''}"`);
+            const textMatch = regex.test(textToSearch);
+            const metaMatch = regex.test(metadataToSearch);
+
+            if (textMatch || metaMatch) {
+                // Mostrar el preview de DONDE ocurrio el match, no solo el text
+                let previewParts: string[] = [];
+                if (textMatch) {
+                    previewParts.push(`text: "${textToSearch.slice(0, 200)}${textToSearch.length > 200 ? '...' : ''}"`);
+                }
+                if (metaMatch) {
+                    // Para metadata, extraer los campos clave en vez del JSON crudo completo
+                    const metaFields: string[] = [];
+                    if (b.metadata?.note) metaFields.push(`note: "${String(b.metadata.note).slice(0, 200)}"`);
+                    if (b.metadata?.title) metaFields.push(`title: "${String(b.metadata.title).slice(0, 100)}"`);
+                    if (!metaFields.length) {
+                        metaFields.push(`metadata: ${metadataToSearch.slice(0, 200)}`);
+                    }
+                    previewParts.push(metaFields.join(', '));
+                }
+                const preview = previewParts.join(' | ') || (textToSearch.length > 0 ? textToSearch.slice(0, 150) : metadataToSearch.slice(0, 150));
+                hits.push(`[Índice: ${i}] (${b.type}) -> ${preview}`);
 
                 // Límite de seguridad
                 if (hits.length >= 50) {
@@ -3472,7 +3508,7 @@ async function executeTool(
         if (hits.length === 0) {
             return `No se encontraron coincidencias para la expresión regular "${regexStr}".`;
         }
-        return `RESULTADOS DE GREP_SEARCH (${hits.length} bloques):\n${hits.join('\n')}\n\n-> INSTRUCCIÓN: Ahora que tienes el número de [Índice], utiliza read_blocks pasándole ese(os) índice(s) si requieres ver el JSON crudo del bloque antes de editarlo (o si ya sabes lo necesario, evalúa llamar modify o patch_text).`;
+        return `RESULTADOS DE GREP_SEARCH (${hits.length} bloques):\n${hits.join('\n')}\n\n-> INSTRUCCIÓN: Copia LITERALMENTE el texto mostrado arriba como "search" en tus operaciones patch_text o replace_text. Si el texto mostrado esta truncado (termina en "...") o necesitas el JSON completo del bloque, USA read_blocks con ese indice ANTES de generar operaciones. NUNCA construyas el search de memoria.`;
     }
 
     if (call.name === 'web_search') {
@@ -4738,77 +4774,128 @@ export async function POST(req: Request) {
                 info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} final tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
 
                 if (callsToRun.length === 0) {
-                    // FN-3: en la primera iteración, verificar si el planner omitió herramientas necesarias
-                    if (loopCount === 0) {
-                        const hint = await buildNoToolsRetryHintWithAi({
-                            message: intentMessage,
-                            hasDocument,
-                            availableToolNames: availablePlannerToolNames,
-                            callModel: callModelForSummary,
-                        });
-                        if (hint) {
-                            const retriedCalls = await planToolCalls(intentMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
-                                provider,
-                                apiKey: effectiveApiKey,
-                                zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
-                                githubToken: githubToken as string | undefined,
-                                copilotModel: copilotModel as string | undefined,
-                                copilotReasoningEffort: copilotReasoningEffort as string | undefined,
-                                fallbackModels,
-                                cliFallbackToApiEnabled,
-                                memoryContext,
-                                claudeCodePath: claudeCodePath as string | undefined,
-                                claudeCodeModel: claudeCodeModel as string | undefined,
-                                zaiModels,
-                                executedTools: executedToolNames,
-                                docHeadings,
-                                blockCount: blocks?.length,
-                                codexToken,
-                                codexModel,
-                                codexReasoningEffort,
-                                codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
-                                codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
-                                codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
-                                skills: loadedSkills,
-                                ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
-                                ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
-                                deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
-                                deepseekApiKey: provider === 'deepseek' ? (bodyApiKey as string | undefined) : undefined,
-                                sessionId: typeof sessionId === 'string' ? sessionId : undefined,
-                            }, guardAggregateToolContext(toolContextStr + hint, 'planner-retry'));
-                            const reconciledRetry = await reconcileToolPlanWithAi({
+                    // Safety net: si el doc esta en modo lazy (>60 bloques), el editor no vera
+                    // contenido real. Inyectar grep_search automatico en vez de salir sin datos.
+                    const isLazyDoc = Array.isArray(blocks) && blocks.length > 60 && hasDocument;
+                    if (isLazyDoc) {
+                        const quotedPhrases = intentMessage.match(/"[^"]{3,80}"/g) ?? [];
+                        const keyPhrases = quotedPhrases
+                            .map((q: string) => q.replace(/"/g, '').trim())
+                            .filter((p: string) => p.length >= 4)
+                            .slice(0, 3);
+                        // Si no hay frases entre comillas, buscar terminos clave como nombres propios
+                        if (keyPhrases.length === 0) {
+                            const properNouns = intentMessage.match(/\b[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{3,}(?:\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,}){0,2}\b/g) ?? [];
+                            const stopwords = new Set(['Nota', 'Elaboración', 'Únicamente', 'Ajusta', 'Ejemplo', 'Para', 'Tabla', 'Heading', 'Figure', 'Reference']);
+                            for (const noun of properNouns) {
+                                if (!stopwords.has(noun) && !keyPhrases.includes(noun) && noun.length >= 4) {
+                                    keyPhrases.push(noun);
+                                }
+                                if (keyPhrases.length >= 3) break;
+                            }
+                        }
+                        // Fallback: palabras clave del mensaje
+                        if (keyPhrases.length === 0) {
+                            const words = intentMessage.split(/\s+/).filter((w: string) => w.length > 6 && !/^(modifica|Únicamente|reemplaza|Elaboración|información|documento|referencias?|competidores?)$/i.test(w));
+                            keyPhrases.push(...words.slice(0, 3));
+                        }
+                        if (keyPhrases.length > 0) {
+                            const autoRegex = keyPhrases.map((p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+                            const safetyCall = { name: 'grep_search' as const, args: { regex: autoRegex, case_insensitive: true } };
+                            const safetyKey = buildToolExecutionKey(safetyCall);
+                            // Evitar bucle: si ya ejecutamos este mismo grep_search, no repetirlo
+                            if (executedToolKeys.has(safetyKey)) {
+                                info(`[loop] Safety net: grep_search ya ejecutado (${autoRegex.slice(0, 60)}), saliendo`);
+                                const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
+                                await send({ reasoning_step: doneStep });
+                                loopExitReason = 'no_tools_safety_loop';
+                                break;
+                            }
+                            callsToRun = [{ name: 'grep_search', args: { regex: autoRegex, case_insensitive: true } }];
+                            const safetyStep = addStep(chain, { phase: 'plan', label: 'Buscando en documento', detail: `Safety net: grep_search automatico para "${keyPhrases.slice(0, 2).join('", "')}"` });
+                            await send({ reasoning_step: safetyStep });
+                            loopExitReason = 'safety_net_grep';
+                            info(`[loop] Safety net: inyectando grep_search para doc lazy (${blocks.length} bloques) — frases: ${keyPhrases.join(', ')}`);
+                            // No hacer break — ejecutar el grep_search y seguir el loop
+                        } else {
+                            const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
+                            await send({ reasoning_step: doneStep });
+                            loopExitReason = 'no_tools_safety_fallback';
+                            break;
+                        }
+                    } else {
+                        // Doc no-lazy: intentar el flujo normal de retry con AI
+                        if (loopCount === 0) {
+                            const hint = await buildNoToolsRetryHintWithAi({
                                 message: intentMessage,
-                                plannedCalls: retriedCalls,
-                                hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
                                 hasDocument,
-                                editScope,
+                                blockCount: blocks?.length,
                                 availableToolNames: availablePlannerToolNames,
                                 callModel: callModelForSummary,
                             });
-                            const filteredRetry = (reconciledRetry ?? []).filter(c => {
-                                if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
-                                return !executedToolKeys.has(buildToolExecutionKey(c));
-                            });
-                            if (filteredRetry.length > 0) {
-                                callsToRun = filteredRetry;
-                                // continuar con las herramientas del retry
+                            if (hint) {
+                                const retriedCalls = await planToolCalls(intentMessage, (selectionContext as { selectedText?: string } | null)?.selectedText ?? '', docTitle, {
+                                    provider,
+                                    apiKey: effectiveApiKey,
+                                    zaiApiKey: provider === 'zai' ? (bodyApiKey as string | undefined) : undefined,
+                                    githubToken: githubToken as string | undefined,
+                                    copilotModel: copilotModel as string | undefined,
+                                    copilotReasoningEffort: copilotReasoningEffort as string | undefined,
+                                    fallbackModels,
+                                    cliFallbackToApiEnabled,
+                                    memoryContext,
+                                    claudeCodePath: claudeCodePath as string | undefined,
+                                    claudeCodeModel: claudeCodeModel as string | undefined,
+                                    zaiModels,
+                                    executedTools: executedToolNames,
+                                    docHeadings,
+                                    blockCount: blocks?.length,
+                                    codexToken,
+                                    codexModel,
+                                    codexReasoningEffort,
+                                    codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
+                                    codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                                    codexNativeWebSearchMode: codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
+                                    skills: loadedSkills,
+                                    ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                                    ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                                    deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
+                                    deepseekApiKey: provider === 'deepseek' ? (bodyApiKey as string | undefined) : undefined,
+                                    sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+                                }, guardAggregateToolContext(toolContextStr + hint, 'planner-retry'));
+                                const reconciledRetry = await reconcileToolPlanWithAi({
+                                    message: intentMessage,
+                                    plannedCalls: retriedCalls,
+                                    hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
+                                    hasDocument,
+                                    editScope,
+                                    availableToolNames: availablePlannerToolNames,
+                                    callModel: callModelForSummary,
+                                });
+                                const filteredRetry = (reconciledRetry ?? []).filter(c => {
+                                    if (!repeatable.has(c.name)) return !executedToolNames.includes(c.name);
+                                    return !executedToolKeys.has(buildToolExecutionKey(c));
+                                });
+                                if (filteredRetry.length > 0) {
+                                    callsToRun = filteredRetry;
+                                } else {
+                                    const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
+                                    await send({ reasoning_step: doneStep });
+                                    loopExitReason = 'no_tools_after_retry';
+                                    break;
+                                }
                             } else {
                                 const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                                 await send({ reasoning_step: doneStep });
-                                loopExitReason = 'no_tools_after_retry';
+                                loopExitReason = 'no_tools_after_hint';
                                 break;
                             }
                         } else {
                             const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                             await send({ reasoning_step: doneStep });
-                            loopExitReason = 'no_tools_after_hint';
+                            loopExitReason = 'no_tools_planned';
                             break;
                         }
-                    } else {
-                        const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
-                        await send({ reasoning_step: doneStep });
-                        loopExitReason = 'no_tools_planned';
-                        break;
                     }
                 }
 
@@ -5835,7 +5922,7 @@ export async function POST(req: Request) {
                 info(`[gen] attempt=${generationAttempt} provider=${provider} variant=${selectPromptVariant(provider)} complexity=${complexity} thinkingBudget=${thinkingBudget}`);
 
                 // Streaming real: los tokens llegan conforme el modelo los genera
-                const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.";
+                const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema. Responde siempre con la información disponible. Usa citas intratextuales parentéticas (Autor, Año) salvo instrucción explícita del usuario en contra. Para tres o más autores usa et al. desde la primera cita.\n\n## Ortografía española\nEscribes en español. Respeta estrictamente la separación de palabras:\n- Separa SIEMPRE las palabras de los números con un espacio: \"en 2018\", \"de 300\", \"a 5\", \"con 17\", \"recibe 2\", \"obtiene 4\".\n- Separa SIEMPRE las comas de la palabra siguiente con un espacio: \"(Autor, 2020)\", \"et al., 2023\", \"(MinTIC, 2024)\".\n- NUNCA escribas palabras pegadas a dígitos ni comas sin espacio posterior. Revisa cada bloque antes de emitirlo.";
                 // Para Claude Code: inyectar nivel de thinking en el system prompt (patrón OpenClaw)
                 // thinkingBudget=0 (trivial) → sin hint; resto mapea a low/medium/high
                 let effectiveSystemPrompt = systemPrompt;
@@ -6149,20 +6236,38 @@ export async function POST(req: Request) {
 
                         // Auto-retry si TODAS las ops fallaron (Cline: consecutive mistake → re-plan)
                         const allOpsFailed = opsWarnings.length > 0 && opsWarnings.length >= parsed.ops.length;
-                        if (allOpsFailed && generationAttempt < 2) {
+                        // También retry si alguna op falló (frase no encontrada)
+                        const someOpsFailed = opsWarnings.length > 0;
+                        if ((allOpsFailed || someOpsFailed) && generationAttempt < 2) {
                             await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
-                            const previewLines = (blocks ?? []).slice(0, 10).map((b: any, i: number) =>
-                                `  [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 80)}`
-                            );
+                            // Extraer índices de los bloques objetivo de las ops fallidas
+                            const targetIndices = new Set<number>();
+                            for (const op of (parsed.ops ?? [])) {
+                                if (typeof op.index === 'number' && op.index >= 0) targetIndices.add(op.index);
+                                if (typeof op.from === 'number' && op.from >= 0) targetIndices.add(op.from);
+                                if (typeof op.to === 'number' && op.to >= 0) targetIndices.add(op.to);
+                            }
+                            // Leer el contenido REAL de esos bloques para que el editor pueda copiarlo literalmente
+                            const targetBlocks = (blocks ?? []).filter((_b: any, i: number) => targetIndices.has(i));
+                            const targetLines = targetBlocks.map((b: any, _idx: number) => {
+                                const idx = Array.isArray(blocks) ? blocks.indexOf(b) : -1;
+                                const text = typeof b?.text === 'string' ? b.text : '';
+                                const metaNote = typeof b?.metadata?.note === 'string' ? b.metadata.note : '';
+                                const metaTitle = typeof b?.metadata?.title === 'string' ? b.metadata.title : '';
+                                return `  [${idx}] ${b.type} | text: "${text.slice(0, 300)}" | metadata.note: "${metaNote.slice(0, 300)}" | metadata.title: "${metaTitle.slice(0, 100)}"`;
+                            });
                             retryGenContext = [
-                                '\n\n[CORRECCIÓN AUTOMÁTICA: ninguna de tus ops fue aplicada al documento.]',
+                                '\n\n[CORRECCIÓN AUTOMÁTICA: tus ops fallaron — la frase de búsqueda no coincide con el texto real del documento.]',
                                 'Motivos de fallo:',
                                 ...opsWarnings.map(w => `  - ${w}`),
                                 '',
-                                'Preview del documento (primeros 10 bloques) para reorientar tu búsqueda:',
-                                ...previewLines,
+                                'CONTENIDO REAL DE LOS BLOQUES QUE INTENTASTE EDITAR (COPIA LITERALMENTE de aquí el search):',
+                                ...targetLines,
                                 '',
-                                'En este intento: usa search_document(query="frase clave", full_json=true) para localizar el bloque ANTES de emitir ops.',
+                                'INSTRUCCIONES PARA ESTE INTENTO:',
+                                '1. El texto de arriba es el contenido REAL del documento. TU search DEBE ser una subcadena EXACTA de ese texto.',
+                                '2. Si ves "metadata.note: \"Nota. Elaboración propia con datos...\"" usa EXACTAMENTE eso como search, NO "Nota. Elaboración propia." a secas.',
+                                '3. Si no ves el texto que buscas en los bloques de arriba, NO inventes operaciones — devuelve blocks:null.',
                             ].join('\n');
                             const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — ops fallidas', detail: `${opsWarnings.length} op(s) omitidas`, outcome: 'failed' });
                             await send({ reasoning_step: retryStep });
@@ -6178,6 +6283,24 @@ export async function POST(req: Request) {
                                 ...finalBlocks,
                                 ...blocks.slice(sectionInfo.end + 1),
                             ];
+                        }
+                    }
+
+                    // Anti-alucinacion: detectar cuando la IA dice que hizo cambios pero no emitio ops ni blocks
+                    if (!finalBlocks && !Array.isArray(parsed.ops) && hasDocument && generationAttempt < 2) {
+                        const changeWords = /\b(modifiqu[ée]|cambi[ée]|reemplac[ée]|actualic[ée]|correg[ií]|agregu[ée]|insert[ée]|elimin[ée]|edit[ée]|aplic[ée]|ajust[ée])\b/i;
+                        if (changeWords.test(explanation)) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            retryGenContext = [
+                                '\n\n[CORRECCION AUTOMATICA: tu explicacion describe cambios pero no emitiste operaciones.]',
+                                'Dijiste que hiciste modificaciones en la explicacion, pero devolviste blocks:null y sin ops.',
+                                'En este intento DEBES emitir las operaciones quirurgicas (ops) correspondientes a los cambios que describiste.',
+                                'Usa replace_text o patch_text con frases exactas del documento (copia el texto literal del CONTEXTO DE LECTURA).',
+                                'Si realmente no necesitas hacer cambios, no menciones modificaciones en la explicacion.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando - alucinacion', detail: 'La explicacion describe cambios pero no hay ops', outcome: 'failed' });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
                         }
                     }
 

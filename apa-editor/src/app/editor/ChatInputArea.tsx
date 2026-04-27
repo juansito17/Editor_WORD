@@ -1,5 +1,5 @@
 import React from 'react';
-import { Send, Square } from 'lucide-react';
+import { Send, Square, Wand2, Loader2 } from 'lucide-react';
 
 export interface ChatInputAreaHandle {
   setValue: (value: string) => void;
@@ -13,16 +13,34 @@ interface ChatInputAreaProps {
   placeholder: string;
   hasAttachment: boolean;
   onStop: () => void;
+  onEnhancePrompt?: (currentValue: string) => Promise<string>;
 }
 
 export const ChatInputArea = React.memo(
   React.forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(function ChatInputArea(
-    { onSubmit, onPaste, onValueChange, isChatting, placeholder, hasAttachment, onStop },
+    { onSubmit, onPaste, onValueChange, isChatting, placeholder, hasAttachment, onStop, onEnhancePrompt },
     ref,
   ) {
     const [value, setValue] = React.useState('');
+    const [isEnhancing, setIsEnhancing] = React.useState(false);
 
     React.useImperativeHandle(ref, () => ({ setValue }), []);
+
+    const handleEnhance = async () => {
+      if (!value.trim() || !onEnhancePrompt) return;
+      setIsEnhancing(true);
+      try {
+        const enhanced = await onEnhancePrompt(value);
+        if (enhanced) {
+          setValue(enhanced);
+          onValueChange(enhanced);
+        }
+      } catch (err) {
+        console.error("Error enhancing prompt:", err);
+      } finally {
+        setIsEnhancing(false);
+      }
+    };
 
     const submit = () => {
       if (!value.trim() && !hasAttachment) return;
@@ -59,14 +77,27 @@ export const ChatInputArea = React.memo(
             <Square className="w-4 h-4 fill-current" />
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={submit}
-            disabled={(!value.trim() && !hasAttachment) || isChatting}
-            className="absolute right-2 top-2 p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30"
-          >
-            <Send className="w-4 h-4" />
-          </button>
+          <div className="absolute right-2 top-2 flex items-center gap-1">
+            {onEnhancePrompt && (
+              <button
+                type="button"
+                onClick={handleEnhance}
+                disabled={!value.trim() || isEnhancing || isChatting}
+                title="Mejorar prompt con IA"
+                className="p-2 text-purple-500 hover:bg-purple-50 rounded-lg transition-all disabled:opacity-30 disabled:hover:bg-transparent"
+              >
+                {isEnhancing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={submit}
+              disabled={(!value.trim() && !hasAttachment) || isChatting || isEnhancing}
+              className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg transition-all disabled:opacity-30 disabled:hover:bg-transparent"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </div>
         )}
       </>
     );
