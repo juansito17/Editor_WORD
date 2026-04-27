@@ -713,15 +713,19 @@ describe('chat tool planner', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('should skip already fetched reference batches even when planner uses start alias', async () => {
+    it('should keep verify_reference_content_APA7 even when range already covered by batch fetching', async () => {
         const { trimCoveredReferenceRangeCallsForTest } = await import('../src/app/api/chat-edit/route');
 
+        // Fix #2: verify_reference_content_APA7 es validación semántica dirigida, no lectura masiva.
+        // No debe descartarse aunque su rango se solape con fetch_batch_references ya ejecutado.
         const result = trimCoveredReferenceRangeCallsForTest([
             { name: 'fetch_batch_references', args: { start: 10, limit: 5 } },
             { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5 } },
         ], 35, 20);
 
-        expect(result).toEqual([]);
+        expect(result).toEqual([
+            { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5 } },
+        ]);
     });
 
     it('should trim partially overlapping reference batches to the unread range', async () => {

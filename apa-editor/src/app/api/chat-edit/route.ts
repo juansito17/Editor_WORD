@@ -213,13 +213,10 @@ export function trimCoveredReferenceRangeCallsForTest(
 ): ToolCall[] {
     if (referenceCount <= 0 || fetchedReferenceEndIndex <= 0) return calls;
     return calls.flatMap(call => {
-        if (call.name !== 'fetch_batch_references' && call.name !== 'verify_reference_content_APA7') return [call];
-        const hasExplicitTargets = call.name === 'verify_reference_content_APA7'
-            && (
-                (Array.isArray(call.args?.urls) && call.args.urls.some(url => typeof url === 'string' && url.trim()))
-                || (Array.isArray(call.args?.blockIndices) && call.args.blockIndices.length > 0)
-            );
-        if (hasExplicitTargets) return [call];
+        // verify_reference_content_APA7 es validación semántica dirigida, no lectura masiva.
+        // No descartarla aunque su rango se solape con fetch_batch_references ya ejecutado.
+        if (call.name === 'verify_reference_content_APA7') return [call];
+        if (call.name !== 'fetch_batch_references') return [call];
         const range = getReferenceRange(call, referenceCount);
         if (!range) return [call];
         if (range.endIndex <= fetchedReferenceEndIndex) {
@@ -1677,7 +1674,20 @@ export async function reconcileToolPlanWithAi(params: {
                 const args = (call.args && typeof call.args === 'object') ? call.args : {};
                 const hasBlockIndices = Array.isArray(args.blockIndices) && args.blockIndices.length > 0;
                 const hasUrls = Array.isArray(args.urls) && args.urls.some(url => typeof url === 'string' && url.trim());
-                return hasBlockIndices || hasUrls;
+                // Fix #3: mantener verify_reference_content_APA7 si tiene query específica
+                // (validación semántica dirigida), incluso sin blockIndices/urls explícitos.
+                // Una query es "específica" si contiene año, datos numéricos, o términos
+                // de búsqueda concretos (no solo el mensaje del usuario repetido).
+                const queryStr = typeof args.query === 'string' ? args.query.trim() : '';
+                const hasSpecificQuery = queryStr
+                    && queryStr !== 'Verificar correspondencia APA 7 y contenido web'
+                    && queryStr !== 'undefined'
+                    && (
+                        /\b(19|20)\d{2}\b/.test(queryStr) // año específico
+                        || /[\$%][\d.,]+|[\d.,]+\s*(COP|USD|EUR|millones|billones|por ciento)/i.test(queryStr) // dato numérico
+                        || (queryStr.length < 100 && /\b(extraer|confirmar|validar|verificar|cifra|dato|estadística|ticket)\b/i.test(queryStr)) // query corta con verbo de validación
+                    );
+                return hasBlockIndices || hasUrls || hasSpecificQuery;
             });
         }
         const plannedNames = new Set(reconciled.map(call => call.name));
@@ -1965,6 +1975,17 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     });
                 }
             }
+            // Tier 5: normalización agresiva sin whitespace — resuelve "septiembre17" vs "septiembre 17"
+            if (targetIdx === -1 && searchLower.length >= 20) {
+                const stripWS = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+                const searchStripped = stripWS(normalizeUnicode(op.search));
+                if (searchStripped.length >= 20) {
+                    targetIdx = result.findIndex((b: any) => {
+                        const t = normalizeUnicode(extractBlockTextForSearch(b));
+                        return stripWS(t).includes(searchStripped);
+                    });
+                }
+            }
 
             if (targetIdx !== -1) {
                 const original = result[targetIdx];
@@ -1981,11 +2002,25 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     const w = `Op replace_text[${targetIdx}]: rechazada por expansión masiva (search ${searchLen} chars → newText ${newTextReplace.length} chars). Para añadir secciones nuevas usa el editor principal con op "insert", no edit_document.`;
                     warnings.push(w);
                     warn('applyOps', w);
-                // Guard: edit_document está diseñado para corregir referencias. Si el bloque destino no es Reference y el texto nuevo es grande, probablemente es un error.
+                // Guard: edit_document está diseñado para corregir referencias. Si el bloque destino
+                // no es Reference y el texto nuevo es grande, verificar que sea una edición legítima
+                // (búsqueda sustancial + cambio proporcionado) y no una inserción masiva disfrazada.
                 } else if (origTypeReplace && origTypeReplace !== 'Reference' && newTextReplace.length > 500) {
-                    const w = `Op replace_text[${targetIdx}]: bloque destino es tipo "${origTypeReplace}", no Reference. Para modificar este tipo de bloque usa el editor principal con op "modify" o "insert".`;
-                    warnings.push(w);
-                    warn('applyOps', w);
+                    const sizeRatio = newTextReplace.length / Math.max(origTextReplace.length, 1);
+                    const isSubstantialSearch = searchLen >= 100;
+                    const isProportionalChange = sizeRatio >= 0.4 && sizeRatio <= 2.5;
+                    if (isSubstantialSearch && isProportionalChange) {
+                        // Edición legítima: búsqueda sustancial con cambio de tamaño proporcionado.
+                        // Ej: corregir citas APA en un párrafo largo manteniendo el contenido.
+                        result[targetIdx] = {
+                            ...op.block,
+                            commentIds: op.block.commentIds ?? original?.commentIds,
+                        };
+                    } else {
+                        const w = `Op replace_text[${targetIdx}]: bloque destino es tipo "${origTypeReplace}" (no Reference) con cambio desproporcionado (search ${searchLen} chars, ratio ${sizeRatio.toFixed(2)}x). Para modificaciones grandes en este tipo de bloque usa "modify" o "insert".`;
+                        warnings.push(w);
+                        warn('applyOps', w);
+                    }
                 } else {
                     result[targetIdx] = {
                         ...op.block,
@@ -2099,6 +2134,17 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         });
                     }
                 }
+                // Tier 5: normalización agresiva sin whitespace — resuelve "septiembre17" vs "septiembre 17"
+                if (ptIdx === -1 && ptSearch.length >= 20) {
+                    const stripWS = (s: string) => s.replace(/\s+/g, '').toLowerCase();
+                    const searchStripped = stripWS(normalizeUnicode(ptSearch));
+                    if (searchStripped.length >= 20) {
+                        ptIdx = result.findIndex((b: any) => {
+                            const t = normalizeUnicode(extractBlockTextForSearch(b));
+                            return stripWS(t).includes(searchStripped);
+                        });
+                    }
+                }
             }
             if (ptIdx !== -1 && ptIdx < result.length) {
                 const blk = result[ptIdx];
@@ -2134,6 +2180,25 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                                 return val.replace(rx, ptReplace);
                             } catch {
                                 return val;
+                            }
+                        }
+
+                        // Tier 4: normalización agresiva — eliminar TODOS los whitespace y comparar.
+                        // Resuelve "septiembre17" vs "septiembre 17", ",2024" vs ", 2024", etc.
+                        const stripWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, '').toLowerCase();
+                        const valStripped = stripWS(val);
+                        const searchStripped = stripWS(ptSearch);
+                        if (searchStripped.length >= 20 && valStripped.includes(searchStripped)) {
+                            const escaped = normalizeUnicode(ptSearch)
+                                .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                            // Insertar \s* entre cada par de caracteres no-espacio consecutivos
+                            const flexible = escaped.replace(/(\S)(\S)/g, '$1\\s*$2');
+                            try {
+                                const rx = new RegExp(flexible, 'gi');
+                                const replaced = val.replace(rx, ptReplace);
+                                if (replaced !== val) return replaced;
+                            } catch {
+                                // fallback: regex inválido, continuar
                             }
                         }
 
@@ -2267,7 +2332,9 @@ function loadBaseTools(): ToolDeclaration[] {
     if (!fs.existsSync(toolsPath)) return [];
     try {
         const content = fs.readFileSync(toolsPath, 'utf8');
-        return JSON.parse(content);
+        const currentYear = new Date().getFullYear().toString();
+        const withYear = content.replace(/\{\{year\}\}/g, currentYear);
+        return JSON.parse(withYear);
     } catch (e) {
         console.error('Error al cargar base tools:', e);
         return [];
@@ -2536,7 +2603,16 @@ function buildReferenceReconciliationFallback(params: {
             const args = (call.args && typeof call.args === 'object') ? call.args : {};
             const hasBlockIndices = Array.isArray(args.blockIndices) && args.blockIndices.length > 0;
             const hasUrls = Array.isArray(args.urls) && args.urls.some(url => typeof url === 'string' && url.trim());
-            return hasBlockIndices || hasUrls;
+            const queryStr = typeof args.query === 'string' ? args.query.trim() : '';
+            const hasSpecificQuery = queryStr
+                && queryStr !== 'Verificar correspondencia APA 7 y contenido web'
+                && queryStr !== 'undefined'
+                && (
+                    /\b(19|20)\d{2}\b/.test(queryStr)
+                    || /[\$%][\d.,]+|[\d.,]+\s*(COP|USD|EUR|millones|billones|por ciento)/i.test(queryStr)
+                    || (queryStr.length < 100 && /\b(extraer|confirmar|validar|verificar|cifra|dato|estadística|ticket)\b/i.test(queryStr))
+                );
+            return hasBlockIndices || hasUrls || hasSpecificQuery;
         });
     }
     const conservativeFallbackToolNames = new Set([
@@ -4428,6 +4504,7 @@ export async function POST(req: Request) {
             let parentheticalCitationResult: ReturnType<typeof enforceParentheticalInTextCitations> | null = null;
             let furSummary: { deletedCount: number; total: number; details: string[] } | null = null;
             let longFormToolApplied = false;
+            let activatedSkillRole: string | null = null;
 
             const effectiveApiKey = (webSearchApiKey as string | undefined)?.trim() || (bodyApiKey as string | undefined)?.trim() || process.env.GEMINI_API_KEY;
             const availablePlannerToolNames = new Set(
@@ -4482,6 +4559,8 @@ export async function POST(req: Request) {
             let loopCount = 0;
             let consecutiveEmptyRounds = 0; // AR-3: rondas sin herramientas o sin resultados útiles
             const MAX_CONSECUTIVE_EMPTY_ROUNDS = 2;
+            let citationCorrectionRetries = 0; // Fix #1: reintentos de corrección tras auditoría
+            const MAX_CITATION_CORRECTION_RETRIES = 3;
             let loopExitReason = 'max_loops';
             const documentReadRanges = new Set<string>(); // AR-4: rangos de bloques ya leídos
             const fetchedBlockIndices = new Set<number>(); // índices ya leídos con JSON completo (search_document full_json)
@@ -4773,10 +4852,31 @@ export async function POST(req: Request) {
                 }
                 info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} final tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
 
+                // Bug #5 fix: Post-skill body reading. Si se activó un skill que depende
+                // del contenido del documento (ej: Motor_de_Citacion_Correct) y el doc está
+                // en modo lazy, inyectar read_blocks del cuerpo automáticamente.
+                // Itera en chunks de 30 bloques para cubrir todo el cuerpo, no solo el primer chunk.
+                const isLazyDoc = Array.isArray(blocks) && blocks.length > 60 && hasDocument;
+                if (activatedSkillRole && isLazyDoc && callsToRun.length === 0) {
+                    const refStart = blocks!.findIndex((b: any, i: number) => i > 10 && b?.type === 'Reference');
+                    const bodyEnd = refStart > 0 ? refStart - 1 : blocks!.length - 11;
+                    for (let chunkStart = 5; chunkStart <= bodyEnd; chunkStart += 30) {
+                        const chunkEnd = Math.min(bodyEnd, chunkStart + 29);
+                        const chunkKey = buildToolExecutionKey({ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } });
+                        if (!executedToolKeys.has(chunkKey)) {
+                            callsToRun = [{ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } }];
+                            const postSkillStep = addStep(chain, { phase: 'plan', label: 'Leyendo cuerpo del documento', detail: `Skill ${activatedSkillRole} requiere leer el cuerpo — read_blocks(${chunkStart}, ${chunkEnd})` });
+                            await send({ reasoning_step: postSkillStep });
+                            loopExitReason = 'safety_net_escalate_read';
+                            info(`[loop] Post-skill: inyectando read_blocks(${chunkStart}, ${chunkEnd}) para cuerpo tras activar skill=${activatedSkillRole} (chunk ${chunkStart}-${chunkEnd})`);
+                            break;
+                        }
+                    }
+                }
+
                 if (callsToRun.length === 0) {
                     // Safety net: si el doc esta en modo lazy (>60 bloques), el editor no vera
                     // contenido real. Inyectar grep_search automatico en vez de salir sin datos.
-                    const isLazyDoc = Array.isArray(blocks) && blocks.length > 60 && hasDocument;
                     if (isLazyDoc) {
                         const quotedPhrases = intentMessage.match(/"[^"]{3,80}"/g) ?? [];
                         const keyPhrases = quotedPhrases
@@ -4799,29 +4899,47 @@ export async function POST(req: Request) {
                             const words = intentMessage.split(/\s+/).filter((w: string) => w.length > 6 && !/^(modifica|Únicamente|reemplaza|Elaboración|información|documento|referencias?|competidores?)$/i.test(w));
                             keyPhrases.push(...words.slice(0, 3));
                         }
-                        if (keyPhrases.length > 0) {
-                            const autoRegex = keyPhrases.map((p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-                            const safetyCall = { name: 'grep_search' as const, args: { regex: autoRegex, case_insensitive: true } };
-                            const safetyKey = buildToolExecutionKey(safetyCall);
-                            // Evitar bucle: si ya ejecutamos este mismo grep_search, no repetirlo
-                            if (executedToolKeys.has(safetyKey)) {
-                                info(`[loop] Safety net: grep_search ya ejecutado (${autoRegex.slice(0, 60)}), saliendo`);
+                        const autoRegex = keyPhrases.length > 0
+                            ? keyPhrases.map((p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+                            : null;
+                        const safetyCall = autoRegex
+                            ? { name: 'grep_search' as const, args: { regex: autoRegex, case_insensitive: true } }
+                            : null;
+                        const safetyKey = safetyCall ? buildToolExecutionKey(safetyCall) : null;
+                        // Si el grep_search ya fue ejecutado, escalar a read_blocks del cuerpo
+                        // en lugar de rendirse. Itera en chunks de 30 para cubrir todo el cuerpo.
+                        if (!safetyKey || executedToolKeys.has(safetyKey)) {
+                            const refStart = Array.isArray(blocks)
+                                ? blocks.findIndex((b: any, i: number) => i > 10 && b?.type === 'Reference')
+                                : -1;
+                            const bodyEnd = refStart > 0 ? refStart - 1 : blocks!.length - 11;
+                            let foundUnreadChunk = false;
+                            for (let chunkStart = 5; chunkStart <= bodyEnd; chunkStart += 30) {
+                                const chunkEnd = Math.min(bodyEnd, chunkStart + 29);
+                                const readKey = buildToolExecutionKey({ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } });
+                                if (!executedToolKeys.has(readKey)) {
+                                    callsToRun = [{ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } }];
+                                    const escalateStep = addStep(chain, { phase: 'plan', label: 'Leyendo cuerpo del documento', detail: `Safety net: escalando a read_blocks(${chunkStart}, ${chunkEnd}) — cuerpo del texto` });
+                                    await send({ reasoning_step: escalateStep });
+                                    loopExitReason = 'safety_net_escalate_read';
+                                    info(`[loop] Safety net: grep ya usado, escalando a read_blocks(${chunkStart}, ${chunkEnd}) — cuerpo (${blocks!.length} bloques totales, chunk ${chunkStart}-${chunkEnd})`);
+                                    foundUnreadChunk = true;
+                                    break;
+                                }
+                            }
+                            if (!foundUnreadChunk) {
                                 const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
                                 await send({ reasoning_step: doneStep });
                                 loopExitReason = 'no_tools_safety_loop';
                                 break;
                             }
-                            callsToRun = [{ name: 'grep_search', args: { regex: autoRegex, case_insensitive: true } }];
+                        } else {
+                            callsToRun = [safetyCall!];
                             const safetyStep = addStep(chain, { phase: 'plan', label: 'Buscando en documento', detail: `Safety net: grep_search automatico para "${keyPhrases.slice(0, 2).join('", "')}"` });
                             await send({ reasoning_step: safetyStep });
                             loopExitReason = 'safety_net_grep';
                             info(`[loop] Safety net: inyectando grep_search para doc lazy (${blocks.length} bloques) — frases: ${keyPhrases.join(', ')}`);
                             // No hacer break — ejecutar el grep_search y seguir el loop
-                        } else {
-                            const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
-                            await send({ reasoning_step: doneStep });
-                            loopExitReason = 'no_tools_safety_fallback';
-                            break;
                         }
                     } else {
                         // Doc no-lazy: intentar el flujo normal de retry con AI
@@ -5406,7 +5524,7 @@ export async function POST(req: Request) {
                         } else if (call.name.startsWith('skill_')) {
                             skillContext += `\n\n${result}`;
                             // Actualizar complexity según el skill activo (tabla formal en taskClassifier)
-                            const activatedSkillRole = call.name.replace(/^skill_/, '');
+                            activatedSkillRole = call.name.replace(/^skill_/, '');
                             const skillTier = getSkillComplexity(activatedSkillRole);
                             if (skillTier) {
                                 complexity = skillTier;
@@ -5526,19 +5644,38 @@ export async function POST(req: Request) {
                 }
 
                 if (citationCorrectionResult || citationAuditResult || referenceCorrectionResult || parentheticalCitationResult) {
-                    // Si la auditoria encontró issues y el usuario pidió correccion pero
-                    // correct_in_text_citations aun no se ejecuto, continuar para ejecutarla
+                    // Si la auditoria encontró issues después de que correct_in_text_citations ya corrió,
+                    // reintentar la corrección (hasta MAX_CITATION_CORRECTION_RETRIES veces)
                     const auditFoundIssues = citationAuditResult && (citationAuditResult.unmatchedCitations ?? citationAuditResult.issues?.length ?? 0) > 0;
-                    const correctionStillNeeded = correctInTextCitationRequested && !citationCorrectionResult && auditFoundIssues;
-                    if (correctionStillNeeded && loopCount < dynamicMaxLoops - 1) {
-                        info('[loop] Auditoria encontro issues — continuando para ejecutar correct_in_text_citations');
+                    const correctionAlreadyRan = Boolean(citationCorrectionResult);
+                    const correctionStillNeeded = correctInTextCitationRequested && !correctionAlreadyRan && auditFoundIssues;
+                    const reCorrectionNeeded = correctInTextCitationRequested && correctionAlreadyRan && auditFoundIssues
+                        && citationCorrectionRetries < MAX_CITATION_CORRECTION_RETRIES;
+                    if ((correctionStillNeeded || reCorrectionNeeded) && loopCount < dynamicMaxLoops - 1) {
+                        // Fix #4: expandir scope a 'full' ANTES de continuar el loop,
+                        // para que el planner pueda incluir herramientas de lectura del cuerpo
+                        if (auditFoundIssues && sectionInfo && editScope !== 'full') {
+                            info(`[scope] Expandiendo editScope de "${editScope}" a "full" por ${citationAuditResult?.issues?.length ?? citationAuditResult?.unmatchedCitations ?? 0} citas huérfanas (en-loop)`);
+                            editScope = 'full';
+                            sectionInfo = null;
+                        }
+                        if (reCorrectionNeeded) {
+                            citationCorrectionRetries++;
+                            // Limpiar el resultado anterior para que la herramienta se re-ejecute
+                            citationCorrectionResult = null;
+                            info(`[loop] Auditoria encontro ${citationAuditResult?.issues?.length ?? citationAuditResult?.unmatchedCitations ?? 0} issues post-corrección — reintentando correct_in_text_citations (intento ${citationCorrectionRetries}/${MAX_CITATION_CORRECTION_RETRIES})`);
+                        } else {
+                            info('[loop] Auditoria encontro issues — continuando para ejecutar correct_in_text_citations');
+                        }
                         consecutiveEmptyRounds = 0;
                         loopCount++;
                         continue;
-                    } else {
-                        loopExitReason = 'specialized_tool_result';
-                        break;
                     }
+                    if (reCorrectionNeeded && citationCorrectionRetries >= MAX_CITATION_CORRECTION_RETRIES) {
+                        info(`[loop] Se alcanzó el límite de ${MAX_CITATION_CORRECTION_RETRIES} reintentos de corrección — generando con issues pendientes`);
+                    }
+                    loopExitReason = 'specialized_tool_result';
+                    break;
                 }
 
                 if (!executedAny) {
@@ -5570,9 +5707,16 @@ export async function POST(req: Request) {
             // No dependemos del LLM para garantizar que el editor tenga contexto real.
             if (blocks && blocks.length > 60 && !documentToolContext && cumulativePlannerOps.length === 0) {
                 try {
-                    // Leer primeros 5 bloques (estructura/encabezados) + últimos 10 (punto de inserción)
+                    // Leer: (1) encabezados, (2) cuerpo del texto, (3) referencias finales.
+                    // El cuerpo es crítico para tareas de edición/corrección de citas.
                     const tailFrom = Math.max(0, blocks.length - 10);
-                    const [headResult, tailResult] = await Promise.all([
+                    const refStart = blocks.findIndex((b: any, i: number) => i > 10 && b?.type === 'Reference');
+                    const bodyEnd = refStart > 0 ? refStart - 1 : blocks.length - 11;
+                    const bodyFrom = 5;
+                    const bodyTo = Math.min(bodyEnd, bodyFrom + 29);
+                    const hasBody = bodyTo >= bodyFrom && bodyFrom < blocks.length;
+
+                    const readJobs: Promise<string>[] = [
                         executeTool(
                             { name: 'read_blocks', args: { from: 0, to: Math.min(4, blocks.length - 1) } },
                             blocks,
@@ -5585,6 +5729,26 @@ export async function POST(req: Request) {
                             false,
                             { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
                         ),
+                    ];
+
+                    if (hasBody) {
+                        readJobs.push(
+                            executeTool(
+                                { name: 'read_blocks', args: { from: bodyFrom, to: bodyTo } },
+                                blocks,
+                                effectiveApiKey,
+                                webSearchPrimaryModel as WebSearchModelId | undefined,
+                                send,
+                                intentMessage,
+                                docTitle,
+                                undefined,
+                                false,
+                                { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
+                            ),
+                        );
+                    }
+
+                    readJobs.push(
                         executeTool(
                             { name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } },
                             blocks,
@@ -5597,7 +5761,9 @@ export async function POST(req: Request) {
                             false,
                             { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
                         ),
-                    ]);
+                    );
+
+                    const results = await Promise.all(readJobs);
                     const fmt = (result: string, label: string) => [
                         `━━━ HERRAMIENTA: read_blocks ━━━`,
                         `Parámetros: ${label}`,
@@ -5605,7 +5771,15 @@ export async function POST(req: Request) {
                         result,
                         `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
                     ].join('\n');
-                    documentToolContext = fmt(headResult, `{"from":0,"to":${Math.min(4, blocks.length - 1)}}`) + '\n\n' + fmt(tailResult, `{"from":${tailFrom},"to":${blocks.length - 1}}`);
+                    const headResult = results[0];
+                    const bodyResult = hasBody ? results[1] : null;
+                    const tailResult = hasBody ? results[2] : results[1];
+                    const sections = [
+                        fmt(headResult, `{"from":0,"to":${Math.min(4, blocks.length - 1)}}`),
+                        bodyResult ? fmt(bodyResult, `{"from":${bodyFrom},"to":${bodyTo}}`) : null,
+                        fmt(tailResult, `{"from":${tailFrom},"to":${blocks.length - 1}}`),
+                    ].filter(Boolean);
+                    documentToolContext = sections.join('\n\n');
                 } catch (preflightErr) {
                     warn('[lazy-preflight] read_blocks falló:', preflightErr);
                 }

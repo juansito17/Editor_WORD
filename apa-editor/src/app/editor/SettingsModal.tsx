@@ -604,7 +604,9 @@ export function SettingsModal(props: SettingsModalProps) {
                         >
                           {DEEPSEEK_MODEL_OPTIONS.map(model => (
                             <option key={model} value={model}>
-                              {model === 'deepseek-chat' ? 'DeepSeek Chat (rápido, sin razonamiento)' : 'DeepSeek Reasoner (con razonamiento)'}
+                              {model === 'deepseek-chat' ? 'DeepSeek Chat (rápido, sin razonamiento)' : 
+                               model === 'deepseek-reasoner' ? 'DeepSeek Reasoner (con razonamiento)' :
+                               'DeepSeek v4 Pro (alto rendimiento)'}
                             </option>
                           ))}
                         </select>

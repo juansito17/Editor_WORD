@@ -34,8 +34,8 @@ const SerperProvider: SearchProvider = {
         return !!(userApiKey?.trim() || process.env.SERPER_API_KEY?.trim());
     },
 
-    async search(query: string, _userApiKey?: string): Promise<WebSearchNormalizedResult> {
-        const apiKey = process.env.SERPER_API_KEY?.trim();
+    async search(query: string, userApiKey?: string): Promise<WebSearchNormalizedResult> {
+        const apiKey = (userApiKey || process.env.SERPER_API_KEY)?.trim();
         if (!apiKey) throw new Error('SERPER_API_KEY no configurada.');
 
         const res = await fetch('https://google.serper.dev/search', {
@@ -78,8 +78,8 @@ const BraveProvider: SearchProvider = {
         return !!process.env.BRAVE_SEARCH_API_KEY?.trim();
     },
 
-    async search(query: string, _userApiKey?: string): Promise<WebSearchNormalizedResult> {
-        const apiKey = process.env.BRAVE_SEARCH_API_KEY?.trim();
+    async search(query: string, userApiKey?: string): Promise<WebSearchNormalizedResult> {
+        const apiKey = (userApiKey || process.env.BRAVE_SEARCH_API_KEY)?.trim();
         if (!apiKey) throw new Error('BRAVE_SEARCH_API_KEY no configurada.');
 
         const url = new URL('https://api.search.brave.com/res/v1/web/search');

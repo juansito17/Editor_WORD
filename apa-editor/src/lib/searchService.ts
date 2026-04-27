@@ -279,7 +279,7 @@ function setCachedSourceExcerpt(entry: SourceExcerpt): void {
  * Scoring semántico inspirado en OpenClaw Aria Snapshots.
  */
 export function extractRelevantPassages(text: string, query: string, maxChars = 2000): string {
-    const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 3);
+    const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 2);
     const passages = text.split(/\n+|(?<=[.!?])\s+/).filter(s => s.trim().length > 20);
     const scored = passages.map(p => {
         const pl = p.toLowerCase();
@@ -289,11 +289,15 @@ export function extractRelevantPassages(text: string, query: string, maxChars = 
         if (p.length < 100 && hitCount > 0) score += 15; // Heading
         if (/\b(19|20)\d{2}\b/.test(p)) score += 20; // Fecha (APA)
         if (/[A-Z]{3,}/.test(p)) score += 5; // Siglas
+        // Fix #5: preservar pasajes con datos numéricos relevantes para validación
+        // (cifras, porcentajes, monedas — clave para verificar estadísticas citadas)
+        if (/\$[\d.,]+|[\d.,]+\s*(COP|USD|EUR|%|por ciento|millones|billones|mil)/i.test(p)) score += 15;
+        if (/\b\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?\b/.test(p)) score += 5; // números grandes
         return { p, score };
     });
     const relevant = scored.filter(r => r.score > 0).sort((a, b) => b.score - a.score);
     if (relevant.length === 0) return text.slice(0, maxChars) + (text.length > maxChars ? '\n\n[...Sin coincidencias directas...]' : '');
-    
+
     let out = '';
     let truncated = false;
     for (const { p } of relevant) {

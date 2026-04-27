@@ -1,7 +1,7 @@
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 
-export type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner';
+export type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner' | 'deepseek-v4-pro';
 
 export const DEEPSEEK_DEFAULT_MODEL: DeepSeekModelId = 'deepseek-chat';
 
@@ -27,6 +27,12 @@ const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> = {
         reasoning: true,
         contextWindow: 128000,
         maxOutput: 32768, // 64K real, capped at 32K for safety
+    },
+    'deepseek-v4-pro': {
+        name: 'DeepSeek v4 Pro',
+        reasoning: false,
+        contextWindow: 128000,
+        maxOutput: 8192,
     },
 };
 

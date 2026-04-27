@@ -53,7 +53,7 @@ type CodexNativeWebSearchMode = 'cached' | 'live';
 type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
 type ZaiModelId = 'glm-5.1' | 'glm-5' | 'glm-5-turbo' | 'glm-4.7' | 'glm-4.7-flash' | 'glm-4.7-flashx';
 type ZaiWebSearchBackend = 'gemini' | 'zai';
-type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner';
+type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner' | 'deepseek-v4-pro';
 
 const ZAI_MODEL_OPTIONS: ZaiModelId[] = [
   'glm-5.1',
@@ -67,6 +67,7 @@ const ZAI_MODEL_OPTIONS: ZaiModelId[] = [
 const DEEPSEEK_MODEL_OPTIONS: DeepSeekModelId[] = [
   'deepseek-chat',
   'deepseek-reasoner',
+  'deepseek-v4-pro',
 ];
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [

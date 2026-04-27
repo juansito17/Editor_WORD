@@ -210,11 +210,25 @@ export interface UrlContentMetadata {
 }
 
 export async function fetchUrlText(url: string): Promise<{ text: string; title: string; metadata?: UrlContentMetadata }> {
-  if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0' },
-    signal: AbortSignal.timeout(20_000),
-  });
+  if (isSsrfBlocked(url)) throw new Error('URL bloqueada por politica de seguridad.');
+
+  const doFetch = async (userAgent: string) => {
+    const response = await fetch(url, {
+      headers: { 'User-Agent': userAgent },
+      signal: AbortSignal.timeout(20_000),
+    });
+    return response;
+  };
+
+  let res = await doFetch('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0');
+
+  // Cloudflare bypass: si el site devuelve 403 con cf-mitigated, reintentar con
+  // un User-Agent mas simple que no active el challenge JS (patron opencode).
+  if (res.status === 403 && res.headers.get('cf-mitigated') === 'challenge') {
+    info(`fetchUrlText: Cloudflare challenge detected for ${url}, retrying with simple UA`);
+    try { res = await doFetch('opencode'); } catch { /* usar respuesta original */ }
+  }
+
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const contentType = res.headers.get('content-type') || '';
   if (contentType.toLowerCase().includes('application/pdf')) {
@@ -226,10 +240,20 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   info(`fetchUrlText: content retrieved from ${url} (${html.length} chars)`);
   const metadata: UrlContentMetadata = {};
 
-  // Optimizacion: Si el HTML es masivo (>600KB), JSDOM puede colgar el proceso o consumir demasiada RAM.
-  // En esos casos saltamos directamente al extractor liviano.
+  // HTML >600KB: usar JSDOM textContent directo (mas ligero que Readability, mejor que regex)
   if (html.length > 600_000) {
-    warn(`fetchUrlText: HTML too large (${html.length} chars) for JSDOM, using lightweight fallback for ${url}`);
+    warn(`fetchUrlText: HTML too large (${html.length} chars) for Readability, using textContent fallback for ${url}`);
+    try {
+      const { JSDOM } = await import('jsdom');
+      const dom = new JSDOM(html, { url });
+      const doc = dom.window.document;
+      metadata.title = doc.querySelector('title')?.textContent?.trim() || undefined;
+      doc.querySelectorAll('script, style, noscript, iframe').forEach(el => el.remove());
+      const bodyText = doc.body?.textContent ?? doc.documentElement.textContent ?? '';
+      return { text: normalizeWhitespace(bodyText).slice(0, 12000), title: metadata.title || url, metadata };
+    } catch (e) {
+      warn(`fetchUrlText: JSDOM textContent fallback failed for ${url}:`, e);
+    }
   } else {
     try {
       const { JSDOM } = await import('jsdom');
@@ -248,12 +272,21 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
       warn(`fetchUrlText: JSDOM/Readability failed for ${url}:`, e);
     }
   }
-  const text = stripTags(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ''));
-  return { text: normalizeWhitespace(decodeHtmlEntities(text)).slice(0, 8000), title: metadata.title || url, metadata };
+  // Ultimo recurso: strip de tags via regex con mejor decodificacion de entidades HTML
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#x27;/gi, "'")
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)));
+  return { text: normalizeWhitespace(text).slice(0, 8000), title: metadata.title || url, metadata };
 }
 
-function stripTags(html: string): string { return html.replace(/<[^>]+>/g, ' '); }
-function decodeHtmlEntities(s: string): string { return s.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'"); }
 function normalizeWhitespace(s: string): string { return s.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); }
 
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {

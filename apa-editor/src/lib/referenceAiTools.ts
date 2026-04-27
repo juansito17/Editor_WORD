@@ -189,6 +189,8 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'REGLA CRÍTICA DE VALIDACIÓN SEMÁNTICA: que una URL abra o responda NO significa que la referencia sea correcta. Solo considera validado el destino si el contenido leído coincide con la obra citada.',
         'Si el destino es una portada genérica, categoría, índice, archivo, home, página comercial agregadora o un documento distinto del citado, trátalo como desajuste semántico y no como referencia correcta.',
         'No afirmes coincidencia entre referencia y URL si el contexto externo no aporta contenido suficiente para sostenerla.',
+        'Fix #5 — VALIDACIÓN DE DATOS ESPECÍFICOS: Si una referencia cita una cifra concreta (ej. ticket promedio de $212.373 COP, "67.9% de las empresas"), y el contenido recuperado de la URL NO menciona esa cifra, NO des la referencia por validada. Reporta la discrepancia en la explicación. Solo considera el dato verificado si aparece explícitamente en el contenido leído.',
+        'Fix #5 — Si el contenido recuperado es genérico (home, categoría, listado) y no contiene los datos citados, indica en la explicación que la fuente no pudo ser validada semánticamente.',
     ].join('\n');
 
     const fallbackInstructions = [
@@ -201,6 +203,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
         'Si un bloque ya contiene una URL o DOI visible/válido, consérvalo por defecto. Solo sustitúyelo si el usuario pidió explícitamente cambiarlo o si el contexto externo verificado aporta una URL/DOI exacto para esa misma fuente.',
+        'Fix #5 — CITAS CON AÑO AMBIGUO: Si una misma fuente (misma organización/autor) aparece en dos referencias con distinto año (ej. CCCE 2024 y CCCE 2025), y el contenido leído de las URLs NO permite determinar a qué año corresponde un dato específico, conserva el año de cada referencia pero indica la ambigüedad en la explicación. No unifiques ni cambies el año sin evidencia del contenido.',
         'EXCEPCIÓN CRÍTICA PARA URLs SOLITARIAS: Si el texto del bloque es casi exclusivamente una URL (ej. https://who.int/news/...) DEBES construir una cita APA 7 de página web. Para ello, APLICA INFERENCIA LÓGICA LOCAL: extrae el nombre de la organización a partir del dominio (ej. who.int -> World Health Organization) y extrae el título a partir del final de la ruta de la URL. Pon el año como (s.f.) si no es evidente. ¡ESTO ES OBLIGATORIO Y NO SE CONSIDERA "INVENTAR DATOS"! Jamás devuelvas la URL cruda sin intentar esta inferencia.',
         'Títulos de artículos, capítulos y libros en sentence case (solo primera palabra y nombres propios en mayúscula). Los nombres de revistas sí van en Title Case.',
         'DOIs siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx" ni otro formato abreviado.',
