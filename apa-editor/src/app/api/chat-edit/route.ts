@@ -62,6 +62,7 @@ import {
     clampPageCount,
     selectPromptVariant,
 } from '@/lib/prompts';
+import { normalizeSpacing as normalizeSharedSpacing } from '@/lib/normalizeSpacing';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
 import {
     createThinkingChain,
@@ -1861,33 +1862,60 @@ function extractBlockTextForSearch(obj: any): string {
  * que ya tienen espacio alrededor.
  */
 function normalizeSpacing(text: string): string {
-    // Proteger URLs y DOIs antes de normalizar espacios.
-    // Extraemos cada URL como placeholder y la restauramos al final
-    // para evitar corrupción como "DD18441130" → "DD 18441130".
-    const URL_REGEX = /https?:\/\/\S+/g;
-    const placeholders: string[] = [];
-    const withPlaceholders = text.replace(URL_REGEX, (match) => {
-        const idx = placeholders.length;
-        placeholders.push(match);
-        return `\x00URL${idx}\x00`;
-    });
+    return normalizeSharedSpacing(text);
+}
 
-    let result = withPlaceholders;
-    // Letra seguida de dígito → insertar espacio
-    result = result.replace(/(\p{L})(\d)/gu, '$1 $2');
-    // Dígito seguido de letra → insertar espacio
-    result = result.replace(/(\d)(\p{L})/gu, '$1 $2');
-    // Coma, punto-y-coma, dos-puntos seguidos de letra o dígito → insertar espacio
-    result = result.replace(/([,;:])(\p{L}|\d)/gu, '$1 $2');
-    // Paréntesis/llave/corchete de cierre seguido de letra o dígito → insertar espacio
-    result = result.replace(/([)\]}])(\p{L}|\d)/gu, '$1 $2');
-    // Letra o dígito seguido de paréntesis/llave/corchete de apertura → insertar espacio
-    result = result.replace(/(\p{L}|\d)([\[{(])/gu, '$1 $2');
+export const normalizeSpacingForTest = normalizeSpacing;
 
-    // Restaurar URLs originales (sin modificar)
-    result = result.replace(/\x00URL(\d+)\x00/g, (_, idx) => placeholders[Number(idx)] ?? '');
+export function formatReviewReportForChat(text: string): string {
+    let result = text.replace(/\r\n/g, '\n').trim();
+    if (!result) return result;
 
-    return result;
+    result = result
+        .replace(/(FORMULACI[ÓO]N DE PROYECTOS)(A continuaci[óo]n)/i, '$1\n\n$2')
+        .replace(/(DOCUMENTO [^\n]{1,140}? vs\. GU[ÍI]A [^\n]{1,180}?)(A continuaci[óo]n)/i, '$1\n\n$2')
+        .replace(/([^\n#])\s*(#{1,6}\s*\d)/g, '$1\n\n$2')
+        .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')
+        .replace(/([.!?])(\s*\d+\.\s+[A-ZÁÉÍÓÚÑ])/g, '$1\n\n$2')
+        .replace(/\s*✓\s*---/g, ' ✓\n\n')
+        .replace(/\n?\s*---\s*\n?/g, '\n\n')
+        .replace(/(^|\n)(#{3,4}\s+[^\n*]+)\*\*/g, '$1$2')
+        .replace(/(^|\n)(\d+\.\d+(?:\.\d+)?\s+[^\n:]{2,120}:?)/g, '$1#### $2')
+        .replace(/(^|\n)(\d+\.\s+[A-ZÁÉÍÓÚÑ][^\n:]{2,120})/g, '$1### $2')
+        .replace(
+            /(^|\n)(#{3,4}\s+\d+(?:\.\d+)*\.?\s+[^\n:]{3,140}?)(Omisiones?:|Elementos?\s+sobrantes?:|Posible discrepancia[^:\n]*:|Formato\/Jerarqu[ií]a:|Contenido general conforme\.|Jerarqu[ií]a:|Conforme\.)/g,
+            '$1$2\n\n$3',
+        )
+        .replace(
+            /(^|\n)(Omisiones?|Omisión|Elementos?\s+sobrantes?|Elemento sobrante|Posible discrepancia[^:\n]*|Formato\/Jerarqu[ií]a|Contenido general conforme|Jerarqu[ií]a|Conforme):\*\*/g,
+            '$1**$2:**',
+        )
+        .replace(
+            /(^|\n)(Omisiones?|Omisión|Elementos?\s+sobrantes?|Elemento sobrante|Posible discrepancia[^:\n]*|Formato\/Jerarqu[ií]a|Contenido general conforme|Jerarqu[ií]a|Conforme):\s*/g,
+            '$1**$2:**\n\n',
+        )
+        .replace(/\n{3,}/g, '\n\n');
+
+    const lines = result.split('\n');
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^\s*N\.º\tTipo\tSecci[oó]n\tDescripci[oó]n\s*$/i.test(line)) {
+            out.push('| N.º | Tipo | Sección | Descripción |');
+            out.push('|---|---|---|---|');
+            i++;
+            while (i < lines.length && /^\s*\d+\t/.test(lines[i])) {
+                const cells = lines[i].split('\t').map(cell => cell.trim());
+                out.push(`| ${cells[0] ?? ''} | ${cells[1] ?? ''} | ${cells[2] ?? ''} | ${cells.slice(3).join(' ')} |`);
+                i++;
+            }
+            i--;
+        } else {
+            out.push(line);
+        }
+    }
+
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
@@ -1965,18 +1993,21 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
     const warnings: string[] = [];
     let appliedCount = 0;
     const rawOps = ops.map(op => {
-        // Adaptador para edit_document incremental: transforma la sintaxis simplificada a la interna
+        // Adaptador para edit_document: convierte la sintaxis simplificada {type, oldText, newText}
+        // a patch_text (cirurgia in-place) para NO alterar el tipo del bloque destino.
+        // IMPORTANTE: NO usar replace_text con type:'Reference' hardcodeado (bug anterior).
         if (op && op.type === 'replace_text' && !op.op) {
             return {
-                op: 'replace_text',
+                op: 'patch_text',
                 search: op.oldText,
-                block: { type: 'Reference', text: op.newText },
+                replace: op.newText,
             };
         }
         return op;
     }).filter(op => op && typeof op.op === 'string');
-    // Si el AI declaró ops_are_sequential, corregir drift de índices antes de aplicar
+    // Si el AI declaro ops_are_sequential, corregir drift de indices antes de aplicar
     const valid = opsAreSequential ? reindexOps(rawOps) : rawOps;
+
 
     for (const op of valid) {
         if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
@@ -2133,8 +2164,8 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 warn('applyOps', w);
             }
         } else if (op.op === 'patch_text_all' && typeof op.search === 'string' && typeof op.replace === 'string') {
-            if ((op.search as string).trim().length < 20) {
-                const w = `Op patch_text_all: search muy corto (${(op.search as string).trim().length} chars, minimo 20). Riesgo de corrupcion. Op omitida.`;
+            if ((op.search as string).trim().length < 3) {
+                const w = `Op patch_text_all: search muy corto (${(op.search as string).trim().length} chars, minimo 3). Riesgo de corrupcion. Op omitida.`;
                 warnings.push(w);
                 warn('applyOps', w);
                 continue;
@@ -2211,8 +2242,8 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             const ptSearch = op.search;
             const ptReplace = op.replace;
             // Safety: rechazar searchs demasiado cortos que pueden hacer match parcial y corromper texto
-            if (ptSearch.trim().length < 20) {
-                const w = `Op patch_text: search muy corto (${ptSearch.trim().length} chars, minimo 20). Riesgo de corrupcion de texto. Usa replace_text con el bloque completo o un search mas largo. Op omitida.`;
+            if (ptSearch.trim().length < 3) {
+                const w = `Op patch_text: search muy corto (${ptSearch.trim().length} chars, minimo 3). Riesgo de corrupcion de texto. Usa replace_text con el bloque completo o un search mas largo. Op omitida.`;
                 warnings.push(w);
                 warn('applyOps', w);
                 continue;
@@ -4538,6 +4569,8 @@ export interface RunEditLoopParams {
     executeTool: (call: ToolCall) => Promise<string>;
     /** 'native' = API function calling (Gemini, Copilot). 'text' = <|tool_call|> markers (DeepSeek, Ollama, ZAI, ClaudeCode, etc.) */
     mode?: 'native' | 'text';
+    /** Solo revisión/auditoría: permitir inspección y cerrar con informe, sin exigir edición. */
+    reviewOnly?: boolean;
 }
 
 // ── Text-mode helpers ──────────────────────────────────────────────────────────
@@ -4804,6 +4837,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         send,
         executeTool,
         mode = 'native',
+        reviewOnly = false,
     } = params;
 
     const isTextMode = mode === 'text';
@@ -4821,10 +4855,29 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let consecutiveInspectionRounds = 0;
     let usedSpecializedCorrection = false;
     let blocksModifiedByTools = false;
+    let forceFinalNoTools = false;
+    const readBlockCoverage = new Set<number>();
     const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'web_search', 'web_fetch', 'check_link_connectivity', 'resolve_doi', 'get_document_stats']);
     const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words']);
     // Acumula resultados de herramientas de corrección para el resumen final dinámico
     const toolResultLog: { name: string; summary: string }[] = [];
+    const getReadCoverage = () => {
+        const total = Array.isArray(blocks) ? blocks.length : 0;
+        if (total === 0) return { complete: true, covered: 0, total: 0, nextMissing: 0 };
+        let nextMissing = -1;
+        for (let i = 0; i < total; i++) {
+            if (!readBlockCoverage.has(i)) {
+                nextMissing = i;
+                break;
+            }
+        }
+        return {
+            complete: nextMissing === -1,
+            covered: readBlockCoverage.size,
+            total,
+            nextMissing: nextMissing === -1 ? total : nextMissing,
+        };
+    };
 
     while (loopCount < maxLoops) {
         const toolCallsThisTurn: ToolCall[] = [];
@@ -4845,14 +4898,14 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
         const streamOptions: LLMStreamOptions = {
             ...llmOptions,
-            ...(isTextMode
+            ...(isTextMode || forceFinalNoTools
                 ? {} // Text mode: no tools/toolChoice passed to API
                 : {
                     tools: tools as unknown[],
                     toolChoice: { mode: 'AUTO' },
                 }),
         };
-        info(`[single-loop] Ronda ${loopCount + 1}: mode=${mode} isTextMode=${isTextMode} tools=${(streamOptions.tools as any[])?.length ?? 0} toolNames=${(streamOptions.tools as any[])?.map((t: any) => t.name).join(', ') ?? 'none'}`);
+        info(`[single-loop] Ronda ${loopCount + 1}: mode=${mode} isTextMode=${isTextMode} forceFinalNoTools=${forceFinalNoTools} tools=${(streamOptions.tools as any[])?.length ?? 0} toolNames=${(streamOptions.tools as any[])?.map((t: any) => t.name).join(', ') ?? 'none'}`);
 
         const stream = llmProvider.stream(effectiveSystem, messages, streamOptions);
 
@@ -4908,8 +4961,15 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         }
 
         // ── No tool calls → LLM is done generating ──
+        if (forceFinalNoTools && toolCallsThisTurn.length > 0) {
+            warn(`[single-loop] Ronda ${loopCount + 1}: herramientas ignoradas porque forceFinalNoTools=true`);
+            toolCallsThisTurn.length = 0;
+            textBuffer = textBuffer.trim();
+        }
+
         if (toolCallsThisTurn.length === 0) {
             const trimmedBuffer = textBuffer.trim();
+            const finalJsonShape = reviewOnly ? '{ "blocks": null }' : '{ "blocks": [...] }';
             info(`[single-loop] Ronda ${loopCount + 1}: sin herramientas — trimmedBuffer=${trimmedBuffer.length} chars, textBuffer=${textBuffer.length} chars, loopCount=${loopCount}, rawBuffer=${rawBuffer.length} chars`);
 
             // Detect truncated/incomplete tool call markers in text (native mode fallback)
@@ -4919,6 +4979,26 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 && (/<\|tool_calls?\|?>?\s*$/.test(trimmedBuffer)
                     || /^\s*<\|tool_calls?\|?>?\s*$/.test(trimmedBuffer)
                     || trimmedBuffer.includes('<|tool_calls'));
+            const looksLikeTextToolCall = /<[\|｜][^>]*(tool_calls?|invoke)[^>]*>/i.test(trimmedBuffer)
+                || /<\/[\|｜][^>]*(tool_calls?|invoke)[^>]*>/i.test(trimmedBuffer)
+                || trimmedBuffer.includes('DSML');
+            if (forceFinalNoTools && looksLikeTextToolCall && loopCount < maxLoops - 1) {
+                warn(`[single-loop] Ronda ${loopCount + 1}: DeepSeek generó tool call textual con herramientas deshabilitadas. Reintentando cierre textual.`);
+                messages.push({
+                    role: 'user',
+                    content: [
+                        '[RECORDATORIO CRÍTICO] Tu respuesta anterior intentó llamar una herramienta como texto.',
+                        'Las herramientas están deshabilitadas en este cierre. NO escribas etiquetas DSML, tool_calls, invoke ni JSON de herramientas.',
+                        'Responde únicamente con:',
+                        '---JSON---',
+                        '{ "blocks": null }',
+                        '---EXPLICACIÓN---',
+                        'El informe solicitado por el usuario, en texto normal.',
+                    ].join('\n'),
+                });
+                loopCount++;
+                continue;
+            }
             if (looksLikeTruncatedToolCalls && loopCount < maxLoops - 1) {
                 warn(`[single-loop] Ronda ${loopCount + 1}: respuesta truncada (posible tool call de texto) — raw="${trimmedBuffer.slice(0, 200)}". Reintentando ronda.`);
                 messages.push({
@@ -4942,7 +5022,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
             // AR-4: If the LLM hasn't called ANY tools and we're early in the loop,
             // remind it firmly that tools are the only way to modify the document.
-            if (allToolCalls.length === 0 && loopCount < maxLoops - 1 && blocks && blocks.length > 0) {
+            if (!reviewOnly && allToolCalls.length === 0 && loopCount < maxLoops - 1 && blocks && blocks.length > 0) {
                 warn(`[single-loop] Ronda ${loopCount + 1}: LLM aún no ha llamado herramientas (intento ${loopCount + 1}). Inyectando recordatorio.`);
                 messages.push({
                     role: 'user',
@@ -4976,7 +5056,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         'Formato requerido:',
                         '```',
                         '---JSON---',
-                        '{ "blocks": [...] }',
+                        finalJsonShape,
                         '---EXPLICACIÓN---',
                         'Tu explicación aquí.',
                         '```',
@@ -5017,6 +5097,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
         // Record tool calls
         allToolCalls.push(...toolCallsThisTurn);
+        for (const call of toolCallsThisTurn) {
+            if (call.name !== 'read_blocks' || !Array.isArray(blocks)) continue;
+            const rawFrom = Number(call.args?.from);
+            const rawTo = Number(call.args?.to);
+            if (!Number.isFinite(rawFrom)) continue;
+            const from = Math.max(0, Math.min(blocks.length - 1, Math.floor(rawFrom)));
+            const requestedTo = Number.isFinite(rawTo) ? Math.floor(rawTo) : from;
+            const to = Math.max(from, Math.min(blocks.length - 1, from + 29, requestedTo));
+            for (let i = from; i <= to; i++) readBlockCoverage.add(i);
+        }
 
         if (isTextMode) {
             // ── Text mode: append assistant message with tool call markers ──
@@ -5220,7 +5310,30 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             } else if (toolCallsThisTurn.every(tc => inspectionToolNames.has(tc.name))) {
                 consecutiveInspectionRounds++;
                 // Warning: inject reminder before hard-close so LLM has a chance to act
-                if (!usedSpecializedCorrection && consecutiveInspectionRounds === 3) {
+                if (reviewOnly && consecutiveInspectionRounds >= 3 && !forceFinalNoTools) {
+                    const coverage = getReadCoverage();
+                    if (!coverage.complete) {
+                        const nextTo = Math.min(coverage.total - 1, coverage.nextMissing + 29);
+                        warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección en revisión, pero faltan bloques (${coverage.covered}/${coverage.total})`);
+                        messages.push({
+                            role: 'user',
+                            content: `Aún no leíste el documento completo: cobertura ${coverage.covered}/${coverage.total} bloques. NO generes informe todavía. Continúa con read_blocks desde ${coverage.nextMissing} hasta ${nextTo}.`,
+                        });
+                    } else {
+                        forceFinalNoTools = true;
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección en revisión — solicitando informe final`);
+                    messages.push({
+                        role: 'user',
+                        content: [
+                            'Ya leíste suficiente contexto para avanzar. NO edites el documento.',
+                            'Genera AHORA el informe solicitado con ---JSON--- {"blocks":null} y ---EXPLICACIÓN---.',
+                            'Formato obligatorio: Markdown limpio, titulo breve, introduccion en parrafo separado, secciones como "### 1. DATOS", subsecciones como "#### 4.1 ...", etiquetas en negrita en su propia linea y hallazgos con viñetas.',
+                            'No pegues encabezados con texto, no uses "---" entre secciones y no uses tablas con tabs; si haces resumen final, usa tabla Markdown con pipes.',
+                            'Enumera omisiones, sobrantes, errores de formato y jerarquía según la guía del usuario.',
+                        ].join('\n'),
+                    });
+                    }
+                } else if (!usedSpecializedCorrection && consecutiveInspectionRounds === 3) {
                     warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección — advirtiendo al LLM`);
                     messages.push({
                         role: 'user',
@@ -5244,7 +5357,13 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     textBuffer = `---JSON---\n{"ops": []}\n---EXPLICACIÓN---\nSe aplicaron las siguientes correcciones al documento:\n\n${correctionDetails}`;
                     break;
                 }
-                if (consecutiveInspectionRounds >= 6) {
+                if (reviewOnly && consecutiveInspectionRounds >= 5 && getReadCoverage().complete && !forceFinalNoTools) {
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección en revisión — forzando informe pendiente`);
+                    exitReason = 'excessive_inspection';
+                    textBuffer = '---JSON---\n{"blocks":null}\n---EXPLICACIÓN---\nNo se pudo generar el informe final antes del límite de inspección. Reintenta la revisión; el documento no fue modificado.';
+                    break;
+                }
+                if (!reviewOnly && consecutiveInspectionRounds >= 6) {
                     warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección sin acción — forzando cierre`);
                     exitReason = 'excessive_inspection';
                     const correctionDetails = toolResultLog.length > 0
@@ -5259,6 +5378,17 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         }
 
         loopCount++;
+    }
+
+    // If the loop exhausted all rounds with tool-modified blocks but no final text,
+    // synthesize a closing response so the caller always gets a useful explanation.
+    if (!textBuffer.trim() && blocksModifiedByTools) {
+        exitReason = exitReason || 'max_loops';
+        const correctionDetails = toolResultLog.length > 0
+            ? toolResultLog.map(r => `• **${r.name.replace(/_/g, ' ')}**: ${r.summary}`).join('\n')
+            : 'Las ediciones fueron aplicadas mediante las herramientas de corrección.';
+        textBuffer = `---JSON---\n{"ops": []}\n---EXPLICACIÓN---\nSe alcanzó el límite de iteraciones, pero las correcciones solicitadas fueron aplicadas al documento.\n\n${correctionDetails}`;
+        warn(`[single-loop] Synthesized fallback response after max_loops with modified blocks`);
     }
 
     // Strip any unprocessed tool call/result markers from the final text.
@@ -5489,6 +5619,7 @@ export async function POST(req: Request) {
 
             // Paso 1: clasificar la tarea
             const taskType = classifyTaskType(intentMessage, editScope, false, hasDocument);
+            const reviewOnly = taskType === 'document_review';
             info(`[task] type=${taskType} editScope=${editScope} hasDocument=${hasDocument}`);
             const planStep = addStep(chain, {
                 phase: 'plan',
@@ -5627,11 +5758,26 @@ export async function POST(req: Request) {
                     await send({ reasoning_step: loopStep });
 
                     // Build tool declarations
+                    const reviewOnlyBlockedToolNames = new Set([
+                        'add_comments',
+                        'edit_comments',
+                        'resolve_comments',
+                        'edit_chart',
+                        'edit_document',
+                        'correct_in_text_citations',
+                        'enforce_parenthetical_citations',
+                        'correct_references',
+                        'fix_merged_words',
+                        'find_unused_references',
+                    ]);
                     const allToolDeclarations = getAvailableToolDeclarations({
                         provider,
                         apiKey: effectiveApiKey,
                         codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
                         sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+                    }).filter(tool => {
+                        if (!reviewOnly) return true;
+                        return !reviewOnlyBlockedToolNames.has(tool.name);
                     });
 
                     // Build initial user message with document + task
@@ -5658,6 +5804,7 @@ export async function POST(req: Request) {
                         executionEvidenceContext: '',
                         promptVariant: selectPromptVariant(provider),
                         singleLoopMode: true,
+                        reviewOnly,
                     });
 
                     // Prepare messages: history + initial user prompt
@@ -5948,6 +6095,7 @@ export async function POST(req: Request) {
                         send,
                         executeTool: boundExecuteTool,
                         mode: loopMode,
+                        reviewOnly,
                     });
 
                     info(`[single-loop] exit=${loopResult.exitReason} loops=${loopResult.loopCount} toolCalls=${loopResult.toolCalls.map(tc => tc.name).join(',') || 'none'}`);
@@ -5986,6 +6134,7 @@ export async function POST(req: Request) {
                     if (explanationText) {
                         explanationText = fixMarkdownTablesInText(explanationText);
                         explanationText = normalizeSpacing(explanationText);
+                        if (reviewOnly) explanationText = formatReviewReportForChat(explanationText);
                     }
 
                     // Strip markdown code fences
@@ -6027,7 +6176,9 @@ export async function POST(req: Request) {
                             return;
                         }
 
-                        const explanation = normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim()));
+                        const explanation = reviewOnly
+                            ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim())))
+                            : normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim()));
 
                         // Emit memory_set if declared
                         if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
@@ -6073,7 +6224,7 @@ export async function POST(req: Request) {
                         await send({ reasoning_step: doneStep });
 
                         const warningsSuffix = opsWarnings.length > 0
-                            ? '\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words). Si es otro cambio, verifica el texto exacto con read_blocks:\n' + opsWarnings.map(w => `- ${w}`).join('\n')
+                            ? '\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words). Si es otro cambio, verifica el texto exacto con read_blocks:\n' + opsWarnings.map((w: string) => `- ${w}`).join('\n')
                             : '';
 
                         await send({
@@ -6093,7 +6244,9 @@ export async function POST(req: Request) {
                     // No JSON found — send as plain text (but preserve tool-modified blocks)
                     const doneStep2 = addStep(chain, { phase: 'reflect', label: 'Completado', detail: 'Respuesta en texto plano', outcome: 'ok' });
                     await send({ reasoning_step: doneStep2 });
-                    const plainExplanation = normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim()));
+                    const plainExplanation = reviewOnly
+                        ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim())))
+                        : normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim()));
                     const fallbackBlocks = blocksModifiedByTools ? blocks! : null;
                     await send({
                         blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks) : null,
@@ -8212,7 +8365,9 @@ export async function POST(req: Request) {
                     const warningsSuffix = opsWarnings.length > 0
                         ? `\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words) en lugar de ops manuales. Si es otro tipo de cambio, usa search_document para localizar los bloques correctos:\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
                         : '';
-                    const finalExplanation = normalizeSpacing(appendVerificationLimitations(explanation, pendingVerificationItems));
+                    const finalExplanation = reviewOnly
+                        ? formatReviewReportForChat(normalizeSpacing(appendVerificationLimitations(explanation, pendingVerificationItems)))
+                        : normalizeSpacing(appendVerificationLimitations(explanation, pendingVerificationItems));
 
                     await send({
                         blocks: finalBlocks ? normalizeBlocksSpacing(finalBlocks) : null,

@@ -385,6 +385,7 @@ export default function Home() {
   const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const attachMenuRef = useRef<HTMLDivElement>(null);
+  const chatAutoScrollRef = useRef(true);
   const [canvasSelection, setCanvasSelection] = useState<{ blockIndices: number[]; selectedText: string } | null>(null);
   const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
   const [changedBlockTexts, setChangedBlockTexts] = useState<Map<number, string>>(new Map());
@@ -1368,12 +1369,18 @@ export default function Home() {
     setHistoryMenuSessionId(null);
   };
 
-  const scrollToBottom = () => {
+  const handleChatScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const target = event.currentTarget;
+    chatAutoScrollRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 80;
+  };
+
+  const scrollToBottom = (force = false) => {
+    if (!force && !chatAutoScrollRef.current) return;
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
   useEffect(() => {
-    if (isChatOpen) setTimeout(scrollToBottom, 150);
+    if (isChatOpen) setTimeout(() => scrollToBottom(true), 150);
   }, [isChatOpen]);
 
   // • Lógica de Comentarios •
@@ -1892,6 +1899,8 @@ ${baseMsg}` : ''}`
 
     // Insertar placeholder de pensando • se reemplazar• con la respuesta animada
     setChatthread(prev => [...prev, { role: 'assistant', content: '__thinking__' }]);
+    chatAutoScrollRef.current = true;
+    setTimeout(() => scrollToBottom(true), 0);
 
     streamingActiveRef.current = true;
 
@@ -3113,6 +3122,7 @@ ${baseMsg}` : ''}`
           expandedThoughts={expandedThoughts}
           setExpandedThoughts={setExpandedThoughts}
           chatEndRef={chatEndRef}
+          onChatScroll={handleChatScroll}
           createNewSession={createNewSession}
           canvasSelection={canvasSelection}
           setCanvasSelection={setCanvasSelection}

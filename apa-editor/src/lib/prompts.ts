@@ -519,6 +519,8 @@ export function buildMainEditorPrompt(params: {
     toolContextLength?: number;
     /** Single-LLM-loop mode: agrega instrucciones de tool use y ajusta secciones. */
     singleLoopMode?: boolean;
+    /** Tarea de solo revisión/auditoría: debe responder en chat sin editar bloques. */
+    reviewOnly?: boolean;
 }): string {
     const {
         webContext, verifyContext, doiContext, skillContext,
@@ -528,6 +530,7 @@ export function buildMainEditorPrompt(params: {
         promptVariant = 'gemini',
         toolContextLength,
         singleLoopMode,
+        reviewOnly,
     } = params;
 
     const selectionCtx = selectionContext
@@ -553,11 +556,13 @@ export function buildMainEditorPrompt(params: {
     const { prompt: dynamicPart } = buildBudgetedPrompt([
         {
             name: 'intro',
-            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: Editar documento APA 7 usando herramientas disponibles\n</env>\n\nEres un editor experto de documentos APA 7.`
+            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${reviewOnly ? 'Revisar el documento y responder sin modificarlo' : 'Editar documento APA 7 usando herramientas disponibles'}\n</env>\n\nEres un editor experto de documentos APA 7.`
                 + (singleLoopMode
                     ? '\n\n'
                     + '## Herramientas disponibles\n'
-                    + 'Para modificar el documento DEBES usar estas herramientas. No puedes editar el texto directamente en tu respuesta:\n'
+                    + (reviewOnly
+                        ? 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edición ni modifiques bloques.\n'
+                        : 'Para modificar el documento DEBES usar estas herramientas. No puedes editar el texto directamente en tu respuesta:\n')
                     + '- **web_search**: buscar información actualizada sobre normas APA, autores, fuentes\n'
                     + '- **read_blocks**: leer el contenido real de bloques específicos por índice\n'
                     + '- **search_document** / **grep_search**: encontrar bloques por palabra clave o patrón\n'
@@ -567,7 +572,9 @@ export function buildMainEditorPrompt(params: {
                     + '- **edit_document**: aplicar cambios puntuales con operaciones replace_text\n'
                     + '\n'
                     + '## Cómo trabajar\n'
-                    + '1. Interpreta la intención del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limítate a eso.\n'
+                    + (reviewOnly
+                        ? '1. Interpreta la intención del usuario como revisión/auditoría sin edición.\n'
+                        : '1. Interpreta la intención del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limítate a eso.\n')
                     + '2. Antes de editar un bloque, lee su contenido real con read_blocks.\n'
                     + '3. Busca información actualizada con web_search cuando necesites verificar normas APA.\n'
                     + '4. Aplica las correcciones con las herramientas ESPECIALIZADAS según el tipo de tarea:\n'
@@ -575,14 +582,34 @@ export function buildMainEditorPrompt(params: {
                     + '   - correct_references para TODAS las correcciones de referencias bibliográficas\n'
                     + '   - fix_merged_words para TODAS las palabras pegadas\n'
                     + '   - edit_document SOLO para cambios puntuales en texto que YA LEÍSTE con read_blocks\n'
-                    + '5. Solo cuando hayas terminado de aplicar cambios con las herramientas, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---.\n'
+                    + (reviewOnly
+                        ? '5. Cuando termines de leer lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega el informe solicitado. No uses ops.\n'
+                        : '5. Solo cuando hayas terminado de aplicar cambios con las herramientas, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---.\n')
                     + '\n'
                     + '## Reglas\n'
                     + '- No uses herramientas que no sean necesarias para la tarea.\n'
+                    + (reviewOnly
+                        ? [
+                            '- Formato obligatorio del informe en chat:',
+                            '  - Usa Markdown limpio, con una linea en blanco entre titulo, intro, secciones y listas.',
+                            '  - Titulo inicial: **Informe de revision**. Despues escribe una intro breve en otro parrafo.',
+                            '  - Cada seccion principal debe ser un encabezado Markdown nivel 3: ### 1. DATOS (PORTADA), ### 2. OBJETIVOS, etc.',
+                            '  - Cada subseccion numerada debe ser encabezado nivel 4: #### 4.1 Resena historica..., #### 6.3.1 Planeacion..., etc.',
+                            '  - Bajo cada encabezado usa etiquetas en negrita en lineas separadas: **Omisiones:**, **Elementos sobrantes:**, **Formato/Jerarquia:**, **Conforme:**.',
+                            '  - Cada hallazgo debe ir como vineta "- ..."; no pegues dos hallazgos en el mismo parrafo.',
+                            '  - Prohibido pegar encabezados con texto: nunca escribas "PROYECTOSA", "OBJETIVOSOmisiones", "✓---" ni "**3.". Inserta saltos de linea.',
+                            '  - No uses separadores horizontales "---" entre secciones; usa encabezados y lineas en blanco.',
+                            '  - Para el resumen final, usa una tabla Markdown con pipes y separador: | N.º | Tipo | Seccion | Descripcion |.',
+                            '  - No uses tablas separadas por tabs ni columnas alineadas con espacios.',
+                        ].join('\n') + '\n'
+                        : '')
+                    + (reviewOnly ? '- Prohibido llamar edit_document, correct_references, correct_in_text_citations, fix_merged_words o cualquier herramienta que cambie el documento.\n' : '')
                     + '- Si el documento ya está correcto en algún aspecto, no lo modifiques.\n'
-                    + '- No describas lo que harás — hazlo llamando a las herramientas.\n'
+                    + (reviewOnly ? '- No propongas cambios; enumera hallazgos y discrepancias según lo pedido.\n' : '- No describas lo que harás — hazlo llamando a las herramientas.\n')
                     + '- CORRECCIONES DE CITAS, REFERENCIAS O PALABRAS PEGADAS → USA LAS HERRAMIENTAS ESPECIALIZADAS. No uses edit_document con patch_text para estos casos: el patch_text requiere una frase LITERAL exacta del documento que tú NO conoces sin haber leído el bloque. Las herramientas especializadas analizan el documento estructuralmente y no fallan por diferencias de texto.\n'
-                    + '- No uses tablas markdown con pipes (|). Para datos tabulares usa listas con **negritas**.\n'
+                    + (reviewOnly
+                        ? '- En informes de solo revision, puedes usar una tabla Markdown con pipes SOLO para el resumen final.\n'
+                        : '- No uses tablas markdown con pipes (|). Para datos tabulares usa listas con **negritas**.\n')
                     + '- No devuelvas respuestas vacías. Si no hay cambios, devuelve {"ops": []} en el JSON.'
                     : ''),
             priority: 1,

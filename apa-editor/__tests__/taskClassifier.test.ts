@@ -1,5 +1,25 @@
 import { describe, it, expect } from 'vitest';
-import { classifyTaskComplexity, buildVisibleTaskSteps } from '../src/lib/taskClassifier';
+import { classifyTaskComplexity, classifyTaskType, buildVisibleTaskSteps } from '../src/lib/taskClassifier';
+
+describe('classifyTaskType — intención de revisión sin edición', () => {
+    it('clasifica auditorías documentales sin edición como document_review', () => {
+        const taskType = classifyTaskType(
+            'Revisa el documento completo contra esta guía, sin modificar nada. Devuelve un informe con omisiones y errores de formato.',
+            'full', false, true,
+        );
+
+        expect(taskType).toBe('document_review');
+    });
+
+    it('mantiene ediciones explícitas como simple_edit', () => {
+        const taskType = classifyTaskType(
+            'Corrige las citas del documento en APA 7',
+            'full', false, true,
+        );
+
+        expect(taskType).toBe('simple_edit');
+    });
+});
 
 describe('classifyTaskComplexity — detección de intención por mensaje', () => {
     it('asigna maxLoops alto para tareas que requieren investigación web', () => {
@@ -113,5 +133,13 @@ describe('buildVisibleTaskSteps — pasos visibles del plan', () => {
     it('termina con verificación de bloques generados', () => {
         const steps = buildVisibleTaskSteps('simple_edit', 'simple', [], [], 'full', true);
         expect(steps[steps.length - 1]).toContain('Verificar');
+    });
+
+    it('no incluye aplicar cambios para revisión documental sin edición', () => {
+        const steps = buildVisibleTaskSteps('document_review', 'complex', [], [], 'full', true);
+
+        expect(steps.some(s => s.includes('Aplicar cambios'))).toBe(false);
+        expect(steps.some(s => s.includes('Emitir informe'))).toBe(true);
+        expect(steps[steps.length - 1]).toContain('no se generen cambios');
     });
 });

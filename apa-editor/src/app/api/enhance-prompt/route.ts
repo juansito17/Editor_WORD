@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { ZaiModelId, GeminiRestModelId } from '@/lib/llm/types';
 import type { AiProviderId } from '@/lib/llm';
+import { normalizeSpacing } from '@/lib/normalizeSpacing';
 
 export async function POST(req: Request) {
     try {
@@ -77,7 +78,7 @@ Reglas para la mejora:
 
         const result = await llm.complete(systemPrompt, [{ role: 'user', content: userPrompt }]);
 
-        return NextResponse.json({ enhancedPrompt: result.trim() });
+        return NextResponse.json({ enhancedPrompt: normalizeSpacing(result.trim()) });
     } catch (error: any) {
         console.error('Error enhancing prompt:', error);
         return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });

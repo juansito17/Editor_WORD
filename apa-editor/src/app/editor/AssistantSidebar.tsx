@@ -26,6 +26,7 @@ import {
   type ChatMessage,
   type ReasoningStep,
 } from './chatSidebarShared';
+import { parsePipeTableRows } from './pageHelpers';
 
 interface RestoreDialogState {
   id: string;
@@ -60,6 +61,7 @@ interface AssistantSidebarProps {
   expandedThoughts: Set<number>;
   setExpandedThoughts: React.Dispatch<React.SetStateAction<Set<number>>>;
   chatEndRef: React.RefObject<HTMLDivElement | null>;
+  onChatScroll: React.UIEventHandler<HTMLDivElement>;
   createNewSession: (preserveDocument: boolean) => void;
   canvasSelection: CanvasSelection | null;
   setCanvasSelection: React.Dispatch<React.SetStateAction<CanvasSelection | null>>;
@@ -104,6 +106,7 @@ export function AssistantSidebar({
   expandedThoughts,
   setExpandedThoughts,
   chatEndRef,
+  onChatScroll,
   createNewSession,
   canvasSelection,
   setCanvasSelection,
@@ -216,7 +219,7 @@ export function AssistantSidebar({
 
       {chatView === 'chat' && (
         <>
-          <div className="flex-1 overflow-y-auto bg-slate-50/40 p-4 space-y-4">
+          <div className="flex-1 overflow-y-auto bg-slate-50/40 p-4 space-y-4" onScroll={onChatScroll}>
             {chatThread.length === 0 && (
               <div className="text-center py-8 px-4">
                 <div className="bg-blue-50 w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4">
@@ -701,6 +704,104 @@ function fixInlineMarkdownTables(text: string): string {
   return text.replace(/\|\|/g, '|\n|');
 }
 
+export function normalizeChatMarkdown(text: string): string {
+  return text
+    .replace(/([^\n#])(\s*#{1,6})(?=[^#\s])/g, '$1\n\n$2')
+    .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')
+    .replace(
+      /(^|\n)(#{1,6}\s+\d+(?:\.\d+)*\.\s+[^\n:]{3,120}?)(Omisiones?:|Elementos?\s+sobrantes?:|Formato\/Jerarquía:|Formato\/Jerarquia:|Contenido\s+general\s+conforme\.|Jerarquía:|Jerarquia:|Conforme\.)/g,
+      '$1$2\n\n$3',
+    )
+    .replace(/([.!?])(\s*#{1,6}\s+\d)/g, '$1\n\n$2')
+    .replace(/([.!?])((?:Omisiones?|Elementos?\s+sobrantes?|Formato\/Jerarquía|Formato\/Jerarquia|Jerarquía|Jerarquia|Conforme):)/g, '$1\n\n$2')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+type ChatContentPart =
+  | { type: 'markdown'; text: string }
+  | { type: 'table'; rows: string[][] };
+
+function findLikelyTableStart(text: string): number {
+  const patterns = [
+    /\|[^|\n]+\|[^|\n]+\|[^|\n]+\|/,
+    /\n\s*\|[^|\n]+\|/,
+  ];
+  const indices = patterns
+    .map(pattern => {
+      const match = pattern.exec(text);
+      return match ? match.index : -1;
+    })
+    .filter(index => index >= 0);
+  return indices.length ? Math.min(...indices) : -1;
+}
+
+function splitChatTables(text: string): ChatContentPart[] {
+  const fixed = fixInlineMarkdownTables(normalizeChatMarkdown(text));
+  const parts: ChatContentPart[] = [];
+  let cursor = 0;
+
+  while (cursor < fixed.length) {
+    const remaining = fixed.slice(cursor);
+    const localStart = findLikelyTableStart(remaining);
+    if (localStart === -1) {
+      const tail = remaining.trim();
+      if (tail) parts.push({ type: 'markdown', text: tail });
+      break;
+    }
+
+    const start = cursor + localStart;
+    const before = fixed.slice(cursor, start).trim();
+    if (before) parts.push({ type: 'markdown', text: before });
+
+    let end = fixed.length;
+    const afterStart = fixed.slice(start);
+    const nextSection = afterStart.search(/\n\s*(?:#{1,6}\s|\d+\.\s|[A-ZÁÉÍÓÚÑ][^\n]{0,80}:)/);
+    if (nextSection > 0) end = start + nextSection;
+
+    const candidate = fixed.slice(start, end).trim();
+    const rows = parsePipeTableRows(candidate);
+    if (rows) {
+      parts.push({ type: 'table', rows });
+      cursor = end;
+    } else {
+      parts.push({ type: 'markdown', text: fixed.slice(start, start + 1) });
+      cursor = start + 1;
+    }
+  }
+
+  return parts;
+}
+
+function ChatTable({ rows }: { rows: string[][] }) {
+  const [header, ...bodyRows] = rows;
+  return (
+    <div className="my-2 w-full overflow-x-auto rounded-md border border-neutral-300 bg-white">
+      <table className="w-full border-collapse text-xs">
+        <thead className="bg-neutral-100">
+          <tr>
+            {header.map((cell, index) => (
+              <th key={index} className="border-b border-neutral-300 px-2 py-1.5 text-left font-semibold text-neutral-700 whitespace-nowrap">
+                {cell}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {bodyRows.map((row, rowIndex) => (
+            <tr key={rowIndex} className="border-t border-neutral-200">
+              {header.map((_, cellIndex) => (
+                <td key={cellIndex} className="border-t border-neutral-200 px-2 py-1 align-top text-neutral-700">
+                  {row[cellIndex] ?? ''}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function MessageBody({ msg }: { msg: ChatMessage }) {
   if (msg.content === '__thinking__') {
     return (
@@ -802,14 +903,21 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
       '[&_th]:border [&_th]:border-neutral-300 [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_th]:text-neutral-700 [&_th]:whitespace-nowrap',
       '[&_td]:border [&_td]:border-neutral-300 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_td]:break-words',
     ].join(' ')}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline break-all">{children}</a>,
-        }}
-      >
-        {fixInlineMarkdownTables(msg.content)}
-      </ReactMarkdown>
+      {splitChatTables(msg.content).map((part, index) => (
+        part.type === 'table' ? (
+          <ChatTable key={`table-${index}`} rows={part.rows} />
+        ) : (
+          <ReactMarkdown
+            key={`markdown-${index}`}
+            remarkPlugins={[remarkGfm]}
+            components={{
+              a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline break-all">{children}</a>,
+            }}
+          >
+            {part.text}
+          </ReactMarkdown>
+        )
+      ))}
     </div>
   );
 }
