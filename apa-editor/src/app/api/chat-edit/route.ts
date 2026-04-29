@@ -18,6 +18,7 @@ import { jsonrepair } from 'jsonrepair';
 import { extractJsonObject, sanitizeJsonControlChars, robustJsonParse } from '@/lib/jsonUtils';
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+import { fixMergedWordsWithCopilot, type MergedWordsFixResult } from '@/lib/mergedWordsFixer';
 import { enforceParentheticalInTextCitations, findUnusedReferences } from '@/lib/citationCorrection';
 import {
     createLongFormRun,
@@ -40,7 +41,7 @@ import {
     DEFAULT_GEMINI_REST_FALLBACK_MODELS,
 } from '@/lib/llm';
 import { buildGeminiContents } from '@/lib/llm/providers/gemini-rest';
-import type { LLMMessage } from '@/lib/llm';
+import type { LLMMessage, LLMProvider, LLMStreamOptions } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { loadSkills, findSkill, selectSkillByTriggers, invalidateSkillsCache } from '@/lib/skills';
 import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
@@ -271,13 +272,16 @@ function buildVerificationPendingItems(params: {
 }
 
 function appendVerificationLimitations(explanation: string, pendingItems: string[]): string {
-    if (pendingItems.length === 0) return explanation;
-    return [
-        explanation,
-        '',
-        'Limitaciones de la verificacion:',
-        ...pendingItems.map(item => `- ${item}`),
-    ].join('\n');
+    const result = pendingItems.length === 0
+        ? explanation
+        : [
+            explanation,
+            '',
+            'Limitaciones de la verificacion:',
+            ...pendingItems.map(item => `- ${item}`),
+        ].join('\n');
+    // Corregir espaciado del LLM (comas pegadas a números, letras+dígitos sin espacio, etc.)
+    return normalizeSpacing(result);
 }
 
 type ReviewChangeSummary = {
@@ -1843,6 +1847,83 @@ function extractBlockTextForSearch(obj: any): string {
 }
 
 /**
+ * Normaliza espaciado en texto generado por LLMs que "olvidan" espacios
+ * alrededor de números, comas, paréntesis y otros signos.
+ *
+ * Corrige patrones como:
+ *   "para2026"    → "para 2026"    (letra + dígito)
+ *   "en9 países"  → "en 9 países"  (letra + dígito)
+ *   ",2024)"      → ", 2024)"      (coma + dígito)
+ *   ",El Colomb"  → ", El Colomb"  (coma + letra)
+ *   "9países"     → "9 países"     (dígito + letra)
+ *
+ * Es conservadora: no toca puntos decimales (215.310), URLs, ni signos
+ * que ya tienen espacio alrededor.
+ */
+function normalizeSpacing(text: string): string {
+    // Proteger URLs y DOIs antes de normalizar espacios.
+    // Extraemos cada URL como placeholder y la restauramos al final
+    // para evitar corrupción como "DD18441130" → "DD 18441130".
+    const URL_REGEX = /https?:\/\/\S+/g;
+    const placeholders: string[] = [];
+    const withPlaceholders = text.replace(URL_REGEX, (match) => {
+        const idx = placeholders.length;
+        placeholders.push(match);
+        return `\x00URL${idx}\x00`;
+    });
+
+    let result = withPlaceholders;
+    // Letra seguida de dígito → insertar espacio
+    result = result.replace(/(\p{L})(\d)/gu, '$1 $2');
+    // Dígito seguido de letra → insertar espacio
+    result = result.replace(/(\d)(\p{L})/gu, '$1 $2');
+    // Coma, punto-y-coma, dos-puntos seguidos de letra o dígito → insertar espacio
+    result = result.replace(/([,;:])(\p{L}|\d)/gu, '$1 $2');
+    // Paréntesis/llave/corchete de cierre seguido de letra o dígito → insertar espacio
+    result = result.replace(/([)\]}])(\p{L}|\d)/gu, '$1 $2');
+    // Letra o dígito seguido de paréntesis/llave/corchete de apertura → insertar espacio
+    result = result.replace(/(\p{L}|\d)([\[{(])/gu, '$1 $2');
+
+    // Restaurar URLs originales (sin modificar)
+    result = result.replace(/\x00URL(\d+)\x00/g, (_, idx) => placeholders[Number(idx)] ?? '');
+
+    return result;
+}
+
+/**
+ * Aplica normalizeSpacing a todos los campos de texto de los bloques,
+ * preservando URLs, DOIs y campos técnicos que no deben modificarse.
+ * Los bloques de tipo Reference se omiten completamente: tienen notación
+ * APA7 técnica (B2C, 2(1), DOIs, códigos de artículo) que la heurística
+ * de espaciado corrompería. Esos bloques tienen su propio corrector (correct_references).
+ */
+function normalizeBlocksSpacing(blocks: any[]): any[] {
+    // Campos que NO deben normalizarse (URLs, DOIs, identificadores)
+    const skipKeys = new Set(['url', 'doi', 'href', 'src', 'id', 'chartSpec', 'commentIds']);
+    function walk(val: unknown, key: string | number | null): unknown {
+        if (typeof val === 'string' && !(typeof key === 'string' && skipKeys.has(key))) {
+            return normalizeSpacing(val);
+        }
+        if (Array.isArray(val)) return val.map((v, i) => walk(v, i));
+        if (val && typeof val === 'object') {
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+                out[k] = walk(v, k);
+            }
+            return out;
+        }
+        return val;
+    }
+    return blocks.map((b) => {
+        // Excluir bloques Reference: su formato APA7 no debe ser alterado
+        // por la heurística de espaciado (B2C, 2(1), DOIs, códigos de artículo).
+        if (b?.type === 'Reference') return b;
+        return walk(b, null);
+    });
+}
+
+
+/**
  * Ajusta índices de ops `modify`, `delete` e `insert` para compensar el drift
  * causado por inserciones/borrados anteriores en la misma respuesta del AI.
  *
@@ -1879,9 +1960,10 @@ export function reindexOps(ops: any[]): any[] {
     });
 }
 
-export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[] } {
+export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
+    let appliedCount = 0;
     const rawOps = ops.map(op => {
         // Adaptador para edit_document incremental: transforma la sintaxis simplificada a la interna
         if (op && op.type === 'replace_text' && !op.op) {
@@ -1918,6 +2000,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                             ...op.block,
                             commentIds: op.block.commentIds ?? original?.commentIds,
                         };
+                        appliedCount++;
                     }
                 }
             }
@@ -1986,6 +2069,18 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     });
                 }
             }
+            // Tier 6: normalizar espaciado del LLM (agrega espacios faltantes entre letras/dígitos,
+            // después de comas, etc.) y buscar en el texto original con whitespace normalizado.
+            if (targetIdx === -1 && op.search.length >= 20) {
+                const spacedSearch = normalizeSpacing(normalizeUnicode(op.search));
+                const spacedNorm = normalizeWS(spacedSearch).toLowerCase();
+                if (spacedNorm.length >= 20 && spacedNorm !== normalizeWS(normalizeUnicode(op.search)).toLowerCase()) {
+                    targetIdx = result.findIndex((b: any) => {
+                        const t = extractBlockTextForSearch(b).toLowerCase();
+                        return normalizeWS(t).includes(spacedNorm);
+                    });
+                }
+            }
 
             if (targetIdx !== -1) {
                 const original = result[targetIdx];
@@ -2016,6 +2111,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                             ...op.block,
                             commentIds: op.block.commentIds ?? original?.commentIds,
                         };
+                        appliedCount++;
                     } else {
                         const w = `Op replace_text[${targetIdx}]: bloque destino es tipo "${origTypeReplace}" (no Reference) con cambio desproporcionado (search ${searchLen} chars, ratio ${sizeRatio.toFixed(2)}x). Para modificaciones grandes en este tipo de bloque usa "modify" o "insert".`;
                         warnings.push(w);
@@ -2026,6 +2122,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         ...op.block,
                         commentIds: op.block.commentIds ?? original?.commentIds,
                     };
+                    appliedCount++;
                 }
             } else {
                 const actualTexts = result.map((b: any, i: number) =>
@@ -2061,6 +2158,21 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         if (re.test(normalizedVal)) return normalizedVal.replace(re, op.replace);
                     } catch { /* ignorar regex inválido */ }
 
+                    // Fallback 2: normalizar espaciado (agregar espacios faltantes entre letras/dígitos,
+                    // después de comas, etc.) — resuelve "para2026" vs "para 2026"
+                    const spacedSearch = normalizeSpacing(normalizedSearch);
+                    if (spacedSearch !== normalizedSearch) {
+                        if (normalizedVal.includes(spacedSearch)) {
+                            const idx = normalizedVal.indexOf(spacedSearch);
+                            return val.slice(0, idx) + op.replace + val.slice(idx + spacedSearch.length);
+                        }
+                        try {
+                            const escaped = spacedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+                            const re = new RegExp(escaped, 'gi');
+                            if (re.test(normalizedVal)) return normalizedVal.replace(re, op.replace);
+                        } catch { /* ignorar regex inválido */ }
+                    }
+
                     return val;
                 }
                 if (Array.isArray(val)) return val.map(applyPatch);
@@ -2084,6 +2196,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 if (JSON.stringify(patched) !== JSON.stringify(blk)) {
                     result[i] = patched;
                     changed++;
+                    appliedCount++;
                 }
             }
             if (changed === 0) {
@@ -2145,6 +2258,20 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         });
                     }
                 }
+                // Tier 6: normalizar espaciado del LLM (agrega espacios faltantes entre letras/dígitos,
+                // después de comas, etc.) y buscar en el texto original con whitespace normalizado.
+                // Resuelve "para2026" vs "para 2026", ",2024" vs ", 2024", "en9" vs "en 9".
+                if (ptIdx === -1 && ptSearch.length >= 20) {
+                    const spacedSearch = normalizeSpacing(normalizeUnicode(ptSearch));
+                    const normalizeWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, ' ').trim().toLowerCase();
+                    const spacedNorm = normalizeWS(spacedSearch);
+                    if (spacedNorm.length >= 20 && spacedNorm !== normalizeWS(normalizeUnicode(ptSearch))) {
+                        ptIdx = result.findIndex((b: any) => {
+                            const t = normalizeUnicode(extractBlockTextForSearch(b));
+                            return normalizeWS(t).includes(spacedNorm);
+                        });
+                    }
+                }
             }
             if (ptIdx !== -1 && ptIdx < result.length) {
                 const blk = result[ptIdx];
@@ -2183,6 +2310,20 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                             }
                         }
 
+                        // Fallback: normalizar espaciado (agregar espacios faltantes entre letras/dígitos,
+                        // después de comas, paréntesis, etc.) y buscar en el texto normalizado del bloque.
+                        const spacedSearch = normalizeSpacing(normalizeUnicode(ptSearch));
+                        const valWS = normalizeWS(val);
+                        const spacedNorm = normalizeWS(spacedSearch);
+                        if (spacedNorm !== ptSearchNorm && valWS.includes(spacedNorm)) {
+                            try {
+                                const escaped = spacedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+                                const rx = new RegExp(escaped, 'gi');
+                                const replaced = val.replace(rx, ptReplace);
+                                if (replaced !== val) return replaced;
+                            } catch { /* ignorar regex inválido */ }
+                        }
+
                         // Tier 4: normalización agresiva — eliminar TODOS los whitespace y comparar.
                         // Resuelve "septiembre17" vs "septiembre 17", ",2024" vs ", 2024", etc.
                         const stripWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, '').toLowerCase();
@@ -2219,6 +2360,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     warn('applyOps', w);
                 } else {
                     result[ptIdx] = patched;
+                    appliedCount++;
                 }
             } else {
                 const w = `Op patch_text: no se encontró bloque que contenga "${ptSearch.slice(0, 60)}". Op omitida.`;
@@ -2228,6 +2370,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
         } else if (op.op === 'delete' && typeof op.index === 'number') {
             if (op.index >= 0 && op.index < result.length) {
                 result.splice(op.index, 1);
+                appliedCount++;
             }
         } else if (op.op === 'insert' && op.block) {
             // Interceptación estricta: forzar siempre que las Referencias vayan al final del todo,
@@ -2240,16 +2383,18 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 insertAt = Math.min(after + 1, result.length);
             }
             result.splice(Math.max(insertAt, 0), 0, op.block);
+            appliedCount++;
         } else if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
             if (op.from >= 0 && op.from < result.length) {
                 const [block] = result.splice(op.from, 1);
                 const insertIdx = Math.min(Math.max(op.to, 0), result.length);
                 result.splice(insertIdx, 0, block);
+                appliedCount++;
             }
         }
     }
 
-    return { blocks: result, warnings };
+    return { blocks: result, warnings, appliedCount };
 }
 
 /**
@@ -2832,7 +2977,7 @@ async function planToolCallsWithCli(
         const toolCalls: ToolCall[] = [];
         for await (const chunk of client.createMessage(
             findSkill('tool_planner')?.body ?? 'Eres un planificador de herramientas. Si no necesitas herramientas, responde sin function calls.',
-            [...history, { role: 'user', content: planningPrompt }],
+            [...history as any[], { role: 'user' as const, content: planningPrompt }],
 
             availableTools.map(tool => ({
                 name: tool.name,
@@ -3517,7 +3662,7 @@ function guardAggregateToolContext(context: string, reason: string): string {
 }
 
 /** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
-async function executeTool(
+export async function executeTool(
     call: ToolCall,
     blocks: any[],
     apiKey: string | undefined,
@@ -4195,6 +4340,56 @@ async function executeTool(
         return `Se recibió un lote de ${rawOps.length} operaciones. Este resultado es confirmatorio, la aplicación a la RAM de tu sesión ocurre de inmediato dentro del loop principal.`;
     }
 
+    if (call.name === 'fix_merged_words') {
+        const from = typeof call.args?.from === 'number' ? call.args.from : -1;
+        const to = typeof call.args?.to === 'number' ? call.args.to : from;
+        if (from < 0 || from >= (blocks?.length ?? 0)) {
+            return `Error: Índice de bloque inválido: ${from}. El documento tiene ${blocks?.length ?? 0} bloques.`;
+        }
+        const endIdx = Math.min(to, (blocks?.length ?? 1) - 1);
+        const targetBlocks: Array<{ index: number; type: string; text: string }> = [];
+        for (let i = from; i <= endIdx; i++) {
+            const block = blocks[i];
+            if (block && typeof block.text === 'string') {
+                targetBlocks.push({ index: i, type: block.type ?? 'unknown', text: block.text });
+            }
+        }
+        if (targetBlocks.length === 0) {
+            return `Error: No se encontraron bloques con texto entre los índices ${from} y ${endIdx}.`;
+        }
+        try {
+            const fixResult = await fixMergedWordsWithCopilot({
+                blocks: targetBlocks,
+                providerConfig: {
+                    type: 'github-copilot',
+                },
+                signal: AbortSignal.timeout(60_000),
+            });
+            let appliedCount = 0;
+            const changesSummary: string[] = [];
+            for (const fix of fixResult.blocks) {
+                const block = blocks[fix.blockIndex];
+                if (block && typeof block.text === 'string' && fix.correctedText !== block.text) {
+                    block.text = fix.correctedText;
+                    appliedCount++;
+                    for (const change of fix.changes) {
+                        changesSummary.push(`"${change.before}" → "${change.after}"`);
+                    }
+                }
+            }
+            return [
+                `━━━ HERRAMIENTA: fix_merged_words ━━━`,
+                `Resultado: ${appliedCount > 0 ? `${appliedCount} bloque(s) corregido(s) con ${changesSummary.length} palabra(s) separada(s)` : 'No se detectaron palabras pegadas en los bloques indicados.'}`,
+                changesSummary.length > 0 ? `Cambios:\n${changesSummary.map(c => `  - ${c}`).join('\n')}` : '',
+                fixResult.explanation ? `Explicación: ${fixResult.explanation}` : '',
+                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+            ].filter(Boolean).join('\n');
+        } catch (err: any) {
+            warn(`[executeTool] fix_merged_words error: ${err?.message ?? String(err)}`);
+            return `Error al corregir palabras pegadas: ${err?.message ?? String(err)}`;
+        }
+    }
+
     warn(`executeTool: herramienta desconocida "${call.name}"`);
     return `Error: herramienta desconocida "${call.name}".`;
 }
@@ -4318,6 +4513,808 @@ function verifyGeneratedBlocks(
 
 export const verifyGeneratedBlocksForTest = verifyGeneratedBlocks;
 
+// ── Single-LLM Edit Loop ────────────────────────────────────────────────────────
+// Reemplaza el antiguo planner + reconcile + tool loop + generation loop.
+// Un solo LLM decide qué herramientas llamar y cuándo generar la respuesta final.
+
+export interface RunEditLoopResult {
+    text: string;
+    blocks: any[];
+    toolCalls: ToolCall[];
+    loopCount: number;
+    exitReason: string;
+    blocksModifiedByTools: boolean;
+}
+
+export interface RunEditLoopParams {
+    systemPrompt: string;
+    messages: LLMMessage[];
+    tools: ToolDeclaration[];
+    llmProvider: LLMProvider;
+    llmOptions: LLMStreamOptions;
+    blocks: any[];
+    maxLoops: number;
+    send: (data: object) => Promise<void>;
+    executeTool: (call: ToolCall) => Promise<string>;
+    /** 'native' = API function calling (Gemini, Copilot). 'text' = <|tool_call|> markers (DeepSeek, Ollama, ZAI, ClaudeCode, etc.) */
+    mode?: 'native' | 'text';
+}
+
+// ── Text-mode helpers ──────────────────────────────────────────────────────────
+
+// ── Tool-call markers: canonical + LLM-generated variants ────────────────────────
+// LLMs (especially DeepSeek) produce marker variants:
+//   Opening:  <|tool_call|> (canonical), <|tool_call> (dropped trailing |)
+//   Closing:  <|/tool_call|> (canonical), </|tool_call|> (swapped |/), <|/tool_call> (dropped |)
+// We search for any variant and accept whichever the LLM emitted.
+
+const TOOL_CALL_OPEN_VARIANTS = ['<|tool_call|>', '<|tool_call>'];
+const TOOL_CALL_CLOSE_VARIANTS = ['<|/tool_call|>', '</|tool_call|>', '<|/tool_call>', '</|tool_call>'];
+const TOOL_RESULT_OPEN_VARIANTS = ['<|tool_result|>', '<|tool_result>'];
+const TOOL_RESULT_CLOSE_VARIANTS = ['<|/tool_result|>', '</|tool_result|>', '<|/tool_result>', '</|tool_result>'];
+
+// Canonical markers (used for constructing messages, not parsing)
+const TOOL_CALL_MARKER = '<|tool_call|>';
+const TOOL_CALL_END = '<|/tool_call|>';
+const TOOL_RESULT_MARKER = '<|tool_result|>';
+const TOOL_RESULT_END = '<|/tool_result|>';
+
+/** Find the earliest occurrence of any variant in `variants` within `buffer` starting at `searchFrom`.
+ *  Returns { index, len } or null. When multiple variants match at the same position, picks the longest. */
+function findEarliest(buffer: string, variants: string[], searchFrom: number): { index: number; len: number } | null {
+    let bestIdx = -1;
+    let bestLen = 0;
+    for (const v of variants) {
+        const idx = buffer.indexOf(v, searchFrom);
+        if (idx !== -1 && (bestIdx === -1 || idx < bestIdx || (idx === bestIdx && v.length > bestLen))) {
+            bestIdx = idx;
+            bestLen = v.length;
+        }
+    }
+    return bestIdx === -1 ? null : { index: bestIdx, len: bestLen };
+}
+
+function buildTextToolDescriptions(tools: ToolDeclaration[]): string {
+    if (!tools.length) return '';
+    const lines = tools.map(t => {
+        const params = t.parameters?.properties
+            ? Object.entries(t.parameters.properties as Record<string, any>)
+                .map(([key, schema]: [string, any]) => {
+                    const required = Array.isArray(t.parameters?.required) && t.parameters.required.includes(key)
+                        ? 'obligatorio' : 'opcional';
+                    const type = schema.type ?? 'string';
+                    const desc = schema.description ? ` — ${schema.description}` : '';
+                    return `  - \`${key}\` (${type}, ${required})${desc}`;
+                }).join('\n')
+            : '  (sin parámetros)';
+        return `### ${t.name}\n${t.description ?? 'Sin descripción'}\n\nParámetros:\n${params}`;
+    });
+    return [
+        '',
+        '────────────────────────────────────────────',
+        'HERRAMIENTAS DISPONIBLES',
+        '────────────────────────────────────────────',
+        '',
+        'Para llamar una herramienta, responde EXACTAMENTE con este formato:',
+        '',
+        `${TOOL_CALL_MARKER}{"name":"herramienta","args":{"arg1":"valor1"}}${TOOL_CALL_END}`,
+        '',
+        'El sistema responderá con el resultado en este formato:',
+        '',
+        `${TOOL_RESULT_MARKER}`,
+        `name: nombre_herramienta`,
+        `status: ok | error`,
+        `chars: N`,
+        `───`,
+        `<contenido del resultado>`,
+        `───`,
+        `${TOOL_RESULT_END}`,
+        '',
+        '## Cómo elegir las herramientas',
+        'Interpreta la intención del usuario y usa solo las herramientas necesarias:',
+        '- ¿El usuario pide corregir citas intratextuales? → correct_in_text_citations (la herramienta analiza TODO el documento)',
+        '- ¿El usuario pide corregir referencias bibliográficas? → correct_references (la herramienta analiza TODO el documento)',
+        '- ¿El texto tiene palabras pegadas ("enel", "dela")? → fix_merged_words (la herramienta analiza TODO el documento)',
+        '- ¿Necesitas información actualizada sobre normas APA? → web_search',
+        '- ¿Necesitas leer el contenido real de un bloque? → read_blocks',
+        '- ¿Necesitas encontrar un patrón específico? → grep_search o search_document',
+        '- ¿Necesitas aplicar un cambio puntual en texto EXACTO que ya leíste? → edit_document (el oldText debe ser LITERAL del documento)',
+        'No uses herramientas que no sean necesarias para la tarea del usuario.',
+        '',
+        'IMPORTANTE: correct_in_text_citations, correct_references y fix_merged_words analizan el documento ESTRUCTURALMENTE. Úsalas para correcciones masivas. NO uses edit_document con patch_text para corregir citas o referencias — el patch_text requiere una frase LITERAL exacta del documento y fallará si no coincide carácter por carácter.',
+        '',
+        '## Reglas',
+        '1. **Lee antes de editar**: No edites un bloque sin haber leído su contenido real.',
+        '2. **Una herramienta por marcador**: Cada <|tool_call|> debe contener una sola herramienta.',
+        '3. **Sin texto alrededor**: Cuando llames herramientas, solo los marcadores, sin texto adicional.',
+        '4. **Paraleliza**: Encadena varios <|tool_call|> consecutivos para herramientas independientes.',
+        '5. **Itera si es necesario**: Si un resultado no es lo que esperabas, refina y vuelve a intentar.',
+        '6. **No inventes**: Si un tool_result tiene error, no improvises. Reporta el error o reintenta.',
+        '7. **Genera al final**: Solo escribe ---JSON--- y ---EXPLICACIÓN--- cuando hayas terminado.',
+        '8. **No uses tablas con pipes (|)**: Para datos tabulares usa listas con **negritas**.',
+        '9. **Correcciones masivas → herramienta especializada**: Para citas, referencias o palabras pegadas, USA las herramientas que analizan todo el documento. No generes ops manuales con patch_text para estos casos.',
+        '',
+        '────────────────────────────────────────────',
+        ...lines,
+        '',
+    ].join('\n');
+}
+
+/**
+ * Repara tablas markdown malformadas que los LLM generan frecuentemente.
+ *
+ * Problemas que corrige:
+ * 1. Filas inline separadas por "||" → split en líneas independientes
+ * 2. Columnas inconsistentes (header con N columnas, data con != N) → rellena celdas vacías
+ * 3. Falta de línea en blanco antes de la tabla → la inserta
+ * 4. Filas separadoras sin pipe inicial → lo añade
+ *
+ * Si la tabla está demasiado rota para repararla, la convierte a formato de lista
+ * con **negritas** que sí se renderiza bien.
+ */
+function fixMarkdownTablesInText(text: string): string {
+    if (!text.includes('|')) return text;
+
+    const lines = text.split('\n');
+    const output: string[] = [];
+
+    for (let i = 0; i < lines.length; i++) {
+        const rawLine = lines[i];
+        const line = rawLine.trimEnd();
+        const pipeCount = (line.match(/\|/g) || []).length;
+
+        if (pipeCount >= 3 && line.includes('||')) {
+            // ── Caso principal: filas inline separadas por || ──
+            // Asegurar línea en blanco antes de la tabla
+            if (output.length > 0 && output[output.length - 1].trim() !== '') {
+                output.push('');
+            }
+
+            const rows = line.split('||');
+            const parsedRows: string[][] = [];
+
+            for (let row of rows) {
+                row = row.trim();
+                if (!row) continue;
+                if (!row.startsWith('|')) row = '| ' + row;
+                if (!row.endsWith('|')) row = row + ' |';
+                // Extraer celdas
+                const cells = row
+                    .replace(/^\|/, '')
+                    .replace(/\|$/, '')
+                    .split('|')
+                    .map(c => c.trim());
+                parsedRows.push(cells);
+            }
+
+            // Normalizar columnas: encontrar el máximo número de columnas
+            const maxCols = Math.max(...parsedRows.map(r => r.length), 1);
+            const normalizedRows = parsedRows.map(cells => {
+                while (cells.length < maxCols) cells.push('');
+                return cells;
+            });
+
+            // Detectar fila separadora (cada celda coincide con :?-{3,}:?)
+            const sepRegex = /^:?-{3,}:?$/;
+            const sepIndex = normalizedRows.findIndex(row =>
+                row.every(cell => sepRegex.test(cell) || cell === '')
+            );
+
+            // Si no hay fila separadora, insertar una después de la primera fila (header)
+            if (sepIndex === -1 && normalizedRows.length >= 1) {
+                const sepRow = Array(maxCols).fill('---');
+                normalizedRows.splice(1, 0, sepRow);
+            }
+
+            // Emitir filas normalizadas
+            for (const cells of normalizedRows) {
+                output.push('| ' + cells.join(' | ') + ' |');
+            }
+
+            // Asegurar línea en blanco después de la tabla
+            output.push('');
+        } else if (pipeCount >= 2) {
+            // ── Línea con pipes pero sin || — podría ser una fila de tabla normal ──
+            output.push(line);
+        } else {
+            output.push(line);
+        }
+    }
+
+    return output.join('\n');
+}
+
+/**
+ * Escanea el buffer de texto en busca de marcadores <|tool_call|> completos
+ * usando indexOf (robusto, sin regex para evitar edge cases de encoding).
+ * Retorna los tool calls parseados y el buffer restante (sin procesar).
+ * Los marcadores parciales se mantienen en el buffer restante.
+ */
+function parseTextToolCalls(buffer: string): { calls: ToolCall[]; remaining: string } {
+    const calls: ToolCall[] = [];
+    let searchFrom = 0;
+    const allMarkerRanges: Array<{ start: number; end: number }> = [];
+
+    while (true) {
+        // Find the next opening marker (any variant)
+        const openMatch = findEarliest(buffer, TOOL_CALL_OPEN_VARIANTS, searchFrom);
+        if (!openMatch) break;
+        const start = openMatch.index;
+        const jsonStart = start + openMatch.len;
+
+        // Find the CLOSEST closing marker after the opening (any variant)
+        const closeMatch = findEarliest(buffer, TOOL_CALL_CLOSE_VARIANTS, jsonStart);
+        if (!closeMatch) break; // Unclosed marker — stop
+
+        const markerEnd = closeMatch.index + closeMatch.len;
+
+        // Record marker range (even unparseable ones get stripped from remaining)
+        allMarkerRanges.push({ start, end: markerEnd });
+
+        // Extract JSON between opening and closing markers
+        const rawContent = buffer.slice(jsonStart, closeMatch.index).trim();
+        const braceStart = rawContent.indexOf('{');
+        const braceEnd = rawContent.lastIndexOf('}');
+        if (braceStart !== -1 && braceEnd !== -1 && braceEnd > braceStart) {
+            const jsonStr = rawContent.slice(braceStart, braceEnd + 1);
+            let parsed: any;
+            try { parsed = JSON.parse(jsonStr); } catch {
+                try { parsed = JSON.parse(jsonrepair(jsonStr)); } catch {
+                    info(`[single-loop] parseTextToolCalls: skipping unparseable JSON: ${jsonStr.slice(0, 120)}`);
+                }
+            }
+            if (parsed && typeof parsed.name === 'string') {
+                calls.push({
+                    name: parsed.name,
+                    args: (parsed.args ?? parsed.arguments ?? {}) as Record<string, unknown>,
+                });
+            }
+        }
+
+        searchFrom = markerEnd;
+    }
+
+    // Strip ALL matched marker ranges from remaining text
+    let remaining = buffer;
+    if (allMarkerRanges.length > 0) {
+        const parts: string[] = [];
+        let cursor = 0;
+        for (const range of allMarkerRanges) {
+            if (range.start > cursor) parts.push(buffer.slice(cursor, range.start));
+            cursor = range.end;
+        }
+        if (cursor < buffer.length) parts.push(buffer.slice(cursor));
+        remaining = parts.join('');
+    }
+
+    return { calls, remaining };
+}
+
+// ── Main loop ──────────────────────────────────────────────────────────────────
+
+export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoopResult> {
+    const {
+        systemPrompt,
+        messages,
+        tools,
+        llmProvider,
+        llmOptions,
+        blocks,
+        maxLoops,
+        send,
+        executeTool,
+        mode = 'native',
+    } = params;
+
+    const isTextMode = mode === 'text';
+
+    // In text mode, append tool descriptions to system prompt
+    const effectiveSystem = isTextMode
+        ? systemPrompt + buildTextToolDescriptions(tools)
+        : systemPrompt;
+
+    let loopCount = 0;
+    const allToolCalls: ToolCall[] = [];
+    let exitReason = 'max_loops';
+    let textBuffer = '';
+    let rawBuffer = ''; // Only used in text mode for marker scanning
+    let consecutiveInspectionRounds = 0;
+    let usedSpecializedCorrection = false;
+    let blocksModifiedByTools = false;
+    const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'web_search', 'web_fetch', 'check_link_connectivity', 'resolve_doi', 'get_document_stats']);
+    const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words']);
+    // Acumula resultados de herramientas de corrección para el resumen final dinámico
+    const toolResultLog: { name: string; summary: string }[] = [];
+
+    while (loopCount < maxLoops) {
+        const toolCallsThisTurn: ToolCall[] = [];
+        textBuffer = '';
+        rawBuffer = '';
+
+        // ── Emit progress: LLM deciding ──
+        info(`[single-loop] Ronda ${loopCount + 1}/${maxLoops}: consultando LLM...`);
+        await send({
+            reasoning_step: {
+                phase: 'plan',
+                stepIndex: loopCount,
+                label: `Ronda ${loopCount + 1}/${maxLoops}`,
+                detail: 'El LLM está decidiendo si necesita herramientas o generar la respuesta final...',
+                status: 'running',
+            },
+        });
+
+        const streamOptions: LLMStreamOptions = {
+            ...llmOptions,
+            ...(isTextMode
+                ? {} // Text mode: no tools/toolChoice passed to API
+                : {
+                    tools: tools as unknown[],
+                    toolChoice: { mode: 'AUTO' },
+                }),
+        };
+        info(`[single-loop] Ronda ${loopCount + 1}: mode=${mode} isTextMode=${isTextMode} tools=${(streamOptions.tools as any[])?.length ?? 0} toolNames=${(streamOptions.tools as any[])?.map((t: any) => t.name).join(', ') ?? 'none'}`);
+
+        const stream = llmProvider.stream(effectiveSystem, messages, streamOptions);
+
+        let streamChunkCount = 0;
+        let streamToolCount = 0;
+        let streamThoughtCount = 0;
+        let streamTextChars = 0;
+        let streamUsageCount = 0;
+        const tStreamStart = Date.now();
+
+        for await (const chunk of stream) {
+            streamChunkCount++;
+            if (!isTextMode && chunk.startsWith('\x00TOOL_CALL\x00')) {
+                streamToolCount++;
+                try {
+                    const tc = JSON.parse(chunk.slice('\x00TOOL_CALL\x00'.length));
+                    if (tc && typeof tc.name === 'string') {
+                        toolCallsThisTurn.push({
+                            name: tc.name,
+                            args: (tc.args ?? {}) as Record<string, unknown>,
+                        });
+                    }
+                } catch {
+                    warn(`[single-loop] Ronda ${loopCount + 1}: tool call malformado: ${chunk.slice(0, 200)}`);
+                }
+            } else if (chunk.startsWith('\x00THOUGHT\x00')) {
+                streamThoughtCount++;
+                try { await send({ thinking_delta: chunk.slice('\x00THOUGHT\x00'.length) }); } catch { /* ignore */ }
+            } else if (chunk.startsWith('\x00USAGE\x00')) {
+                streamUsageCount++;
+                try {
+                    const usage = JSON.parse(chunk.slice('\x00USAGE\x00'.length));
+                    info(`[single-loop] Ronda ${loopCount + 1}: usage — input=${usage.input_tokens ?? '?'} output=${usage.output_tokens ?? '?'} maxOutput=${usage.max_output_tokens ?? '?'}`);
+                } catch { /* ignore */ }
+            } else {
+                streamTextChars += chunk.length;
+                textBuffer += chunk;
+                if (isTextMode) rawBuffer += chunk;
+            }
+        }
+
+        const streamDuration = Date.now() - tStreamStart;
+        info(`[single-loop] Ronda ${loopCount + 1}: stream terminó — chunks=${streamChunkCount} tools=${streamToolCount} thoughts=${streamThoughtCount} usages=${streamUsageCount} textChars=${streamTextChars} duration=${streamDuration}ms`);
+
+        // ── Text mode: scan for tool call markers ──
+        if (isTextMode && rawBuffer) {
+            const parsed = parseTextToolCalls(rawBuffer);
+            if (parsed.calls.length > 0) {
+                toolCallsThisTurn.push(...parsed.calls);
+                // Keep any text after the last complete tool_call as textBuffer
+                textBuffer = parsed.remaining;
+            }
+        }
+
+        // ── No tool calls → LLM is done generating ──
+        if (toolCallsThisTurn.length === 0) {
+            const trimmedBuffer = textBuffer.trim();
+            info(`[single-loop] Ronda ${loopCount + 1}: sin herramientas — trimmedBuffer=${trimmedBuffer.length} chars, textBuffer=${textBuffer.length} chars, loopCount=${loopCount}, rawBuffer=${rawBuffer.length} chars`);
+
+            // Detect truncated/incomplete tool call markers in text (native mode fallback)
+            // If the LLM started generating tool calls as text but got cut off,
+            // the buffer will contain <|tool_calls|> or similar markers with no tool content.
+            const looksLikeTruncatedToolCalls = trimmedBuffer.length < 200
+                && (/<\|tool_calls?\|?>?\s*$/.test(trimmedBuffer)
+                    || /^\s*<\|tool_calls?\|?>?\s*$/.test(trimmedBuffer)
+                    || trimmedBuffer.includes('<|tool_calls'));
+            if (looksLikeTruncatedToolCalls && loopCount < maxLoops - 1) {
+                warn(`[single-loop] Ronda ${loopCount + 1}: respuesta truncada (posible tool call de texto) — raw="${trimmedBuffer.slice(0, 200)}". Reintentando ronda.`);
+                messages.push({
+                    role: 'user',
+                    content: [
+                        '[RECORDATORIO] Tu respuesta se cortó. NO uses marcadores de texto como <|tool_calls|> — usa las herramientas nativas (function calling) o genera directamente el JSON final.',
+                        '',
+                        'Si ya tienes toda la información necesaria, genera AHORA el resultado final:',
+                        '```',
+                        '---JSON---',
+                        '{ "ops": [] }',
+                        '---EXPLICACIÓN---',
+                        'Tu explicación aquí.',
+                        '```',
+                    ].join('\n'),
+                });
+                // Also capture this as rawBuffer so text mode parser has a chance next round
+                loopCount++;
+                continue;
+            }
+
+            // AR-4: If the LLM hasn't called ANY tools and we're early in the loop,
+            // remind it firmly that tools are the only way to modify the document.
+            if (allToolCalls.length === 0 && loopCount < maxLoops - 1 && blocks && blocks.length > 0) {
+                warn(`[single-loop] Ronda ${loopCount + 1}: LLM aún no ha llamado herramientas (intento ${loopCount + 1}). Inyectando recordatorio.`);
+                messages.push({
+                    role: 'user',
+                    content: [
+                        'Para modificar el documento necesitas usar las herramientas. No puedes corregir el texto solo describiendo lo que harías.',
+                        '',
+                        'Llama AHORA las herramientas que correspondan a la tarea:',
+                        '- correct_in_text_citations para corregir citas intratextuales',
+                        '- correct_references para corregir referencias bibliográficas',
+                        '- fix_merged_words para separar palabras pegadas',
+                        '- edit_document para cambios puntuales',
+                        '- web_search si necesitas información actualizada',
+                        '- read_blocks si necesitas leer bloques específicos',
+                        '',
+                        'No generes ---JSON--- ni ---EXPLICACIÓN--- hasta que las herramientas hayan aplicado los cambios.',
+                    ].join('\n'),
+                });
+                loopCount++;
+                continue;
+            }
+
+            // If the LLM generated no meaningful text and didn't call tools,
+            // it may be stuck or lost in context. Retry once with a nudge.
+            if (!trimmedBuffer && loopCount > 0) {
+                warn(`[single-loop] Ronda ${loopCount + 1}: LLM no generó texto ni herramientas — inyectando recordatorio y reintentando`);
+                messages.push({
+                    role: 'user',
+                    content: [
+                        '[RECORDATORIO] No se recibió tu respuesta. Debes generar AHORA el resultado final.',
+                        '',
+                        'Formato requerido:',
+                        '```',
+                        '---JSON---',
+                        '{ "blocks": [...] }',
+                        '---EXPLICACIÓN---',
+                        'Tu explicación aquí.',
+                        '```',
+                        '',
+                        'NO llames herramientas en esta ronda. Solo genera el JSON y la explicación.',
+                    ].join('\n'),
+                });
+                loopCount++;
+                continue;
+            }
+            exitReason = 'llm_finished';
+            info(`[single-loop] Ronda ${loopCount + 1}: LLM terminó herramientas — generando respuesta final`);
+            await send({
+                reasoning_step: {
+                    phase: 'reflect',
+                    stepIndex: loopCount,
+                    label: 'Generando respuesta final',
+                    detail: 'El LLM tiene suficiente información. Escribiendo JSON y explicación...',
+                    status: 'completed',
+                    outcome: 'ok',
+                },
+            });
+            break;
+        }
+
+        // ── Emit progress: tools chosen ──
+        info(`[single-loop] Ronda ${loopCount + 1}/${maxLoops}: herramientas → ${toolCallsThisTurn.map(tc => tc.name).join(', ')}`);
+        await send({
+            reasoning_step: {
+                phase: 'plan',
+                stepIndex: loopCount,
+                label: `${toolCallsThisTurn.length} herramienta(s) seleccionada(s)`,
+                detail: toolCallsThisTurn.map(tc => tc.name.replace(/_/g, ' ')).join(', '),
+                status: 'completed',
+                outcome: 'ok',
+            },
+        });
+
+        // Record tool calls
+        allToolCalls.push(...toolCallsThisTurn);
+
+        if (isTextMode) {
+            // ── Text mode: append assistant message with tool call markers ──
+            const assistantContent = toolCallsThisTurn
+                .map(tc => `${TOOL_CALL_MARKER}${JSON.stringify({ name: tc.name, args: tc.args })}${TOOL_CALL_END}`)
+                .join('\n');
+            messages.push({ role: 'assistant', content: assistantContent });
+
+            // Execute tools and collect results
+            const resultBlocks: string[] = [];
+            for (const call of toolCallsThisTurn) {
+                const t0 = Date.now();
+                await send({
+                    reasoning_step: {
+                        phase: 'execute',
+                        stepIndex: loopCount,
+                        label: call.name.replace(/_/g, ' '),
+                        detail: 'Ejecutando herramienta...',
+                        toolName: call.name,
+                        status: 'running',
+                    },
+                });
+
+                let result: string;
+                let status = 'ok';
+                try {
+                    result = await executeTool(call);
+                } catch (err: any) {
+                    result = `Error: ${err?.message ?? String(err)}`;
+                    status = 'error';
+                }
+
+                // Reuse per-tool limits from guardToolResult (head+tail, tool-specific)
+                result = guardToolResult(result, call.name);
+
+                const elapsed = Date.now() - t0;
+                info(`[single-loop] ${call.name} → ${status === 'ok' ? 'OK' : 'ERROR'} en ${elapsed}ms (${result.length} chars)`);
+                if (status === 'ok' && (correctionToolNames.has(call.name) || call.name === 'edit_document' || call.name === 'enforce_parenthetical_citations')) {
+                    blocksModifiedByTools = true;
+                }
+                // Registrar resultado de herramientas de corrección para el resumen final
+                if (status === 'ok' && correctionToolNames.has(call.name)) {
+                    // Extraer primera línea útil del resultado (sin prefijos de error)
+                    const firstLine = result.split('\n').find(l => l.trim().length > 0) ?? result.slice(0, 120);
+                    toolResultLog.push({ name: call.name, summary: firstLine.trim() });
+                }
+                await send({
+                    reasoning_step: {
+                        phase: 'execute',
+                        stepIndex: loopCount,
+                        label: call.name.replace(/_/g, ' '),
+                        detail: `${status === 'ok' ? 'Completado' : 'Error'} · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
+                        toolName: call.name,
+                        status: 'completed',
+                        outcome: status === 'ok' ? 'ok' : 'failed',
+                    },
+                });
+
+                resultBlocks.push([
+                    TOOL_RESULT_MARKER,
+                    `name: ${call.name}`,
+                    `status: ${status}`,
+                    `chars: ${result.length}`,
+                    `───`,
+                    result,
+                    `───`,
+                    TOOL_RESULT_END,
+                ].join('\n'));
+            }
+
+            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words'];
+            const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionTools.includes(tc.name));
+            const wrapUp = usedCorrectionTool
+                ? [
+                    '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.',
+                    '',
+                    'AHORA:',
+                    '- Si la tarea del usuario requiere OTRA herramienta de corrección (correct_references, fix_merged_words, enforce_parenthetical_citations), llámala AHORA.',
+                    '- Si YA aplicaste todas las herramientas necesarias, genera el resultado final:',
+                    '```',
+                    '---JSON---',
+                    '{ "ops": [] }',
+                    '---EXPLICACIÓN---',
+                    'Describe qué corrigió cada herramienta y el resultado.',
+                    '```',
+                    '',
+                    'Las herramientas de corrección ya analizaron el documento. Antes de investigar más (read_blocks, web_search), considerá si realmente falta algo por hacer.',
+                ].join('\n')
+                : '';
+
+            messages.push({
+                role: 'user',
+                content: wrapUp ? wrapUp + '\n\n' + resultBlocks.join('\n') : resultBlocks.join('\n'),
+            });
+        } else {
+            // ── Native mode: use functionCall/functionResponse parts ──
+            const assistantParts = toolCallsThisTurn.map(tc => ({
+                functionCall: { name: tc.name, args: tc.args },
+            }));
+            messages.push({ role: 'assistant', content: '', parts: assistantParts });
+
+            const functionResponseParts: any[] = [];
+            for (const call of toolCallsThisTurn) {
+                const t0 = Date.now();
+                await send({
+                    reasoning_step: {
+                        phase: 'execute',
+                        stepIndex: loopCount,
+                        label: call.name.replace(/_/g, ' '),
+                        detail: 'Ejecutando herramienta...',
+                        toolName: call.name,
+                        status: 'running',
+                    },
+                });
+
+                let result: string;
+                try {
+                    result = await executeTool(call);
+                } catch (err: any) {
+                    result = `Error: ${err?.message ?? String(err)}`;
+                }
+
+                // Reuse per-tool limits from guardToolResult (head+tail, tool-specific)
+                result = guardToolResult(result, call.name);
+
+                const elapsed = Date.now() - t0;
+                info(`[single-loop] ${call.name} → OK en ${elapsed}ms (${result.length} chars)`);
+                if (correctionToolNames.has(call.name) || call.name === 'edit_document' || call.name === 'enforce_parenthetical_citations') {
+                    blocksModifiedByTools = true;
+                }
+                // Registrar resultado de herramientas de corrección para el resumen final
+                if (correctionToolNames.has(call.name)) {
+                    const firstLine = result.split('\n').find(l => l.trim().length > 0) ?? result.slice(0, 120);
+                    toolResultLog.push({ name: call.name, summary: firstLine.trim() });
+                }
+                await send({
+                    reasoning_step: {
+                        phase: 'execute',
+                        stepIndex: loopCount,
+                        label: call.name.replace(/_/g, ' '),
+                        detail: `Completado · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
+                        toolName: call.name,
+                        status: 'completed',
+                        outcome: 'ok',
+                    },
+                });
+
+                functionResponseParts.push({
+                    functionResponse: {
+                        name: call.name,
+                        response: { result },
+                    },
+                });
+            }
+
+            const responseContent = toolCallsThisTurn
+                .map((tc, i) => {
+                    const resp = functionResponseParts[i]?.functionResponse?.response?.result ?? '';
+                    const preview = typeof resp === 'string' ? resp.slice(0, 120) : '';
+                    return `${tc.name}: ${preview}${preview.length > 119 ? '...' : ''}`;
+                })
+                .join('\n');
+
+            // Si esta ronda ejecutó herramientas de corrección especializadas,
+            // incluir el mensaje de cierre COMO PARTE del mismo mensaje (no separado)
+            // para que el LLM lo vea primero y no lo ignore.
+            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words'];
+            const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionTools.includes(tc.name));
+            const wrapUpNative = usedCorrectionTool
+                ? [
+                    '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.',
+                    '',
+                    'AHORA:',
+                    '- Si la tarea del usuario requiere OTRA herramienta de corrección (correct_references, fix_merged_words, enforce_parenthetical_citations), llámala AHORA.',
+                    '- Si YA aplicaste todas las herramientas necesarias, genera el resultado final:',
+                    '```',
+                    '---JSON---',
+                    '{ "ops": [] }',
+                    '---EXPLICACIÓN---',
+                    'Describe qué corrigió cada herramienta y el resultado.',
+                    '```',
+                    '',
+                    'Las herramientas de corrección ya analizaron el documento. Antes de investigar más (read_blocks, web_search), considerá si realmente falta algo por hacer.',
+                ].join('\n')
+                : '';
+
+            messages.push({
+                role: 'user',
+                content: wrapUpNative ? wrapUpNative + '\n\n' + responseContent : responseContent,
+                parts: wrapUpNative
+                    ? [{ text: wrapUpNative }, ...functionResponseParts]
+                    : functionResponseParts,
+            });
+        }
+
+        // ── Detección de rounds repetitivos de inspección ──
+        if (toolCallsThisTurn.length > 0) {
+            if (toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name))) {
+                usedSpecializedCorrection = true;
+                consecutiveInspectionRounds = 0;
+            } else if (toolCallsThisTurn.every(tc => inspectionToolNames.has(tc.name))) {
+                consecutiveInspectionRounds++;
+                // Warning: inject reminder before hard-close so LLM has a chance to act
+                if (!usedSpecializedCorrection && consecutiveInspectionRounds === 3) {
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección — advirtiendo al LLM`);
+                    messages.push({
+                        role: 'user',
+                        content: '⚠️ Has pasado 3 rondas consecutivas investigando (web_search, read_blocks, web_fetch, etc.) sin aplicar ningún cambio al documento. En la SIGUIENTE ronda DEBES llamar edit_document (u otra herramienta de edición: correct_references, fix_merged_words, enforce_parenthetical_citations) para aplicar las correcciones encontradas. Si ya tienes toda la información necesaria, NO sigas investigando — edita el documento AHORA.',
+                    });
+                }
+                // Warning for post-correction: tell LLM to act or wrap up
+                if (usedSpecializedCorrection && consecutiveInspectionRounds === 2) {
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección tras corrección especializada — advirtiendo al LLM`);
+                    messages.push({
+                        role: 'user',
+                        content: '⚠️ Las herramientas de corrección ya aplicaron cambios. Has pasado 2 rondas inspeccionando sin editar. Si aún faltan correcciones, usa edit_document AHORA con el texto EXACTO del documento (cópialo con read_blocks primero). Si ya todo está corregido, genera el resultado final.',
+                    });
+                }
+                if (usedSpecializedCorrection && consecutiveInspectionRounds >= 4) {
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección tras corrección especializada — forzando cierre`);
+                    exitReason = 'excessive_inspection';
+                    const correctionDetails = toolResultLog.length > 0
+                        ? toolResultLog.map(r => `• **${r.name.replace(/_/g, ' ')}**: ${r.summary}`).join('\n')
+                        : 'Las herramientas de corrección fueron ejecutadas.';
+                    textBuffer = `---JSON---\n{"ops": []}\n---EXPLICACIÓN---\nSe aplicaron las siguientes correcciones al documento:\n\n${correctionDetails}`;
+                    break;
+                }
+                if (consecutiveInspectionRounds >= 6) {
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección sin acción — forzando cierre`);
+                    exitReason = 'excessive_inspection';
+                    const correctionDetails = toolResultLog.length > 0
+                        ? toolResultLog.map(r => `• **${r.name.replace(/_/g, ' ')}**: ${r.summary}`).join('\n')
+                        : 'No se encontraron cambios necesarios.';
+                    textBuffer = `---JSON---\n{"ops": []}\n---EXPLICACIÓN---\n${toolResultLog.length > 0 ? `Se aplicaron las siguientes correcciones al documento:\n\n${correctionDetails}` : 'Se investigó el documento pero no se encontraron cambios necesarios.'}`;
+                    break;
+                }
+            } else {
+                consecutiveInspectionRounds = 0;
+            }
+        }
+
+        loopCount++;
+    }
+
+    // Strip any unprocessed tool call/result markers from the final text.
+    // Uses indexOf instead of regex — immune to encoding quirks, invisible chars,
+    // catastrophic backtracking, and other regex edge cases.
+    const cleanText = stripAllToolMarkers(textBuffer ?? '').trim();
+
+    // Debug: log what the LLM actually generated when the final text is empty
+    if (!cleanText && textBuffer) {
+        warn(`[single-loop] Final text became empty after stripping. Raw textBuffer (${textBuffer.length} chars): ${JSON.stringify(textBuffer.slice(0, 300))}`);
+    }
+
+    return { text: cleanText, blocks: normalizeBlocksSpacing(blocks), toolCalls: allToolCalls, loopCount, exitReason, blocksModifiedByTools };
+}
+
+/**
+ * Elimina TODOS los marcadores <|tool_call|>...</|tool_call|> y
+ * <|tool_result|>...</|tool_result|> del texto usando indexOf.
+ * Mucho más robusto que regex porque no sufre backtracking catastrófico
+ * ni falla con caracteres invisibles o encoding raro del LLM.
+ */
+function stripAllToolMarkers(text: string): string {
+    let result = text;
+
+    // Strip <|tool_call|>...<|/tool_call|> blocks (all variants)
+    while (true) {
+        const openMatch = findEarliest(result, TOOL_CALL_OPEN_VARIANTS, 0);
+        if (!openMatch) break;
+        const start = openMatch.index;
+        const closeMatch = findEarliest(result, TOOL_CALL_CLOSE_VARIANTS, start + openMatch.len);
+        if (!closeMatch) {
+            result = result.slice(0, start);
+            break;
+        }
+        result = result.slice(0, start) + result.slice(closeMatch.index + closeMatch.len);
+    }
+
+    // Strip <|tool_result|>...<|/tool_result|> blocks (all variants)
+    while (true) {
+        const openMatch = findEarliest(result, TOOL_RESULT_OPEN_VARIANTS, 0);
+        if (!openMatch) break;
+        const start = openMatch.index;
+        const closeMatch = findEarliest(result, TOOL_RESULT_CLOSE_VARIANTS, start + openMatch.len);
+        if (!closeMatch) {
+            result = result.slice(0, start);
+            break;
+        }
+        result = result.slice(0, start) + result.slice(closeMatch.index + closeMatch.len);
+    }
+
+    // Strip wrapper tags like <|tool_calls|> or <|/tool_calls|>
+    result = result.replace(/<\|[\\]?\/?tool_calls\|?>/g, '');
+
+    return result;
+}
+
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
@@ -4365,6 +5362,18 @@ export async function POST(req: Request) {
 
     // Resolver token Codex: prioridad request body → variable de entorno
     const codexToken = bodyCodexToken?.trim() || process.env.OPENAI_CODEX_TOKEN?.trim() || undefined;
+    // Resolver GitHub token: prioridad request body → variables de entorno (mismas que usa resolveGitHubTokenFromSources)
+    const effectiveGithubToken = (githubToken as string | undefined)?.trim()
+        || process.env.COPILOT_GITHUB_TOKEN?.trim()
+        || process.env.GH_TOKEN?.trim()
+        || process.env.GITHUB_TOKEN?.trim()
+        || process.env.GITHUB_PAT?.trim()
+        || undefined;
+    // Reasignar para que todos los usos subsiguientes tengan el token resuelto
+    githubToken = effectiveGithubToken;
+    if (!githubToken) {
+        warn('[setup] No se encontró githubToken en el request ni en variables de entorno (COPILOT_GITHUB_TOKEN, GH_TOKEN, GITHUB_TOKEN, GITHUB_PAT). fix_merged_words usará el cache de Copilot si existe.');
+    }
 
     if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
         return new Response(sse({ error: 'Message is required' }), {
@@ -4603,6 +5612,504 @@ export async function POST(req: Request) {
                 [],
             );
             await send({ task_plan: initialTaskPlan });
+
+            // ── NEW PATH: Single-LLM-loop (feature flag SINGLE_LOOP_ENABLED) ─────────────────
+            const USE_SINGLE_LOOP = process.env.SINGLE_LOOP_ENABLED !== 'false';
+            const NATIVE_PROVIDERS = new Set(['gemini-api', 'github-copilot', 'deepseek']);
+            const TEXT_PROVIDERS = new Set(['ollama', 'zai', 'claude-code', 'gemini-cli', 'openai-codex']);
+            const ALL_SINGLE_LOOP_PROVIDERS = new Set([...NATIVE_PROVIDERS, ...TEXT_PROVIDERS]);
+            if (USE_SINGLE_LOOP && ALL_SINGLE_LOOP_PROVIDERS.has(provider)) {
+                const loopMode: 'native' | 'text' = NATIVE_PROVIDERS.has(provider) ? 'native' : 'text';
+                try {
+                    info('[single-loop] Starting single-LLM-loop path');
+                    let blocksModifiedByTools = false;
+                    const loopStep = addStep(chain, { phase: 'plan', label: 'Iniciando loop unificado', detail: 'El LLM decidirá herramientas y generará la respuesta final' });
+                    await send({ reasoning_step: loopStep });
+
+                    // Build tool declarations
+                    const allToolDeclarations = getAvailableToolDeclarations({
+                        provider,
+                        apiKey: effectiveApiKey,
+                        codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
+                        sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+                    });
+
+                    // Build initial user message with document + task
+                    const initialPrompt = buildMainEditorPrompt({
+                        webContext: '',
+                        verifyContext: '',
+                        doiContext: '',
+                        skillContext: '',
+                        longFormContext: '',
+                        longFormDraftContext: '',
+                        intentMessage,
+                        effectiveMessage: intentMessage,
+                        hasDocument,
+                        sectionInfo,
+                        editScope,
+                        blocksJson: null,
+                        blocks,
+                        agentRole: 'writer',
+                        selectionContext: selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
+                        commentContext: '',
+                        focalIndices,
+                        documentToolContext: '',
+                        referenceContentContext: '',
+                        executionEvidenceContext: '',
+                        promptVariant: selectPromptVariant(provider),
+                        singleLoopMode: true,
+                    });
+
+                    // Prepare messages: history + initial user prompt
+                    const editorMessages: LLMMessage[] = [
+                        ...recentHistory.map(m => ({
+                            role: m.role as 'user' | 'assistant',
+                            content: m.content,
+                        })),
+                        { role: 'user' as const, content: initialPrompt },
+                    ];
+
+                    // System prompt from main_editor skill or default
+                    const systemPrompt = findSkill('main_editor')?.body
+                        ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, búsquedas o capacidades del sistema.";
+
+                    // Create LLM provider
+                    const llmProviderForLoop = createProvider({
+                        type: provider,
+                        apiKey: bodyApiKey as string | undefined,
+                        githubToken: githubToken as string | undefined,
+                        copilotModel: copilotModel as string | undefined,
+                        copilotReasoningEffort: copilotReasoningEffort as string | undefined,
+                        fallbackModels,
+                        cliFallbackToApiEnabled,
+                        claudeCodePath: claudeCodePath as string | undefined,
+                        claudeCodeModel: claudeCodeModel as string | undefined,
+                        codexToken,
+                        codexModel,
+                        codexReasoningEffort,
+                        ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                        ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                        deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
+                    });
+
+                    // Bind executeTool with all required params
+                    // Intercepts edit_document (applyOps), citation/reference tools, and delegates
+                    // everything else to the actual executeTool function.
+                    const llmToolProviderInputForLoop = {
+                        provider,
+                        apiKey: bodyApiKey as string | undefined,
+                        githubToken: githubToken as string | undefined,
+                        copilotModel: copilotModel as string | undefined,
+                        copilotReasoningEffort: copilotReasoningEffort as string | undefined,
+                        fallbackModels,
+                        cliFallbackToApiEnabled,
+                        claudeCodePath: claudeCodePath as string | undefined,
+                        claudeCodeModel: claudeCodeModel as string | undefined,
+                        zaiModels,
+                        codexToken,
+                        codexModel,
+                        codexReasoningEffort,
+                        codexTextVerbosity,
+                        codexNativeWebSearchEnabled: Boolean(codexNativeWebSearchEnabled),
+                        codexNativeWebSearchMode: (codexNativeWebSearchMode === 'live' ? 'live' : 'cached') as 'live' | 'cached' | undefined,
+                        codexNativeWebSearchAllowedDomains: Array.isArray(codexNativeWebSearchAllowedDomains) ? codexNativeWebSearchAllowedDomains.filter((item: unknown): item is string => typeof item === 'string') : undefined,
+                        codexNativeWebSearchContextSize: (codexNativeWebSearchContextSize === 'low' || codexNativeWebSearchContextSize === 'medium' || codexNativeWebSearchContextSize === 'high') ? codexNativeWebSearchContextSize : undefined,
+                        ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+                        ollamaModelId: typeof ollamaModelId === 'string' ? ollamaModelId : undefined,
+                        deepseekModel: typeof deepseekModel === 'string' ? deepseekModel : undefined,
+                        deepseekApiKey: provider === 'deepseek' ? (bodyApiKey as string | undefined) : undefined,
+                    };
+
+                    const boundExecuteTool = async (call: ToolCall): Promise<string> => {
+                        // ── edit_document: apply ops to blocks ──
+                        if (call.name === 'edit_document') {
+                            const rawOps: any[] = Array.isArray(call.args?.ops) ? call.args.ops : [];
+                            if (rawOps.length > 0) {
+                                const applyResult = applyOps(blocks!, rawOps);
+                                blocks = applyResult.blocks;
+                                const appliedOps = applyResult.appliedCount ?? (rawOps.length - (applyResult.warnings?.filter(w => w.includes('rechazada')).length ?? 0));
+                                if (appliedOps > 0) {
+                                    blocksModifiedByTools = true;
+                                    if (sessionId) snapshotVersion(sessionId, blocks, intentMessage || message || '');
+                                }
+                                if (applyResult.warnings?.length > 0) {
+                                    warn(`[single-loop edit_document] warnings: ${applyResult.warnings.join('; ')}`);
+                                }
+                                info(`[single-loop edit_document] ${appliedOps}/${rawOps.length} ops aplicadas en RAM`);
+                                if (appliedOps === 0 && rawOps.length > 0) {
+                                    return `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                }
+                                return `Operaciones aplicadas con éxito. ${appliedOps}/${rawOps.length} operaciones ejecutadas.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
+                            }
+                            return 'Error: edit_document requiere un arreglo ops con al menos una operación ejecutable.';
+                        }
+
+                        // ── correct_in_text_citations: run citation correction ──
+                        if (call.name === 'correct_in_text_citations') {
+                            const t0 = Date.now();
+                            const result = await runCitationCorrectionWithAi({
+                                blocks: blocks ?? [],
+                                ...llmToolProviderInputForLoop,
+                                userMessage: intentMessage,
+                            });
+                            blocks = result.blocks;
+                            const modCount = countStructuredReviewChanges(result);
+                            if (modCount > 0) { blocksModifiedByTools = true; if (sessionId) snapshotVersion(sessionId, blocks, intentMessage || message || ''); }
+                            info(`[single-loop correct_in_text_citations] ${modCount} bloques ajustados (${Date.now() - t0}ms)`);
+                            return [
+                                `━━━ HERRAMIENTA: correct_in_text_citations ━━━`,
+                                `Resultado: ${modCount > 0 ? `${modCount} bloques con citas ajustados` : 'Sin cambios pendientes en citas intratextuales'}.`,
+                                `Explicación: ${normalizeSpacing(result.explanation ?? 'Revisión completada.')}`,
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].join('\n');
+                        }
+
+                        // ── correct_references: run reference correction ──
+                        if (call.name === 'correct_references') {
+                            const t0 = Date.now();
+                            const lookupContext = await buildReferenceLookupContext(
+                                intentMessage, blocks ?? [], effectiveApiKey, disableEnrichment,
+                            );
+                            const combinedCtx = [lookupContext, referenceContentContext || ''].filter(Boolean).join('\n\n');
+                            const result = await runReferenceCorrectionWithAi({
+                                blocks: blocks ?? [],
+                                ...llmToolProviderInputForLoop,
+                                userMessage: intentMessage,
+                                lookupContext: combinedCtx,
+                                disableEnrichment,
+                                signal: AbortSignal.timeout(300_000),
+                            });
+                            blocks = result.blocks;
+                            const modCount = countStructuredReviewChanges(result);
+                            if (modCount > 0) { blocksModifiedByTools = true; if (sessionId) snapshotVersion(sessionId, blocks, intentMessage || message || ''); }
+                            info(`[single-loop correct_references] ${modCount} referencias ajustadas (${Date.now() - t0}ms)`);
+                            return [
+                                `━━━ HERRAMIENTA: correct_references ━━━`,
+                                `Resultado: ${modCount > 0 ? `${modCount} referencias ajustadas` : 'Sin cambios pendientes en referencias'}.`,
+                                `Explicación: ${normalizeSpacing(result.explanation ?? 'Revisión completada.')}`,
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].join('\n');
+                        }
+
+                        // ── audit_in_text_citations: run citation audit ──
+                        if (call.name === 'audit_in_text_citations') {
+                            const t0 = Date.now();
+                            const result = await runCitationAuditWithAi({
+                                blocks: blocks ?? [],
+                                ...llmToolProviderInputForLoop,
+                                userMessage: intentMessage,
+                            });
+                            const auditCounts = getCitationAuditCounts(result);
+                            const auditLines = buildCitationAuditIssuePreview(result);
+                            info(`[single-loop audit_in_text_citations] ${auditCounts.total} revisadas, ${auditCounts.unmatched} sin correspondencia (${Date.now() - t0}ms)`);
+                            const lines = [
+                                `━━━ HERRAMIENTA: audit_in_text_citations ━━━`,
+                                `Resultado: ${auditCounts.total} citas revisadas, ${auditCounts.unmatched} sin correspondencia, ${auditCounts.issues} problemas.`,
+                                auditLines.length > 0 ? `Pendientes detectados:\n${auditLines.join('\n')}` : '',
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].filter(Boolean);
+                            // Si hay problemas detectados, forzar accion inmediata
+                            if (auditCounts.unmatched > 0 || auditCounts.issues > 0) {
+                                lines.push(
+                                    '',
+                                    `⚠️ ACCION REQUERIDA: Se detectaron ${auditCounts.unmatched} citas sin correspondencia y ${auditCounts.issues} problemas.`,
+                                    'Debes llamar AHORA a correct_in_text_citations para corregir las citas intratextuales que no coinciden con la lista de referencias.',
+                                    'Si el problema es el formato de las referencias (no las citas), llama correct_references.',
+                                    'NO hagas mas read_blocks ni inspect antes de corregir. La auditoria ya identifico los problemas.',
+                                );
+                            }
+                            return lines.join('\n');
+                        }
+
+                        // ── enforce_parenthetical_citations ──
+                        if (call.name === 'enforce_parenthetical_citations') {
+                            const result = enforceParentheticalInTextCitations(blocks ?? []);
+                            blocks = result.blocks;
+                            const modCount = result.modifiedBlocks ?? 0;
+                            return [
+                                `━━━ HERRAMIENTA: enforce_parenthetical_citations ━━━`,
+                                `Resultado: ${modCount > 0 ? `${modCount} bloques ajustados a formato parentético` : 'Citas ya estaban en formato parentético APA 7'}.`,
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].join('\n');
+                        }
+
+                        // ── find_unused_references ──
+                        if (call.name === 'find_unused_references') {
+                            const result = findUnusedReferences(blocks ?? []);
+                            let deletedCount = 0;
+                            if (result.unusedReferences.length > 0 && Array.isArray(blocks)) {
+                                const sortedDesc = [...result.unusedReferences].sort((a, b) => b.blockIndex - a.blockIndex);
+                                for (const ref of sortedDesc) {
+                                    if (ref.blockIndex >= 0 && ref.blockIndex < blocks!.length && blocks![ref.blockIndex]?.type === 'Reference') {
+                                        blocks!.splice(ref.blockIndex, 1);
+                                        deletedCount++;
+                                    }
+                                }
+                            }
+                            return [
+                                `━━━ HERRAMIENTA: find_unused_references ━━━`,
+                                `Resultado: ${result.totalReferences} referencias totales, ${result.unusedReferences.length} sin citas en el texto.`,
+                                deletedCount > 0 ? `Acción: ${deletedCount} referencia(s) eliminada(s) automáticamente.` : '',
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].filter(Boolean).join('\n');
+                        }
+
+                        // ── fix_merged_words: corregir palabras pegadas con GPT-4.1 via GitHub Copilot ──
+                        if (call.name === 'fix_merged_words') {
+                            const t0 = Date.now();
+                            const from = typeof call.args?.from === 'number' ? call.args.from : -1;
+                            const to = typeof call.args?.to === 'number' ? call.args.to : from;
+                            if (from < 0 || from >= (blocks?.length ?? 0)) {
+                                return `Error: Índice de bloque inválido: ${from}. El documento tiene ${blocks?.length ?? 0} bloques.`;
+                            }
+                            const endIdx = Math.min(to, (blocks?.length ?? 1) - 1);
+                            const targetBlocks: Array<{ index: number; type: string; text: string }> = [];
+                            for (let i = from; i <= endIdx; i++) {
+                                const block = blocks![i];
+                                if (block && typeof block.text === 'string') {
+                                    targetBlocks.push({ index: i, type: block.type ?? 'unknown', text: block.text });
+                                }
+                            }
+                            if (targetBlocks.length === 0) {
+                                return `Error: No se encontraron bloques con texto entre los índices ${from} y ${endIdx}.`;
+                            }
+
+                            let fixResult: MergedWordsFixResult;
+                            try {
+                                fixResult = await fixMergedWordsWithCopilot({
+                                    blocks: targetBlocks,
+                                    providerConfig: llmToolProviderInputForLoop as any,
+                                    signal: AbortSignal.timeout(60_000),
+                                });
+                            } catch (err: any) {
+                                warn(`[single-loop fix_merged_words] Error: ${err?.message ?? String(err)}`);
+                                return `Error al corregir palabras pegadas: ${err?.message ?? String(err)}`;
+                            }
+
+                            // Apply corrections to blocks in RAM
+                            let appliedCount = 0;
+                            const changesSummary: string[] = [];
+                            for (const fix of fixResult.blocks) {
+                                const block = blocks![fix.blockIndex];
+                                if (block && typeof block.text === 'string' && fix.correctedText !== block.text) {
+                                    block.text = fix.correctedText;
+                                    appliedCount++;
+                                    for (const change of fix.changes) {
+                                        changesSummary.push(`"${change.before}" → "${change.after}"`);
+                                    }
+                                }
+                            }
+
+                            if (appliedCount > 0) { blocksModifiedByTools = true; if (sessionId) snapshotVersion(sessionId, blocks!, intentMessage || message || ''); }
+                            info(`[single-loop fix_merged_words] ${appliedCount} bloques corregidos, ${changesSummary.length} palabras separadas (${Date.now() - t0}ms)`);
+                            return [
+                                `━━━ HERRAMIENTA: fix_merged_words ━━━`,
+                                `Resultado: ${appliedCount > 0 ? `${appliedCount} bloque(s) corregido(s) con ${changesSummary.length} palabra(s) separada(s)` : 'No se detectaron palabras pegadas en los bloques indicados.'}`,
+                                changesSummary.length > 0 ? `Cambios:\n${changesSummary.map(c => `  - ${c}`).join('\n')}` : '',
+                                fixResult.explanation ? `Explicación: ${fixResult.explanation}` : '',
+                                `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+                            ].filter(Boolean).join('\n');
+                        }
+
+                        // ── Delegate everything else to executeTool ──
+                        return executeTool(
+                            call, blocks!, effectiveApiKey,
+                            webSearchPrimaryModel as WebSearchModelId | undefined,
+                            send, intentMessage, docTitle, chain, disableEnrichment,
+                            {
+                                provider,
+                                codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled),
+                                sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+                                webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto',
+                                zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined,
+                            },
+                        );
+                    };
+
+                    // Thinking budget
+                    const THINKING_BUDGET_MAP: Record<string, number> = {
+                        trivial: 0, simple: 4096, moderate: 8192, complex: 16384,
+                    };
+                    const thinkingBudgetForLoop = THINKING_BUDGET_MAP[complexity] ?? 4096;
+
+                    // ── Run the single LLM loop ──
+                    const loopResult = await runEditLoop({
+                        systemPrompt,
+                        messages: editorMessages,
+                        tools: allToolDeclarations,
+                        llmProvider: llmProviderForLoop,
+                        llmOptions: {
+                            thinkingBudget: thinkingBudgetForLoop,
+                            images: chatImages,
+                            includeThoughts: provider !== 'openai-codex',
+                        },
+                        blocks: blocks!,
+                        maxLoops: dynamicMaxLoops,
+                        send,
+                        executeTool: boundExecuteTool,
+                        mode: loopMode,
+                    });
+
+                    info(`[single-loop] exit=${loopResult.exitReason} loops=${loopResult.loopCount} toolCalls=${loopResult.toolCalls.map(tc => tc.name).join(',') || 'none'}`);
+
+                    if (loopResult.blocksModifiedByTools) {
+                        blocksModifiedByTools = true;
+                    }
+
+                    // ── Parse the final response ──
+                    const finalText = loopResult.text;
+                    const SEP = '---JSON---';
+                    const EXP_SEP = '---EXPLICACIÓN---';
+                    const sepIdx = finalText.indexOf(SEP);
+                    const sepEndIdx = sepIdx !== -1 ? sepIdx + SEP.length : -1;
+
+                    let jsonRaw = '';
+                    let explanationText = '';
+                    if (sepEndIdx !== -1) {
+                        const afterSep = finalText.slice(sepEndIdx);
+                        const expSepIdx = afterSep.indexOf(EXP_SEP);
+                        if (expSepIdx !== -1) {
+                            jsonRaw = afterSep.slice(0, expSepIdx).trim();
+                            explanationText = afterSep.slice(expSepIdx + EXP_SEP.length).trim();
+                        } else {
+                            jsonRaw = afterSep.trim();
+                        }
+                    } else {
+                        // No ---JSON--- found: check for ---EXPLICACIÓN--- without JSON (verification-only tasks)
+                        const expIdx = finalText.indexOf(EXP_SEP);
+                        if (expIdx !== -1) {
+                            explanationText = finalText.slice(expIdx + EXP_SEP.length).trim();
+                        }
+                    }
+
+                    // Fix malformed markdown tables and LLM spacing errors before sending to client
+                    if (explanationText) {
+                        explanationText = fixMarkdownTablesInText(explanationText);
+                        explanationText = normalizeSpacing(explanationText);
+                    }
+
+                    // Strip markdown code fences
+                    if (jsonRaw.toLowerCase().startsWith('```json')) jsonRaw = jsonRaw.slice(7).trim();
+                    else if (jsonRaw.startsWith('```')) jsonRaw = jsonRaw.slice(3).trim();
+                    if (jsonRaw.endsWith('```')) jsonRaw = jsonRaw.slice(0, -3).trim();
+                    const jStart = jsonRaw.indexOf('{');
+                    const jEnd = jsonRaw.lastIndexOf('}');
+
+                    // Fallback: try to find JSON directly in the text
+                    if ((sepEndIdx === -1 || jStart === -1 || jEnd === -1) && hasDocument) {
+                        const bufferJsonStart = finalText.indexOf('{');
+                        const bufferJsonEnd = finalText.lastIndexOf('}');
+                        if (bufferJsonStart !== -1 && bufferJsonEnd > bufferJsonStart) {
+                            const candidate = finalText.slice(bufferJsonStart, bufferJsonEnd + 1);
+                            try {
+                                const fallbackParsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(candidate)));
+                                if (fallbackParsed && (Array.isArray(fallbackParsed.ops) || fallbackParsed.blocks !== undefined)) {
+                                    jsonRaw = candidate;
+                                }
+                            } catch { /* not valid JSON */ }
+                        }
+                    }
+
+                    if (jStart !== -1 && jEnd !== -1 && jsonRaw) {
+                        let parsed: any;
+                        try {
+                            const jsonToParse = extractJsonObject(jsonRaw);
+                            parsed = robustJsonParse(jsonToParse, jsonrepair);
+                        } catch (parseErr: any) {
+                            warn(`[single-loop] JSON parse error: ${parseErr.message}`);
+                            // Fallback: if tools already modified blocks, return them; otherwise null
+                            const fallbackBlocks = blocksModifiedByTools ? blocks! : null;
+                            await send({
+                                blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks) : null,
+                                explanation: (explanationText || finalText.trim() || 'El modelo generó una respuesta que no se pudo interpretar. Revisa los logs para más detalles.')
+                                    + (fallbackBlocks ? '\n\n⚠️ Se devolvieron los bloques modificados por las herramientas; la respuesta textual del modelo falló.' : ''),
+                            });
+                            return;
+                        }
+
+                        const explanation = normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim()));
+
+                        // Emit memory_set if declared
+                        if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
+                            await send({ memory_set: parsed.memory_set });
+                        }
+
+                        // Emit selected_skill if declared
+                        const aiSkill: string | undefined = typeof parsed.selected_skill === 'string' && parsed.selected_skill.trim()
+                            ? parsed.selected_skill.trim() : undefined;
+                        if (aiSkill) {
+                            const skillRouteStep = addStep(chain, {
+                                phase: 'skill_route',
+                                label: aiSkill.replace(/_/g, ' '),
+                                detail: '',
+                                toolName: aiSkill,
+                                outcome: 'ok',
+                            });
+                            await send({ reasoning_step: skillRouteStep });
+                        }
+
+                        let finalBlocks: any[] | null = null;
+                        let opsWarnings: string[] = [];
+
+                        if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
+                            // Snapshot before applying ops
+                            if (sessionId && Array.isArray(blocks) && blocks.length > 0) {
+                                snapshotVersion(sessionId, blocks, intentMessage || message || '');
+                            }
+                            const opsResult = applyOps(blocks, parsed.ops, parsed.ops_are_sequential === true);
+                            finalBlocks = opsResult.blocks;
+                            opsWarnings = opsResult.warnings;
+                            if (opsWarnings.length > 0) {
+                                warn(`[single-loop] ops warnings: ${opsWarnings.join('; ')}`);
+                            }
+                        } else if (parsed.blocks !== undefined) {
+                            finalBlocks = parsed.blocks;
+                        } else if (hasDocument) {
+                            // No changes declared (or ops=[], already applied via tool calls) — keep in-RAM blocks
+                            finalBlocks = blocks!;
+                        }
+
+                        const doneStep = addStep(chain, { phase: 'reflect', label: 'Completado', detail: 'Respuesta generada con single-LLM-loop', outcome: 'ok' });
+                        await send({ reasoning_step: doneStep });
+
+                        const warningsSuffix = opsWarnings.length > 0
+                            ? '\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words). Si es otro cambio, verifica el texto exacto con read_blocks:\n' + opsWarnings.map(w => `- ${w}`).join('\n')
+                            : '';
+
+                        await send({
+                            blocks: finalBlocks ? normalizeBlocksSpacing(finalBlocks) : null,
+                            explanation: explanation + warningsSuffix,
+                            ...(Array.isArray(parsed.resolved_comment_ids) && parsed.resolved_comment_ids.length > 0
+                                ? { resolvedCommentIds: parsed.resolved_comment_ids } : {}),
+                            ...(Array.isArray(parsed.new_comments) && parsed.new_comments.length > 0
+                                ? { newComments: parsed.new_comments } : {}),
+                            ...(Array.isArray(parsed.edited_comments) && parsed.edited_comments.length > 0
+                                ? { editedComments: parsed.edited_comments } : {}),
+                        });
+
+                        return;
+                    }
+
+                    // No JSON found — send as plain text (but preserve tool-modified blocks)
+                    const doneStep2 = addStep(chain, { phase: 'reflect', label: 'Completado', detail: 'Respuesta en texto plano', outcome: 'ok' });
+                    await send({ reasoning_step: doneStep2 });
+                    const plainExplanation = normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim()));
+                    const fallbackBlocks = blocksModifiedByTools ? blocks! : null;
+                    await send({
+                        blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks) : null,
+                        explanation: plainExplanation || 'El modelo investigó pero no generó una respuesta textual. Revisa los logs para más detalles.'
+                            + (fallbackBlocks && !plainExplanation ? '\n\n⚠️ Se devolvieron los bloques modificados por las herramientas; el texto del modelo llegó vacío.' : ''),
+                    });
+                    if (!plainExplanation) {
+                        warn('[single-loop] Final text is empty — LLM may have hit token limit or generated an empty response');
+                    }
+                    return;
+                } catch (loopErr: any) {
+                    warn(`[single-loop] Error in new path: ${loopErr?.message ?? String(loopErr)}. Falling back to old path.`);
+                    // Fall through to old path below
+                }
+            }
+            // ── END NEW PATH ──────────────────────────────────────────────────────────────────
 
             while (loopCount < dynamicMaxLoops) {
                 // Señal de progreso del loop: inyectar estado acumulado en el contexto del planner
@@ -5168,7 +6675,7 @@ export async function POST(req: Request) {
                                 '',
                                 `━━━ HERRAMIENTA: ${call.name} ━━━`,
                                 `Resultado: ${citModifiedCount > 0 ? `${citModifiedCount} bloques con citas ajustados` : 'Sin cambios pendientes en citas intratextuales'}.`,
-                                `Explicación: ${citationCorrectionResult?.explanation ?? 'Revisión completada.'}`,
+                                `Explicación: ${normalizeSpacing(citationCorrectionResult?.explanation ?? 'Revisión completada.')}`,
                                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
                             ].join('\n');
                             toolContextStr = guardAggregateToolContext(toolContextStr, 'tool-result');
@@ -5319,7 +6826,7 @@ export async function POST(req: Request) {
                                 '',
                                 `━━━ HERRAMIENTA: ${call.name} ━━━`,
                                 `Resultado: ${refModCount > 0 ? `${refModCount} referencias ajustadas` : 'Sin cambios pendientes en referencias'}.`,
-                                `Explicación: ${referenceCorrectionResult?.explanation ?? 'Revisión completada.'}`,
+                                `Explicación: ${normalizeSpacing(referenceCorrectionResult?.explanation ?? 'Revisión completada.')}`,
                                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
                             ].join('\n');
                             toolContextStr = guardAggregateToolContext(toolContextStr, 'tool-result');
@@ -5380,8 +6887,7 @@ export async function POST(req: Request) {
                             if (opsCount > 0) {
                                 const applyResult = applyOps(blocks ?? [], rawOps);
                                 blocks = applyResult.blocks;
-                                const rejectionCount = applyResult.warnings?.filter(w => w.includes('rechazada')).length ?? 0;
-                                const appliedOps = rawOps.length - rejectionCount;
+                                const appliedOps = applyResult.appliedCount ?? (rawOps.length - (applyResult.warnings?.filter(w => w.includes('rechazada')).length ?? 0));
                                 if (appliedOps > 0) {
                                     cumulativePlannerOps.push(...rawOps);
                                 }
@@ -5389,7 +6895,11 @@ export async function POST(req: Request) {
                                     warn(`[edit_document] warnings: ${applyResult.warnings.join('; ')}`);
                                 }
                                 info(`[edit_document] ${appliedOps}/${opsCount} ops aplicadas en RAM — total acumulado: ${cumulativePlannerOps.length}`);
-                                editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${opsCount} operaciones. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
+                                if (appliedOps === 0 && opsCount > 0) {
+                                    editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${cumulativePlannerOps.length}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
+                                } else {
+                                    editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedOps} de ${opsCount} operaciones. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
+                                }
                             } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
                                 info(`[edit_document] Llamada explícita sin operaciones (ops=[]). No se requiere aplicar cambios.`);
                                 editResult = `Operaciones procesadas. No se enviaron operaciones (ops estaba vacío), asumiendo que verificaste que NO hay cambios que hacer. Si ya validaste todas las URLs requeridas, puedes detener el bucle o terminar.`;
@@ -6442,6 +7952,7 @@ export async function POST(req: Request) {
                                 '1. El texto de arriba es el contenido REAL del documento. TU search DEBE ser una subcadena EXACTA de ese texto.',
                                 '2. Si ves "metadata.note: \"Nota. Elaboración propia con datos...\"" usa EXACTAMENTE eso como search, NO "Nota. Elaboración propia." a secas.',
                                 '3. Si no ves el texto que buscas en los bloques de arriba, NO inventes operaciones — devuelve blocks:null.',
+                                '4. ALTERNATIVA: Si estás intentando corregir citas, referencias o palabras pegadas, NO uses ops manuales. En su lugar, genera ---JSON--- con {"ops": []} y en la siguiente ronda USA las herramientas especializadas: correct_in_text_citations, correct_references o fix_merged_words. Estas herramientas analizan el documento estructuralmente y no requieren frases exactas.',
                             ].join('\n');
                             const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando — ops fallidas', detail: `${opsWarnings.length} op(s) omitidas`, outcome: 'failed' });
                             await send({ reasoning_step: retryStep });
@@ -6470,6 +7981,7 @@ export async function POST(req: Request) {
                                 'Dijiste que hiciste modificaciones en la explicacion, pero devolviste blocks:null y sin ops.',
                                 'En este intento DEBES emitir las operaciones quirurgicas (ops) correspondientes a los cambios que describiste.',
                                 'Usa replace_text o patch_text con frases exactas del documento (copia el texto literal del CONTEXTO DE LECTURA).',
+                                'Si los cambios son correcciones de citas, referencias o palabras pegadas, mejor genera {"ops": []} y en la siguiente ronda usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words).',
                                 'Si realmente no necesitas hacer cambios, no menciones modificaciones en la explicacion.',
                             ].join('\n');
                             const retryStep = addStep(chain, { phase: 'reflect', label: 'Reintentando - alucinacion', detail: 'La explicacion describe cambios pero no hay ops', outcome: 'failed' });
@@ -6698,12 +8210,12 @@ export async function POST(req: Request) {
 
                     // Incluir warnings de ops fallidas en el explanation para que el AI lo vea en el siguiente turno
                     const warningsSuffix = opsWarnings.length > 0
-                        ? `\n\n⚠️ Ops no aplicadas (usa search_document para localizar los bloques correctos en el próximo intento):\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
+                        ? `\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words) en lugar de ops manuales. Si es otro tipo de cambio, usa search_document para localizar los bloques correctos:\n${opsWarnings.map(w => `- ${w}`).join('\n')}`
                         : '';
-                    const finalExplanation = appendVerificationLimitations(explanation, pendingVerificationItems);
+                    const finalExplanation = normalizeSpacing(appendVerificationLimitations(explanation, pendingVerificationItems));
 
                     await send({
-                        blocks: finalBlocks,
+                        blocks: finalBlocks ? normalizeBlocksSpacing(finalBlocks) : null,
                         explanation: finalExplanation + warningsSuffix,
                         ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
                         ...(newComments.length > 0 ? { newComments } : {}),

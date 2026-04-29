@@ -301,7 +301,7 @@ function buildZaiMessages(
         if (!rawContent.trim() && !isLastUserTurn) return;
 
         finalMessages.push({
-            role: message.role,
+            role: message.role as 'system' | 'user' | 'assistant',
             content: isLastUserTurn ? buildZaiMessageContent(rawContent, images) : rawContent,
         });
     });

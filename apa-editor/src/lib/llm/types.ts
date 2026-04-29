@@ -26,8 +26,19 @@ export type { DeepSeekModelId } from './providers/deepseek';
 export { DEEPSEEK_DEFAULT_MODEL } from './providers/deepseek';
 
 export interface LLMMessage {
-    role: 'user' | 'assistant';
+    role: 'user' | 'assistant' | 'tool';
     content: string;
+    /**
+     * Gemini function-calling parts (functionCall / functionResponse).
+     * Cuando está presente, buildGeminiContents usa estas parts directamente
+     * en lugar de envolver `content` como `{text: content}`.
+     *
+     * Para providers OpenAI-compatibles (DeepSeek), los parts en formato Gemini
+     * se convierten automáticamente a tool_calls / tool results.
+     */
+    parts?: unknown[];
+    /** OpenAI format: tool call ID for 'tool' role messages. */
+    tool_call_id?: string;
 }
 
 export interface LLMStreamOptions {

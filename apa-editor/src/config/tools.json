@@ -308,5 +308,23 @@
                 "ops"
             ]
         }
+    },
+    {
+        "name": "fix_merged_words",
+        "description": "Corrige palabras PEGADAS (sin espacios) en uno o más bloques del documento usando GPT-4.1 via Copilot. Detecta errores como 'enel estudio', 'paraque los', 'sinembargo', 'delos estudiantes' y los separa correctamente. NO cambia puntuación, ortografía ni formato — SOLO inserta espacios donde claramente faltan entre palabras. Usa esta herramienta cuando veas palabras juntas que deberían estar separadas.\n\nParámetros:\n- from (obligatorio): índice del bloque a revisar\n- to (opcional): índice final del rango. Si no se especifica, solo corrige el bloque 'from'.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "from": {
+                    "type": "integer",
+                    "description": "Índice del primer bloque a revisar (obligatorio)."
+                },
+                "to": {
+                    "type": "integer",
+                    "description": "Índice del último bloque a revisar (opcional). Si no se especifica, solo se corrige el bloque 'from'."
+                }
+            },
+            "required": ["from"]
+        }
     }
 ]

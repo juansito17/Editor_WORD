@@ -689,6 +689,18 @@ function ThinkingStreamPanel({ text, isActive }: { text: string; isActive: boole
   );
 }
 
+/**
+ * Corrige tablas markdown que el LLM escribe sin saltos de línea entre filas.
+ * Solo aplica el fix seguro: "||" como delimitador de fila.
+ * La reparación principal ocurre en el servidor (fixMarkdownTablesInText).
+ */
+function fixInlineMarkdownTables(text: string): string {
+  if (!text.includes('|')) return text;
+  // "||" es un delimitador de fila en tablas inline (celda vacía entre dos pipes).
+  // Es seguro porque "||" nunca aparece en texto normal.
+  return text.replace(/\|\|/g, '|\n|');
+}
+
 function MessageBody({ msg }: { msg: ChatMessage }) {
   if (msg.content === '__thinking__') {
     return (
@@ -769,25 +781,34 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
   }
 
   return (
-    <div className="leading-relaxed break-words min-w-0">
+    <div className={[
+      'leading-relaxed break-words min-w-0',
+      // Default markdown styling via child selectors (like canvas/prose)
+      '[&_p]:mb-1.5 [&_p]:last:mb-0 [&_p]:leading-relaxed',
+      '[&_strong]:font-semibold',
+      '[&_em]:italic',
+      '[&_ul]:list-disc [&_ul]:pl-4 [&_ul]:mb-1.5 [&_ul]:space-y-0.5',
+      '[&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:mb-1.5 [&_ol]:space-y-0.5',
+      '[&_li]:leading-relaxed [&_li]:break-words',
+      '[&_code]:bg-neutral-100 [&_code]:text-neutral-700 [&_code]:text-[11px] [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:font-mono',
+      '[&_blockquote]:border-l-2 [&_blockquote]:border-neutral-300 [&_blockquote]:pl-2 [&_blockquote]:italic [&_blockquote]:opacity-75 [&_blockquote]:my-1',
+      '[&_h1]:font-bold [&_h1]:text-sm [&_h1]:mb-1',
+      '[&_h2]:font-bold [&_h2]:text-sm [&_h2]:mb-1',
+      '[&_h3]:font-semibold [&_h3]:text-sm [&_h3]:mb-1',
+      // Tables
+      '[&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_table]:my-2',
+      '[&_thead]:bg-neutral-100',
+      '[&_tr]:border-b [&_tr]:border-neutral-200',
+      '[&_th]:border [&_th]:border-neutral-300 [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold [&_th]:text-neutral-700 [&_th]:whitespace-nowrap',
+      '[&_td]:border [&_td]:border-neutral-300 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_td]:break-words',
+    ].join(' ')}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
           a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline break-all">{children}</a>,
-          p: ({ children }) => <p className="mb-1.5 last:mb-0 leading-relaxed break-words">{children}</p>,
-          strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-          em: ({ children }) => <em className="italic">{children}</em>,
-          ul: ({ children }) => <ul className="list-disc pl-4 mb-1.5 space-y-0.5">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal pl-4 mb-1.5 space-y-0.5">{children}</ol>,
-          li: ({ children }) => <li className="leading-relaxed break-words">{children}</li>,
-          code: ({ children }) => <code className="bg-neutral-100 text-neutral-700 text-[11px] px-1 py-0.5 rounded font-mono">{children}</code>,
-          blockquote: ({ children }) => <blockquote className="border-l-2 border-neutral-300 pl-2 italic opacity-75 my-1">{children}</blockquote>,
-          h1: ({ children }) => <p className="font-bold text-sm mb-1">{children}</p>,
-          h2: ({ children }) => <p className="font-bold text-sm mb-1">{children}</p>,
-          h3: ({ children }) => <p className="font-semibold text-sm mb-1">{children}</p>,
         }}
       >
-        {msg.content}
+        {fixInlineMarkdownTables(msg.content)}
       </ReactMarkdown>
     </div>
   );

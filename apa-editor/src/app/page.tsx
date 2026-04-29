@@ -1553,7 +1553,7 @@ export default function Home() {
           text: textToProcess,
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
-          githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
+          githubToken: githubCopilotTokenInput.trim() || undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
           copilotReasoningEffort: aiProvider === 'github-copilot'
             ? normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort)
@@ -1906,7 +1906,7 @@ ${baseMsg}` : ''}`
           history: chatThread.map(m => ({ role: m.role, content: m.content })),
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
-          githubToken: aiProvider === 'github-copilot' ? githubCopilotTokenInput.trim() : undefined,
+          githubToken: githubCopilotTokenInput.trim() || undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
           copilotReasoningEffort: aiProvider === 'github-copilot'
             ? normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort)

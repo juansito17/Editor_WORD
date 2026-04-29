@@ -517,6 +517,8 @@ export function buildMainEditorPrompt(params: {
     promptVariant?: PromptVariant;
     /** Longitud del documentToolContext ya acumulado (para presupuesto adaptativo). */
     toolContextLength?: number;
+    /** Single-LLM-loop mode: agrega instrucciones de tool use y ajusta secciones. */
+    singleLoopMode?: boolean;
 }): string {
     const {
         webContext, verifyContext, doiContext, skillContext,
@@ -525,6 +527,7 @@ export function buildMainEditorPrompt(params: {
         selectionContext, commentContext, focalIndices, documentToolContext, referenceContentContext, executionEvidenceContext,
         promptVariant = 'gemini',
         toolContextLength,
+        singleLoopMode,
     } = params;
 
     const selectionCtx = selectionContext
@@ -550,7 +553,38 @@ export function buildMainEditorPrompt(params: {
     const { prompt: dynamicPart } = buildBudgetedPrompt([
         {
             name: 'intro',
-            content: 'Actúa como un editor experto de documentos APA 7.',
+            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: Editar documento APA 7 usando herramientas disponibles\n</env>\n\nEres un editor experto de documentos APA 7.`
+                + (singleLoopMode
+                    ? '\n\n'
+                    + '## Herramientas disponibles\n'
+                    + 'Para modificar el documento DEBES usar estas herramientas. No puedes editar el texto directamente en tu respuesta:\n'
+                    + '- **web_search**: buscar información actualizada sobre normas APA, autores, fuentes\n'
+                    + '- **read_blocks**: leer el contenido real de bloques específicos por índice\n'
+                    + '- **search_document** / **grep_search**: encontrar bloques por palabra clave o patrón\n'
+                    + '- **correct_in_text_citations**: corregir citas intratextuales a formato APA 7\n'
+                    + '- **correct_references**: corregir referencias bibliográficas a formato APA 7\n'
+                    + '- **fix_merged_words**: separar palabras pegadas por errores de OCR ("enel estudio" → "en el estudio")\n'
+                    + '- **edit_document**: aplicar cambios puntuales con operaciones replace_text\n'
+                    + '\n'
+                    + '## Cómo trabajar\n'
+                    + '1. Interpreta la intención del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limítate a eso.\n'
+                    + '2. Antes de editar un bloque, lee su contenido real con read_blocks.\n'
+                    + '3. Busca información actualizada con web_search cuando necesites verificar normas APA.\n'
+                    + '4. Aplica las correcciones con las herramientas ESPECIALIZADAS según el tipo de tarea:\n'
+                    + '   - correct_in_text_citations para TODAS las correcciones de citas intratextuales\n'
+                    + '   - correct_references para TODAS las correcciones de referencias bibliográficas\n'
+                    + '   - fix_merged_words para TODAS las palabras pegadas\n'
+                    + '   - edit_document SOLO para cambios puntuales en texto que YA LEÍSTE con read_blocks\n'
+                    + '5. Solo cuando hayas terminado de aplicar cambios con las herramientas, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---.\n'
+                    + '\n'
+                    + '## Reglas\n'
+                    + '- No uses herramientas que no sean necesarias para la tarea.\n'
+                    + '- Si el documento ya está correcto en algún aspecto, no lo modifiques.\n'
+                    + '- No describas lo que harás — hazlo llamando a las herramientas.\n'
+                    + '- CORRECCIONES DE CITAS, REFERENCIAS O PALABRAS PEGADAS → USA LAS HERRAMIENTAS ESPECIALIZADAS. No uses edit_document con patch_text para estos casos: el patch_text requiere una frase LITERAL exacta del documento que tú NO conoces sin haber leído el bloque. Las herramientas especializadas analizan el documento estructuralmente y no fallan por diferencias de texto.\n'
+                    + '- No uses tablas markdown con pipes (|). Para datos tabulares usa listas con **negritas**.\n'
+                    + '- No devuelvas respuestas vacías. Si no hay cambios, devuelve {"ops": []} en el JSON.'
+                    : ''),
             priority: 1,
         },
         {

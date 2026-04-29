@@ -16,11 +16,17 @@ export function sanitizeGeminiMessages(
     const merged: LLMMessage[] = [];
 
     for (const message of messages) {
+        // Messages with parts carry function calling state — never merge or skip them
+        if (message.parts && message.parts.length > 0) {
+            merged.push({ role: message.role, content: message.content, parts: message.parts });
+            continue;
+        }
+
         const content = normalizeGeminiText(String(message.content ?? ''));
         if (!content) continue;
 
         const previous = merged[merged.length - 1];
-        if (previous?.role === message.role) {
+        if (previous?.role === message.role && !previous.parts) {
             previous.content = `${previous.content}\n\n${content}`;
             continue;
         }
@@ -51,6 +57,26 @@ export function buildGeminiContents(
 
     return sanitizedMessages
         .map((message, index) => {
+            // If the message already carries Gemini-format parts (functionCall/functionResponse),
+            // use them directly instead of wrapping content as text.
+            if (message.parts && message.parts.length > 0) {
+                const parts: any[] = [...message.parts];
+                // Still append images if this is the last user message
+                if (index === sanitizedMessages.length - 1 && message.role === 'user' && images?.length) {
+                    for (const image of images) {
+                        parts.push({ inlineData: { data: image.data, mimeType: image.mimeType } });
+                    }
+                }
+                // Also include text content if present alongside parts
+                const text = normalizeGeminiText(message.content);
+                if (text) parts.push({ text });
+
+                return {
+                    role: message.role === 'assistant' ? 'model' : 'user',
+                    parts,
+                };
+            }
+
             const parts: any[] = [];
             if (index === sanitizedMessages.length - 1 && message.role === 'user' && images?.length) {
                 for (const image of images) {
@@ -153,22 +179,46 @@ export class GeminiRestProvider implements LLMProvider {
                     signal: options?.signal,
                 });
 
+                const hasTools = Array.isArray(options?.tools) && options.tools.length > 0;
+                const normalizedTools = hasTools
+                    ? options!.tools!.map((tool: any) => ({
+                        ...tool,
+                        parameters: tool.parameters?.properties
+                            ? {
+                                type: 'object',
+                                properties: tool.parameters.properties,
+                                ...(tool.parameters.required ? { required: tool.parameters.required } : {}),
+                            }
+                            : tool.parameters,
+                    }))
+                    : undefined;
+
+                const toolChoice: any = options?.toolChoice;
+                const requestBody: Record<string, unknown> = {
+                    contents,
+                    ...(cachedContent
+                        ? { cachedContent }
+                        : { systemInstruction: { parts: [{ text: system }] } }),
+                    generationConfig: {
+                        // Gemini 3+ recommends temperature=1.0 (default) — sending lower values
+                        // can cause loops or degraded performance per official docs.
+                        ...(!isGemini3Model(model) ? { temperature: 0.3 } : {}),
+                        maxOutputTokens: 32768,
+                        ...(thinkingConfig ? { thinkingConfig } : {}),
+                    },
+                };
+
+                if (normalizedTools) {
+                    requestBody.tools = [{ functionDeclarations: normalizedTools }];
+                    requestBody.toolConfig = toolChoice
+                        ? { functionCallingConfig: toolChoice }
+                        : { functionCallingConfig: { mode: 'AUTO' } };
+                }
+
                 const res = await fetch(endpoint, {
                     method: 'POST',
                     headers: authHeaders,
-                    body: JSON.stringify({
-                        contents,
-                        ...(cachedContent
-                            ? { cachedContent }
-                            : { systemInstruction: { parts: [{ text: system }] } }),
-                        generationConfig: {
-                            // Gemini 3+ recommends temperature=1.0 (default) — sending lower values
-                            // can cause loops or degraded performance per official docs.
-                            ...(!isGemini3Model(model) ? { temperature: 0.3 } : {}),
-                            maxOutputTokens: 32768,
-                            ...(thinkingConfig ? { thinkingConfig } : {}),
-                        },
-                    }),
+                    body: JSON.stringify(requestBody),
                     signal: options?.signal ?? AbortSignal.timeout(120_000),
                 });
 
@@ -177,7 +227,14 @@ export class GeminiRestProvider implements LLMProvider {
                     const parts = json?.candidates?.[0]?.content?.parts;
                     if (Array.isArray(parts)) {
                         for (const part of parts) {
-                            if (typeof part?.text === 'string' && part.text) yield part.text;
+                            if (part.functionCall) {
+                                yield `\x00TOOL_CALL\x00${JSON.stringify({
+                                    name: part.functionCall.name,
+                                    args: part.functionCall.args ?? {},
+                                })}`;
+                            } else if (typeof part?.text === 'string' && part.text) {
+                                yield part.text;
+                            }
                         }
                         return;
                     }
@@ -233,11 +290,17 @@ export class GeminiRestProvider implements LLMProvider {
                                 const chunk = JSON.parse(json);
                                 const chunkParts: any[] = chunk.candidates?.[0]?.content?.parts ?? [];
                                 for (const part of chunkParts) {
-                                    if (!part.text) continue;
-                                    if (part.thought) {
-                                        if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
-                                    } else {
-                                        yield part.text;
+                                    if (part.functionCall) {
+                                        yield `\x00TOOL_CALL\x00${JSON.stringify({
+                                            name: part.functionCall.name,
+                                            args: part.functionCall.args ?? {},
+                                        })}`;
+                                    } else if (part.text) {
+                                        if (part.thought) {
+                                            if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
+                                        } else {
+                                            yield part.text;
+                                        }
                                     }
                                 }
                                 // Acumular usageMetadata — se emite al final del stream
