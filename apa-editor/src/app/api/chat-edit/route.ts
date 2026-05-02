@@ -2033,22 +2033,46 @@ function normalizeBlocksSpacing(blocks: any[]): any[] {
  */
 export function reindexOps(ops: any[]): any[] {
     let offset = 0;
+    // Track applied moves so we can compute their effect on subsequent op indices.
+    // Each move transforms indices non-uniformly: the block at `from` moves to `to`,
+    // and blocks between `from` and `to` shift by ±1 depending on direction.
+    const appliedMoves: Array<{ from: number; to: number }> = [];
+
+    const transformIndex = (idx: number): number => {
+        let result = idx;
+        for (const m of appliedMoves) {
+            if (result === m.from) {
+                result = m.to;
+            } else if (m.from < m.to) {
+                // move right: blocks in (from, to] shift left by 1
+                if (result > m.from && result <= m.to) result -= 1;
+            } else if (m.from > m.to) {
+                // move left: blocks in [to, from) shift right by 1
+                if (result >= m.to && result < m.from) result += 1;
+            }
+        }
+        return result;
+    };
+
     return ops.map(op => {
         if (op.op === 'insert' && typeof op.after === 'number') {
-            const adjusted = { ...op, after: op.after + offset };
+            const adjusted = { ...op, after: transformIndex(op.after + offset) };
             offset += 1;
             return adjusted;
         }
         if (op.op === 'delete' && typeof op.index === 'number') {
-            const adjusted = { ...op, index: op.index + offset };
+            const adjusted = { ...op, index: transformIndex(op.index + offset) };
             offset -= 1;
             return adjusted;
         }
         if (op.op === 'modify' && typeof op.index === 'number') {
-            return { ...op, index: op.index + offset };
+            return { ...op, index: transformIndex(op.index + offset) };
         }
         if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
-            return { ...op, from: op.from + offset, to: op.to + offset };
+            const adjustedFrom = transformIndex(op.from + offset);
+            const adjustedTo = transformIndex(op.to + offset);
+            appliedMoves.push({ from: adjustedFrom, to: adjustedTo });
+            return { ...op, from: adjustedFrom, to: adjustedTo };
         }
         return op;
     });
@@ -6972,7 +6996,7 @@ export async function POST(req: Request) {
                 // Genera label + detail para cada herramienta planificada
                 // label: nombre legible de la herramienta (mostrado como heading bold)
                 // detail: contexto del argumento (query, índices, url...) — mostrado como descripción
-                const formatReadBlocksDetail = (args?: Record<string, unknown>): string => {
+                const formatReadBlocksRange = (args?: Record<string, unknown>): string => {
                     const arg = args ?? {};
                     const from = typeof arg.from === 'number' ? arg.from : Number(arg.from);
                     const toRaw = typeof arg.to === 'number' ? arg.to : Number(arg.to);
@@ -6984,9 +7008,20 @@ export async function POST(req: Request) {
                     }
                     if (Array.isArray(arg.block_indices) && arg.block_indices.length > 0) {
                         const values = (arg.block_indices as number[]).slice(0, 4).join(', ');
-                        return `bloques [${values}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]`;
+                        return `[${values}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]`;
                     }
                     return '';
+                };
+                const formatEditDocumentDetail = (args?: Record<string, unknown>): string => {
+                    const ops: any[] = Array.isArray(args?.ops) ? args.ops : [];
+                    if (ops.length === 0) return 'sin operaciones';
+                    const typeCount: Record<string, number> = {};
+                    for (const op of ops) {
+                        const t = typeof op?.op === 'string' ? op.op : 'modify';
+                        typeCount[t] = (typeCount[t] ?? 0) + 1;
+                    }
+                    const types = Object.keys(typeCount).slice(0, 2);
+                    return `${ops.length} op${ops.length > 1 ? 's' : ''} · ${types.join(', ')}${Object.keys(typeCount).length > 2 ? '...' : ''}`;
                 };
                 const toolStepInfo = (name: string, args?: Record<string, unknown>): { label: string; detail: string } => {
                     const arg = args ?? {};
@@ -7017,7 +7052,13 @@ export async function POST(req: Request) {
                         const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
                         return { label: 'Buscar en documento', detail: q };
                     }
-                    if (name === 'read_blocks') return { label: 'Leer contenido', detail: formatReadBlocksDetail(arg) };
+                    if (name === 'read_blocks') {
+                        const range = formatReadBlocksRange(arg);
+                        return { label: 'Leer bloques', detail: range };
+                    }
+                    if (name === 'edit_document') {
+                        return { label: 'Editar documento', detail: formatEditDocumentDetail(arg) };
+                    }
                     if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
                     if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
                     if (name === 'edit_comments') return { label: 'Editar comentarios', detail: '' };
@@ -7282,9 +7323,16 @@ export async function POST(req: Request) {
                                 await send({ reasoning_step: { ...plannedStep, status: 'running' } });
                             }
                         } else if (call.name === 'read_blocks') {
-                            const dynamicDetail = formatReadBlocksDetail(call.args as Record<string, unknown> | undefined);
+                            const dynamicDetail = formatReadBlocksRange(call.args as Record<string, unknown> | undefined);
                             if (plannedStep) {
                                 plannedStep = { ...plannedStep, detail: dynamicDetail };
+                                plannedSteps.set(call, plannedStep);
+                                await send({ reasoning_step: { ...plannedStep, status: 'running' } });
+                            }
+                        } else if (call.name === 'edit_document') {
+                            const editDetail = formatEditDocumentDetail(call.args as Record<string, unknown> | undefined);
+                            if (plannedStep) {
+                                plannedStep = { ...plannedStep, detail: editDetail };
                                 plannedSteps.set(call, plannedStep);
                                 await send({ reasoning_step: { ...plannedStep, status: 'running' } });
                             }
@@ -7298,24 +7346,25 @@ export async function POST(req: Request) {
                             const rawOps: any[] = Array.isArray(call.args?.ops) ? call.args.ops : [];
                             const opsCount = rawOps.length;
                             let editResult: string;
+                            let appliedCount = 0;
                             if (opsCount > 0) {
                                 const applyResult = applyOps(blocks ?? [], rawOps);
                                 blocks = applyResult.blocks;
-                                const appliedOps = applyResult.appliedCount ?? (rawOps.length - (applyResult.warnings?.filter(w => w.includes('rechazada')).length ?? 0));
-                                if (appliedOps > 0) {
+                                appliedCount = applyResult.appliedCount ?? (rawOps.length - (applyResult.warnings?.filter((w: string) => w.includes('rechazada')).length ?? 0));
+                                if (appliedCount > 0) {
                                     cumulativePlannerOps.push(...rawOps);
                                 }
                                 if (applyResult.warnings?.length > 0) {
                                     warn(`[edit_document] warnings: ${applyResult.warnings.join('; ')}`);
                                 }
-                                info(`[edit_document] ${appliedOps}/${opsCount} ops aplicadas en RAM — total acumulado: ${cumulativePlannerOps.length}`);
-                                if (appliedOps === 0 && opsCount > 0) {
+                                info(`[edit_document] ${appliedCount}/${opsCount} ops aplicadas en RAM — total acumulado: ${cumulativePlannerOps.length}`);
+                                if (appliedCount === 0 && opsCount > 0) {
                                     editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${cumulativePlannerOps.length}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
                                 } else {
-                                    editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedOps} de ${opsCount} operaciones. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
+                                    editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
                                 }
-                                if (applyResult.warnings?.length > 0 && appliedOps > 0) {
-                                    editResult = `EDICIÓN PARCIAL: se ejecutaron ${appliedOps} de ${opsCount} operaciones, pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                if (applyResult.warnings?.length > 0 && appliedCount > 0) {
+                                    editResult = `EDICIÓN PARCIAL: se ejecutaron ${appliedCount} de ${opsCount} operaciones, pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}`;
                                 }
                             } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
                                 info(`[edit_document] Llamada explícita sin operaciones (ops=[]). No se requiere aplicar cambios.`);
@@ -7334,7 +7383,16 @@ export async function POST(req: Request) {
                             toolContextStr = guardAggregateToolContext(toolContextStr, 'edit-document-result');
                             recordToolCallResults(loopDetectionState, [call], [editResult]);
                             executedAny = true;
-                            await markStep(call, 'completed');
+                            // Update step detail with applied/total count
+                            const opsDesc = formatEditDocumentDetail(call.args as Record<string, unknown> | undefined);
+                            const completionDetail = opsCount > 0
+                                ? `${appliedCount}/${opsCount} aplicadas · ${opsDesc}`
+                                : opsDesc;
+                            if (plannedStep) {
+                                await send({ reasoning_step: { ...plannedStep, detail: completionDetail, status: 'completed', outcome: appliedCount > 0 || opsCount === 0 ? 'ok' as const : 'failed' as const } });
+                            } else {
+                                await markStep(call, 'completed');
+                            }
                             continue;
                         }
                         // ── FIN INTERCEPCIÓN edit_document ──
@@ -7431,7 +7489,14 @@ export async function POST(req: Request) {
                         // Nota: edit_document nunca llega aquí — fue interceptado con continue en la sección anterior.
                         if (call.name === 'web_search') {
                             webContext += `\n\n${result}`;
-                            await markStep(call, 'completed');
+                            // Update detail with result size
+                            const resultLen = rawResult?.length ?? 0;
+                            const webDetail = resultLen > 0 ? `${resultLen.toLocaleString()} chars` : '';
+                            if (plannedStep) {
+                                await send({ reasoning_step: { ...plannedStep, detail: webDetail || plannedStep.detail, status: 'completed', outcome: 'ok' as const } });
+                            } else {
+                                await markStep(call, 'completed');
+                            }
                         } else if (call.name === 'check_link_connectivity' || call.name === 'audit_all_links') {
                             verifyContext += `\n\n${result}`;
                             await markStep(call, 'completed');
