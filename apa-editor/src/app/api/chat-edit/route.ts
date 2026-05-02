@@ -5022,12 +5022,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let forceFinalNoTools = false;
     let loopLimit = maxLoops;
     const hardLoopLimit = 35;
+    const MAX_LOOP_EXTENSIONS = 3;
+    let extensionCount = 0;
     const toolWarnings: string[] = [];
     let warningRepairAttempts = 0;
     const MAX_WARNING_REPAIR_ATTEMPTS = 2;
     const readBlockCoverage = new Set<number>();
-    const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'web_search', 'web_fetch', 'check_link_connectivity', 'get_document_stats']);
-    const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words']);
+    const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'get_document_stats']);
+    // Active research tools gather NEW information — they don't count as passive inspection
+    const researchToolNames = new Set(['web_search', 'web_fetch', 'check_link_connectivity', 'resolve_doi', 'fetch_batch_references', 'verify_reference_content_APA7']);
+    const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'audit_in_text_citations', 'find_unused_references']);
     const resultLooksLikeError = (result: string) => /^\s*error\b/i.test(result);
     const resultLooksLikeWarning = (callName: string, result: string) => {
         if (callName !== 'edit_document') return false;
@@ -5385,23 +5389,24 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 ].join('\n'));
             }
 
-            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words'];
+            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'audit_in_text_citations', 'find_unused_references'];
             const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionTools.includes(tc.name));
             const wrapUp = usedCorrectionTool
                 ? [
-                    '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.',
+                    '✅ La herramienta se ejecutó correctamente.',
                     '',
                     'AHORA:',
-                    '- Si la tarea del usuario requiere OTRA herramienta de corrección (correct_references, fix_merged_words, enforce_parenthetical_citations), llámala AHORA.',
-                    '- Si YA aplicaste todas las herramientas necesarias, genera el resultado final:',
+                    '- Si la tarea del usuario requiere OTRA herramienta especializada (correct_references, correct_in_text_citations, fix_merged_words), llámala AHORA.',
+                    '- Si necesitas INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto), usa edit_document AHORA con TODAS las operaciones en una sola llamada.',
+                    '- Si YA aplicaste todos los cambios necesarios, genera el resultado final:',
                     '```',
                     '---JSON---',
                     '{ "ops": [] }',
                     '---EXPLICACIÓN---',
-                    'Describe qué corrigió cada herramienta y el resultado.',
+                    'Describe qué hizo cada herramienta y el resultado.',
                     '```',
                     '',
-                    'Las herramientas de corrección ya analizaron el documento. Antes de investigar más (read_blocks, web_search), considerá si realmente falta algo por hacer.',
+                    'No sigas investigando si ya tienes los datos para editar. Usa edit_document.',
                 ].join('\n')
                 : '';
 
@@ -5486,7 +5491,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             // Si esta ronda ejecutó herramientas de corrección especializadas,
             // incluir el mensaje de cierre COMO PARTE del mismo mensaje (no separado)
             // para que el LLM lo vea primero y no lo ignore.
-            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words'];
+            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'audit_in_text_citations', 'find_unused_references'];
             const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionTools.includes(tc.name));
             const wrapUpNative = usedCorrectionTool
                 ? [
@@ -5494,7 +5499,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     '',
                     'AHORA:',
                     '- Si la tarea del usuario requiere OTRA herramienta de corrección (correct_references, fix_merged_words, enforce_parenthetical_citations), llámala AHORA.',
-                    '- Si YA aplicaste todas las herramientas necesarias, genera el resultado final:',
+                    '- Si necesitas INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto), usa edit_document AHORA con TODAS las operaciones en una sola llamada.',
+                    '- Si YA aplicaste todos los cambios necesarios, genera el resultado final:',
                     '```',
                     '---JSON---',
                     '{ "ops": [] }',
@@ -5502,7 +5508,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     'Describe qué corrigió cada herramienta y el resultado.',
                     '```',
                     '',
-                    'Las herramientas de corrección ya analizaron el documento. Antes de investigar más (read_blocks, web_search), considerá si realmente falta algo por hacer.',
+                    'No sigas investigando si ya tienes los datos para editar. Usa edit_document.',
                 ].join('\n')
                 : '';
 
@@ -5519,6 +5525,9 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         if (toolCallsThisTurn.length > 0) {
             if (toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name))) {
                 usedSpecializedCorrection = true;
+                consecutiveInspectionRounds = 0;
+            } else if (toolCallsThisTurn.some(tc => researchToolNames.has(tc.name))) {
+                // Active research (web_search, web_fetch, etc.) is productive — reset counter
                 consecutiveInspectionRounds = 0;
             } else if (toolCallsThisTurn.every(tc => inspectionToolNames.has(tc.name))) {
                 consecutiveInspectionRounds++;
@@ -5552,16 +5561,23 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         role: 'user',
                         content: '⚠️ Has pasado 3 rondas consecutivas investigando (web_search, read_blocks, web_fetch, etc.) sin aplicar ningún cambio al documento. En la SIGUIENTE ronda DEBES llamar edit_document (u otra herramienta de edición: correct_references, fix_merged_words, enforce_parenthetical_citations) para aplicar las correcciones encontradas. Si ya tienes toda la información necesaria, NO sigas investigando — edita el documento AHORA.',
                     });
-                }
-                // Warning for post-correction: tell LLM to act or wrap up
-                if (usedSpecializedCorrection && consecutiveInspectionRounds === 2) {
-                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección tras corrección especializada — advirtiendo al LLM`);
+                } else if (!usedSpecializedCorrection && consecutiveInspectionRounds === 5) {
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección — ultima advertencia`);
                     messages.push({
                         role: 'user',
-                        content: '⚠️ Las herramientas de corrección ya aplicaron cambios. Has pasado 2 rondas inspeccionando sin editar. Si aún faltan correcciones, usa edit_document AHORA con el texto EXACTO del documento (cópialo con read_blocks primero). Si ya todo está corregido, genera el resultado final.',
+                        content: '⚠️⚠️ ÚLTIMA ADVERTENCIA: Has pasado 5 rondas sin editar. En la próxima ronda se forzará el cierre. Si tienes cambios pendientes, aplica edit_document AHORA. Si no, genera el resultado final.',
                     });
                 }
-                if (usedSpecializedCorrection && consecutiveInspectionRounds >= 4) {
+                // Warning for post-correction: tell LLM to act or wrap up
+                // Post-correction is TIGHT: 1 warning, then kill. The audit already found everything.
+                if (usedSpecializedCorrection && consecutiveInspectionRounds === 2) {
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección tras corrección especializada — ÚLTIMA advertencia`);
+                    messages.push({
+                        role: 'user',
+                        content: '⛔ ALTO. Las herramientas de corrección YA terminaron su trabajo. Has pasado 2 rondas adicionales solo inspeccionando (grep_search, search_document, read_blocks). Esto es INACEPTABLE.\n\nEN LA PRÓXIMA RONDA DEBES:\n- Usar edit_document para aplicar los cambios pendientes, O\n- Usar web_search para buscar fuentes de citas huérfanas, O\n- Generar el resultado final con ---JSON--- {"ops": []}.\n\nPROHIBIDO: grep_search, search_document, read_blocks. La auditoría YA encontró todo.\nSi la siguiente ronda es de inspección, el loop se cerrará forzosamente.',
+                    });
+                }
+                if (usedSpecializedCorrection && consecutiveInspectionRounds >= 3) {
                     warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección tras corrección especializada — forzando cierre`);
                     exitReason = 'excessive_inspection';
                     const correctionDetails = toolResultLog.length > 0
@@ -5594,11 +5610,13 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         const canExtendLoop = !reviewOnly
             && nextRoundWouldExhaustLimit
             && loopLimit < hardLoopLimit
+            && extensionCount < MAX_LOOP_EXTENSIONS
             && !textBuffer.trim()
             && (blocksModifiedByTools || toolWarnings.length > 0 || hasMeaningfulToolProgress(toolCallsThisTurn));
         if (canExtendLoop) {
             loopLimit++;
-            warn(`[single-loop] Extendiendo limite de rondas a ${loopLimit}/${hardLoopLimit} por progreso o advertencias pendientes`);
+            extensionCount++;
+            warn(`[single-loop] Extendiendo limite de rondas a ${loopLimit}/${hardLoopLimit} (extension ${extensionCount}/${MAX_LOOP_EXTENSIONS}) por progreso o advertencias pendientes`);
             messages.push({
                 role: 'user',
                 content: [
@@ -6217,6 +6235,39 @@ export async function POST(req: Request) {
                             const auditCounts = getCitationAuditCounts(result);
                             const auditLines = buildCitationAuditIssuePreview(result);
                             info(`[single-loop audit_in_text_citations] ${auditCounts.total} revisadas, ${auditCounts.unmatched} sin correspondencia (${Date.now() - t0}ms)`);
+
+                            // Find last Reference index for actionable insert instructions
+                            let lastRefIdx = -1;
+                            if (Array.isArray(blocks)) {
+                                for (let i = blocks.length - 1; i >= 0; i--) {
+                                    if (blocks[i]?.type === 'Reference') { lastRefIdx = i; break; }
+                                }
+                            }
+
+                            // Build issue details with block text extracted from document
+                            const issueDetails: string[] = [];
+                            if (result?.issues && Array.isArray(result.issues)) {
+                                for (const issue of result.issues.slice(0, 10)) {
+                                    const item = issue && typeof issue === 'object' ? issue as Record<string, unknown> : {};
+                                    const citationText = typeof item.citationText === 'string' ? item.citationText : '';
+                                    const blockIndex = typeof item.blockIndex === 'number' ? item.blockIndex : -1;
+                                    const reason = typeof item.reason === 'string' ? item.reason : '';
+                                    if (!citationText && blockIndex < 0) continue;
+                                    // Read the actual block text from the document for context
+                                    let blockText = '';
+                                    if (blockIndex >= 0 && Array.isArray(blocks) && blockIndex < blocks.length) {
+                                        const blk = blocks[blockIndex];
+                                        blockText = typeof blk?.text === 'string' ? blk.text.slice(0, 300) : '';
+                                    }
+                                    issueDetails.push(
+                                        `[CITA HUÉRFANA #${issueDetails.length + 1}]`,
+                                        `  Cita: "${citationText}"`,
+                                        `  Bloque ${blockIndex}${blockText ? ' — Contexto: "' + blockText + '"' : ''}`,
+                                        reason ? `  Problema: ${reason}` : '',
+                                    );
+                                }
+                            }
+
                             const lines = [
                                 `━━━ HERRAMIENTA: audit_in_text_citations ━━━`,
                                 `Resultado: ${auditCounts.total} citas revisadas, ${auditCounts.unmatched} sin correspondencia, ${auditCounts.issues} problemas.`,
@@ -6227,10 +6278,32 @@ export async function POST(req: Request) {
                             if (auditCounts.unmatched > 0 || auditCounts.issues > 0) {
                                 lines.push(
                                     '',
-                                    `⚠️ ACCION REQUERIDA: Se detectaron ${auditCounts.unmatched} citas sin correspondencia y ${auditCounts.issues} problemas.`,
-                                    'Debes llamar AHORA a correct_in_text_citations para corregir las citas intratextuales que no coinciden con la lista de referencias.',
-                                    'Si el problema es el formato de las referencias (no las citas), llama correct_references.',
-                                    'NO hagas mas read_blocks ni inspect antes de corregir. La auditoria ya identifico los problemas.',
+                                    `⚠️ ACCION REQUERIDA: ${auditCounts.unmatched} citas huérfanas (sin referencia).`,
+                                    '',
+                                    'NO uses grep_search ni search_document para buscar estas citas — la auditoría YA las encontró.',
+                                    'NO uses read_blocks para leer los bloques — el contexto YA está extraído arriba.',
+                                    '',
+                                    'HAZ ESTO AHORA (en este orden, sin rondas intermedias de inspección):',
+                                );
+                                if (issueDetails.length > 0) {
+                                    lines.push('', 'CITAS HUÉRFANAS CON CONTEXTO DEL DOCUMENTO:', ...issueDetails);
+                                }
+                                lines.push(
+                                    '',
+                                    `Índice del último bloque Reference en el documento: ${lastRefIdx >= 0 ? lastRefIdx : 'NO ENCONTRADO'}`,
+                                    '',
+                                    'PASO 1: Busca CADA fuente huérfana en internet con web_search (una búsqueda por fuente, agrupadas si es posible).',
+                                    `PASO 2: Usa edit_document para añadir las referencias. Formato EXACTO:`,
+                                    '```',
+                                    '{',
+                                    '  "ops": [',
+                                    `    {"op":"insert","after":${lastRefIdx >= 0 ? lastRefIdx : '<ULTIMO_INDICE_REFERENCE>'},"block":{"type":"Reference","text":"<referencia APA 7 completa>"}}`,
+                                    '  ]',
+                                    '}',
+                                    '```',
+                                    'Si añades varias referencias, cada una after: el índice anterior + 1, y usa "ops_are_sequential":true.',
+                                    '',
+                                    'NO investigues más el documento. La auditoría ya terminó. AHORA: web_search → edit_document → finalizar.',
                                 );
                             }
                             return lines.join('\n');
@@ -6261,10 +6334,18 @@ export async function POST(req: Request) {
                                     }
                                 }
                             }
+                            // Recalcular el índice del último Reference después de eliminaciones
+                            let lastRefIdxAfter = -1;
+                            if (Array.isArray(blocks)) {
+                                for (let i = blocks.length - 1; i >= 0; i--) {
+                                    if (blocks[i]?.type === 'Reference') { lastRefIdxAfter = i; break; }
+                                }
+                            }
                             return [
                                 `━━━ HERRAMIENTA: find_unused_references ━━━`,
                                 `Resultado: ${result.totalReferences} referencias totales, ${result.unusedReferences.length} sin citas en el texto.`,
                                 deletedCount > 0 ? `Acción: ${deletedCount} referencia(s) eliminada(s) automáticamente.` : '',
+                                `Último índice Reference tras limpieza: ${lastRefIdxAfter >= 0 ? lastRefIdxAfter : 'sin referencias'}.`,
                                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
                             ].filter(Boolean).join('\n');
                         }

@@ -360,7 +360,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `- Si ya cargaste una skill y sus instrucciones piden leer datos del documento (ATENCIÓN PLANNER): ejecuta las herramientas de lectura indicadas (search_document, read_blocks) en la siguiente ronda antes de pasar a generación.\n` +
         `- Si la tarea es correct_references, NO dispares búsquedas web para toda la bibliografía: consulta solo las referencias realmente incompletas o ambiguas y limita el lookup a un pequeño subconjunto priorizado.\n` +
         `MAPEO SEMÁNTICO DE CITAS (REGLA CRÍTICA):
-  - Mensajes como "la primera debe ir con el nombre completo", "usa siglas después de la primera mención", "aplica apa 7 en las citas", "corrige las citas del texto", "hazlo con siglas" → llama SIEMPRE correct_in_text_citations. NUNCA uses edit_document de memoria para esto sin leer el documento primero.
+  - Mensajes como "la primera debe ir con el nombre completo", "usa siglas después de la primera mención", "aplica apa 7 en las citas", "corrige las citas del texto", "hazlo con siglas" → llama SIEMPRE correct_in_text_citations. Si necesitas añadir o eliminar referencias, usa edit_document.
   - No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita ni implícita.\n` +
         `DISTINCION DE TAREA: si el usuario pide redactar, ampliar o insertar contenido nuevo con citas/referencias APA, NO actives correct_references, correct_in_text_citations ni audit_in_text_citations por ese solo hecho; esas herramientas son para revisar/corregir citas o bibliografia EXISTENTES como tarea principal.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
@@ -563,13 +563,13 @@ export function buildMainEditorPrompt(params: {
                     + (reviewOnly
                         ? 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edición ni modifiques bloques.\n'
                         : 'Para modificar el documento DEBES usar estas herramientas. No puedes editar el texto directamente en tu respuesta:\n')
+                    + '- **edit_document**: herramienta PRINCIPAL para INSERTAR, ELIMINAR, MODIFICAR y REEMPLAZAR bloques de cualquier tipo (Paragraph, Heading, Reference, Title, Abstract, Figure, etc.). Agrupa TODAS las operaciones en una sola llamada.\n'
+                    + '- **read_blocks**: leer el contenido real de bloques específicos por índice (obligatorio antes de editar con replace_text o patch_text)\n'
                     + '- **web_search**: buscar información actualizada sobre normas APA, autores, fuentes\n'
-                    + '- **read_blocks**: leer el contenido real de bloques específicos por índice\n'
                     + '- **search_document** / **grep_search**: encontrar bloques por palabra clave o patrón\n'
-                    + '- **correct_in_text_citations**: corregir citas intratextuales a formato APA 7\n'
-                    + '- **correct_references**: corregir referencias bibliográficas a formato APA 7\n'
+                    + '- **correct_in_text_citations**: corregir SOLO el FORMATO APA 7 de citas intratextuales existentes. No añade ni elimina referencias.\n'
+                    + '- **correct_references**: corregir SOLO el FORMATO APA 7 de referencias existentes. No añade ni elimina referencias.\n'
                     + '- **fix_merged_words**: separar palabras pegadas por errores de OCR ("enel estudio" → "en el estudio")\n'
-                    + '- **edit_document**: aplicar cambios puntuales con operaciones replace_text\n'
                     + '\n'
                     + '## Cómo trabajar\n'
                     + (reviewOnly
@@ -577,11 +577,12 @@ export function buildMainEditorPrompt(params: {
                         : '1. Interpreta la intención del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limítate a eso.\n')
                     + '2. Antes de editar un bloque, lee su contenido real con read_blocks.\n'
                     + '3. Busca información actualizada con web_search cuando necesites verificar normas APA.\n'
-                    + '4. Aplica las correcciones con las herramientas ESPECIALIZADAS según el tipo de tarea:\n'
-                    + '   - correct_in_text_citations para TODAS las correcciones de citas intratextuales\n'
-                    + '   - correct_references para TODAS las correcciones de referencias bibliográficas\n'
-                    + '   - fix_merged_words para TODAS las palabras pegadas\n'
-                    + '   - edit_document SOLO para cambios puntuales en texto que YA LEÍSTE con read_blocks\n'
+                    + '4. Aplica las correcciones según el tipo de cambio:\n'
+                    + '   - edit_document → INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto). Es la herramienta PRINCIPAL.\n'
+                    + '   - correct_in_text_citations → SOLO para corregir FORMATO APA 7 de citas existentes (no añade referencias nuevas)\n'
+                    + '   - correct_references → SOLO para corregir FORMATO APA 7 de referencias existentes (no añade referencias nuevas)\n'
+                    + '   - fix_merged_words → SOLO para separar palabras pegadas\n'
+                    + '   - Ante la duda, USA edit_document. Investigar sin editar no cambia el documento.\n'
                     + (reviewOnly
                         ? '5. Cuando termines de leer lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega el informe solicitado. No uses ops.\n'
                         : '5. Solo cuando hayas terminado de aplicar cambios con las herramientas, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---.\n')
@@ -606,7 +607,7 @@ export function buildMainEditorPrompt(params: {
                     + (reviewOnly ? '- Prohibido llamar edit_document, correct_references, correct_in_text_citations, fix_merged_words o cualquier herramienta que cambie el documento.\n' : '')
                     + '- Si el documento ya está correcto en algún aspecto, no lo modifiques.\n'
                     + (reviewOnly ? '- No propongas cambios; enumera hallazgos y discrepancias según lo pedido.\n' : '- No describas lo que harás — hazlo llamando a las herramientas.\n')
-                    + '- CORRECCIONES DE CITAS, REFERENCIAS O PALABRAS PEGADAS → USA LAS HERRAMIENTAS ESPECIALIZADAS. No uses edit_document con patch_text para estos casos: el patch_text requiere una frase LITERAL exacta del documento que tú NO conoces sin haber leído el bloque. Las herramientas especializadas analizan el documento estructuralmente y no fallan por diferencias de texto.\n'
+                    + '- CORRECCIÓN DE FORMATO APA 7 DE CITAS O REFERENCIAS → USA LAS HERRAMIENTAS ESPECIALIZADAS (correct_in_text_citations, correct_references). Para AÑADIR, ELIMINAR o INSERTAR bloques → USA edit_document. Lee el bloque con read_blocks antes de usar replace_text o patch_text.\n'
                     + (reviewOnly
                         ? '- En informes de solo revision, puedes usar una tabla Markdown con pipes SOLO para el resumen final.\n'
                         : '- No uses tablas markdown con pipes (|). Para datos tabulares usa listas con **negritas**.\n')

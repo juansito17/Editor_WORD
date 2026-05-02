@@ -261,52 +261,45 @@
     },
     {
         "name": "edit_document",
-        "description": "Aplica correcciones textuales PUNTUALES a referencias en el documento, sin esperar al editor principal. SOLO para ajustes pequeños en bloques Reference (corregir un autor, año, título o URL tras verificar la fuente real). NO la uses para: añadir secciones nuevas, insertar párrafos, crear tablas, ni reemplazar bloques que no sean Reference. Para eso está el editor principal (devolvé ops en el JSON final). FORMATO OBLIGATORIO: ops=[{\"type\":\"replace_text\",\"oldText\":\"<frase exacta del bloque>\",\"newText\":\"<texto corregido>\"}]. El oldText debe ser una frase LITERAL del bloque Reference (10-200 caracteres). El newText debe ser similar en longitud al oldText.",
+        "description": "Herramienta PRINCIPAL para aplicar cambios al documento. Soporta INSERTAR, ELIMINAR, MODIFICAR y REEMPLAZAR texto en CUALQUIER tipo de bloque (Paragraph, Heading1-5, Reference, Title, TitlePage, Abstract, TableOfContents, TableOfFigures, Caption, Figure, etc.).\n\nOPERACIONES DISPONIBLES:\n\n1. INSERTAR un nuevo bloque:\n   {\"op\":\"insert\",\"after\":<índice>,\"block\":{\"type\":\"<tipo>\",\"text\":\"<contenido>\"}}\n   - Usa after=-1 para insertar al inicio del documento.\n\n2. ELIMINAR un bloque:\n   {\"op\":\"delete\",\"index\":<índice>}\n\n3. MODIFICAR un bloque completo:\n   {\"op\":\"modify\",\"index\":<índice>,\"block\":{\"type\":\"<tipo>\",\"text\":\"<nuevo contenido>\"}}\n   - El tipo debe coincidir con el tipo actual del bloque.\n\n4. REEMPLAZAR texto dentro de un bloque (búsqueda exacta):\n   {\"op\":\"replace_text\",\"search\":\"<frase exacta del bloque>\",\"block\":{\"text\":\"<texto corregido>\"}}\n   - search debe ser texto LITERAL del documento (cópialo con read_blocks).\n   - NO fabriques el search de memoria.\n\n5. REEMPLAZO quirúrgico (sin buscar por tipo):\n   {\"op\":\"patch_text\",\"index\":<índice>,\"search\":\"<frase exacta>\",\"replace\":\"<reemplazo>\"}\n\n6. REEMPLAZO por tipo de bloque:\n   {\"op\":\"patch_text_all\",\"type\":\"<tipo>\",\"search\":\"<frase exacta>\",\"replace\":\"<reemplazo>\"}\n\n7. MOVER un bloque:\n   {\"op\":\"move\",\"from\":<índice>,\"to\":<índice>}\n\nREGLAS IMPORTANTES:\n- Los índices son 0-based (el primer bloque es 0).\n- Agrupa TODAS las operaciones en una SOLA llamada por ronda (ej: eliminar referencias huérfanas Y añadir nuevas en el mismo array ops).\n- Si una operación es secuencial (depende de cambios anteriores), usa \"ops_are_sequential\":true.\n- Usa texto EXACTO del documento para search/oldText (cópialo con read_blocks antes).",
         "parameters": {
             "type": "object",
             "properties": {
                 "ops": {
                     "type": "array",
-                    "description": "Array de operaciones. Cada elemento DEBE tener exactamente: \"type\": \"replace_text\", \"oldText\": \"<texto exacto actual en el documento>\", \"newText\": \"<texto APA corregido>\". ",
+                    "description": "Array de operaciones a aplicar. Agrupa TODOS los cambios en una sola llamada.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "type": {
-                                "type": "string",
-                                "enum": [
-                                    "replace_text",
-                                    "Reference"
-                                ]
-                            },
                             "op": {
                                 "type": "string",
-                                "enum": [
-                                    "patch_text_all"
-                                ]
+                                "enum": ["insert", "delete", "modify", "replace_text", "patch_text", "patch_text_all", "move"]
                             },
-                            "blockIndex": {
-                                "type": "integer"
+                            "index": { "type": "integer", "description": "Índice del bloque (0-based) para delete/modify/patch_text" },
+                            "after": { "type": "integer", "description": "Índice después del cual insertar. -1 para inicio." },
+                            "from": { "type": "integer", "description": "Índice origen para move" },
+                            "to": { "type": "integer", "description": "Índice destino para move" },
+                            "search": { "type": "string", "description": "Texto exacto a buscar en el bloque (para replace_text/patch_text/patch_text_all)" },
+                            "replace": { "type": "string", "description": "Texto de reemplazo (para patch_text/patch_text_all)" },
+                            "type": { "type": "string", "description": "Tipo de bloque (para patch_text_all)" },
+                            "block": {
+                                "type": "object",
+                                "description": "Bloque completo para insert/modify/replace_text",
+                                "properties": {
+                                    "type": { "type": "string" },
+                                    "text": { "type": "string" },
+                                    "metadata": { "type": "object" }
+                                }
                             },
-                            "oldText": {
-                                "type": "string"
-                            },
-                            "newText": {
-                                "type": "string"
-                            },
-                            "search": {
-                                "type": "string"
-                            },
-                            "replace": {
-                                "type": "string"
-                            }
-                        },
-                        "required": []
+                            "oldText": { "type": "string", "description": "Alias para search (replace_text legacy)" },
+                            "newText": { "type": "string", "description": "Alias para replace (replace_text legacy)" },
+                            "ops_are_sequential": { "type": "boolean", "description": "Poner true si las operaciones dependen del orden (ej: delete+moves)." },
+                            "expect_type": { "type": "string", "description": "Tipo esperado del bloque (modify). Si no coincide, se omite." }
+                        }
                     }
                 }
             },
-            "required": [
-                "ops"
-            ]
+            "required": ["ops"]
         }
     },
     {

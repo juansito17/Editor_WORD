@@ -95,7 +95,7 @@ export function classifyTaskComplexity(
         ? Math.min(10, referenceBatches + 4)
         : 0;
 
-    const maxLoops = Math.min(8, Math.max(2,
+    const maxLoops = Math.min(15, Math.max(2,
         baseLoops + extraForLargeDoc + extraForReferences,
     ));
 

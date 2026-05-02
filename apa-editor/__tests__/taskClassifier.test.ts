@@ -76,12 +76,12 @@ describe('classifyTaskComplexity — detección de intención por mensaje', () =
         expect(maxLoops).toBe(4);
     });
 
-    it('no excede el máximo de 8 loops por ninguna combinación de factores', () => {
+    it('no excede el máximo de 15 loops por ninguna combinación de factores', () => {
         const { maxLoops } = classifyTaskComplexity(
             'busca todas las fuentes y verifica todas las referencias de todo el documento completo',
-            true, 'full', false, 8, 100,
+            true, 'full', false, 20, 100, 100,
         );
-        expect(maxLoops).toBeLessThanOrEqual(8);
+        expect(maxLoops).toBeLessThanOrEqual(15);
     });
 
     it('clasifica como complex cuando maxLoops >= 6', () => {
