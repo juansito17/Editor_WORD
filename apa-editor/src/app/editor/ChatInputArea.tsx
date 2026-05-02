@@ -65,7 +65,7 @@ export const ChatInputArea = React.memo(
           onPaste={onPaste}
           placeholder={placeholder}
           rows={2}
-          className="flex-1 pl-4 pr-12 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium resize-none"
+          className="flex-1 pl-4 pr-24 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium resize-none"
         />
         {isChatting ? (
           <button

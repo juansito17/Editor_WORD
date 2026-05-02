@@ -704,10 +704,144 @@ function fixInlineMarkdownTables(text: string): string {
   return text.replace(/\|\|/g, '|\n|');
 }
 
-export function normalizeChatMarkdown(text: string): string {
+function separateGluedMarkdownTables(text: string): string {
+  if (!text.includes('|')) return text;
+  const lines = text.split('\n');
+
+  return lines
+    .map((line, index) => {
+      const trimmed = line.trimStart();
+      const nextLine = lines[index + 1]?.trim() ?? '';
+      const nextIsSeparator = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/.test(nextLine);
+      if (!nextIsSeparator || trimmed.startsWith('|')) return line;
+
+      const pipeIndex = line.indexOf('|');
+      if (pipeIndex <= 0) return line;
+
+      const before = line.slice(0, pipeIndex).trimEnd();
+      const tableRow = line.slice(pipeIndex).trimStart();
+      if (!before || (tableRow.match(/\|/g)?.length ?? 0) < 2) return line;
+
+      return `${before}\n\n${tableRow}`;
+    })
+    .join('\n');
+}
+
+function normalizeGluedLists(text: string): string {
+  const dash = '[-\u2010-\u2015\u2212]';
   return text
+    .replace(new RegExp(`(:)\\s*${dash}\\s*([A-Z]):`, 'g'), '$1\n$2:')
+    .replace(new RegExp(`(APA\\s+7:)\\s*${dash}\\s*([A-Z]:)`, 'gi'), '$1\n$2')
+    .replace(new RegExp(`(^|\\n)\\s*${dash}\\s*([A-Z]):`, 'g'), '$1$2:')
+    .replace(/([^:\n][\p{L}0-9)][.!?]?)\s*-\s+([\p{L}0-9*])/gu, '$1\n- $2')
+    .replace(/([!?])\s*(\d+\.\s+[\p{L}0-9*])/gu, '$1\n$2');
+}
+
+function normalizeGluedNumberedLists(text: string): string {
+  return text
+    .split('\n')
+    .map(line => {
+      const markers = [...line.matchAll(/\s+\d+\.\s+(?!\d)[\p{L}0-9*]/gu)];
+      if (markers.length < 2) return line;
+      return line.replace(/\s+(\d+\.\s+(?!\d)[\p{L}0-9*])/gu, '\n$1');
+    })
+    .join('\n');
+}
+
+function separateKnownSummaryTitles(text: string): string {
+  const titles = [
+    'Correcciones aplicadas',
+    'Referencias huérfanas eliminadas',
+    'URLs agregadas a referencias incompletas',
+    'Corrección de formato en cita',
+    'Todo en regla.',
+  ];
+
+  return titles.reduce((current, title) => {
+    const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return current
+      .replace(new RegExp(`([^\\n])(${escaped})(?=[A-ZÁÉÍÓÚÑ])`, 'g'), '$1\n\n$2')
+      .replace(new RegExp(`(${escaped})(?=[A-ZÁÉÍÓÚÑ])`, 'g'), '$1\n\n');
+  }, text);
+}
+
+function separateClosingSummary(text: string): string {
+  return text.replace(/([a-záéíóúñ])Todo en regla\./gi, '$1\n\nTodo en regla.');
+}
+
+function convertTabbedBlocksToMarkdownTables(text: string): string {
+  if (!text.includes('\t')) return text;
+  const lines = text.split('\n');
+  const output: string[] = [];
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (!line.includes('\t')) {
+      output.push(line);
+      continue;
+    }
+
+    const block: string[] = [];
+    while (index < lines.length && lines[index].includes('\t')) {
+      block.push(lines[index]);
+      index += 1;
+    }
+    index -= 1;
+
+    const rows = block
+      .map(row => row.split('\t').map(cell => cell.trim()))
+      .filter(row => row.length >= 2 && row.some(Boolean));
+    const width = Math.max(...rows.map(row => row.length));
+
+    if (rows.length < 2 || width < 2) {
+      output.push(...block);
+      continue;
+    }
+
+    output.push(
+      rows
+        .map(row => {
+          const padded = Array.from({ length: width }, (_, cellIndex) => row[cellIndex] ?? '');
+          return `| ${padded.join(' | ')} |`;
+        })
+        .flatMap((row, rowIndex) => (
+          rowIndex === 0
+            ? [row, `| ${Array.from({ length: width }, () => '---').join(' | ')} |`]
+            : [row]
+        ))
+        .join('\n'),
+    );
+  }
+
+  return output.join('\n');
+}
+
+function autolinkBareUrls(text: string): string {
+  return text.replace(/(^|[\s(])((?:https?:\/\/|www\.)[^\s<>)]+)(?=$|[\s).,;:!?])/g, (_match, prefix: string, rawUrl: string) => {
+    const href = rawUrl.startsWith('www.') ? `https://${rawUrl}` : rawUrl;
+    return `${prefix}[${rawUrl}](${href})`;
+  });
+}
+
+function normalizeBoldQuestionBlocks(text: string): string {
+  return text
+    .replace(/([^\n])(\*\*¿)/g, '$1\n\n$2')
+    .replace(/(\*\*[^*\n]+[?:]\*\*)(?=\S)/g, '$1\n\n')
+    .split('\n')
+    .map(line => {
+      const markerCount = line.match(/\*\*/g)?.length ?? 0;
+      return markerCount % 2 === 1 ? line.replace(/\*\*\s*$/, '') : line;
+    })
+    .join('\n');
+}
+
+export function normalizeChatMarkdown(text: string): string {
+  return autolinkBareUrls(convertTabbedBlocksToMarkdownTables(normalizeGluedNumberedLists(normalizeGluedLists(normalizeBoldQuestionBlocks(separateClosingSummary(separateKnownSummaryTitles(separateGluedMarkdownTables(text))))))))
+    .replace(/([^\n#])(\s*#{1,6}\s+)/g, '$1\n\n$2')
     .replace(/([^\n#])(\s*#{1,6})(?=[^#\s])/g, '$1\n\n$2')
     .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')
+    .replace(/([^\n])((?:Referencias huÃ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃ³n de formato en cita)(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘]))/g, '$1\n\n$2')
+    .replace(/((?:Referencias huÃ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃ³n de formato en cita))(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘])/g, '$1\n\n')
     .replace(
       /(^|\n)(#{1,6}\s+\d+(?:\.\d+)*\.\s+[^\n:]{3,120}?)(Omisiones?:|Elementos?\s+sobrantes?:|Formato\/Jerarquía:|Formato\/Jerarquia:|Contenido\s+general\s+conforme\.|Jerarquía:|Jerarquia:|Conforme\.)/g,
       '$1$2\n\n$3',
@@ -774,14 +908,26 @@ function splitChatTables(text: string): ChatContentPart[] {
 
 function ChatTable({ rows }: { rows: string[][] }) {
   const [header, ...bodyRows] = rows;
+  const renderCell = (cell: string) => (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        p: ({ children }) => <>{children}</>,
+        a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline break-all">{children}</a>,
+      }}
+    >
+      {autolinkBareUrls(cell)}
+    </ReactMarkdown>
+  );
+
   return (
     <div className="my-2 w-full overflow-x-auto rounded-md border border-neutral-300 bg-white">
-      <table className="w-full border-collapse text-xs">
+      <table className="w-full min-w-[360px] table-fixed border-collapse text-[11px]">
         <thead className="bg-neutral-100">
           <tr>
             {header.map((cell, index) => (
-              <th key={index} className="border-b border-neutral-300 px-2 py-1.5 text-left font-semibold text-neutral-700 whitespace-nowrap">
-                {cell}
+              <th key={index} className="border-b border-neutral-300 px-2 py-1.5 text-left font-semibold text-neutral-700">
+                {renderCell(cell)}
               </th>
             ))}
           </tr>
@@ -790,8 +936,8 @@ function ChatTable({ rows }: { rows: string[][] }) {
           {bodyRows.map((row, rowIndex) => (
             <tr key={rowIndex} className="border-t border-neutral-200">
               {header.map((_, cellIndex) => (
-                <td key={cellIndex} className="border-t border-neutral-200 px-2 py-1 align-top text-neutral-700">
-                  {row[cellIndex] ?? ''}
+                <td key={cellIndex} className="border-t border-neutral-200 px-2 py-1 align-top text-neutral-700 break-words [overflow-wrap:anywhere]">
+                  {renderCell(row[cellIndex] ?? '')}
                 </td>
               ))}
             </tr>
@@ -892,7 +1038,10 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
       '[&_ol]:list-decimal [&_ol]:pl-4 [&_ol]:mb-1.5 [&_ol]:space-y-0.5',
       '[&_li]:leading-relaxed [&_li]:break-words',
       '[&_code]:bg-neutral-100 [&_code]:text-neutral-700 [&_code]:text-[11px] [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:font-mono',
+      '[&_pre]:my-2 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:border [&_pre]:border-neutral-200 [&_pre]:bg-neutral-950 [&_pre]:p-2.5',
+      '[&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_pre_code]:text-neutral-100 [&_pre_code]:whitespace-pre [&_pre_code]:text-[11px]',
       '[&_blockquote]:border-l-2 [&_blockquote]:border-neutral-300 [&_blockquote]:pl-2 [&_blockquote]:italic [&_blockquote]:opacity-75 [&_blockquote]:my-1',
+      '[&_hr]:my-3 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-neutral-200',
       '[&_h1]:font-bold [&_h1]:text-sm [&_h1]:mb-1',
       '[&_h2]:font-bold [&_h2]:text-sm [&_h2]:mb-1',
       '[&_h3]:font-semibold [&_h3]:text-sm [&_h3]:mb-1',
@@ -912,6 +1061,7 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
             remarkPlugins={[remarkGfm]}
             components={{
               a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline break-all">{children}</a>,
+              hr: () => <hr aria-hidden="true" />,
             }}
           >
             {part.text}
