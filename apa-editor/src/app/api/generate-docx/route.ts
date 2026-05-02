@@ -13,7 +13,9 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: 'Blocks array is required' }, { status: 400 });
         }
 
-        const buffer = await generateApaDocxBuffer(blocks, Array.isArray(comments) ? comments : undefined);
+        const buffer = Array.isArray(comments)
+            ? await generateApaDocxBuffer(blocks, comments)
+            : await generateApaDocxBuffer(blocks);
 
         return new Response(new Uint8Array(buffer), {
             headers: {
@@ -24,6 +26,6 @@ export async function POST(req: Request) {
         });
     } catch (error: unknown) {
         console.error('Error generating document:', error);
-        return NextResponse.json({ error: getErrorMessage(error) || 'Error generating DOCX' }, { status: 500 });
+        return NextResponse.json({ error: `Error generating DOCX: ${getErrorMessage(error)}` }, { status: 500 });
     }
 }

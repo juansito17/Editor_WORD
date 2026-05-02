@@ -311,26 +311,52 @@ export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<str
 export interface WebSearchResult { text: string; sources: { title: string; uri: string }[]; }
 export type WebSearchModelId = 'gemini-2.5-flash' | 'gemini-2.5-flash-lite' | 'gemini-3-flash-preview';
 const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = ['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+let geminiSearchCooldownUntil = 0;
 
 export async function webSearch(query: string, userApiKey?: string, preferredModel?: WebSearchModelId): Promise<WebSearchResult> {
+  if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
+  if (geminiSearchCooldownUntil > Date.now()) throw new Error('Gemini Search cooldown activo por cuota agotada');
   const apiKeys = collectGeminiApiKeys(userApiKey);
-  if (apiKeys.length === 0) throw new Error('GEMINI_API_KEY no encontrada.');
-  const model = preferredModel || DEFAULT_WEB_SEARCH_MODELS[0];
+  if (apiKeys.length === 0) throw new Error('GEMINI_API_KEY no configurada');
   const authHeaders = parseGeminiAuth(apiKeys[0]!).headers;
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ contents: [{ parts: [{ text: query }] }], tools: [{ google_search: {} }] }),
-    signal: AbortSignal.timeout(WEB_SEARCH_TIMEOUT_MS),
-  });
-  if (!res.ok) throw new Error(`Gemini Search ${res.status}`);
-  const json = await res.json();
-  const text = json.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '';
-  const sources = (json.candidates?.[0]?.groundingMetadata?.groundingChunks || [])
-    .filter((c: any) => c.web?.uri)
-    .map((c: any) => ({ title: c.web.title || '', uri: c.web.uri }))
-    .slice(0, 8);
-  return { text, sources };
+  const models = preferredModel
+    ? [preferredModel, ...DEFAULT_WEB_SEARCH_MODELS.filter(candidate => candidate !== preferredModel)]
+    : DEFAULT_WEB_SEARCH_MODELS;
+  let lastError: unknown;
+  for (const model of models) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ contents: [{ parts: [{ text: query }] }], tools: [{ google_search: {} }] }),
+        signal: AbortSignal.timeout(40_000),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        const error = Object.assign(new Error(`Gemini Search ${res.status}${body ? `: ${body}` : ''}`), { status: res.status });
+        if (isGeminiQuotaExceededError(error)) {
+          const cooldownMs = Number(process.env.GEMINI_QUOTA_COOLDOWN_MS || 0);
+          if (cooldownMs > 0) geminiSearchCooldownUntil = Date.now() + cooldownMs;
+          throw new Error('Gemini Search sin cuota disponible');
+        }
+        throw error;
+      }
+      const json = await res.json();
+      const text = json.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '';
+      const sources = (json.candidates?.[0]?.groundingMetadata?.groundingChunks || [])
+        .filter((c: any) => c.web?.uri)
+        .map((c: any) => ({ title: c.web.title || '', uri: c.web.uri }))
+        .slice(0, 8);
+      return { text, sources };
+    } catch (error) {
+      lastError = error;
+      const message = error instanceof Error ? error.message : String(error);
+      const name = error instanceof Error ? error.name : '';
+      if (message.includes('sin cuota disponible')) throw error;
+      if (!/timeout/i.test(message) && !/timeout/i.test(name)) throw error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 /**
@@ -378,11 +404,11 @@ export async function publicReferenceSearch(query: string): Promise<WebSearchRes
 
 
 export function isGeminiQuotaExceededError(error: any): boolean {
-  return error?.status === 429 || /quota/i.test(error?.message || '');
+  return error?.status === 429 && /quota|exceeded|billing|plan/i.test(error?.message || '');
 }
 
-export function isGeminiSearchCooldownActive(): boolean { return false; } // Simplificado para edición
-export function resetGeminiSearchCooldownForTests(): void {}
+export function isGeminiSearchCooldownActive(): boolean { return geminiSearchCooldownUntil > Date.now(); }
+export function resetGeminiSearchCooldownForTests(): void { geminiSearchCooldownUntil = 0; }
 
 // ── CrossRef rate-limit ──────────────────────────────────────────────────────
 const CROSSREF_COOLDOWN_MS = 60_000;
@@ -392,10 +418,19 @@ function activateCrossRefCooldown(): void { crossRefCooldownUntil = Date.now() +
 
 export async function verifyUrls(urls: string[]): Promise<any[]> {
   return Promise.all(urls.map(async url => {
-    if (isSsrfBlocked(url)) return { url, alive: false, error: 'SSRF Blocked' };
+    if (isSsrfBlocked(url)) return { url, alive: false, error: 'URL bloqueada por politica de seguridad' };
     try {
-      const res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
-      return { url, alive: res.ok, status: res.status };
-    } catch { return { url, alive: false }; }
+      let res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+      if (res.status === 405) {
+        res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(5000) });
+      }
+      return { url, alive: res.ok || res.status === 403, status: res.status };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/unexpected EOF|socket hang up|ECONNRESET|network|fetch failed/i.test(message)) {
+        return { url, alive: false, uncertain: true, error: 'No verificable automáticamente' };
+      }
+      return { url, alive: false };
+    }
   }));
 }

@@ -52,12 +52,17 @@ export function getSkillComplexity(skillRole?: string): TaskComplexity | undefin
 
 /** El AI decide qué tipo de tarea es — siempre retorna simple_edit si hay documento */
 export function classifyTaskType(
-    _message: string,
+    message: string,
     _editScope: EditScope,
     _hasWebContext: boolean,
     hasDocument: boolean,
 ): TaskType {
     if (!hasDocument) return 'general_query';
+    const lower = message.toLowerCase();
+    const isReview = /\b(revisa|revision|revisión|audita|auditor[ií]a|informe|omisiones|errores de formato)\b/.test(lower);
+    const forbidsEdit = /\b(sin modificar|no modifiques|no editar|sin editar)\b/.test(lower);
+    const explicitEdit = /\b(corrige|corrigir|modifica|reescribe|agrega|añade|elimina|aplica)\b/.test(lower);
+    if (isReview && forbidsEdit && !explicitEdit) return 'document_review';
     return 'simple_edit';
 }
 
@@ -71,9 +76,15 @@ export function classifyTaskComplexity(
     blockCount?: number,
     referenceCount?: number,
 ): { complexity: TaskComplexity; maxLoops: number } {
-    if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 6 };
+    if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 4 };
 
-    const baseLoops = skillMaxLoops ?? 3;
+    const lower = _message.toLowerCase();
+    const asksResearch = /\b(busca|investiga|fuentes?|referencias reales|web|internet|verifica cada referencia)\b/.test(lower);
+    const asksFullReview = /\b(revisa todo|documento completo|todas las citas|todas las fuentes|todas las referencias)\b/.test(lower);
+    const isSimpleDirect = /\b(agrega|añade|corrige el formato|corrige)\b/.test(lower) && !asksResearch && !asksFullReview;
+
+    let baseLoops = skillMaxLoops ?? (isSimpleDirect ? 2 : 3);
+    if (asksResearch || asksFullReview) baseLoops = Math.max(baseLoops, 5);
     const extraForLargeDoc = blockCount && blockCount > 40 ? 2 : 0;
 
     // Escalar segun lotes de referencias necesarios para barrer todo el documento
@@ -84,11 +95,11 @@ export function classifyTaskComplexity(
         ? Math.min(10, referenceBatches + 4)
         : 0;
 
-    const maxLoops = Math.min(20, Math.max(2,
+    const maxLoops = Math.min(8, Math.max(2,
         baseLoops + extraForLargeDoc + extraForReferences,
     ));
 
-    const complexity: TaskComplexity = maxLoops >= 10 ? 'complex' : maxLoops >= 5 ? 'moderate' : 'simple';
+    const complexity: TaskComplexity = maxLoops >= 6 ? 'complex' : maxLoops >= 5 ? 'moderate' : 'simple';
     return { complexity, maxLoops };
 }
 
@@ -111,7 +122,7 @@ export function buildVisibleTaskSteps(
 
     for (const tool of plannedToolNames) {
         if (tool === 'web_search') steps.push(`Buscar información en internet`);
-        else if (tool === 'check_link_connectivity') steps.push(`Verificar estado HTTP de los enlaces`);
+        else if (tool === 'verify_links' || tool === 'check_link_connectivity') steps.push(`Verificar estado HTTP de los enlaces`);
         else if (tool === 'audit_all_links') steps.push(`Auditar estado HTTP de todos los enlaces`);
         else if (tool === 'fetch_batch_references') steps.push(`Leer contenido de fuentes por lotes`);
         else if (tool === 'resolve_doi') steps.push(`Resolver metadatos DOI vía Crossref`);

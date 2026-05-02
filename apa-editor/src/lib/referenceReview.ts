@@ -35,7 +35,7 @@ function hasUsableReferenceUrl(url?: string): boolean {
 export function getReferenceReviewFlags(reference: ReferenceReviewInput): ReferenceReviewFlags {
     const hasLink = hasUsableReferenceUrl(reference.url) || !!reference.doi;
     // Una referencia de revista (tiene volumen o DOI) se considera con fuente aunque no tenga publisher/journal explícito
-    const isJournalLike = !!reference.doi || !!reference.volume;
+    const isJournalLike = (!!reference.doi || !!reference.volume) && !!reference.author && !!reference.year && reference.year !== 'n.d.';
     return {
         missingAuthor: !reference.author,
         missingYear: !reference.year || reference.year === 'n.d.',

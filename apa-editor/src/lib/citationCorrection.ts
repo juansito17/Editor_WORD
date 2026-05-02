@@ -367,9 +367,13 @@ function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, see
         const corporate = authors[0].corporate.trim().replace(/\.$/, '');
         const acronym = extractCorporateAcronym(corporate);
         const mentionKey = corporateMentionKey(corporate);
+        const cueAcronym = originalCue.trim().split(/\s+/).at(-1) ?? '';
         if (seenCorporate) {
             const isFirst = !seenCorporate.has(mentionKey);
             seenCorporate.add(mentionKey);
+            if (isUppercaseAcronym(cueAcronym)) {
+                return `${prefix}${cueAcronym}`.replace(/\s+/g, ' ').trim();
+            }
             if (acronym) {
                 const base = isFirst
                     ? `${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()} [${acronym}]`
@@ -379,7 +383,6 @@ function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, see
             return `${prefix}${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()}`.replace(/\s+/g, ' ').trim();
         }
         const bracketed = originalCue.match(/\[[^\]]+\]/)?.[0];
-        const cueAcronym = originalCue.trim().split(/\s+/).at(-1) ?? '';
         const base = bracketed ? `${corporate} ${bracketed}`.trim() : isUppercaseAcronym(cueAcronym) ? cueAcronym : corporate;
         return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
     }

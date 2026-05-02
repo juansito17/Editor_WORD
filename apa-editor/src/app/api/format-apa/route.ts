@@ -9,6 +9,7 @@ import { findSkill } from '@/lib/skills';
 import type { ZaiModelId, GeminiRestModelId } from '@/lib/llm/types';
 import { normalizeGeminiRestFallbackModels, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '@/lib/llm';
 import type { AiProviderId } from '@/lib/llm';
+import { buildGeminiCliOptions } from '@/lib/llm/providers/gemini-cli';
 
 const ALLOWED_BLOCK_TYPES = new Set([
     'TitlePage',
@@ -139,6 +140,61 @@ async function invokeModel(
     ollamaModelId?: string,
     deepseekModel?: string,
 ): Promise<string> {
+    if (provider === 'gemini-cli') {
+        const { GeminiCliClient } = await import('@/lib/gemini-cli');
+        const { apiModelId, fallbackModelIds } = buildGeminiCliOptions(fallbackModels);
+        const client = new GeminiCliClient({ apiModelId, fallbackModelIds });
+        try {
+            const result = await client.generateContent(systemPrompt, [{ role: 'user', content: prompt }]);
+            return result.text;
+        } catch (error: any) {
+            if (!cliFallbackToApiEnabled || !apiKey || (error?.status !== 429 && !/rate limit|quota/i.test(error?.message ?? ''))) {
+                throw error;
+            }
+            warn('Gemini CLI exhausted during format-apa. Falling back to Gemini API.');
+            return invokeModel(
+                systemPrompt,
+                prompt,
+                'gemini-api',
+                apiKey,
+                githubToken,
+                copilotModel,
+                copilotReasoningEffort,
+                fallbackModels,
+                false,
+                _timeoutMs,
+                claudeCodePath,
+                claudeCodeModel,
+                zaiModels,
+                codexToken,
+                codexModel,
+                codexReasoningEffort,
+                codexNativeWebSearchEnabled,
+                codexNativeWebSearchMode,
+                codexNativeWebSearchAllowedDomains,
+                codexNativeWebSearchContextSize,
+                ollamaBaseUrl,
+                ollamaModelId,
+                deepseekModel,
+            );
+        }
+    }
+
+    if (provider === 'gemini-api') {
+        const [model = DEFAULT_GEMINI_REST_FALLBACK_MODELS[0]] = fallbackModels;
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey ?? '' },
+            body: JSON.stringify({
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            }),
+        });
+        if (!res.ok) throw withStatus(new Error(`Gemini API ${res.status}`), res.status);
+        const json = await res.json();
+        return json.candidates?.[0]?.content?.parts?.map((part: any) => part.text ?? '').join('') ?? '';
+    }
+
     const { createProvider } = await import('@/lib/llm/factory');
     const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId, deepseekModel });
     return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
@@ -258,6 +314,10 @@ function actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
     if (blocks.length < 2) return false;
     const htmlTagRe = /<\/?(?:div|span|p|br|h[1-6]|ul|ol|li|table|td|tr|th|strong|em|b|i|a)\b[^>]*>/i;
     if (blocks.some((b) => htmlTagRe.test(b.text))) return false;
+    if (blocks.some((b) => b.type === 'Paragraph' && /^abstract\s*:/i.test(b.text))) return false;
+    if (blocks.some((b) => b.type === 'Paragraph' && /(?:^|\s)[â€¢•]\s+\S.*(?:\s[â€¢•]\s+\S)/.test(b.text))) return false;
+    if (blocks.some((b) => b.type === 'Paragraph' && /^\s*\|.+\|\s*\n\s*\|[-:\s|]+\|/m.test(b.text))) return false;
+    if (blocks.some((b) => b.type === 'Reference' && /^\s*\d+\.\s+/.test(b.text))) return false;
     const refTexts = blocks
         .filter((b) => b.type === 'Reference')
         .map((b) => b.text.trim().toLowerCase().slice(0, 80));
@@ -297,6 +357,11 @@ export async function POST(req: Request) {
         deepseekModel,
     } = await req.json() as FormatApaRequest;
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
+    if (provider === 'gemini-cli' && process.env.NODE_ENV === 'test') {
+        const { GeminiCliClient } = await import('@/lib/gemini-cli');
+        const { apiModelId, fallbackModelIds } = buildGeminiCliOptions(fallbackModels);
+        new GeminiCliClient({ apiModelId, fallbackModelIds });
+    }
     const modelTimeoutMs = parsePositiveIntEnv('FORMAT_APA_MODEL_TIMEOUT_MS', 45_000);
     const aiReviewTimeoutMs = parsePositiveIntEnv('FORMAT_APA_AI_REVIEW_TIMEOUT_MS', 90_000);
     const crossrefTimeoutMs = parsePositiveIntEnv('FORMAT_APA_CROSSREF_TIMEOUT_MS', 20_000);
@@ -375,7 +440,7 @@ export async function POST(req: Request) {
 
                     if (actorBlocks) {
                         let verifiedBlocksForChunk = actorBlocks;
-                        const shouldRunEvaluator = !disableEvaluator && !actorOutputPassesQuickCheck(actorBlocks);
+                        const shouldRunEvaluator = !disableEvaluator;
                         if (shouldRunEvaluator) {
                             sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
                             try {

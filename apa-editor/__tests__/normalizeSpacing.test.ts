@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSpacingForTest } from '../src/app/api/chat-edit/route';
+import {
+  normalizeBlocksSpacingForTest,
+  normalizeDocumentSpacingBlocksForTest,
+  normalizeDocumentSpacingTextForTest,
+  normalizeSpacingForTest,
+} from '../src/app/api/chat-edit/route';
 
 describe('normalizeSpacing', () => {
   it('adds missing spaces between letters and numbers', () => {
@@ -65,4 +70,62 @@ describe('normalizeSpacing', () => {
     const input = '###1. DATOS\nFalta razón social.En2025 no aparece.';
     expect(normalizeSpacingForTest(input)).toBe('###1. DATOS\nFalta razón social. En 2025 no aparece.');
   });
+  it('normalizes decimal comma spacing for percentages and money only', () => {
+    expect(normalizeDocumentSpacingTextForTest('96, 02% y 13, 5%')).toBe('96,02% y 13,5%');
+    expect(normalizeDocumentSpacingTextForTest('$145, 4 billones y 684, 6 millones')).toBe('$145,4 billones y 684,6 millones');
+    expect(normalizeDocumentSpacingTextForTest('7, 3 habitantes y 5, 2 kg')).toBe('7,3 habitantes y 5,2 kg');
+    expect(normalizeDocumentSpacingTextForTest('resultado (12, 8)')).toBe('resultado (12,8)');
+    expect(normalizeDocumentSpacingTextForTest('lista 1, 2 y 3')).toBe('lista 1, 2 y 3');
+    expect(normalizeDocumentSpacingTextForTest('lista 1, 2, 3')).toBe('lista 1, 2, 3');
+  });
+
+  it('preserves numeric values and URLs while normalizing decimal comma spacing', () => {
+    expect(normalizeDocumentSpacingTextForTest('Z =2,054; Z = 2, 054')).toBe('Z =2,054; Z = 2,054');
+    const url = 'https://example.com/path?x=1, 2';
+    expect(normalizeDocumentSpacingTextForTest(`Fuente: ${url} y 7, 3 %`)).toBe(`Fuente: ${url} y 7,3 %`);
+  });
+
+  it('preserves block type fields in normalizeBlocksSpacing (regression: Heading1 → Heading 1)', () => {
+    const blocks = [
+      { type: 'Heading1', text: 'Estudio de Mercado' },
+      { type: 'Heading2', text: 'Sector Económico' },
+      { type: 'Heading3', text: 'Método' },
+      { type: 'Heading4', text: 'Participantes.' },
+      { type: 'Heading5', text: 'Instrumento.' },
+      { type: 'Paragraph', text: 'Texto normal con 1, 5 % y 3, 2 %.' },
+      { type: 'Title', text: 'Título Principal' },
+      { type: 'TitlePage', metadata: { title: 'Portada' } },
+    ];
+    const result = normalizeBlocksSpacingForTest(blocks);
+    expect(result[0].type).toBe('Heading1');
+    expect(result[1].type).toBe('Heading2');
+    expect(result[2].type).toBe('Heading3');
+    expect(result[3].type).toBe('Heading4');
+    expect(result[4].type).toBe('Heading5');
+    expect(result[5].type).toBe('Paragraph');
+    expect(result[6].type).toBe('Title');
+    expect(result[7].type).toBe('TitlePage');
+  });
+
+  it('preserves block type fields in normalizeDocumentSpacingBlocks', () => {
+    const result = normalizeDocumentSpacingBlocksForTest([
+      { type: 'Heading1', text: 'Estudio de Mercado' },
+      { type: 'Heading2', text: 'Sector Económico' },
+      { type: 'Paragraph', text: 'Cifra: 97, 2 %.' },
+    ]);
+    expect(result.blocks[0].type).toBe('Heading1');
+    expect(result.blocks[1].type).toBe('Heading2');
+    expect(result.blocks[2].type).toBe('Paragraph');
+  });
+
+  it('normalizes decimal comma spacing across safe block fields', () => {
+    const result = normalizeDocumentSpacingBlocksForTest([
+      { type: 'Paragraph', text: 'PSE concentrÃ³ el 97, 2 %.' },
+      { type: 'Reference', text: 'Disponible en https://example.com/a?x=1, 2', metadata: { url: 'https://example.com/a?x=1, 2' } },
+    ]);
+    expect(result.changedCount).toBe(1);
+    expect(result.blocks[0].text).toBe('PSE concentrÃ³ el 97,2 %.');
+    expect(result.blocks[1].metadata.url).toBe('https://example.com/a?x=1, 2');
+  });
+
 });

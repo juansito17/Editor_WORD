@@ -62,7 +62,12 @@ import {
     clampPageCount,
     selectPromptVariant,
 } from '@/lib/prompts';
-import { normalizeSpacing as normalizeSharedSpacing } from '@/lib/normalizeSpacing';
+import {
+    normalizeDecimalCommaSpacing as normalizeSharedDecimalCommaSpacing,
+    normalizeAllSpacing as normalizeSharedAllSpacing,
+    normalizeSpacing as normalizeSharedSpacing,
+    buildDecimalCommaFlexibleRegex,
+} from '@/lib/normalizeSpacing';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
 import {
     createThinkingChain,
@@ -1866,6 +1871,67 @@ function normalizeSpacing(text: string): string {
 }
 
 export const normalizeSpacingForTest = normalizeSpacing;
+export const normalizeBlocksSpacingForTest = normalizeBlocksSpacing;
+
+/* spacing normalization is applied generically in normalizeBlocksSpacing. */
+function unusedSpacingNormalizationOnlyRequest(_message: string): boolean {
+    const lower = '';
+    const asksSpacingNormalization = false
+        || false
+        || false
+        || false
+        || false
+        || false
+        || false
+        || false
+        || false;
+    const forbidsBroaderChanges = lower.includes('no modifiques el contenido')
+        || lower.includes('sin modificar ninguna otra parte')
+        || lower.includes('solo la eliminación del espacio tras la coma')
+        || lower.includes('solo la eliminacion del espacio tras la coma')
+        || lower.includes('solo espacios')
+        || lower.includes('solo corrige espacios')
+        || lower.includes('solo normaliza espacios');
+    return asksSpacingNormalization && forbidsBroaderChanges;
+}
+
+function normalizeDocumentSpacingText(text: string): string {
+    return normalizeSharedDecimalCommaSpacing(text);
+}
+
+function normalizeDocumentSpacingBlocks(blocks: any[]): { blocks: any[]; changedCount: number } {
+    const skipKeys = new Set(['url', 'doi', 'href', 'src', 'id', 'chartSpec', 'commentIds', 'type']);
+    let changedCount = 0;
+    const walk = (value: unknown, key: string | number | null): unknown => {
+        if (typeof value === 'string') {
+            if (typeof key === 'string' && skipKeys.has(key)) return value;
+            const normalized = normalizeDocumentSpacingText(value);
+            if (normalized !== value) changedCount++;
+            return normalized;
+        }
+        if (Array.isArray(value)) return value.map(item => walk(item, null));
+        if (value && typeof value === 'object') {
+            const out: Record<string, unknown> = {};
+            for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+                out[childKey] = walk(childValue, childKey);
+            }
+            return out;
+        }
+        return value;
+    };
+    return { blocks: blocks.map(block => walk(block, null)), changedCount };
+}
+
+export const normalizeDocumentSpacingTextForTest = normalizeDocumentSpacingText;
+export const normalizeDocumentSpacingBlocksForTest = normalizeDocumentSpacingBlocks;
+
+function isDecimalCommaSpacingPatch(search: string, replace: string): boolean {
+    const decimalTokenRe = /\d+,\s*\d+\s*%?/gu;
+    const searchTokens = Array.from(search.matchAll(decimalTokenRe), match => normalizeDocumentSpacingText(match[0]).replace(/\s+/g, ''));
+    const replaceTokens = Array.from(replace.matchAll(decimalTokenRe), match => normalizeDocumentSpacingText(match[0]).replace(/\s+/g, ''));
+    if (searchTokens.length === 0 || replaceTokens.length === 0) return false;
+    return searchTokens.length === replaceTokens.length && searchTokens.every((token, index) => token === replaceTokens[index]);
+}
 
 export function formatReviewReportForChat(text: string): string {
     let result = text.replace(/\r\n/g, '\n').trim();
@@ -1927,10 +1993,10 @@ export function formatReviewReportForChat(text: string): string {
  */
 function normalizeBlocksSpacing(blocks: any[]): any[] {
     // Campos que NO deben normalizarse (URLs, DOIs, identificadores)
-    const skipKeys = new Set(['url', 'doi', 'href', 'src', 'id', 'chartSpec', 'commentIds']);
+    const skipKeys = new Set(['url', 'doi', 'href', 'src', 'id', 'chartSpec', 'commentIds', 'type']);
     function walk(val: unknown, key: string | number | null): unknown {
         if (typeof val === 'string' && !(typeof key === 'string' && skipKeys.has(key))) {
-            return normalizeSpacing(val);
+            return normalizeSharedAllSpacing(val);
         }
         if (Array.isArray(val)) return val.map((v, i) => walk(v, i));
         if (val && typeof val === 'object') {
@@ -2005,16 +2071,64 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
         }
         return op;
     }).filter(op => op && typeof op.op === 'string');
-    // Si el AI declaro ops_are_sequential, corregir drift de indices antes de aplicar
-    const valid = opsAreSequential ? reindexOps(rawOps) : rawOps;
+    // Por defecto los LLMs calculan indices contra el snapshot original que vieron.
+    // Reindexar evita que deletes/inserts previos desplacen las operaciones siguientes.
+    const valid = opsAreSequential === false ? rawOps : reindexOps(rawOps);
 
+    // Auto-promote: convierte cada patch_text/patch_text_all que solo corrige espaciado
+    // decimal (coma+espacio) a normalize_decimal_commas, que usa regex estructural y no
+    // necesita search exacto. Esto evita que el LLM falle al fabricar frases de memoria.
+    for (let i = 0; i < valid.length; i++) {
+        const op = valid[i];
+        if (op.op === 'normalize_decimal_commas') continue;
+        if ((op.op === 'patch_text' || op.op === 'patch_text_all') && isDecimalCommaSpacingPatch(op.search, op.replace)) {
+            valid[i] = {
+                op: 'normalize_decimal_commas',
+                indices: typeof op.index === 'number' && op.index >= 0 ? [op.index] : undefined,
+                type: op.type,
+                required: true,
+            };
+        }
+    }
 
     for (const op of valid) {
-        if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
+        if (op.op === 'normalize_decimal_commas') {
+            const targets = Array.isArray(op.indices)
+                ? new Set(op.indices.filter((idx: unknown): idx is number => typeof idx === 'number'))
+                : null;
+            const expectedType = typeof op.type === 'string' ? op.type : undefined;
+            let changed = 0;
+            for (let i = 0; i < result.length; i++) {
+                if (targets && !targets.has(i)) continue;
+                if (expectedType && result[i]?.type !== expectedType) continue;
+                const patched = normalizeDocumentSpacingBlocks([result[i]]).blocks[0];
+                if (JSON.stringify(patched) !== JSON.stringify(result[i])) {
+                    result[i] = patched;
+                    changed++;
+                    appliedCount++;
+                }
+            }
+            if (changed === 0 && op.required === true) {
+                // Si los bloques ya estaban normalizados, contar como aplicada (la intención era correcta)
+                const scopeBlocks = targets && targets.size > 0
+                    ? result.filter((_, idx) => targets.has(idx))
+                    : (expectedType ? result.filter(b => b?.type === expectedType) : result);
+                if (scopeBlocks.length > 0 && normalizeDocumentSpacingBlocks(scopeBlocks).changedCount === 0) {
+                    appliedCount++;
+                } else {
+                    const scope = targets ? ` en bloques ${Array.from(targets).join(', ')}` : '';
+                    const w = `Op normalize_decimal_commas: no encontró espacios tras coma decimal${scope}. Op sin cambios.`;
+                    warnings.push(w);
+                    warn('applyOps', w);
+                }
+            }
+        } else if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
             if (op.index >= 0 && op.index < result.length) {
                 // Guard opcional: si expect_type no coincide, saltar la op
                 if (op.expect_type && result[op.index]?.type !== op.expect_type) {
-                    const w = `Op modify[${op.index}]: bloque es tipo "${result[op.index]?.type}", esperado "${op.expect_type}". Op omitida.`;
+                    const actualText = typeof result[op.index]?.text === 'string'
+                        ? result[op.index].text.slice(0, 100) : '(sin texto)';
+                    const w = `Op modify[${op.index}]: bloque es tipo "${result[op.index]?.type}", esperado "${op.expect_type}". Op omitida. Texto real del bloque: "${actualText}". Si necesitas editar este bloque, usa el tipo correcto o elimina expect_type.`;
                     warnings.push(w);
                     warn('applyOps', w);
                 } else {
@@ -2028,6 +2142,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         warn('applyOps', w);
                     } else {
                         result[op.index] = {
+                            ...original,
                             ...op.block,
                             commentIds: op.block.commentIds ?? original?.commentIds,
                         };
@@ -2139,6 +2254,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         // Edición legítima: búsqueda sustancial con cambio de tamaño proporcionado.
                         // Ej: corregir citas APA en un párrafo largo manteniendo el contenido.
                         result[targetIdx] = {
+                            ...original,
                             ...op.block,
                             commentIds: op.block.commentIds ?? original?.commentIds,
                         };
@@ -2150,6 +2266,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     }
                 } else {
                     result[targetIdx] = {
+                        ...original,
                         ...op.block,
                         commentIds: op.block.commentIds ?? original?.commentIds,
                     };
@@ -2191,6 +2308,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
 
                     // Fallback 2: normalizar espaciado (agregar espacios faltantes entre letras/dígitos,
                     // después de comas, etc.) — resuelve "para2026" vs "para 2026"
+                    const decimalCommaRe = buildDecimalCommaFlexibleRegex(op.search);
+                    if (decimalCommaRe?.test(normalizedVal)) {
+                        return normalizedVal.replace(decimalCommaRe, op.replace);
+                    }
+
                     const spacedSearch = normalizeSpacing(normalizedSearch);
                     if (spacedSearch !== normalizedSearch) {
                         if (normalizedVal.includes(spacedSearch)) {
@@ -2231,6 +2353,12 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 }
             }
             if (changed === 0) {
+                const scopedBlocks = expectedType ? result.filter((b: any) => b?.type === expectedType) : result;
+                const alreadyDecimalNormalized = normalizeDocumentSpacingBlocks(scopedBlocks).changedCount === 0;
+                if (isDecimalCommaSpacingPatch(op.search, op.replace) && alreadyDecimalNormalized) {
+                    appliedCount++;
+                    continue;
+                }
                 const scope = expectedType ? ` en bloques ${expectedType}` : '';
                 const w = `Op patch_text_all: frase "${op.search.slice(0, 60)}" no encontrada${scope}. Op omitida.`;
                 warnings.push(w);
@@ -2343,6 +2471,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
 
                         // Fallback: normalizar espaciado (agregar espacios faltantes entre letras/dígitos,
                         // después de comas, paréntesis, etc.) y buscar en el texto normalizado del bloque.
+                        const decimalCommaRe = buildDecimalCommaFlexibleRegex(ptSearch);
+                        if (decimalCommaRe?.test(valNorm)) {
+                            return valNorm.replace(decimalCommaRe, ptReplace);
+                        }
+
                         const spacedSearch = normalizeSpacing(normalizeUnicode(ptSearch));
                         const valWS = normalizeWS(val);
                         const spacedNorm = normalizeWS(spacedSearch);
@@ -2386,6 +2519,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 };
                 const patched = applyPatch(blk) as typeof blk;
                 if (JSON.stringify(patched) === JSON.stringify(blk)) {
+                    const blockAlreadyDecimalNormalized = normalizeDocumentSpacingBlocks([blk]).changedCount === 0;
+                    if (isDecimalCommaSpacingPatch(ptSearch, ptReplace) && blockAlreadyDecimalNormalized) {
+                        appliedCount++;
+                        continue;
+                    }
                     const w = `Op patch_text[${ptIdx}]: frase "${ptSearch.slice(0, 60)}" no encontrada en el bloque. Op omitida.`;
                     warnings.push(w);
                     warn('applyOps', w);
@@ -2407,7 +2545,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             // Interceptación estricta: forzar siempre que las Referencias vayan al final del todo,
             // sin importar el índice que haya calculado la IA, para evitar que queden en medio del texto.
             let insertAt: number;
-            if (op.block.type === 'Reference') {
+            if (op.block.type === 'Reference' && typeof op.after !== 'number') {
                 insertAt = result.length;
             } else {
                 const after = typeof op.after === 'number' ? op.after : result.length - 1;
@@ -4555,6 +4693,7 @@ export interface RunEditLoopResult {
     loopCount: number;
     exitReason: string;
     blocksModifiedByTools: boolean;
+    toolWarnings: string[];
 }
 
 export interface RunEditLoopParams {
@@ -4652,6 +4791,7 @@ function buildTextToolDescriptions(tools: ToolDeclaration[]): string {
         '- ¿Necesitas leer el contenido real de un bloque? → read_blocks',
         '- ¿Necesitas encontrar un patrón específico? → grep_search o search_document',
         '- ¿Necesitas aplicar un cambio puntual en texto EXACTO que ya leíste? → edit_document (el oldText debe ser LITERAL del documento)',
+        '- ¿Necesitas solo eliminar espacios tras coma decimal en cifras? → usa edit_document con op:"normalize_decimal_commas" e indices opcionales; NO uses patch_text literal para ese caso.',
         'No uses herramientas que no sean necesarias para la tarea del usuario.',
         '',
         'IMPORTANTE: correct_in_text_citations, correct_references y fix_merged_words analizan el documento ESTRUCTURALMENTE. Úsalas para correcciones masivas. NO uses edit_document con patch_text para corregir citas o referencias — el patch_text requiere una frase LITERAL exacta del documento y fallará si no coincide carácter por carácter.',
@@ -4856,9 +4996,45 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let usedSpecializedCorrection = false;
     let blocksModifiedByTools = false;
     let forceFinalNoTools = false;
+    let loopLimit = maxLoops;
+    const hardLoopLimit = 35;
+    const toolWarnings: string[] = [];
+    let warningRepairAttempts = 0;
+    const MAX_WARNING_REPAIR_ATTEMPTS = 2;
     const readBlockCoverage = new Set<number>();
-    const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'web_search', 'web_fetch', 'check_link_connectivity', 'resolve_doi', 'get_document_stats']);
+    const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'web_search', 'web_fetch', 'check_link_connectivity', 'get_document_stats']);
     const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words']);
+    const resultLooksLikeError = (result: string) => /^\s*error\b/i.test(result);
+    const resultLooksLikeWarning = (callName: string, result: string) => {
+        if (callName !== 'edit_document') return false;
+        return /EDICI[ÓO]N PARCIAL|Advertencias:|Op .*omitida|rechazada|no se pudo aplicar/i.test(result);
+    };
+    const hasMeaningfulToolProgress = (calls: ToolCall[]) => calls.some(call => {
+        // edit_document is handled by blocksModifiedByTools (which checks actual applied count).
+        // Counting it here would extend the loop even when 0 ops were applied.
+        if (call.name === 'edit_document') return false;
+        // Correction tools are also covered by blocksModifiedByTools.
+        if (correctionToolNames.has(call.name)) return false;
+        // Inspection tools do not constitute progress.
+        if (inspectionToolNames.has(call.name)) return false;
+        // Any other tool (verify_reference_content_APA7, fetch_batch_references, skills,
+        // plan_long_form_writing, ask_clarification, etc.) counts as meaningful.
+        return true;
+    });
+    const resultLooksModified = (callName: string, result: string) => {
+        if (resultLooksLikeError(result)) return false;
+        if (callName === 'edit_document') {
+            const match = result.match(/(\d+)\s*\/\s*(\d+)\s+operaciones ejecutadas/i);
+            return match ? Number(match[1]) > 0 : true;
+        }
+        if (callName === 'enforce_parenthetical_citations') {
+            return !/ya estaban|sin cambios/i.test(result);
+        }
+        if (correctionToolNames.has(callName)) {
+            return !/sin cambios|no se detectaron|ya estaban/i.test(result);
+        }
+        return false;
+    };
     // Acumula resultados de herramientas de corrección para el resumen final dinámico
     const toolResultLog: { name: string; summary: string }[] = [];
     const getReadCoverage = () => {
@@ -4879,18 +5055,18 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         };
     };
 
-    while (loopCount < maxLoops) {
+    while (loopCount < loopLimit) {
         const toolCallsThisTurn: ToolCall[] = [];
         textBuffer = '';
         rawBuffer = '';
 
         // ── Emit progress: LLM deciding ──
-        info(`[single-loop] Ronda ${loopCount + 1}/${maxLoops}: consultando LLM...`);
+        info(`[single-loop] Ronda ${loopCount + 1}/${loopLimit}: consultando LLM...`);
         await send({
             reasoning_step: {
                 phase: 'plan',
                 stepIndex: loopCount,
-                label: `Ronda ${loopCount + 1}/${maxLoops}`,
+                label: `Ronda ${loopCount + 1}/${loopLimit}`,
                 detail: 'El LLM está decidiendo si necesita herramientas o generar la respuesta final...',
                 status: 'running',
             },
@@ -4982,7 +5158,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const looksLikeTextToolCall = /<[\|｜][^>]*(tool_calls?|invoke)[^>]*>/i.test(trimmedBuffer)
                 || /<\/[\|｜][^>]*(tool_calls?|invoke)[^>]*>/i.test(trimmedBuffer)
                 || trimmedBuffer.includes('DSML');
-            if (forceFinalNoTools && looksLikeTextToolCall && loopCount < maxLoops - 1) {
+            if (forceFinalNoTools && looksLikeTextToolCall && loopCount < loopLimit - 1) {
                 warn(`[single-loop] Ronda ${loopCount + 1}: DeepSeek generó tool call textual con herramientas deshabilitadas. Reintentando cierre textual.`);
                 messages.push({
                     role: 'user',
@@ -4999,7 +5175,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 loopCount++;
                 continue;
             }
-            if (looksLikeTruncatedToolCalls && loopCount < maxLoops - 1) {
+            if (looksLikeTruncatedToolCalls && loopCount < loopLimit - 1) {
                 warn(`[single-loop] Ronda ${loopCount + 1}: respuesta truncada (posible tool call de texto) — raw="${trimmedBuffer.slice(0, 200)}". Reintentando ronda.`);
                 messages.push({
                     role: 'user',
@@ -5016,30 +5192,6 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     ].join('\n'),
                 });
                 // Also capture this as rawBuffer so text mode parser has a chance next round
-                loopCount++;
-                continue;
-            }
-
-            // AR-4: If the LLM hasn't called ANY tools and we're early in the loop,
-            // remind it firmly that tools are the only way to modify the document.
-            if (!reviewOnly && allToolCalls.length === 0 && loopCount < maxLoops - 1 && blocks && blocks.length > 0) {
-                warn(`[single-loop] Ronda ${loopCount + 1}: LLM aún no ha llamado herramientas (intento ${loopCount + 1}). Inyectando recordatorio.`);
-                messages.push({
-                    role: 'user',
-                    content: [
-                        'Para modificar el documento necesitas usar las herramientas. No puedes corregir el texto solo describiendo lo que harías.',
-                        '',
-                        'Llama AHORA las herramientas que correspondan a la tarea:',
-                        '- correct_in_text_citations para corregir citas intratextuales',
-                        '- correct_references para corregir referencias bibliográficas',
-                        '- fix_merged_words para separar palabras pegadas',
-                        '- edit_document para cambios puntuales',
-                        '- web_search si necesitas información actualizada',
-                        '- read_blocks si necesitas leer bloques específicos',
-                        '',
-                        'No generes ---JSON--- ni ---EXPLICACIÓN--- hasta que las herramientas hayan aplicado los cambios.',
-                    ].join('\n'),
-                });
                 loopCount++;
                 continue;
             }
@@ -5067,6 +5219,32 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 loopCount++;
                 continue;
             }
+            if (!reviewOnly && toolWarnings.length > 0 && warningRepairAttempts < MAX_WARNING_REPAIR_ATTEMPTS && loopCount < hardLoopLimit - 1) {
+                const nextLoopLimit = Math.max(loopLimit, Math.min(hardLoopLimit, loopCount + 2));
+                if (nextLoopLimit > loopLimit) {
+                    loopLimit = nextLoopLimit;
+                    warn(`[single-loop] Extendiendo limite de rondas a ${loopLimit}/${hardLoopLimit} por advertencias de edicion antes del cierre`);
+                }
+                warningRepairAttempts++;
+                textBuffer = '';
+                messages.push({
+                    role: 'user',
+                    content: [
+                        '[REPARACION REQUERIDA] No generes cierre final todavia.',
+                        'Hay advertencias de herramientas de edicion: algunas operaciones no se aplicaron.',
+                        '',
+                        toolWarnings.slice(-3).map(w => `- ${w}`).join('\n'),
+                        '',
+                        'Debes hacer una de estas dos cosas ahora:',
+                        '1. Si todavia faltan cambios concretos, lee los bloques exactos necesarios y aplica SOLO las correcciones pendientes con edit_document usando el texto actual del documento.',
+                        '2. Si una advertencia ya no aplica o no puede corregirse con los datos disponibles, genera un cierre final que indique explicitamente que la ejecucion queda incompleta y enumere que puntos no pudieron verificarse o aplicarse.',
+                        '',
+                        'No afirmes que todos los problemas fueron corregidos mientras existan advertencias sin resolver.',
+                    ].join('\n'),
+                });
+                loopCount++;
+                continue;
+            }
             exitReason = 'llm_finished';
             info(`[single-loop] Ronda ${loopCount + 1}: LLM terminó herramientas — generando respuesta final`);
             await send({
@@ -5083,7 +5261,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         }
 
         // ── Emit progress: tools chosen ──
-        info(`[single-loop] Ronda ${loopCount + 1}/${maxLoops}: herramientas → ${toolCallsThisTurn.map(tc => tc.name).join(', ')}`);
+        info(`[single-loop] Ronda ${loopCount + 1}/${loopLimit}: herramientas → ${toolCallsThisTurn.map(tc => tc.name).join(', ')}`);
         await send({
             reasoning_step: {
                 phase: 'plan',
@@ -5141,11 +5319,17 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
                 // Reuse per-tool limits from guardToolResult (head+tail, tool-specific)
                 result = guardToolResult(result, call.name);
+                if (resultLooksLikeError(result)) status = 'error';
 
                 const elapsed = Date.now() - t0;
                 info(`[single-loop] ${call.name} → ${status === 'ok' ? 'OK' : 'ERROR'} en ${elapsed}ms (${result.length} chars)`);
-                if (status === 'ok' && (correctionToolNames.has(call.name) || call.name === 'edit_document' || call.name === 'enforce_parenthetical_citations')) {
+                if (status === 'ok' && resultLooksModified(call.name, result)) {
                     blocksModifiedByTools = true;
+                }
+                if (resultLooksLikeError(result) || resultLooksLikeWarning(call.name, result)) {
+                    toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
+                } else if (call.name === 'edit_document' && status === 'ok') {
+                    toolWarnings.length = 0;
                 }
                 // Registrar resultado de herramientas de corrección para el resumen final
                 if (status === 'ok' && correctionToolNames.has(call.name)) {
@@ -5234,8 +5418,13 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
                 const elapsed = Date.now() - t0;
                 info(`[single-loop] ${call.name} → OK en ${elapsed}ms (${result.length} chars)`);
-                if (correctionToolNames.has(call.name) || call.name === 'edit_document' || call.name === 'enforce_parenthetical_citations') {
+                if (resultLooksModified(call.name, result)) {
                     blocksModifiedByTools = true;
+                }
+                if (resultLooksLikeError(result) || resultLooksLikeWarning(call.name, result)) {
+                    toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
+                } else if (call.name === 'edit_document') {
+                    toolWarnings.length = 0;
                 }
                 // Registrar resultado de herramientas de corrección para el resumen final
                 if (correctionToolNames.has(call.name)) {
@@ -5250,7 +5439,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         detail: `Completado · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
                         toolName: call.name,
                         status: 'completed',
-                        outcome: 'ok',
+                        outcome: resultLooksLikeError(result) ? 'failed' : 'ok',
                     },
                 });
 
@@ -5377,20 +5566,45 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             }
         }
 
+        const nextRoundWouldExhaustLimit = loopCount + 1 >= loopLimit;
+        const canExtendLoop = !reviewOnly
+            && nextRoundWouldExhaustLimit
+            && loopLimit < hardLoopLimit
+            && !textBuffer.trim()
+            && (blocksModifiedByTools || toolWarnings.length > 0 || hasMeaningfulToolProgress(toolCallsThisTurn));
+        if (canExtendLoop) {
+            loopLimit++;
+            warn(`[single-loop] Extendiendo limite de rondas a ${loopLimit}/${hardLoopLimit} por progreso o advertencias pendientes`);
+            messages.push({
+                role: 'user',
+                content: [
+                    `[EXTENSION CONTROLADA] Se concedio una ronda extra (${loopLimit}/${hardLoopLimit}) porque hubo progreso, herramientas ejecutadas o advertencias pendientes.`,
+                    'Prioridad ahora:',
+                    '- Si faltan ediciones concretas, aplica solo esas ediciones con edit_document usando texto exacto ya leido.',
+                    '- Si ya no faltan ediciones, genera el cierre final con ---JSON--- {"ops": []} y ---EXPLICACION---.',
+                    '- No reinicies la investigacion ni repitas lecturas salvo que sea imprescindible para corregir una advertencia concreta.',
+                ].join('\n'),
+            });
+        }
+
         loopCount++;
     }
 
-    // If the loop exhausted all rounds with tool-modified blocks but no final text,
-    // synthesize a closing response so the caller always gets a useful explanation.
     if (!textBuffer.trim() && blocksModifiedByTools) {
         exitReason = exitReason || 'max_loops';
         const correctionDetails = toolResultLog.length > 0
-            ? toolResultLog.map(r => `• **${r.name.replace(/_/g, ' ')}**: ${r.summary}`).join('\n')
-            : 'Las ediciones fueron aplicadas mediante las herramientas de corrección.';
-        textBuffer = `---JSON---\n{"ops": []}\n---EXPLICACIÓN---\nSe alcanzó el límite de iteraciones, pero las correcciones solicitadas fueron aplicadas al documento.\n\n${correctionDetails}`;
-        warn(`[single-loop] Synthesized fallback response after max_loops with modified blocks`);
+            ? toolResultLog.map(r => `- **${r.name.replace(/_/g, ' ')}**: ${r.summary}`).join('\n')
+            : 'Se aplicaron algunas ediciones mediante herramientas, pero el cierre final no fue generado por el modelo.';
+        textBuffer = [
+            '---JSON---',
+            '{"ops": []}',
+            `---EXPLICACI${String.fromCharCode(211)}N---`,
+            'Se alcanzo el limite de iteraciones antes de una verificacion final. El documento incluye las ediciones que si se aplicaron, pero la ejecucion debe tratarse como incompleta hasta revisar los pendientes.',
+            '',
+            correctionDetails,
+        ].join('\n');
+        warn(`[single-loop] Synthesized incomplete fallback response after max_loops with modified blocks`);
     }
-
     // Strip any unprocessed tool call/result markers from the final text.
     // Uses indexOf instead of regex — immune to encoding quirks, invisible chars,
     // catastrophic backtracking, and other regex edge cases.
@@ -5401,7 +5615,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         warn(`[single-loop] Final text became empty after stripping. Raw textBuffer (${textBuffer.length} chars): ${JSON.stringify(textBuffer.slice(0, 300))}`);
     }
 
-    return { text: cleanText, blocks: normalizeBlocksSpacing(blocks), toolCalls: allToolCalls, loopCount, exitReason, blocksModifiedByTools };
+    return { text: cleanText, blocks: normalizeBlocksSpacing(blocks), toolCalls: allToolCalls, loopCount, exitReason, blocksModifiedByTools, toolWarnings };
 }
 
 /**
@@ -5592,6 +5806,33 @@ export async function POST(req: Request) {
 
 
             const hasDocument = Array.isArray(blocks) && blocks.length > 0;
+            if (false) {
+                info('[disabled-direct-edit]');
+                await send({ status: 'thinking' });
+                const chain = createThinkingChain();
+                const directStep = addStep(chain, {
+                    phase: 'execute',
+                    label: 'Corrección directa',
+                    detail: 'Normalizando espaciado seguro sin usar LLM ni herramientas externas',
+                    status: 'running',
+                });
+                await send({ reasoning_step: directStep });
+                const directResult = normalizeDocumentSpacingBlocks(blocks);
+                await send({
+                    reasoning_step: {
+                        ...directStep,
+                        status: 'completed',
+                        outcome: 'ok',
+                        detail: `${directResult.changedCount} campo(s) normalizado(s)`,
+                    },
+                });
+                await send({
+                    blocks: directResult.blocks,
+                    explanation: 'Hecho.',
+                });
+                await writer.close();
+                return;
+            }
             const focalIndices = new Set<number>([
                 ...((selectionContext as { blockIndices?: number[] } | null)?.blockIndices ?? []),
                 ...((solvingComment as { blockIndices?: number[] } | null)?.blockIndices ?? []),
@@ -5886,6 +6127,9 @@ export async function POST(req: Request) {
                                 if (appliedOps === 0 && rawOps.length > 0) {
                                     return `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}`;
                                 }
+                                if (applyResult.warnings?.length > 0) {
+                                    return `EDICIÓN PARCIAL: ${appliedOps}/${rawOps.length} operaciones ejecutadas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                }
                                 return `Operaciones aplicadas con éxito. ${appliedOps}/${rawOps.length} operaciones ejecutadas.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
                             }
                             return 'Error: edit_document requiere un arreglo ops con al menos una operación ejecutable.';
@@ -6103,6 +6347,16 @@ export async function POST(req: Request) {
                     if (loopResult.blocksModifiedByTools) {
                         blocksModifiedByTools = true;
                     }
+                    const loopCompletionWarnings: string[] = [];
+                    if (loopResult.exitReason === 'max_loops') {
+                        loopCompletionWarnings.push('Se alcanzÃ³ el lÃ­mite de iteraciones antes de una finalizaciÃ³n normal; trata la ejecuciÃ³n como incompleta hasta verificar los puntos pendientes.');
+                    }
+                    if (loopResult.toolWarnings.length > 0) {
+                        loopCompletionWarnings.push(`Advertencias de herramientas:\n${loopResult.toolWarnings.map(w => `- ${w}`).join('\n')}`);
+                    }
+                    const loopCompletionWarningSuffix = loopCompletionWarnings.length > 0
+                        ? `\n\nâš ï¸ ${loopCompletionWarnings.join('\n\n')}`
+                        : '';
 
                     // ── Parse the final response ──
                     const finalText = loopResult.text;
@@ -6176,9 +6430,10 @@ export async function POST(req: Request) {
                             return;
                         }
 
-                        const explanation = reviewOnly
+                        const explanation = (reviewOnly
                             ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim())))
-                            : normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim()));
+                            : normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim())))
+                            + loopCompletionWarningSuffix;
 
                         // Emit memory_set if declared
                         if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
@@ -6220,7 +6475,12 @@ export async function POST(req: Request) {
                             finalBlocks = blocks!;
                         }
 
-                        const doneStep = addStep(chain, { phase: 'reflect', label: 'Completado', detail: 'Respuesta generada con single-LLM-loop', outcome: 'ok' });
+                        const doneStep = addStep(chain, {
+                            phase: 'reflect',
+                            label: loopCompletionWarnings.length > 0 ? 'Completado con advertencias' : 'Completado',
+                            detail: 'Respuesta generada con single-LLM-loop',
+                            outcome: loopCompletionWarnings.length > 0 ? 'failed' : 'ok',
+                        });
                         await send({ reasoning_step: doneStep });
 
                         const warningsSuffix = opsWarnings.length > 0
@@ -6244,9 +6504,10 @@ export async function POST(req: Request) {
                     // No JSON found — send as plain text (but preserve tool-modified blocks)
                     const doneStep2 = addStep(chain, { phase: 'reflect', label: 'Completado', detail: 'Respuesta en texto plano', outcome: 'ok' });
                     await send({ reasoning_step: doneStep2 });
-                    const plainExplanation = reviewOnly
+                    const plainExplanation = (reviewOnly
                         ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim())))
-                        : normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim()));
+                        : normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim())))
+                        + loopCompletionWarningSuffix;
                     const fallbackBlocks = blocksModifiedByTools ? blocks! : null;
                     await send({
                         blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks) : null,
@@ -7052,6 +7313,9 @@ export async function POST(req: Request) {
                                     editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${cumulativePlannerOps.length}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
                                 } else {
                                     editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedOps} de ${opsCount} operaciones. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
+                                }
+                                if (applyResult.warnings?.length > 0 && appliedOps > 0) {
+                                    editResult = `EDICIÓN PARCIAL: se ejecutaron ${appliedOps} de ${opsCount} operaciones, pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}`;
                                 }
                             } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
                                 info(`[edit_document] Llamada explícita sin operaciones (ops=[]). No se requiere aplicar cambios.`);

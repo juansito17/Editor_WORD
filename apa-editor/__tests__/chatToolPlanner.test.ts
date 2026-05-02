@@ -1139,4 +1139,131 @@ describe('chat tool planner', () => {
         expect(isRetryableSubagentError(overloadError)).toBe(true);
         expect(isRetryableSubagentError(authError)).toBe(false);
     });
+
+    it('should not report verified success when max loops are exhausted after partial edits', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+
+        const llmProvider = {
+            async *stream() {
+                yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                    name: 'edit_document',
+                    args: { ops: [{ op: 'patch_text', search: 'x', replace: 'y' }] },
+                });
+            },
+            complete: vi.fn(),
+        };
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'corrige' }],
+            tools: [{ name: 'edit_document', description: 'edit', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [{ type: 'Paragraph', text: 'original' }],
+            maxLoops: 1,
+            send: vi.fn(),
+            executeTool: vi.fn(async () => 'Operaciones aplicadas con Ã©xito. 1/2 operaciones ejecutadas. Advertencias: Op patch_text: no se encontrÃ³ bloque. Op omitida.'),
+            mode: 'native',
+        });
+
+        expect(result.exitReason).toBe('max_loops');
+        expect(result.blocksModifiedByTools).toBe(true);
+        expect(result.loopCount).toBeGreaterThan(1);
+        expect(result.toolWarnings.join('\n')).toContain('Advertencias');
+        expect(result.text).toContain('debe tratarse como incompleta');
+        expect(result.text).not.toContain('las correcciones solicitadas fueron aplicadas');
+    });
+
+    it('should extend the loop once to allow a final response after edits', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+        let streamCount = 0;
+
+        const llmProvider = {
+            async *stream() {
+                streamCount++;
+                if (streamCount === 1) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: { ops: [{ op: 'patch_text', search: 'x', replace: 'y' }] },
+                    });
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACIÃ“N---\nCierre final generado.';
+            },
+            complete: vi.fn(),
+        };
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'corrige' }],
+            tools: [{ name: 'edit_document', description: 'edit', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [{ type: 'Paragraph', text: 'original' }],
+            maxLoops: 1,
+            send: vi.fn(),
+            executeTool: vi.fn(async () => 'Operaciones aplicadas con Ã©xito. 1/1 operaciones ejecutadas.'),
+            mode: 'native',
+        });
+
+        expect(streamCount).toBe(2);
+        expect(result.exitReason).toBe('llm_finished');
+        expect(result.text).toContain('Cierre final generado');
+    });
+
+    it('should not accept a final response while edit warnings still need repair', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+        let streamCount = 0;
+
+        const llmProvider = {
+            async *stream() {
+                streamCount++;
+                if (streamCount === 1) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: { ops: [{ op: 'patch_text', search: 'x', replace: 'y' }] },
+                    });
+                    return;
+                }
+                if (streamCount === 2) {
+                    yield '---JSON---\n{"ops":[]}\n---EXPLICACIÃ“N---\nTodos corregidos.';
+                    return;
+                }
+                if (streamCount === 3) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: { ops: [{ op: 'patch_text', search: 'current', replace: 'fixed' }] },
+                    });
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACIÃ“N---\nCierre posterior a reparacion.';
+            },
+            complete: vi.fn(),
+        };
+        const executeTool = vi.fn(async () => {
+            if (executeTool.mock.calls.length === 1) {
+                return 'Operaciones aplicadas con Ã©xito. 1/2 operaciones ejecutadas. Advertencias: Op patch_text: no se encontrÃ³ bloque. Op omitida.';
+            }
+            return 'Operaciones aplicadas con Ã©xito. 1/1 operaciones ejecutadas.';
+        });
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'corrige' }],
+            tools: [{ name: 'edit_document', description: 'edit', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [{ type: 'Paragraph', text: 'original' }],
+            maxLoops: 2,
+            send: vi.fn(),
+            executeTool,
+            mode: 'native',
+        });
+
+        expect(streamCount).toBe(4);
+        expect(executeTool).toHaveBeenCalledTimes(2);
+        expect(result.exitReason).toBe('llm_finished');
+        expect(result.toolWarnings).toHaveLength(0);
+        expect(result.text).toContain('Cierre posterior a reparacion');
+    });
 });

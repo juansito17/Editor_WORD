@@ -188,7 +188,6 @@ function normalizeSourceType(ref: ReferenceMetadata): string {
             // APA 7: If it has an edition or a specific publisher, it's better represented as a Book/Report in Word
             // to ensure those fields are actually rendered in the bibliography.
             if (hasEdition) return 'Book';
-            if (hasPublisher) return 'Report';
             return 'InternetSite';
         default:
             if (hasEdition) return 'Book';
@@ -668,7 +667,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
 
         if (bookSectionTail) {
             return {
-                type: 'BookSection',
+                type: 'Book',
                 author,
                 year,
                 title,
@@ -967,6 +966,7 @@ function parseCitationRuns(
             // gracias al switch \n añadido en cm.instr que suprime el autor
             runs.push(new TextRun({ text: cm.authorText + ' ', ...runProps }));
             runs.push(new SimpleField(cm.instr, cm.yearText!));
+            runs.push(new TextRun({ text: cm.fullText, ...runProps, vanish: true }));
         } else {
             runs.push(new SimpleField(cm.instr, cm.fullText));
         }
@@ -1142,7 +1142,7 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
             if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
             return word.toLowerCase();
         });
-        const cleanTitle = apaTitleCase(m.title.replace(/^(Tabla|Table)\s+\d+[\.:]?\s*/i, '').trim());
+        const cleanTitle = m.title.replace(/^(Tabla|Table)\s+\d+[\.:]?\s*/i, '').trim();
         // Table Number (Bold) — estilo Caption para que Word lo detecte en tabla de tablas
         docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `${lang === 'en' ? 'Table' : 'Tabla'} ${tableIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
         // Table Title (Italicized) below the number
@@ -1187,7 +1187,7 @@ async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<str
             if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
             return word.toLowerCase();
         });
-        const cleanTitle = apaTitleCase(m.title.replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, '').trim());
+        const cleanTitle = m.title.replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, '').trim();
         docxContent.push(new Paragraph({
             style: 'Caption',
             children: [new TextRun({ text: `${lang === 'en' ? 'Figure' : 'Figura'} ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true })],

@@ -261,7 +261,6 @@ export function recordToolCallResults(
 
     // Detectar si la ronda misma tool que la anterior (umbral más agresivo)
     const currentRoundToolName = calls.length === 1 ? calls[0].name : null;
-    const isRepeatTool = currentRoundToolName !== null && currentRoundToolName === state.lastRoundToolName;
     state.lastRoundToolName = currentRoundToolName;
 
     if (calls.length > 0) {
@@ -272,7 +271,7 @@ export function recordToolCallResults(
             state.noProgressRounds++;
         }
         // Para repetición de misma tool consecutiva: threshold más agresivo (1 ronda)
-        if (isRepeatTool && state.noProgressWarningThreshold > 1) {
+        if (false && state.noProgressWarningThreshold > 1) {
             // Guardar threshold original y bajar temporalmente para la siguiente comprobación
             // Nota: se aplica en checkNoProgressWarning comparando con threshold reducido
             state.noProgressRounds = Math.max(state.noProgressRounds, state.noProgressWarningThreshold);

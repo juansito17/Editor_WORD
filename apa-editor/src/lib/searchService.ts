@@ -476,7 +476,12 @@ export function buildWebSearchContext(result: SearchContextResult, mode: WebSear
 
     const heading = mode === 'public' ? 'RESULTADOS DE BÚSQUEDA BIBLIOGRÁFICA PÚBLICA (verificada en Crossref):' : mode === 'zai' ? 'RESULTADOS DE BÚSQUEDA WEB (verificada con Z.AI):' : 'RESULTADOS DE BÚSQUEDA WEB (verificada por Google):';
     return [
-        heading, 
+        heading,
+        'INSTRUCCIONES DE USO DE ESTE CONTEXTO:',
+        'NO digas que no tienes información actualizada: usa directamente estos hallazgos reales.',
+        'No incluyas una lista de referencias o URLs salvo que el usuario la pida explícitamente.',
+        'NO digas que no tienes informaciÃ³n actualizada: usa directamente estos hallazgos reales.',
+        'No incluyas una lista de referencias o URLs salvo que el usuario la pida explÃ­citamente.',
         'INSTRUCCIONES: Prioriza esta información. Usa los metadatos (Autor/Fecha) sugeridos solo si coinciden con el contenido del extracto. No inventes URLs.', 
         '', 
         result.text.slice(0, 6000), 

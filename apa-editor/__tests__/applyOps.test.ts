@@ -281,3 +281,89 @@ describe('Invariante de seguridad: applyOps no debe destruir el documento', () =
         expect(result).toHaveLength(12);
     });
 });
+
+describe('applyOps - busqueda tolerante con coma decimal', () => {
+    it('patch_text corrige porcentajes aunque el documento tenga espacio tras la coma decimal', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const result = applyOps(
+            [{ type: 'Paragraph', text: 'La cifra fue documentada en el 96, 02% de las microempresas y 13, 5% restante.' }],
+            [{
+                op: 'patch_text',
+                search: 'documentada en el 96,02% de las microempresas y 13,5% restante',
+                replace: 'documentada en el 96,02% de las microempresas y 13,5% restante',
+            }],
+        );
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings).toHaveLength(0);
+        expect(result.blocks[0].text).toContain('96,02%');
+        expect(result.blocks[0].text).toContain('13,5%');
+    });
+
+    it('patch_text corrige Z aunque el search no tenga el espacio decimal defectuoso', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const result = applyOps(
+            [{ type: 'Paragraph', text: 'Se uso un nivel de confianza del 96 % (Z =2, 054), un margen de error.' }],
+            [{
+                op: 'patch_text',
+                search: 'un nivel de confianza del 96 % (Z =2,054), un margen de error',
+                replace: 'un nivel de confianza del 96 % (Z =2,06), un margen de error',
+            }],
+        );
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings).toHaveLength(0);
+        expect(result.blocks[0].text).toContain('Z =2,06');
+        expect(result.blocks[0].text).not.toContain('2, 054');
+    });
+
+    it('patch_text_all corrige todas las ocurrencias con espacio tras coma decimal', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const result = applyOps(
+            [{ type: 'Paragraph', text: 'Mujeres 50, 7% y hombres 49, 3%.' }],
+            [
+                { op: 'patch_text_all', search: '50,7%', replace: '50,7%' },
+                { op: 'patch_text_all', search: '49,3%', replace: '49,3%' },
+            ],
+        );
+
+        expect(result.appliedCount).toBe(2);
+        expect(result.warnings).toHaveLength(0);
+        expect(result.blocks[0].text).toBe('Mujeres 50,7% y hombres 49,3%.');
+    });
+
+    it('normalize_decimal_commas corrige por estructura sin depender de search literal ni indices antiguos', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const result = applyOps(
+            [
+                { type: 'Paragraph', text: 'Ventas 11, 1 % y operaciones 19, 9 %.' },
+                { type: 'Paragraph', text: 'Estratos 1, 2 y 3 sin decimales.' },
+            ],
+            [{ op: 'normalize_decimal_commas' }],
+        );
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings).toHaveLength(0);
+        expect(result.blocks[0].text).toBe('Ventas 11,1 % y operaciones 19,9 %.');
+        expect(result.blocks[1].text).toBe('Estratos 1, 2 y 3 sin decimales.');
+    });
+
+    it('patch_text decimal redundante no falla si el bloque ya quedo normalizado aunque el search tenga una palabra distinta', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const result = applyOps(
+            [{ type: 'Paragraph', text: 'lo que representó un crecimiento del 11,1% en valor y del 19,9% en operaciones frente a 2024.' }],
+            [{
+                op: 'patch_text',
+                index: 0,
+                search: 'un crecimiento del 11,1 % en valor y del 19,9 % en operacion',
+                replace: 'un crecimiento del 11,1% en valor y del 19,9% en operacion',
+            }],
+        );
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings).toHaveLength(0);
+        expect(result.blocks[0].text).toContain('11,1%');
+        expect(result.blocks[0].text).toContain('19,9%');
+        expect(result.blocks[0].text).toContain('operaciones');
+    });
+});
