@@ -88,7 +88,6 @@ function buildOpenAIMessages(
         if (msg.parts && msg.parts.length > 0) {
             const assistantToolCalls: OpenAIToolCall[] = [];
             const toolResults: Array<{ role: string; tool_call_id: string; content: string }> = [];
-            const textParts: string[] = [];
 
             for (let pi = 0; pi < msg.parts.length; pi++) {
                 const part = msg.parts[pi] as any;
@@ -116,21 +115,9 @@ function buildOpenAIMessages(
                         tool_call_id: toolCallId,
                         content: responseContent,
                     });
-                } else if (part.text && typeof part.text === 'string' && part.text.trim()) {
-                    // Collect text parts (wrap-up instructions, warnings, etc.) that accompany function responses
-                    textParts.push(part.text.trim());
                 }
-            }
-
-            // Prepend accumulated text parts (instructions/warnings) to the first tool result
-            // so the LLM sees them alongside the tool output. Without this, critical
-            // "usa edit_document AHORA" instructions are silently dropped.
-            if (textParts.length > 0 && toolResults.length > 0) {
-                const prefix = textParts.join('\n\n');
-                toolResults[0] = {
-                    ...toolResults[0],
-                    content: prefix + '\n\n' + toolResults[0].content,
-                };
+                // Text parts are no longer mixed with functionResponse parts —
+                // instructions arrive as separate plain-text messages.
             }
 
             if (assistantToolCalls.length > 0) {

@@ -5489,8 +5489,9 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 .join('\n');
 
             // Si esta ronda ejecutó herramientas de corrección especializadas,
-            // incluir el mensaje de cierre COMO PARTE del mismo mensaje (no separado)
-            // para que el LLM lo vea primero y no lo ignore.
+            // generar instrucciones de cierre como MENSAJE SEPARADO (nunca mezclado
+            // con functionResponse parts). Esto evita que los providers tengan que
+            // separar texto de tool results manualmente.
             const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'audit_in_text_citations', 'find_unused_references'];
             const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionTools.includes(tc.name));
             const wrapUpNative = usedCorrectionTool
@@ -5512,13 +5513,21 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 ].join('\n')
                 : '';
 
+            // Tool results: functionResponse parts only, no text mixing
             messages.push({
                 role: 'user',
-                content: wrapUpNative ? wrapUpNative + '\n\n' + responseContent : responseContent,
-                parts: wrapUpNative
-                    ? [{ text: wrapUpNative }, ...functionResponseParts]
-                    : functionResponseParts,
+                content: responseContent,
+                parts: functionResponseParts,
             });
+
+            // Instructions as a SEPARATE user message — never mixed with parts.
+            // Each provider serializes this cleanly without needing workarounds.
+            if (wrapUpNative) {
+                messages.push({
+                    role: 'user',
+                    content: wrapUpNative,
+                });
+            }
         }
 
         // ── Detección de rounds repetitivos de inspección ──
