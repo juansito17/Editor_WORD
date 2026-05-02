@@ -42,6 +42,46 @@ describe('normalizeChatMarkdown', () => {
     );
   });
 
+  it('compacts markdown tables broken by blank lines', () => {
+    expect(normalizeChatMarkdown('|\n\n| Problema | Ubicación |\n\n|\n\n---|----------|-----------|\n\n|\n\n1 | Texto | Bloque 1 |')).toBe(
+      '| N.º | Problema | Ubicación |\n| --- | --- | --- |\n| 1 | Texto | Bloque 1 |',
+    );
+  });
+
+  it('repairs assistant tables split by standalone pipes', () => {
+    expect(normalizeChatMarkdown('|\n\n| Problema | Ubicación |\n|\n---|----------|-----------|\n|\n1 | Horas con espacio extra | Encabezados 2 y 3 |')).toBe(
+      '| N.º | Problema | Ubicación |\n| --- | --- | --- |\n| 1 | Horas con espacio extra | Encabezados 2 y 3 |',
+    );
+  });
+
+  it('repairs APA audit tables with orphan pipe rows around the table', () => {
+    const input = [
+      'Lo que NO cumple APA 7',
+      '|',
+      '',
+      '| Problema | UbicaciÃ³n |',
+      '|',
+      '',
+      '--- | --- | --- |',
+      '',
+      '|',
+      '',
+      '1 | Horas con espacio extra tras los dos puntos | Encabezados 2 y 3 |',
+      '',
+      '| --- |',
+      '',
+      'Lo que SÃ cumple',
+    ].join('\n');
+
+    expect(normalizeChatMarkdown(input)).toBe([
+      'Lo que NO cumple APA 7',
+      '| N.º | Problema | UbicaciÃ³n |',
+      '| --- | --- | --- |',
+      '| 1 | Horas con espacio extra tras los dos puntos | Encabezados 2 y 3 |',
+      'Lo que SÃ cumple',
+    ].join('\n'));
+  });
+
   it('separates known summary section titles glued to the next sentence', () => {
     expect(normalizeChatMarkdown('CorrecciÃ³n de formato en citaEn el bloque')).toBe(
       'CorrecciÃ³n de formato en cita\n\nEn el bloque',

@@ -1934,7 +1934,7 @@ function isDecimalCommaSpacingPatch(search: string, replace: string): boolean {
 }
 
 export function formatReviewReportForChat(text: string): string {
-    let result = text.replace(/\r\n/g, '\n').trim();
+    let result = fixMarkdownTablesInText(text.replace(/\r\n/g, '\n')).trim();
     if (!result) return result;
 
     result = result
@@ -1944,7 +1944,7 @@ export function formatReviewReportForChat(text: string): string {
         .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')
         .replace(/([.!?])(\s*\d+\.\s+[A-ZÁÉÍÓÚÑ])/g, '$1\n\n$2')
         .replace(/\s*✓\s*---/g, ' ✓\n\n')
-        .replace(/\n?\s*---\s*\n?/g, '\n\n')
+        .replace(/(^|\n)\s*---\s*(?=\n|$)/g, '$1\n')
         .replace(/(^|\n)(#{3,4}\s+[^\n*]+)\*\*/g, '$1$2')
         .replace(/(^|\n)(\d+\.\d+(?:\.\d+)?\s+[^\n:]{2,120}:?)/g, '$1#### $2')
         .replace(/(^|\n)(\d+\.\s+[A-ZÁÉÍÓÚÑ][^\n:]{2,120})/g, '$1### $2')
@@ -4858,6 +4858,7 @@ function fixMarkdownTablesInText(text: string): string {
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
         const line = rawLine.trimEnd();
+        const trimmed = line.trim();
         const pipeCount = (line.match(/\|/g) || []).length;
 
         if (pipeCount >= 3 && line.includes('||')) {
@@ -4910,6 +4911,28 @@ function fixMarkdownTablesInText(text: string): string {
 
             // Asegurar línea en blanco después de la tabla
             output.push('');
+        } else if (isBrokenMarkdownTableStart(trimmed)) {
+            const block: string[] = [];
+            while (i < lines.length) {
+                const current = lines[i].trim();
+                const isBlank = current === '';
+                const isTableLine = current.includes('|') || /^[|:\-\s]+$/.test(current);
+                if (!isBlank && !isTableLine) break;
+                block.push(lines[i]);
+                i++;
+            }
+            i--;
+
+            const repaired = repairBrokenMarkdownTableBlock(block);
+            if (repaired) {
+                if (output.length > 0 && output[output.length - 1].trim() !== '') {
+                    output.push('');
+                }
+                output.push(repaired);
+                output.push('');
+            } else {
+                output.push(...block.map(row => row.trimEnd()).filter(row => row.trim() !== '|'));
+            }
         } else if (pipeCount >= 2) {
             // ── Línea con pipes pero sin || — podría ser una fila de tabla normal ──
             output.push(line);
@@ -4919,6 +4942,72 @@ function fixMarkdownTablesInText(text: string): string {
     }
 
     return output.join('\n');
+}
+
+function isBrokenMarkdownTableStart(line: string): boolean {
+    if (!line) return false;
+    if (line === '|') return true;
+    if (line.startsWith('|') && line.includes('|')) return true;
+    return /^[|:\-\s]+$/.test(line);
+}
+
+function repairBrokenMarkdownTableBlock(block: string[]): string | null {
+    const rows = block
+        .map(row => row.trim())
+        .filter(row => row !== '' && row !== '|');
+
+    const pipeRows = rows.filter(row => row.includes('|'));
+    if (pipeRows.length < 2) return null;
+
+    const separatorIndex = rows.findIndex(isMarkdownTableSeparatorRow);
+    if (separatorIndex <= 0) return null;
+
+    const separatorCells = countMarkdownTableCells(rows[separatorIndex]);
+    const headerCells = countMarkdownTableCells(rows[separatorIndex - 1]);
+    const firstDataRow = rows.slice(separatorIndex + 1).find(row => row.includes('|'));
+    const firstDataCell = firstDataRow
+        ?.replace(/^\|/, '')
+        .split('|')[0]
+        ?.trim();
+
+    const normalizedRows = rows
+        .filter((row, rowIndex) => rowIndex <= separatorIndex || !isMarkdownTableSeparatorRow(row))
+        .map(row => {
+            const trimmed = row.trim();
+            if (isMarkdownTableSeparatorRow(trimmed)) {
+                return `| ${Array.from({ length: countMarkdownTableCells(trimmed) }, () => '---').join(' | ')} |`;
+            }
+            const withLeadingPipe = trimmed.startsWith('|') ? trimmed : `| ${trimmed}`;
+            return withLeadingPipe.endsWith('|') ? withLeadingPipe : `${withLeadingPipe} |`;
+        });
+
+    if (
+        separatorCells === headerCells + 1 &&
+        firstDataCell &&
+        /^\d+\.?$/.test(firstDataCell)
+    ) {
+        normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.º |');
+    }
+
+    return normalizedRows.join('\n');
+}
+
+function countMarkdownTableCells(line: string): number {
+    return splitMarkdownTableCells(line).length;
+}
+
+function splitMarkdownTableCells(line: string): string[] {
+    return line
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map(cell => cell.trim())
+        .filter(Boolean);
+}
+
+function isMarkdownTableSeparatorRow(line: string): boolean {
+    const cells = splitMarkdownTableCells(line);
+    return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
 }
 
 /**

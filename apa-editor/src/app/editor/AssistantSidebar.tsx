@@ -727,6 +727,134 @@ function separateGluedMarkdownTables(text: string): string {
     .join('\n');
 }
 
+function compactBrokenMarkdownTableBlocks(text: string): string {
+  if (!text.includes('|')) return text;
+  const lines = text.split('\n');
+  const output: string[] = [];
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index];
+    const tableLike = line.trim().startsWith('|') || /^[\s|:-]+$/.test(line.trim());
+    if (!tableLike) {
+      output.push(line);
+      index += 1;
+      continue;
+    }
+
+    const block: string[] = [];
+    while (index < lines.length) {
+      const current = lines[index];
+      const trimmed = current.trim();
+      const isBlank = trimmed === '';
+      const isTableLine = trimmed.includes('|') || /^[|:-]+$/.test(trimmed);
+      if (!isBlank && !isTableLine) break;
+      block.push(current);
+      index += 1;
+    }
+
+    const needsRepair = block.some(row => {
+      const trimmed = row.trim();
+      return trimmed === '' || trimmed === '|' || (trimmed.includes('|') && !trimmed.startsWith('|'));
+    });
+    let compacted = block
+      .map(row => row.trim())
+      .filter(row => row !== '' && row !== '|');
+    const pipeRows = compacted.filter(row => row.includes('|'));
+    if (needsRepair && pipeRows.length >= 2) {
+      compacted = normalizeBrokenTableRows(compacted);
+      output.push(compacted.join('\n'));
+    } else {
+      output.push(...block);
+    }
+  }
+
+  return output.join('\n');
+}
+
+function countPipeCells(line: string): number {
+  return line
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map(cell => cell.trim())
+    .filter(Boolean).length;
+}
+
+function isSeparatorRow(line: string): boolean {
+  const cells = line
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map(cell => cell.trim())
+    .filter(Boolean);
+  return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
+
+function normalizeBrokenTableRows(rows: string[]): string[] {
+  const separatorIndex = rows.findIndex(isSeparatorRow);
+  if (separatorIndex <= 0) return rows;
+
+  const separatorCells = countPipeCells(rows[separatorIndex]);
+  const headerCells = countPipeCells(rows[separatorIndex - 1]);
+  const firstDataRow = rows.slice(separatorIndex + 1).find(row => row.includes('|'));
+  const firstDataCell = firstDataRow
+    ?.replace(/^\|/, '')
+    .split('|')[0]
+    ?.trim();
+  const rowsForNormalization = rows.filter((row, rowIndex) => (
+    rowIndex <= separatorIndex || !isSeparatorRow(row.trim())
+  ));
+
+  const normalizedRows = rowsForNormalization.map(row => {
+    const trimmed = row.trim();
+    if (isSeparatorRow(trimmed)) return `| ${Array.from({ length: countPipeCells(trimmed) }, () => '---').join(' | ')} |`;
+    const withLeadingPipe = trimmed.startsWith('|') ? trimmed : `| ${trimmed}`;
+    return withLeadingPipe.endsWith('|') ? withLeadingPipe : `${withLeadingPipe} |`;
+  });
+
+  if (
+    separatorCells === headerCells + 1 &&
+    firstDataCell &&
+    /^\d+\.?$/.test(firstDataCell)
+  ) {
+    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.º |');
+  }
+
+  return normalizedRows;
+}
+
+function cleanupOrphanPipeRows(text: string): string {
+  if (!text.includes('|')) return text;
+  const lines = text.split('\n');
+  const output: string[] = [];
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const trimmed = lines[index].trim();
+    const previous = output[output.length - 1]?.trim() ?? '';
+    const next = lines[index + 1]?.trim() ?? '';
+    const previousIsTableRow = previous.includes('|') && previous !== '|';
+    const nextIsTableRow = next.includes('|') && next !== '|';
+
+    if (trimmed === '|') {
+      continue;
+    }
+
+    if (
+      /^\|\s*:?-{3,}:?\s*\|$/.test(trimmed) &&
+      !previousIsTableRow &&
+      !nextIsTableRow
+    ) {
+      output.push('---');
+      continue;
+    }
+
+    output.push(lines[index]);
+  }
+
+  return output.join('\n');
+}
+
 function normalizeGluedLists(text: string): string {
   const dash = '[-\u2010-\u2015\u2212]';
   return text
@@ -836,7 +964,7 @@ function normalizeBoldQuestionBlocks(text: string): string {
 }
 
 export function normalizeChatMarkdown(text: string): string {
-  return autolinkBareUrls(convertTabbedBlocksToMarkdownTables(normalizeGluedNumberedLists(normalizeGluedLists(normalizeBoldQuestionBlocks(separateClosingSummary(separateKnownSummaryTitles(separateGluedMarkdownTables(text))))))))
+  return autolinkBareUrls(convertTabbedBlocksToMarkdownTables(normalizeGluedNumberedLists(normalizeGluedLists(normalizeBoldQuestionBlocks(separateClosingSummary(separateKnownSummaryTitles(cleanupOrphanPipeRows(compactBrokenMarkdownTableBlocks(separateGluedMarkdownTables(text))))))))))
     .replace(/([^\n#])(\s*#{1,6}\s+)/g, '$1\n\n$2')
     .replace(/([^\n#])(\s*#{1,6})(?=[^#\s])/g, '$1\n\n$2')
     .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')

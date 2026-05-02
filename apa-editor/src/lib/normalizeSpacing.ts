@@ -11,7 +11,7 @@ export function normalizeSpacing(text: string): string {
     result = result.replace(/(\p{L})(\d)/gu, '$1 $2');
     result = result.replace(/(\d)(\p{L})/gu, '$1 $2');
     result = result.replace(/([.!?])(\p{Lu})/gu, '$1 $2');
-    result = result.replace(/([;:])(\p{L}|\d)/gu, '$1 $2');
+    result = result.replace(/((?<!\d):|;)(\p{L}|\d)/gu, '$1 $2');
     result = result.replace(/,(\p{L})/gu, ', $1');
     result = result.replace(/(\p{L}),(\d)/gu, '$1, $2');
     result = result.replace(/([)\]}])(\p{L}|\d)/gu, '$1 $2');

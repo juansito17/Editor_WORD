@@ -43,4 +43,39 @@ describe('formatReviewReportForChat', () => {
       '| 2 | Formato | Todo el documento | Ausencia de numeración |',
     ].join('\n'));
   });
+
+  it('repairs malformed pipe tables before formatting the review report', () => {
+    const input = [
+      'Lo que NO cumple APA 7',
+      '|',
+      '',
+      '| Problema | Ubicación |',
+      '|',
+      '',
+      '--- | --- | --- |',
+      '',
+      '|',
+      '',
+      '1 | Horas con espacio extra tras los dos puntos | Encabezados 2 y 3 |',
+      '',
+      '|',
+      '',
+      '2 | Encabezados numerados | Bloques 4,6,13,20 |',
+      '',
+      'Lo que SÍ cumple',
+      'La jerarquía de encabezados es correcta.',
+    ].join('\n');
+
+    expect(formatReviewReportForChat(input)).toBe([
+      'Lo que NO cumple APA 7',
+      '',
+      '| N.º | Problema | Ubicación |',
+      '| --- | --- | --- |',
+      '| 1 | Horas con espacio extra tras los dos puntos | Encabezados 2 y 3 |',
+      '| 2 | Encabezados numerados | Bloques 4,6,13,20 |',
+      '',
+      'Lo que SÍ cumple',
+      'La jerarquía de encabezados es correcta.',
+    ].join('\n'));
+  });
 });

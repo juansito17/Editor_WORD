@@ -31,6 +31,14 @@ describe('normalizeSpacing', () => {
     expect(normalizeSpacingForTest('lista{a}2')).toBe('lista {a} 2');
   });
 
+  it('preserves colon in time patterns and ratios (no space after colon between digits)', () => {
+    expect(normalizeSpacingForTest('11:00am')).toBe('11:00 am');
+    expect(normalizeSpacingForTest('11:00 am')).toBe('11:00 am');
+    expect(normalizeSpacingForTest('a las 3:00pm')).toBe('a las 3:00 pm');
+    expect(normalizeSpacingForTest('ratio 3:1')).toBe('ratio 3:1');
+    expect(normalizeSpacingForTest('Hora:11:00pm')).toBe('Hora: 11:00 pm');
+  });
+
   it('preserves already-correct spacing', () => {
     const input = 'El mercado objetivo incluye 216 encuestas, 96 % de confianza y margen de error 7 %.';
     expect(normalizeSpacingForTest(input)).toBe(input);

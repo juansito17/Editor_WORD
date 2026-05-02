@@ -325,9 +325,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         return false;
     });
 
-    try {
-        fs.writeFileSync('c:\\Users\\juanu\\Downloads\\Editor_WORD\\apa-editor\\DEBUG_BLOCKS.json', JSON.stringify({ inputBlocks: input.blocks, referencesNeedingReview }, null, 2));
-    } catch { /* ignore */ }
+
 
     if (referencesNeedingReview.length === 0) {
         return { blocks: input.blocks, explanation: 'No se encontraron bloques de tipo Reference en el documento. Las referencias pueden estar guardadas como párrafos. Intenta reescribir o resubir el documento para que el parser las detecte.', modifiedBlocks: 0, updates: [] };
