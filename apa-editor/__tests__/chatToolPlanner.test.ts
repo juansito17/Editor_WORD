@@ -919,6 +919,7 @@ describe('chat tool planner', () => {
             .mockResolvedValueOnce({
                 title: 'Fuente A ampliada',
                 text: 'Contenido detallado de la fuente A con datos verificables y contexto académico.',
+                resolvedUrl: 'https://example.com/a',
             })
             .mockRejectedValueOnce(new Error('timeout'));
 
@@ -946,6 +947,7 @@ describe('chat tool planner', () => {
         vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
             title: 'Fuente A ampliada',
             text: 'Contenido estable de la fuente A para cache local.',
+            resolvedUrl: 'https://example.com/a',
         });
 
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');
@@ -966,6 +968,7 @@ describe('chat tool planner', () => {
         vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
             title: 'Fuente pública',
             text: 'Contenido de la fuente pública.',
+            resolvedUrl: 'https://example.com/public',
         });
 
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');

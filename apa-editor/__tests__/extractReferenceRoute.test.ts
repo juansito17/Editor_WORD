@@ -71,7 +71,7 @@ describe('extract-reference route', () => {
         vi.mocked(tools.isSsrfBlocked).mockReturnValue(false);
         vi.mocked(tools.extractDoi).mockReturnValue('10.1234/example');
         vi.mocked(tools.resolveDoi).mockRejectedValue(new Error('doi lookup failed'));
-        vi.mocked(tools.fetchUrlText).mockResolvedValue({ title: 'Example Page', text: 'Readable content' });
+        vi.mocked(tools.fetchUrlText).mockResolvedValue({ title: 'Example Page', text: 'Readable content', resolvedUrl: 'https://example.com/page' });
 
         const { POST } = await import('../src/app/api/extract-reference/route');
         const req = new Request('http://localhost/api/extract-reference', {

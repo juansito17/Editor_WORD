@@ -344,7 +344,7 @@ async function enrichWebSearchResult(result: Awaited<ReturnType<typeof webSearch
         const inputBudget = tier === 'academic' ? 8000 : 3000;
         const excerpt = await extractRelevantExcerpt(fetched.text.slice(0, inputBudget), query, apiKey);
         if (!excerpt) return null;
-        const entry = { title: fetched.title || source.title, uri: source.uri, excerpt, metadata: fetched.metadata } satisfies SourceExcerpt;
+        const entry = { title: fetched.title || source.title, uri: fetched.resolvedUrl, excerpt, metadata: fetched.metadata } satisfies SourceExcerpt;
 
         setCachedSourceExcerpt(entry);
         return entry;
@@ -459,16 +459,16 @@ export function buildWebSearchContext(result: SearchContextResult, mode: WebSear
         ].join('\n');
     }
 
-    const sourcesList = result.sources.slice(0, 8).map((s, i) => `[${i + 1}] ${s.title} — ${s.uri}`).join('\n');
+    const sourcesList = result.sources.slice(0, 8).map((s, i) => `[${i + 1}] ${s.title}\n    URL_EXACTA: "${s.uri}"`).join('\n');
     const excerpts = (result.sourceExcerpts ?? []).map((entry, index) => {
         const metaLines = [];
         if (entry.metadata?.author) metaLines.push(`AUTOR SUGERIDO: ${entry.metadata.author}`);
         if (entry.metadata?.date) metaLines.push(`FECHA SUGERIDA: ${entry.metadata.date}`);
         if (entry.metadata?.siteName) metaLines.push(`SITIO: ${entry.metadata.siteName}`);
-        
+
         return [
-            `[${index + 1}] ${entry.title}`, 
-            `URL: ${entry.uri}`, 
+            `[${index + 1}] ${entry.title}`,
+            `URL_EXACTA (copiar textualmente): "${entry.uri}"`,
             ...metaLines,
             `EXTRACTO: ${entry.excerpt}`
         ].join('\n');
@@ -480,15 +480,14 @@ export function buildWebSearchContext(result: SearchContextResult, mode: WebSear
         'INSTRUCCIONES DE USO DE ESTE CONTEXTO:',
         'NO digas que no tienes información actualizada: usa directamente estos hallazgos reales.',
         'No incluyas una lista de referencias o URLs salvo que el usuario la pida explícitamente.',
-        'NO digas que no tienes informaciÃ³n actualizada: usa directamente estos hallazgos reales.',
-        'No incluyas una lista de referencias o URLs salvo que el usuario la pida explÃ­citamente.',
-        'INSTRUCCIONES: Prioriza esta información. Usa los metadatos (Autor/Fecha) sugeridos solo si coinciden con el contenido del extracto. No inventes URLs.', 
+        'INSTRUCCIONES: Prioriza esta información. Usa los metadatos (Autor/Fecha) sugeridos solo si coinciden con el contenido del extracto.',
+        'REGLA DE URLs: Las URLs marcadas como URL_EXACTA son las UNICAS URLs validas. Copialas textualmente, caracter por caracter, incluyendo TODO el path. NO las reconstruyas desde el titulo, NO las infieras, NO las modifiques.',
         '', 
         result.text.slice(0, 6000), 
         '', 
-        'FUENTES REALES:', 
-        sourcesList || 'Sin URLs.', 
-        excerpts ? '\nEXTRACTOS DE FUENTES (Evidencia citable):' : '', 
+        'FUENTES REALES (URLs verificadas — usar EXACTAMENTE como aparecen):',
+        sourcesList || 'Sin URLs.',
+        excerpts ? '\nEXTRACTOS DE FUENTES (Evidencia citable — URLs verificadas):' : '', 
         excerpts
     ].filter(Boolean).join('\n');
 }

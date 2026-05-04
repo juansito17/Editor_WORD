@@ -210,7 +210,7 @@ export interface UrlContentMetadata {
   siteName?: string;
 }
 
-export async function fetchUrlText(url: string): Promise<{ text: string; title: string; metadata?: UrlContentMetadata }> {
+export async function fetchUrlText(url: string): Promise<{ text: string; title: string; resolvedUrl: string; metadata?: UrlContentMetadata }> {
   if (isSsrfBlocked(url)) throw new Error('URL bloqueada por politica de seguridad.');
 
   const doFetch = async (userAgent: string) => {
@@ -231,11 +231,20 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   }
 
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  // Capturar la URL real después de todos los redirects.
+  // Crítico cuando la URL de entrada es un proxy de Google Grounding:
+  //   https://vertexaisearch.cloud.google.com/grounding-api-redirect/... → URL real
+  const resolvedUrl = res.url;
+  if (resolvedUrl !== url) {
+    info(`fetchUrlText: redirect resuelto — de proxy Google a URL real: ${resolvedUrl}`);
+  } else if (resolvedUrl.includes('vertexaisearch.cloud.google.com')) {
+    warn(`fetchUrlText: resolvedUrl sigue siendo proxy de Google para ${url}`);
+  }
   const contentType = res.headers.get('content-type') || '';
   if (contentType.toLowerCase().includes('application/pdf')) {
     const buffer = Buffer.from(await res.arrayBuffer());
     const text = await extractPdfText(buffer, 20);
-    return { text, title: url.split('/').pop() || url };
+    return { text, title: url.split('/').pop() || url, resolvedUrl };
   }
   let html = '';
   if (res.body) {
@@ -279,7 +288,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     warn(`fetchUrlText: HTML still too large after sanitize (${sanitizedHtml.length} chars), using regex markdown fallback for ${url}`);
     const md = htmlToMarkdown(sanitizedHtml);
     const text = stripInvisibleUnicode(md.text);
-    return { text: text.slice(0, 12000), title: md.title || url, metadata };
+    return { text: text.slice(0, 12000), title: md.title || url, resolvedUrl, metadata };
   }
 
   // Try Readability for clean extraction
@@ -297,7 +306,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     const article = reader.parse();
     if (article?.textContent) {
       const text = stripInvisibleUnicode(normalizeWhitespace(article.textContent));
-      return { text: text.slice(0, 12000), title: article.title || metadata.title || url, metadata };
+      return { text: text.slice(0, 12000), title: article.title || metadata.title || url, resolvedUrl, metadata };
     }
   } catch (e) {
     warn(`fetchUrlText: JSDOM/Readability failed for ${url}:`, e);
@@ -306,7 +315,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   // Last resort: regex markdown extraction from sanitized HTML
   const md = htmlToMarkdown(sanitizedHtml);
   const text = stripInvisibleUnicode(md.text);
-  return { text: text.slice(0, 8000), title: md.title || metadata.title || url, metadata };
+  return { text: text.slice(0, 8000), title: md.title || metadata.title || url, resolvedUrl, metadata };
 }
 
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {

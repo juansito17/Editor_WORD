@@ -74,6 +74,22 @@ describe('normalizeSpacing', () => {
     expect(normalizeSpacingForTest(input)).toBe('| N.º | Tipo | Sección |\n|---|---|---|\n|1|Omisión|Portada|');
   });
 
+  it('preserves single-letter + digit model designations (upper and lower case)', () => {
+    expect(normalizeSpacingForTest('S25')).toBe('S25');
+    expect(normalizeSpacingForTest('I5')).toBe('I5');
+    expect(normalizeSpacingForTest('i5')).toBe('i5');
+    expect(normalizeSpacingForTest('i5-12450H')).toBe('i5-12450H');
+    expect(normalizeSpacingForTest('S25 Ultra')).toBe('S25 Ultra');
+    expect(normalizeSpacingForTest('Core i5')).toBe('Core i5');
+    expect(normalizeSpacingForTest('X1 Carbon')).toBe('X1 Carbon');
+  });
+
+  it('adds space between years in multiple citations', () => {
+    expect(normalizeSpacingForTest('(Autor, 2024,2025)')).toBe('(Autor, 2024, 2025)');
+    expect(normalizeSpacingForTest('2024,2025')).toBe('2024, 2025');
+    expect(normalizeSpacingForTest('(Cámara Colombiana de Comercio Electrónico, 2024,2025)')).toBe('(Cámara Colombiana de Comercio Electrónico, 2024, 2025)');
+  });
+
   it('normalizes mixed review text without touching line breaks', () => {
     const input = '###1. DATOS\nFalta razón social.En2025 no aparece.';
     expect(normalizeSpacingForTest(input)).toBe('###1. DATOS\nFalta razón social. En 2025 no aparece.');

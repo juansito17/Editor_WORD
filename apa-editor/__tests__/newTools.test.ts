@@ -167,6 +167,7 @@ describe('executeTool — web_fetch', () => {
         vi.mocked(referenceTools.fetchUrlText).mockResolvedValueOnce({
             title: 'Página de prueba',
             text: 'Este es el contenido recuperado de la página web.',
+            resolvedUrl: 'https://example.com/articulo',
         });
 
         const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
@@ -252,6 +253,7 @@ describe('executeTool - reference content tools', () => {
         vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
             title: 'Fuente consultada',
             text: 'Contenido sobre comercio electronico y datos verificables de la fuente.',
+            resolvedUrl: 'https://example.com/ref-10',
         });
 
         const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
@@ -276,6 +278,7 @@ describe('executeTool - reference content tools', () => {
         vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
             title: 'Fuente puntual',
             text: 'La fuente contiene autor, ano, titulo y evidencia relevante para validar APA 7.',
+            resolvedUrl: 'https://example.com/ref-0',
         });
 
         const { executeToolForTest } = await import('../src/app/api/chat-edit/route');

@@ -1,3 +1,4 @@
+import { info } from '../../logger';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 
@@ -313,16 +314,16 @@ export class DeepSeekProvider implements LLMProvider {
         // ── Native tool calling (OpenAI format) ──
         const tools = options?.tools;
         const hasTools = Array.isArray(tools) && tools.length > 0;
-        console.log(`[deepseek] stream() model=${this.model} msgs=${requestMessages.length} hasTools=${hasTools} toolCount=${hasTools ? tools!.length : 0}`);
+        info(`[deepseek] stream() model=${this.model} msgs=${requestMessages.length} hasTools=${hasTools} toolCount=${hasTools ? tools!.length : 0}`);
         if (hasTools) {
             requestBody.tools = convertToolsToOpenAI(tools!);
             const tc = convertToolChoice(options?.toolChoice);
             if (tc !== undefined) {
                 requestBody.tool_choice = tc;
             }
-            console.log(`[deepseek] tools sent: ${(requestBody.tools as any[]).map((t: any) => t.function.name).join(', ')}`);
+            info(`[deepseek] tools sent: ${(requestBody.tools as any[]).map((t: any) => t.function.name).join(', ')}`);
         }
-        console.log(`[deepseek] requestBody keys: ${Object.keys(requestBody).join(', ')}`);
+        info(`[deepseek] requestBody keys: ${Object.keys(requestBody).join(', ')}`);
 
         const signal = options?.signal ?? AbortSignal.timeout(600_000);
 
@@ -496,7 +497,7 @@ export class DeepSeekProvider implements LLMProvider {
                 }
             }
 
-            console.log(`[deepseek] stream done — model=${this.model} contentDeltas=${streamContentDeltaCount} toolCallDeltas=${streamToolCallDeltaCount} pendingToolCalls=${pendingToolCalls.size} lastUsage=${Boolean(lastUsage)}`);
+            info(`[deepseek] stream done — model=${this.model} contentDeltas=${streamContentDeltaCount} toolCallDeltas=${streamToolCallDeltaCount} pendingToolCalls=${pendingToolCalls.size} lastUsage=${Boolean(lastUsage)}`);
 
             // Emit any remaining tool calls at stream end
             for (const [idx] of pendingToolCalls) {
