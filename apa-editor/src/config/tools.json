@@ -237,10 +237,15 @@
     },
     {
         "name": "find_unused_references",
-        "description": "Encuentra referencias en la bibliografia final que NO son citadas en ningun bloque de texto del documento. Devuelve los indices de los bloques Reference huerfanos (sin citas en el cuerpo). Usala cuando el usuario pida eliminar referencias no usadas, limpiar la bibliografia, o detectar fuentes sobrantes.",
+        "description": "Encuentra referencias en la bibliografía final que NO son citadas en ningún bloque de texto del documento. Devuelve los índices y detalles de los bloques Reference huérfanos. Por defecto SOLO las lista; para eliminarlas automáticamente debes poner delete_unused: true.",
         "parameters": {
             "type": "object",
-            "properties": {}
+            "properties": {
+                "delete_unused": {
+                    "type": "boolean",
+                    "description": "Si es true, elimina automáticamente las referencias huérfanas del documento en memoria. Si es false (por defecto), solo las devuelve para información del Editor."
+                }
+            }
         }
     },
     {

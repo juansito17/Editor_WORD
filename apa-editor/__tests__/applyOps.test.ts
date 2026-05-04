@@ -29,7 +29,7 @@ describe('applyOps — operaciones básicas', () => {
 
     it('modify reemplaza el bloque correcto sin tocar los demás', () => {
         const original = doc(5);
-        const newBlock = blk('nuevo', 'Reference');
+        const newBlock = blk('NUEVO', 'Paragraph');
         const result = applyOps(original, [{ op: 'modify', index: 2, block: newBlock }]);
         expect(result).toHaveLength(5);
         expect(result[2]).toEqual(newBlock);
@@ -50,7 +50,7 @@ describe('applyOps — operaciones básicas', () => {
 
     it('insert agrega 1 bloque después de la posición indicada', () => {
         const original = doc(5);
-        const newBlock = blk('insertado', 'Reference');
+        const newBlock = blk('insertado', 'Paragraph');
         const result = applyOps(original, [{ op: 'insert', after: 3, block: newBlock }]);
         expect(result).toHaveLength(6);
         expect(result[4]).toEqual(newBlock);
@@ -163,7 +163,7 @@ describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)'
         const original = [
             blk('A'), blk('B'), blk('C'), blk('D'), blk('E'), blk('F')
         ];
-        const newBlock = blk('NUEVO', 'Reference');
+        const newBlock = blk('NUEVO', 'Paragraph');
         // La IA inserta NUEVO después de idx 1 (B), y quiere eliminar F (idx 5 en el original).
         // Con la implementación correcta (delete sobre índices originales, luego insert),
         // el resultado debe ser [A, B, NUEVO, C, D, E] — F eliminado, E conservado.
@@ -274,8 +274,8 @@ describe('Invariante de seguridad: applyOps no debe destruir el documento', () =
     it('ops que solo insertan → siempre aumenta el total de bloques', () => {
         const original = doc(10);
         const ops = [
-            { op: 'insert', after: 2, block: blk('ref-1', 'Reference') },
-            { op: 'insert', after: 9, block: blk('ref-2', 'Reference') },
+            { op: 'insert', after: 2, block: blk('nuevo-1', 'Paragraph') },
+            { op: 'insert', after: 9, block: blk('nuevo-2', 'Paragraph') },
         ];
         const result = applyOps(original, ops);
         expect(result).toHaveLength(12);
@@ -365,5 +365,149 @@ describe('applyOps - busqueda tolerante con coma decimal', () => {
         expect(result.blocks[0].text).toContain('11,1%');
         expect(result.blocks[0].text).toContain('19,9%');
         expect(result.blocks[0].text).toContain('operaciones');
+    });
+});
+
+describe('applyOps - preserva bibliografia final', () => {
+    it('reubica inserciones no-Reference antes de Referencias cuando el modelo intenta agregarlas al final absoluto', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Heading1', text: 'Cuerpo' },
+            { type: 'Paragraph', text: 'Contenido previo.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'insert',
+            after: 3,
+            block: { type: 'Heading1', text: 'Plan de mercadeo' },
+        }]);
+
+        expect(result.blocks.map(block => block.type)).toEqual([
+            'Heading1',
+            'Paragraph',
+            'Heading1',
+            'Heading1',
+            'Reference',
+        ]);
+        expect(result.blocks[2].text).toBe('Plan de mercadeo');
+        expect(result.blocks[3].text).toBe('Referencias');
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings).toHaveLength(0);
+    });
+
+    it('preserva el orden de varias inserciones no-Reference reubicadas antes de Referencias', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Heading1', text: 'Cuerpo' },
+            { type: 'Paragraph', text: 'Contenido previo.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com' },
+        ];
+
+        const result = applyOps(original, [
+            { op: 'insert', after: 3, block: { type: 'Heading1', text: 'Plan de mercadeo' } },
+            { op: 'insert', after: 4, block: { type: 'Heading2', text: 'Estrategias de precio' } },
+        ]);
+
+        expect(result.blocks.map(block => block.text)).toEqual([
+            'Cuerpo',
+            'Contenido previo.',
+            'Plan de mercadeo',
+            'Estrategias de precio',
+            'Referencias',
+            'Autor, A. (2024). Fuente. https://example.com',
+        ]);
+    });
+
+    it('mantiene nuevas referencias al final absoluto de la bibliografia', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Paragraph', text: 'Contenido previo.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'insert',
+            after: 0,
+            block: { type: 'Reference', text: 'Autor, B. (2025). Otra fuente. https://example.org' },
+        }]);
+
+        expect(result.blocks.at(-1)?.text).toBe('Autor, B. (2025). Otra fuente. https://example.org');
+    });
+
+    it('rechaza nuevas referencias sin URL ni DOI', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Paragraph', text: 'Contenido previo.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'insert',
+            after: 2,
+            block: { type: 'Reference', text: 'Kotler, P., & Keller, K. L. (2016). Marketing management. Pearson.' },
+        }]);
+
+        expect(result.blocks).toHaveLength(3);
+        expect(result.appliedCount).toBe(0);
+        expect(result.warnings.join(' ')).toContain('URL http(s) ni DOI');
+    });
+
+    it('permite nuevas referencias con DOI', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Paragraph', text: 'Contenido previo.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'insert',
+            after: 2,
+            block: { type: 'Reference', text: 'Autor, B. (2025). Articulo. https://doi.org/10.1234/abcd.2025' },
+        }]);
+
+        expect(result.blocks.at(-1)?.text).toContain('10.1234/abcd.2025');
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings).toHaveLength(0);
+    });
+
+    it('patch_text_all sin type no modifica bloques Reference', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Paragraph', text: 'Cita antigua en el cuerpo.' },
+            { type: 'Reference', text: 'Cita antigua. (2024). Fuente. https://example.com' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'patch_text_all',
+            search: 'Cita antigua',
+            replace: 'Cita nueva',
+        }]);
+
+        expect(result.blocks[0].text).toBe('Cita nueva en el cuerpo.');
+        expect(result.blocks[1].text).toBe('Cita antigua. (2024). Fuente. https://example.com');
+    });
+
+    it('patch_text_all con type Reference puede modificar referencias explicitamente', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Paragraph', text: 'Cita antigua en el cuerpo.' },
+            { type: 'Reference', text: 'Cita antigua. (2024). Fuente. https://example.com' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'patch_text_all',
+            type: 'Reference',
+            search: 'Cita antigua',
+            replace: 'Cita nueva',
+        }]);
+
+        expect(result.blocks[0].text).toBe('Cita antigua en el cuerpo.');
+        expect(result.blocks[1].text).toBe('Cita nueva. (2024). Fuente. https://example.com');
     });
 });

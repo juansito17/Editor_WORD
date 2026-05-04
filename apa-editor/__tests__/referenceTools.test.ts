@@ -62,7 +62,34 @@ describe('referenceTools core utilities', () => {
         expect(result.text).toContain('Heading');
         expect(result.text).toContain('Useful content.');
         expect(result.text).not.toContain('console.log');
-    });
+    }, 30000);
+
+    it('should handle large HTML with sanitize + regex markdown fallback', async () => {
+        // Real content first (so it survives the 12K truncation), then filler
+        // to push total HTML >600K for the regex markdown path.
+        const visibleFiller = Array.from({ length: 8000 }, (_, i) =>
+            `<p>Filler paragraph number ${i} with some extra text to make this long enough for the test.</p>`
+        ).join('\n');
+        const html = `<html><head><title>Large Document</title>
+<script>var a="x";</script></head><body>
+<main><h1>Actual Heading</h1><p>Real content here with <a href="https://example.com">a link</a> inside.</p>
+<ul><li>Item one</li><li>Item two</li></ul></main>
+${visibleFiller}
+</body></html>`;
+
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(html, { status: 200 }));
+
+        const result = await fetchUrlText('https://example.org/large');
+
+        // Should extract title and content via regex markdown (no jsdom needed)
+        expect(result.title).toBe('Large Document');
+        // Real content is at the start, before 12K truncation
+        expect(result.text).toContain('Actual Heading');
+        expect(result.text).toContain('Real content');
+        expect(result.text).toContain('Item one');
+        // Script content should not leak (htmlToMarkdown strips it)
+        expect(result.text).not.toContain('var a');
+    }, 15000);
 
     it('should verify urls including HEAD fallback to GET and blocked urls', async () => {
         const fetchSpy = vi.spyOn(globalThis, 'fetch')

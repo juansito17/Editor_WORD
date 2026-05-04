@@ -20,19 +20,19 @@ const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> = {
         name: 'DeepSeek Chat (V4 Flash)',
         reasoning: false,
         contextWindow: 1_000_000,
-        maxOutput: 32768,
+        maxOutput: 384000,
     },
     'deepseek-reasoner': {
         name: 'DeepSeek Reasoner',
         reasoning: true,
         contextWindow: 128000,
-        maxOutput: 32768,
+        maxOutput: 8192,
     },
     'deepseek-v4-pro': {
         name: 'DeepSeek v4 Pro',
         reasoning: false,
         contextWindow: 1_000_000,
-        maxOutput: 32768,
+        maxOutput: 384000,
     },
 };
 
@@ -384,8 +384,11 @@ export class DeepSeekProvider implements LLMProvider {
             try {
                 args = JSON.parse(argsStr);
             } catch {
-                // Arguments may not be complete yet — keep accumulating
-                return null;
+                // If it fails to parse at the end of the stream, it means the tool call was truncated (e.g. hit max_tokens limit).
+                // Instead of failing silently, we inject a visible error so the LLM agent knows it was truncated.
+                pendingToolCalls.delete(index);
+                const snippet = argsStr.length > 50 ? argsStr.substring(0, 50) + '...' : argsStr;
+                return `\n\n[SYSTEM ERROR: The tool call '${tc.name}' was truncated due to max_tokens limit. The JSON arguments could not be parsed: ${snippet} . Please try again, be more concise, or split your work into smaller steps.]\n`;
             }
             pendingToolCalls.delete(index);
             return `\x00TOOL_CALL\x00${JSON.stringify({ name: tc.name, args })}\n`;

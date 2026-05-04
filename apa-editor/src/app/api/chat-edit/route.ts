@@ -386,12 +386,14 @@ function buildCombinedReviewExplanation(params: {
 }): string {
     const sections: string[] = [];
 
-    if (params.unusedReferences && params.unusedReferences.deletedCount > 0) {
+    if (params.unusedReferences && params.unusedReferences.details.length > 0) {
         const { deletedCount, total, details } = params.unusedReferences;
-        const preview = details.slice(0, 5).map(d => `  - ${d}`).join('\n');
-        const remaining = details.length > 5 ? `\n  ...y ${details.length - 5} mas` : '';
+        const preview = details.slice(0, 10).map(d => `  - ${d}`).join('\n');
+        const remaining = details.length > 10 ? `\n  ...y ${details.length - 10} mas` : '';
         sections.push([
-            `Referencias no citadas: se eliminaron ${deletedCount} de ${total} referencia${deletedCount !== 1 ? 's' : ''} que no aparecian citadas en el texto.`,
+            deletedCount > 0
+                ? `Referencias no citadas: se eliminaron ${deletedCount} de ${total} referencia${deletedCount !== 1 ? 's' : ''} que no aparecian citadas en el texto.`
+                : `Referencias no citadas: se detectaron ${details.length} de ${total} referencia${details.length !== 1 ? 's' : ''} sin cita en el texto. No se elimino ninguna.`,
             preview,
             remaining,
         ].filter(Boolean).join('\n'));
@@ -460,6 +462,21 @@ function buildCombinedReviewExplanation(params: {
         params.citationCorrection?.explanation,
         params.citationAudit?.explanation,
     ].filter(Boolean).join('\n\n');
+}
+
+function appendUnusedReferencesDetails(explanation: string, unusedReferences?: { deletedCount: number; total: number; details: string[] } | null): string {
+    if (!unusedReferences || unusedReferences.details.length === 0) return explanation;
+    const alreadyDetailed = unusedReferences.details.some(detail => {
+        const author = detail.match(/: ([^(]+)\s+\(/)?.[1]?.trim();
+        return author ? explanation.includes(author) : explanation.includes(detail.slice(0, 40));
+    });
+    if (alreadyDetailed) return explanation;
+
+    const header = unusedReferences.deletedCount > 0
+        ? `Referencias huerfanas eliminadas (${unusedReferences.deletedCount}/${unusedReferences.total}):`
+        : `Referencias huerfanas detectadas (${unusedReferences.details.length}/${unusedReferences.total}); no se elimino ninguna:`;
+    const list = unusedReferences.details.map(detail => `- ${detail}`).join('\n');
+    return [explanation.trim(), '', header, list].filter(Boolean).join('\n');
 }
 
 function normalizeTextForMatching(value: string): string {
@@ -580,6 +597,83 @@ function countWordsInBlocks(blocks: any[] | null | undefined): number {
     }, 0);
 }
 
+export function formatReadBlocksRange(args?: Record<string, unknown>): string {
+    const arg = args ?? {};
+    const fromRaw = arg.from ?? arg.start; const from = typeof fromRaw === 'number' ? fromRaw : Number(fromRaw);
+    const toRawArg = arg.to ?? arg.end; const toRaw = typeof toRawArg === 'number' ? toRawArg : Number(toRawArg);
+    const hasFrom = Number.isFinite(from);
+    const hasTo = Number.isFinite(toRaw);
+    if (hasFrom) {
+        const to = hasTo ? toRaw : from;
+        return `[${from}–${to}]`;
+    }
+    if (Array.isArray(arg.block_indices) && arg.block_indices.length > 0) {
+        const values = (arg.block_indices as number[]).slice(0, 4).join(', ');
+        return `[${values}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]`;
+    }
+    return '';
+}
+
+export function formatEditDocumentDetail(args?: Record<string, unknown>): string {
+    const ops: any[] = Array.isArray(args?.ops) ? args.ops : [];
+    if (ops.length === 0) return 'sin operaciones';
+    const typeCount: Record<string, number> = {};
+    for (const op of ops) {
+        const t = typeof op?.op === 'string' ? op.op : 'modify';
+        typeCount[t] = (typeCount[t] ?? 0) + 1;
+    }
+    const types = Object.keys(typeCount).slice(0, 2);
+    return `${ops.length} op${ops.length > 1 ? 's' : ''} · ${types.join(', ')}${Object.keys(typeCount).length > 2 ? '...' : ''}`;
+}
+
+export function toolStepInfo(name: string, args?: Record<string, unknown>): { label: string; detail: string } {
+    const arg = args ?? {};
+    if (name === 'web_search') {
+        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 60)}"` : '';
+        return { label: 'Búsqueda web', detail: q };
+    }
+    if (name === 'check_link_connectivity') return { label: 'Verificar enlaces', detail: '' };
+    if (name === 'audit_all_links') return { label: 'Auditar enlaces', detail: 'Todas las referencias' };
+    if (name === 'verify_reference_content_APA7' || name === 'fetch_batch_references') {
+        const start = Number(arg.startIndex ?? 0);
+        const limit = Number(arg.limit ?? 5);
+        return { label: 'Leer referencias', detail: `índices [${start} a ${start + limit - 1}]` };
+    }
+    if (name === 'resolve_doi') {
+        const d = typeof arg.doi === 'string' ? arg.doi.slice(0, 40) : '';
+        return { label: 'Resolver DOI', detail: d };
+    }
+    if (name === 'correct_in_text_citations') return { label: 'Corregir citas en el texto', detail: 'Aplicando formato APA 7' };
+    if (name === 'enforce_parenthetical_citations') return { label: 'Ajustar citas parentéticas', detail: 'Convirtiendo al formato (Autor, Año)' };
+    if (name === 'audit_in_text_citations') return { label: 'Revisar citas en el texto', detail: 'Detectando citas huérfanas o inconsistentes' };
+    if (name === 'find_unused_references') return { label: 'Buscar referencias no citadas', detail: 'Detectando referencias sin uso en el texto' };
+    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'Ajustando la bibliografía a APA 7' };
+    if (name === 'plan_long_form_writing') return { label: 'Planificar escritura', detail: 'estructura por secciones' };
+    if (name === 'list_document_versions') return { label: 'Consultar historial', detail: 'Versiones recientes' };
+    if (name === 'read_version_blocks') return { label: 'Leer historial', detail: 'Contenido anterior del documento' };
+    if (name === 'search_document' || name === 'grep_search') {
+        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
+        return { label: 'Buscar en documento', detail: q };
+    }
+    if (name === 'read_blocks') {
+        const range = formatReadBlocksRange(arg);
+        return { label: 'Leer bloques', detail: range };
+    }
+    if (name === 'edit_document') {
+        return { label: 'Editar documento', detail: formatEditDocumentDetail(arg) };
+    }
+    if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
+    if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
+    if (name === 'edit_comments') return { label: 'Editar comentarios', detail: '' };
+    if (name === 'ask_clarification') return { label: 'Pedir aclaración', detail: '' };
+    if (name === 'edit_chart') return { label: 'Editar gráfica', detail: '' };
+    if (name.startsWith('skill_')) {
+        const skillName = name.replace('skill_', '').replace(/_/g, ' ');
+        return { label: 'Activar habilidad', detail: skillName };
+    }
+    return { label: name.replace(/_/g, ' '), detail: '' };
+}
+
 function buildToolExecutionKey(call: ToolCall): string {
     const args = (call.args && typeof call.args === 'object' && !Array.isArray(call.args))
         ? call.args as Record<string, unknown>
@@ -598,8 +692,10 @@ function buildToolExecutionKey(call: ToolCall): string {
     }
 
     if (call.name === 'read_blocks') {
-        const from = Number(args.from ?? 0);
-        const to = Number(args.to ?? from);
+        const fromRaw = args.from ?? args.start ?? 0;
+        const toRaw = args.to ?? args.end ?? fromRaw;
+        const from = Number(fromRaw);
+        const to = Number(toRaw);
         return `${call.name}:${from}-${to}`;
     }
 
@@ -2078,10 +2174,34 @@ export function reindexOps(ops: any[]): any[] {
     });
 }
 
+function findBibliographyStartIndex(blocks: any[]): number {
+    const firstReferenceIndex = blocks.findIndex(block => block?.type === 'Reference');
+    if (firstReferenceIndex === -1) return -1;
+
+    for (let i = firstReferenceIndex - 1; i >= 0; i--) {
+        const block = blocks[i];
+        const text = String(block?.text ?? '').trim();
+        if (block?.type === 'Paragraph' && text.length === 0) continue;
+        if (['Heading1', 'Heading2', 'Heading3'].includes(String(block?.type ?? ''))) return i;
+        break;
+    }
+
+    return firstReferenceIndex;
+}
+
+function referenceBlockHasLocator(block: any): boolean {
+    if (!block || block.type !== 'Reference') return true;
+    const text = extractBlockTextForSearch(block);
+    return /https?:\/\/\S+/i.test(text)
+        || /\bdoi:\s*10\.\d{4,9}\/\S+/i.test(text)
+        || /\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i.test(text);
+}
+
 export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
     let appliedCount = 0;
+    let nonReferenceInsertCursor: number | null = null;
     const rawOps = ops.map(op => {
         // Adaptador para edit_document: convierte la sintaxis simplificada {type, oldText, newText}
         // a patch_text (cirurgia in-place) para NO alterar el tipo del bloque destino.
@@ -2363,6 +2483,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
 
             for (let i = 0; i < result.length; i++) {
                 const blk = result[i];
+                if (!expectedType && blk?.type === 'Reference') continue;
                 
                 // Compatibilidad de tipos flexible para encabezados (incluye 'Header' como sinónimo frecuente de la IA)
                 const isHeading = (t: string) => t && (t.startsWith('Heading') || t.startsWith('Header') || t === 'Title' || t === 'Subtitle');
@@ -2566,14 +2687,29 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 appliedCount++;
             }
         } else if (op.op === 'insert' && op.block) {
+            if (op.block.type === 'Reference' && !referenceBlockHasLocator(op.block)) {
+                const w = 'Op insert: bloque Reference rechazado porque no contiene URL http(s) ni DOI verificable.';
+                warnings.push(w);
+                warn('applyOps', w);
+                continue;
+            }
             // Interceptación estricta: forzar siempre que las Referencias vayan al final del todo,
             // sin importar el índice que haya calculado la IA, para evitar que queden en medio del texto.
             let insertAt: number;
-            if (op.block.type === 'Reference' && typeof op.after !== 'number') {
+            const bibliographyStartBeforeInsert = findBibliographyStartIndex(result);
+            if (op.block.type === 'Reference' && (typeof op.after !== 'number' || bibliographyStartBeforeInsert !== -1)) {
                 insertAt = result.length;
             } else {
                 const after = typeof op.after === 'number' ? op.after : result.length - 1;
                 insertAt = Math.min(after + 1, result.length);
+            }
+            if (op.block.type !== 'Reference') {
+                const bibliographyStart = bibliographyStartBeforeInsert;
+                if (bibliographyStart !== -1 && insertAt >= bibliographyStart) {
+                    insertAt = nonReferenceInsertCursor ?? bibliographyStart;
+                    nonReferenceInsertCursor = insertAt + 1;
+                    info('applyOps Op insert: bloque no-Reference reubicado antes de la bibliografia final para preservar Referencias como ultima seccion.');
+                }
             }
             result.splice(Math.max(insertAt, 0), 0, op.block);
             appliedCount++;
@@ -2588,6 +2724,13 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
     }
 
     return { blocks: result, warnings, appliedCount };
+}
+
+function countAppliedOpsForDisplay(totalOps: number, changedUnits: number, warnings: string[] | undefined): number {
+    if (totalOps <= 0 || changedUnits <= 0) return 0;
+    const warningCount = warnings?.length ?? 0;
+    if (warningCount > 0) return Math.max(0, Math.min(totalOps, totalOps - warningCount));
+    return Math.min(totalOps, changedUnits);
 }
 
 /**
@@ -4736,6 +4879,22 @@ export interface RunEditLoopParams {
     reviewOnly?: boolean;
 }
 
+export function shouldRetryPlainTextNoEdit(params: {
+    reviewOnly: boolean;
+    hasBlocks: boolean;
+    blocksModifiedByTools: boolean;
+    text: string;
+    loopCount: number;
+    loopLimit: number;
+}): boolean {
+    return !params.reviewOnly
+        && params.hasBlocks
+        && !params.blocksModifiedByTools
+        && params.text.trim().length > 0
+        && !params.text.includes('---JSON---')
+        && params.loopCount < params.loopLimit - 1;
+}
+
 // ── Text-mode helpers ──────────────────────────────────────────────────────────
 
 // ── Tool-call markers: canonical + LLM-generated variants ────────────────────────
@@ -4812,6 +4971,11 @@ function buildTextToolDescriptions(tools: ToolDeclaration[]): string {
         '- ¿El usuario pide corregir referencias bibliográficas? → correct_references (la herramienta analiza TODO el documento)',
         '- ¿El texto tiene palabras pegadas ("enel", "dela")? → fix_merged_words (la herramienta analiza TODO el documento)',
         '- ¿Necesitas información actualizada sobre normas APA? → web_search',
+        '- ¿Necesitas leer/verificar el contenido externo real de una referencia concreta? → verify_reference_content_APA7',
+        '- ¿Necesitas revisar por lotes el contenido externo real de muchas referencias? → fetch_batch_references',
+        '- ¿El usuario dijo "cada referencia", "todas las referencias" o "busca en internet cada referencia"? → usa fetch_batch_references por lotes o verify_reference_content_APA7 sobre todos los blockIndices; si no cubres todo, declara cobertura parcial.',
+        '- ¿El usuario pide ubicar citas de referencias en el cuerpo? → identifica autor/año y busca cada patrón con grep_search o search_document antes del informe final.',
+        '- ¿El usuario pide cambiar fuentes por otras en español y actualizar citas? → busca pocas candidatas por fuente, selecciona las mejores y usa edit_document; no repitas web_search indefinidamente.',
         '- ¿Necesitas leer el contenido real de un bloque? → read_blocks',
         '- ¿Necesitas encontrar un patrón específico? → grep_search o search_document',
         '- ¿Necesitas aplicar un cambio puntual en texto EXACTO que ya leíste? → edit_document (el oldText debe ser LITERAL del documento)',
@@ -4830,6 +4994,12 @@ function buildTextToolDescriptions(tools: ToolDeclaration[]): string {
         '7. **Genera al final**: Solo escribe ---JSON--- y ---EXPLICACIÓN--- cuando hayas terminado.',
         '8. **No uses tablas con pipes (|)**: Para datos tabulares usa listas con **negritas**.',
         '9. **Correcciones masivas → herramienta especializada**: Para citas, referencias o palabras pegadas, USA las herramientas que analizan todo el documento. No generes ops manuales con patch_text para estos casos.',
+        '10. **Honestidad de evidencia**: search_document, grep_search y read_blocks solo leen el documento cargado. No afirmes que leíste internet, PDFs, metadatos remotos ni el contenido real de fuentes externas salvo que hayas usado verify_reference_content_APA7, fetch_batch_references, web_fetch o web_search con resultados suficientes.',
+        '11. **Idiomas en fuentes externas**: Si el usuario pregunta por chino, ruso, cirílico, hanzi u otro idioma dentro de las fuentes originales, debes usar verify_reference_content_APA7 o fetch_batch_references. Si solo revisaste la bibliografía visible, dilo como limitación.',
+        '12. **Cobertura total**: Si el usuario pidió revisar cada/todas las referencias, no presentes una verificación como total si solo verificaste candidatas. Indica el alcance exacto o sigue usando lotes hasta cubrirlas.',
+        '13. **Reporte granular**: Para referencias extranjeras citadas, cada referencia debe incluir referencia completa, idioma, verificación externa, y cada cita con índice de bloque y fragmento literal. Prohibido cerrar solo con conteos o resumen narrativo.',
+        '14. **Reemplazo de fuentes**: Tras 1-2 búsquedas razonables por fuente, deja de investigar y aplica edit_document con las sustituciones seguras. Si no hay reemplazo suficiente, deja pendiente explícito. No agotes el bucle buscando equivalentes perfectos.',
+        '15. **Salida limpia**: No incluyas frases de proceso, promesas de acciones futuras ni menciones de rondas o herramientas en el informe final.',
         '',
         '────────────────────────────────────────────',
         ...lines,
@@ -5106,6 +5276,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let textBuffer = '';
     let rawBuffer = ''; // Only used in text mode for marker scanning
     let consecutiveInspectionRounds = 0;
+    let consecutiveResearchRoundsWithoutEdit = 0;
+    let researchToolsLocked = false;
     let usedSpecializedCorrection = false;
     let blocksModifiedByTools = false;
     let forceFinalNoTools = false;
@@ -5189,12 +5361,15 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             },
         });
 
+        const toolsForThisRound = researchToolsLocked && !reviewOnly
+            ? tools.filter(tool => !researchToolNames.has(tool.name))
+            : tools;
         const streamOptions: LLMStreamOptions = {
             ...llmOptions,
             ...(isTextMode || forceFinalNoTools
                 ? {} // Text mode: no tools/toolChoice passed to API
                 : {
-                    tools: tools as unknown[],
+                    tools: toolsForThisRound as unknown[],
                     toolChoice: { mode: 'AUTO' },
                 }),
         };
@@ -5265,6 +5440,20 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const finalJsonShape = reviewOnly ? '{ "blocks": null }' : '{ "blocks": [...] }';
             info(`[single-loop] Ronda ${loopCount + 1}: sin herramientas — trimmedBuffer=${trimmedBuffer.length} chars, textBuffer=${textBuffer.length} chars, loopCount=${loopCount}, rawBuffer=${rawBuffer.length} chars`);
 
+                        const isTruncatedToolCallSystemError = trimmedBuffer.includes('[SYSTEM ERROR: The tool call') && trimmedBuffer.includes('truncated due to max_tokens limit');
+            if (isTruncatedToolCallSystemError && loopCount < hardLoopLimit - 1) {
+                warn(`[single-loop] Ronda ${loopCount + 1}: tool call truncado por max_tokens detectado en buffer. Extendiendo loop para reintento.`);
+                const nextLoopLimit = Math.max(loopLimit, Math.min(hardLoopLimit, loopCount + 2));
+                loopLimit = nextLoopLimit;
+                messages.push({
+                    role: 'user',
+                    content: trimmedBuffer + '\n\n[RECORDATORIO CRÍTICO] Tu llamada a herramienta se cortó porque el JSON era demasiado grande para el límite de salida del modelo. Por favor, REINTENTA la operación pero DIVÍDELA en pasos más pequeños (ej: edita solo 1 o 2 referencias a la vez en lugar de todas juntas).',
+                });
+                textBuffer = ''; 
+                loopCount++;
+                continue;
+            }
+
             // Detect truncated/incomplete tool call markers in text (native mode fallback)
             // If the LLM started generating tool calls as text but got cut off,
             // the buffer will contain <|tool_calls|> or similar markers with no tool content.
@@ -5331,6 +5520,33 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         '```',
                         '',
                         'NO llames herramientas en esta ronda. Solo genera el JSON y la explicación.',
+                    ].join('\n'),
+                });
+                loopCount++;
+                continue;
+            }
+            if (shouldRetryPlainTextNoEdit({
+                reviewOnly,
+                hasBlocks: Array.isArray(blocks) && blocks.length > 0,
+                blocksModifiedByTools,
+                text: trimmedBuffer,
+                loopCount,
+                loopLimit,
+            })) {
+                warn(`[single-loop] Ronda ${loopCount + 1}: texto plano sin ediciones aplicadas; solicitando accion estructurada`);
+                textBuffer = '';
+                messages.push({
+                    role: 'user',
+                    content: [
+                        '[FORMATO ESTRUCTURADO REQUERIDO]',
+                        'Una respuesta en texto plano no modifica el documento.',
+                        'Si el documento debe cambiar, llama edit_document con operaciones concretas.',
+                        'Si decides no cambiarlo, cierra con:',
+                        '---JSON---',
+                        '{"ops":[]}',
+                        '---EXPLICACION---',
+                        'Explica que no se aplicaron cambios y por que.',
+                        'No cierres en texto plano.',
                     ].join('\n'),
                 });
                 loopCount++;
@@ -5414,12 +5630,13 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const resultBlocks: string[] = [];
             for (const call of toolCallsThisTurn) {
                 const t0 = Date.now();
+                const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
                 await send({
                     reasoning_step: {
                         phase: 'execute',
                         stepIndex: loopCount,
-                        label: call.name.replace(/_/g, ' '),
-                        detail: 'Ejecutando herramienta...',
+                        label: stepInfo.label,
+                        detail: stepInfo.detail || 'Ejecutando herramienta...',
                         toolName: call.name,
                         status: 'running',
                     },
@@ -5445,6 +5662,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 }
                 if (resultLooksLikeError(result) || resultLooksLikeWarning(call.name, result)) {
                     toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
+                    if (call.name === 'edit_document') researchToolsLocked = true;
                 } else if (call.name === 'edit_document' && status === 'ok') {
                     toolWarnings.length = 0;
                 }
@@ -5458,8 +5676,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     reasoning_step: {
                         phase: 'execute',
                         stepIndex: loopCount,
-                        label: call.name.replace(/_/g, ' '),
-                        detail: `${status === 'ok' ? 'Completado' : 'Error'} · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
+                        label: stepInfo.label,
+                        detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}${status === 'ok' ? 'Completado' : 'Error'} · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
                         toolName: call.name,
                         status: 'completed',
                         outcome: status === 'ok' ? 'ok' : 'failed',
@@ -5513,12 +5731,13 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const functionResponseParts: any[] = [];
             for (const call of toolCallsThisTurn) {
                 const t0 = Date.now();
+                const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
                 await send({
                     reasoning_step: {
                         phase: 'execute',
                         stepIndex: loopCount,
-                        label: call.name.replace(/_/g, ' '),
-                        detail: 'Ejecutando herramienta...',
+                        label: stepInfo.label,
+                        detail: stepInfo.detail || 'Ejecutando herramienta...',
                         toolName: call.name,
                         status: 'running',
                     },
@@ -5541,6 +5760,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 }
                 if (resultLooksLikeError(result) || resultLooksLikeWarning(call.name, result)) {
                     toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
+                    if (call.name === 'edit_document') researchToolsLocked = true;
                 } else if (call.name === 'edit_document') {
                     toolWarnings.length = 0;
                 }
@@ -5553,8 +5773,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     reasoning_step: {
                         phase: 'execute',
                         stepIndex: loopCount,
-                        label: call.name.replace(/_/g, ' '),
-                        detail: `Completado · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
+                        label: stepInfo.label,
+                        detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}Completado · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
                         toolName: call.name,
                         status: 'completed',
                         outcome: resultLooksLikeError(result) ? 'failed' : 'ok',
@@ -5621,12 +5841,54 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
         // ── Detección de rounds repetitivos de inspección ──
         if (toolCallsThisTurn.length > 0) {
-            if (toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name))) {
+            const usedEditDocumentThisTurn = toolCallsThisTurn.some(tc => tc.name === 'edit_document');
+            if (usedEditDocumentThisTurn || toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name))) {
                 usedSpecializedCorrection = true;
                 consecutiveInspectionRounds = 0;
+                consecutiveResearchRoundsWithoutEdit = 0;
+                if (usedEditDocumentThisTurn) {
+                    researchToolsLocked = true;
+                    messages.push({
+                        role: 'user',
+                        content: [
+                            'Ya aplicaste cambios con edit_document.',
+                            'No vuelvas a buscar fuentes externas en esta tarea. Si falta algo, usa read_blocks/search_document para verificar texto local y edit_document para corregirlo.',
+                            'Si los cambios ya quedaron aplicados, genera el cierre final con ---JSON--- {"ops": []} y explica el resultado.',
+                        ].join('\n'),
+                    });
+                } else if (toolWarnings.length === 0) {
+                    researchToolsLocked = false;
+                } else {
+                    researchToolsLocked = true;
+                }
             } else if (toolCallsThisTurn.some(tc => researchToolNames.has(tc.name))) {
-                // Active research (web_search, web_fetch, etc.) is productive — reset counter
+                // Active research is useful only for a few rounds. If it keeps happening
+                // without edits, lock research tools so the next rounds must edit or close.
                 consecutiveInspectionRounds = 0;
+                consecutiveResearchRoundsWithoutEdit++;
+                if (!reviewOnly && !blocksModifiedByTools && consecutiveResearchRoundsWithoutEdit === 3) {
+                    messages.push({
+                        role: 'user',
+                        content: [
+                            '⚠️ Ya ejecutaste varias rondas de investigacion externa sin editar el documento.',
+                            'En la siguiente ronda debes elegir fuentes candidatas con la evidencia disponible y llamar edit_document con los cambios concretos en referencias y citas.',
+                            'No busques equivalentes perfectos. Si una fuente no tiene reemplazo suficiente, dejala como pendiente explicito y edita solo las sustituciones seguras.',
+                        ].join('\n'),
+                    });
+                }
+                if (!reviewOnly && !blocksModifiedByTools && consecutiveResearchRoundsWithoutEdit >= 4) {
+                    researchToolsLocked = true;
+                    messages.push({
+                        role: 'user',
+                        content: [
+                            '⛔ BLOQUEO DE BUSQUEDA: web_search, web_fetch, verify_reference_content_APA7 y herramientas similares quedan fuera de alcance por exceso de investigacion sin ediciones.',
+                            'Debes hacer una de estas dos cosas ahora:',
+                            '- Usar edit_document con TODAS las sustituciones seguras ya sustentadas por la evidencia acumulada.',
+                            '- O generar el cierre con ---JSON--- {"ops": []} explicando que la ejecucion quedo incompleta y listando pendientes.',
+                            'No vuelvas a buscar fuentes en internet en esta tarea.',
+                        ].join('\n'),
+                    });
+                }
             } else if (toolCallsThisTurn.every(tc => inspectionToolNames.has(tc.name))) {
                 consecutiveInspectionRounds++;
                 // Warning: inject reminder before hard-close so LLM has a chance to act
@@ -5705,12 +5967,40 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         }
 
         const nextRoundWouldExhaustLimit = loopCount + 1 >= loopLimit;
+        const canAddFinalizationRoundAfterEdit = !reviewOnly
+            && nextRoundWouldExhaustLimit
+            && toolCallsThisTurn.some(call => call.name === 'edit_document')
+            && blocksModifiedByTools
+            && toolWarnings.length === 0
+            && !textBuffer.trim()
+            && loopLimit < hardLoopLimit
+            && extensionCount < MAX_LOOP_EXTENSIONS;
+        if (canAddFinalizationRoundAfterEdit) {
+            loopLimit++;
+            extensionCount++;
+            forceFinalNoTools = true;
+            warn(`[single-loop] Extendiendo limite a ${loopLimit}/${hardLoopLimit} para cierre textual tras edit_document`);
+            messages.push({
+                role: 'user',
+                content: [
+                    '[CIERRE REQUERIDO]',
+                    'Ya aplicaste los cambios con edit_document.',
+                    'No llames mas herramientas. Genera ahora el cierre final con:',
+                    '---JSON---',
+                    '{"ops":[]}',
+                    '---EXPLICACIÓN---',
+                    'Resume con precision que se agrego o cambio, y menciona que no hiciste verificacion adicional si no la hiciste.',
+                ].join('\n'),
+            });
+        }
         const canExtendLoop = !reviewOnly
             && nextRoundWouldExhaustLimit
             && loopLimit < hardLoopLimit
             && extensionCount < MAX_LOOP_EXTENSIONS
             && !textBuffer.trim()
-            && (blocksModifiedByTools || toolWarnings.length > 0 || hasMeaningfulToolProgress(toolCallsThisTurn));
+            && !canAddFinalizationRoundAfterEdit
+            && !researchToolsLocked
+            && (toolWarnings.length > 0 || hasMeaningfulToolProgress(toolCallsThisTurn));
         if (canExtendLoop) {
             loopLimit++;
             extensionCount++;
@@ -5744,6 +6034,20 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             correctionDetails,
         ].join('\n');
         warn(`[single-loop] Synthesized incomplete fallback response after max_loops with modified blocks`);
+    } else if (!textBuffer.trim() && !blocksModifiedByTools) {
+        exitReason = exitReason || 'max_loops';
+        const usedTools = allToolCalls.map(call => call.name).join(', ') || 'ninguna';
+        textBuffer = [
+            '---JSON---',
+            '{"ops": []}',
+            `---EXPLICACI${String.fromCharCode(211)}N---`,
+            'La ejecucion alcanzo el limite de iteraciones sin aplicar cambios al documento.',
+            '',
+            `Herramientas usadas: ${usedTools}.`,
+            '',
+            'No se realizaron modificaciones. Reintenta con un alcance mas acotado o selecciona las fuentes concretas que deben reemplazarse.',
+        ].join('\n');
+        warn(`[single-loop] Synthesized incomplete fallback response after max_loops without edits`);
     }
     // Strip any unprocessed tool call/result markers from the final text.
     // Uses indexOf instead of regex — immune to encoding quirks, invisible chars,
@@ -6255,22 +6559,23 @@ export async function POST(req: Request) {
                             if (rawOps.length > 0) {
                                 const applyResult = applyOps(blocks!, rawOps);
                                 blocks = applyResult.blocks;
-                                const appliedOps = applyResult.appliedCount ?? (rawOps.length - (applyResult.warnings?.filter(w => w.includes('rechazada')).length ?? 0));
-                                if (appliedOps > 0) {
+                                const changedUnits = applyResult.appliedCount ?? 0;
+                                const appliedOps = countAppliedOpsForDisplay(rawOps.length, changedUnits, applyResult.warnings);
+                                if (changedUnits > 0) {
                                     blocksModifiedByTools = true;
                                     if (sessionId) snapshotVersion(sessionId, blocks, intentMessage || message || '');
                                 }
                                 if (applyResult.warnings?.length > 0) {
                                     warn(`[single-loop edit_document] warnings: ${applyResult.warnings.join('; ')}`);
                                 }
-                                info(`[single-loop edit_document] ${appliedOps}/${rawOps.length} ops aplicadas en RAM`);
-                                if (appliedOps === 0 && rawOps.length > 0) {
+                                info(`[single-loop edit_document] ${appliedOps}/${rawOps.length} ops aplicadas en RAM (${changedUnits} cambio(s) internos)`);
+                                if (changedUnits === 0 && rawOps.length > 0) {
                                     return `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}`;
                                 }
                                 if (applyResult.warnings?.length > 0) {
-                                    return `EDICIÓN PARCIAL: ${appliedOps}/${rawOps.length} operaciones ejecutadas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                    return `EDICIÓN PARCIAL: ${appliedOps}/${rawOps.length} operaciones se aplicaron (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}`;
                                 }
-                                return `Operaciones aplicadas con éxito. ${appliedOps}/${rawOps.length} operaciones ejecutadas.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
+                                return `Operaciones aplicadas con éxito. ${appliedOps}/${rawOps.length} operaciones ejecutadas (${changedUnits} cambio(s) internos).${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
                             }
                             return 'Error: edit_document requiere un arreglo ops con al menos una operación ejecutable.';
                         }
@@ -6422,8 +6727,9 @@ export async function POST(req: Request) {
                         // ── find_unused_references ──
                         if (call.name === 'find_unused_references') {
                             const result = findUnusedReferences(blocks ?? []);
+                            const shouldDelete = call.args?.delete_unused === true;
                             let deletedCount = 0;
-                            if (result.unusedReferences.length > 0 && Array.isArray(blocks)) {
+                            if (shouldDelete && result.unusedReferences.length > 0 && Array.isArray(blocks)) {
                                 const sortedDesc = [...result.unusedReferences].sort((a, b) => b.blockIndex - a.blockIndex);
                                 for (const ref of sortedDesc) {
                                     if (ref.blockIndex >= 0 && ref.blockIndex < blocks!.length && blocks![ref.blockIndex]?.type === 'Reference') {
@@ -6439,10 +6745,19 @@ export async function POST(req: Request) {
                                     if (blocks[i]?.type === 'Reference') { lastRefIdxAfter = i; break; }
                                 }
                             }
+                            const unusedLines = result.unusedReferences.length > 0
+                                ? `Referencias sin uso (no eliminadas):\n${result.unusedReferences.map(r => `  - Bloque ${r.blockIndex}: ${r.author} (${r.year}) — "${r.referenceText}"`).join('\n')}`
+                                : 'Todas las referencias estan citadas en el texto.';
+                            furSummary = {
+                                deletedCount,
+                                total: result.totalReferences,
+                                details: result.unusedReferences.map(r => `Bloque ${r.blockIndex}: ${r.author} (${r.year}) — "${r.referenceText}"`),
+                            };
                             return [
                                 `━━━ HERRAMIENTA: find_unused_references ━━━`,
                                 `Resultado: ${result.totalReferences} referencias totales, ${result.unusedReferences.length} sin citas en el texto.`,
                                 deletedCount > 0 ? `Acción: ${deletedCount} referencia(s) eliminada(s) automáticamente.` : '',
+                                unusedLines,
                                 `Último índice Reference tras limpieza: ${lastRefIdxAfter >= 0 ? lastRefIdxAfter : 'sin referencias'}.`,
                                 `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
                             ].filter(Boolean).join('\n');
@@ -6633,10 +6948,20 @@ export async function POST(req: Request) {
                             return;
                         }
 
-                        const explanation = (reviewOnly
+                        let explanation = (reviewOnly
                             ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim())))
                             : normalizeSpacing(fixMarkdownTablesInText((explanationText || parsed.explanation || 'Hecho.').trim())))
                             + loopCompletionWarningSuffix;
+                        explanation = appendUnusedReferencesDetails(explanation, furSummary);
+                        if (loopCompletionWarnings.length > 0) {
+                            explanation = [
+                                '**Ejecución parcial con advertencias.**',
+                                '',
+                                'No todos los cambios solicitados quedaron verificados o aplicados. Revisa los pendientes antes de considerar la tarea completada.',
+                                '',
+                                explanation,
+                            ].join('\n');
+                        }
 
                         // Emit memory_set if declared
                         if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
@@ -6705,17 +7030,38 @@ export async function POST(req: Request) {
                     }
 
                     // No JSON found — send as plain text (but preserve tool-modified blocks)
-                    const doneStep2 = addStep(chain, { phase: 'reflect', label: 'Completado', detail: 'Respuesta en texto plano', outcome: 'ok' });
+                    const plainTextWithoutEditsInDocumentTask = !reviewOnly
+                        && Array.isArray(blocks)
+                        && blocks.length > 0
+                        && !blocksModifiedByTools;
+                    const doneStep2 = addStep(chain, {
+                        phase: 'reflect',
+                        label: plainTextWithoutEditsInDocumentTask ? 'Incompleto' : 'Completado',
+                        detail: plainTextWithoutEditsInDocumentTask
+                            ? 'Respuesta en texto plano sin cambios aplicados'
+                            : 'Respuesta en texto plano',
+                        outcome: plainTextWithoutEditsInDocumentTask ? 'failed' : 'ok',
+                    });
                     await send({ reasoning_step: doneStep2 });
                     const plainExplanation = (reviewOnly
                         ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim())))
                         : normalizeSpacing(fixMarkdownTablesInText(explanationText || finalText.trim())))
                         + loopCompletionWarningSuffix;
+                    const plainExplanationWithUnusedReferences = appendUnusedReferencesDetails(plainExplanation, furSummary);
                     const fallbackBlocks = blocksModifiedByTools ? blocks! : null;
+                    const noJsonExplanation = plainTextWithoutEditsInDocumentTask
+                        ? [
+                            '**Ejecucion incompleta.**',
+                            '',
+                            'El modelo termino en texto plano sin emitir operaciones ni aplicar cambios al documento.',
+                            '',
+                            plainExplanationWithUnusedReferences || 'No se aplicaron cambios.',
+                        ].join('\n')
+                        : plainExplanationWithUnusedReferences || 'El modelo investigo pero no genero una respuesta textual. Revisa los logs para mas detalles.'
+                        + (fallbackBlocks && !plainExplanationWithUnusedReferences ? '\n\nSe devolvieron los bloques modificados por las herramientas; el texto del modelo llego vacio.' : '');
                     await send({
                         blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks) : null,
-                        explanation: plainExplanation || 'El modelo investigó pero no generó una respuesta textual. Revisa los logs para más detalles.'
-                            + (fallbackBlocks && !plainExplanation ? '\n\n⚠️ Se devolvieron los bloques modificados por las herramientas; el texto del modelo llegó vacío.' : ''),
+                        explanation: noJsonExplanation,
                     });
                     if (!plainExplanation) {
                         warn('[single-loop] Final text is empty — LLM may have hit token limit or generated an empty response');
@@ -7173,82 +7519,7 @@ export async function POST(req: Request) {
 
                 // Emitir cada herramienta planificada como step pendiente antes de ejecutar
                 // Genera label + detail para cada herramienta planificada
-                // label: nombre legible de la herramienta (mostrado como heading bold)
-                // detail: contexto del argumento (query, índices, url...) — mostrado como descripción
-                const formatReadBlocksRange = (args?: Record<string, unknown>): string => {
-                    const arg = args ?? {};
-                    const from = typeof arg.from === 'number' ? arg.from : Number(arg.from);
-                    const toRaw = typeof arg.to === 'number' ? arg.to : Number(arg.to);
-                    const hasFrom = Number.isFinite(from);
-                    const hasTo = Number.isFinite(toRaw);
-                    if (hasFrom) {
-                        const to = hasTo ? toRaw : from;
-                        return `[${from}–${to}]`;
-                    }
-                    if (Array.isArray(arg.block_indices) && arg.block_indices.length > 0) {
-                        const values = (arg.block_indices as number[]).slice(0, 4).join(', ');
-                        return `[${values}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]`;
-                    }
-                    return '';
-                };
-                const formatEditDocumentDetail = (args?: Record<string, unknown>): string => {
-                    const ops: any[] = Array.isArray(args?.ops) ? args.ops : [];
-                    if (ops.length === 0) return 'sin operaciones';
-                    const typeCount: Record<string, number> = {};
-                    for (const op of ops) {
-                        const t = typeof op?.op === 'string' ? op.op : 'modify';
-                        typeCount[t] = (typeCount[t] ?? 0) + 1;
-                    }
-                    const types = Object.keys(typeCount).slice(0, 2);
-                    return `${ops.length} op${ops.length > 1 ? 's' : ''} · ${types.join(', ')}${Object.keys(typeCount).length > 2 ? '...' : ''}`;
-                };
-                const toolStepInfo = (name: string, args?: Record<string, unknown>): { label: string; detail: string } => {
-                    const arg = args ?? {};
-                    if (name === 'web_search') {
-                        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 60)}"` : '';
-                        return { label: 'Búsqueda web', detail: q };
-                    }
-                    if (name === 'check_link_connectivity') return { label: 'Verificar enlaces', detail: '' };
-                    if (name === 'audit_all_links') return { label: 'Auditar enlaces', detail: 'Todas las referencias' };
-                    if (name === 'verify_reference_content_APA7' || name === 'fetch_batch_references') {
-                        const start = Number(arg.startIndex ?? 0);
-                        const limit = Number(arg.limit ?? 5);
-                        return { label: 'Leer referencias', detail: `índices [${start} a ${start + limit - 1}]` };
-                    }
-                    if (name === 'resolve_doi') {
-                        const d = typeof arg.doi === 'string' ? arg.doi.slice(0, 40) : '';
-                        return { label: 'Resolver DOI', detail: d };
-                    }
-                    if (name === 'correct_in_text_citations') return { label: 'Corregir citas en el texto', detail: 'Aplicando formato APA 7' };
-                    if (name === 'enforce_parenthetical_citations') return { label: 'Ajustar citas parentéticas', detail: 'Convirtiendo al formato (Autor, Año)' };
-                    if (name === 'audit_in_text_citations') return { label: 'Revisar citas en el texto', detail: 'Detectando citas huérfanas o inconsistentes' };
-                    if (name === 'find_unused_references') return { label: 'Buscar referencias no citadas', detail: 'Detectando referencias sin uso en el texto' };
-                    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'Ajustando la bibliografía a APA 7' };
-                    if (name === 'plan_long_form_writing') return { label: 'Planificar escritura', detail: 'estructura por secciones' };
-                    if (name === 'list_document_versions') return { label: 'Consultar historial', detail: 'Versiones recientes' };
-                    if (name === 'read_version_blocks') return { label: 'Leer historial', detail: 'Contenido anterior del documento' };
-                    if (name === 'search_document' || name === 'grep_search') {
-                        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
-                        return { label: 'Buscar en documento', detail: q };
-                    }
-                    if (name === 'read_blocks') {
-                        const range = formatReadBlocksRange(arg);
-                        return { label: 'Leer bloques', detail: range };
-                    }
-                    if (name === 'edit_document') {
-                        return { label: 'Editar documento', detail: formatEditDocumentDetail(arg) };
-                    }
-                    if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
-                    if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
-                    if (name === 'edit_comments') return { label: 'Editar comentarios', detail: '' };
-                    if (name === 'ask_clarification') return { label: 'Pedir aclaración', detail: '' };
-                    if (name === 'edit_chart') return { label: 'Editar gráfica', detail: '' };
-                    if (name.startsWith('skill_')) {
-                        const skillName = name.replace('skill_', '').replace(/_/g, ' ');
-                        return { label: 'Activar habilidad', detail: skillName };
-                    }
-                    return { label: name.replace(/_/g, ' '), detail: '' };
-                };
+                // toolStepInfo y helpers se han movido a nivel de módulo
                 const plannedSteps: Map<object, ReasoningStep> = new Map();
                 for (const call of callsToRun) {
                     recordToolExecution(toolExecutionRecords, toolExecutionByKey, call, 'planned', loopCount + 1);
@@ -7374,10 +7645,11 @@ export async function POST(req: Request) {
                             await send({ status: 'auditing_citations', reasoning_step: furStep });
                             const t0fur = Date.now();
                             const furResult = findUnusedReferences(blocks ?? []);
+                            const shouldFurDelete = call.args?.delete_unused === true;
                             // Auto-delete: si la herramienta encontro referencias sin uso, eliminarlas directamente
                             // (evita depender del generador LLM para una tarea mecanica de borrado)
                             let furDeletedCount = 0;
-                            if (furResult.unusedReferences.length > 0 && Array.isArray(blocks)) {
+                            if (shouldFurDelete && furResult.unusedReferences.length > 0 && Array.isArray(blocks)) {
                                 // Eliminar de mayor a menor indice para no desfasarse
                                 const sortedDesc = [...furResult.unusedReferences].sort((a, b) => b.blockIndex - a.blockIndex);
                                 for (const ref of sortedDesc) {
@@ -7410,7 +7682,7 @@ export async function POST(req: Request) {
                             furSummary = {
                                 deletedCount: furDeletedCount,
                                 total: furResult.totalReferences,
-                                details: furResult.unusedReferences.map(r => `${r.author} (${r.year})`),
+                                details: furResult.unusedReferences.map(r => `Bloque ${r.blockIndex}: ${r.author} (${r.year}) — "${r.referenceText}"`),
                             };
                             await markStep(call, 'completed');
                             continue;
@@ -7526,24 +7798,26 @@ export async function POST(req: Request) {
                             const opsCount = rawOps.length;
                             let editResult: string;
                             let appliedCount = 0;
+                            let changedUnits = 0;
                             if (opsCount > 0) {
                                 const applyResult = applyOps(blocks ?? [], rawOps);
                                 blocks = applyResult.blocks;
-                                appliedCount = applyResult.appliedCount ?? (rawOps.length - (applyResult.warnings?.filter((w: string) => w.includes('rechazada')).length ?? 0));
-                                if (appliedCount > 0) {
+                                changedUnits = applyResult.appliedCount ?? 0;
+                                appliedCount = countAppliedOpsForDisplay(opsCount, changedUnits, applyResult.warnings);
+                                if (changedUnits > 0) {
                                     cumulativePlannerOps.push(...rawOps);
                                 }
                                 if (applyResult.warnings?.length > 0) {
                                     warn(`[edit_document] warnings: ${applyResult.warnings.join('; ')}`);
                                 }
-                                info(`[edit_document] ${appliedCount}/${opsCount} ops aplicadas en RAM — total acumulado: ${cumulativePlannerOps.length}`);
-                                if (appliedCount === 0 && opsCount > 0) {
+                                info(`[edit_document] ${appliedCount}/${opsCount} ops aplicadas en RAM (${changedUnits} cambio(s) internos) — total acumulado: ${cumulativePlannerOps.length}`);
+                                if (changedUnits === 0 && opsCount > 0) {
                                     editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${cumulativePlannerOps.length}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
                                 } else {
-                                    editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones. Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
+                                    editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos). Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
                                 }
-                                if (applyResult.warnings?.length > 0 && appliedCount > 0) {
-                                    editResult = `EDICIÓN PARCIAL: se ejecutaron ${appliedCount} de ${opsCount} operaciones, pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                if (applyResult.warnings?.length > 0 && changedUnits > 0) {
+                                    editResult = `EDICIÓN PARCIAL: se aplicaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}`;
                                 }
                             } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
                                 info(`[edit_document] Llamada explícita sin operaciones (ops=[]). No se requiere aplicar cambios.`);

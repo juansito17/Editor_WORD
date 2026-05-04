@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { auditInTextCitations, correctInTextCitations, enforceParentheticalInTextCitations } from '../src/lib/citationCorrection';
+import { auditInTextCitations, correctInTextCitations, enforceParentheticalInTextCitations, findUnusedReferences } from '../src/lib/citationCorrection';
 
 describe('correctInTextCitations', () => {
     it('should normalize two-author parenthetical citations using final references', () => {
@@ -223,6 +223,108 @@ describe('auditInTextCitations', () => {
         expect(result.matchedCitations).toBe(1);
         expect(result.unmatchedCitations).toBe(0);
         expect(result.issues).toHaveLength(0);
+    });
+});
+
+describe('findUnusedReferences', () => {
+    it('should use author and year parsed from reference text when metadata is missing', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La cobertura regional fue descrita previamente (Páginas Amarillas de Urabá, s. f.).',
+            },
+            {
+                type: 'Reference',
+                text: 'Páginas Amarillas de Urabá. (s. f.). Directorio comercial de Urabá. https://example.com',
+                metadata: {},
+            },
+            {
+                type: 'Reference',
+                text: 'Rappi. (s. f.). Términos y condiciones. https://example.org',
+                metadata: {},
+            },
+        ];
+
+        const result = findUnusedReferences(blocks);
+
+        expect(result.totalReferences).toBe(2);
+        expect(result.unusedReferences).toHaveLength(1);
+        expect(result.unusedReferences[0]).toMatchObject({
+            author: 'Rappi',
+            year: 's. f.',
+        });
+    });
+
+    it('should use structured reference authors when metadata.author is absent', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'El comercio electrónico mantiene una curva ascendente (Laudon & Traver, 2021).',
+            },
+            {
+                type: 'Reference',
+                text: 'Laudon, K. C., & Traver, C. G. (2021). E-commerce.',
+                metadata: {
+                    authors: [
+                        { last: 'Laudon', first: 'K. C.' },
+                        { last: 'Traver', first: 'C. G.' },
+                    ],
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = findUnusedReferences(blocks);
+
+        expect(result.totalReferences).toBe(1);
+        expect(result.unusedReferences).toHaveLength(0);
+    });
+
+    it('should match news references whose reference date includes month and day', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La conectividad local fue descrita en prensa especializada (DPL News, 2022).',
+            },
+            {
+                type: 'Reference',
+                text: 'DPL News. (2022, abril 25). Colombia | Fatiga: el rappi de Apartadó que sueña con conectar a todo un país. https://dplnews.com/article',
+                metadata: {},
+            },
+            {
+                type: 'Paragraph',
+                text: 'La transformación regional también fue reportada por medios locales (El Extra Medios, 2024).',
+            },
+            {
+                type: 'Reference',
+                text: 'El Extra Medios. (2024, septiembre 17). Urabá 2024: oportunidades y retos de una región en transformación. https://elextramedios.com/uraba-2024',
+                metadata: {},
+            },
+        ];
+
+        const result = findUnusedReferences(blocks);
+
+        expect(result.totalReferences).toBe(2);
+        expect(result.unusedReferences).toHaveLength(0);
+    });
+
+    it('should match mixed-case bracketed institutional acronyms such as MinTIC', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La inversión pública fortaleció la conectividad regional (MinTIC, 2024).',
+            },
+            {
+                type: 'Reference',
+                text: 'Ministerio de Tecnologías de la Información y las Comunicaciones [MinTIC]. (2024). MinTIC invertirá $17.022 millones para conectar hogares. https://mintic.gov.co',
+                metadata: {},
+            },
+        ];
+
+        const result = findUnusedReferences(blocks);
+
+        expect(result.totalReferences).toBe(1);
+        expect(result.unusedReferences).toHaveLength(0);
     });
 });
 

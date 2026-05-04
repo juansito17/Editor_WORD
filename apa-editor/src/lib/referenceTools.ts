@@ -5,6 +5,7 @@
 
 import { info, warn } from './logger';
 import { collectGeminiApiKeys, parseGeminiAuth } from './geminiAuth';
+import { sanitizeHtml, stripInvisibleUnicode, normalizeWhitespace, htmlToMarkdown } from './htmlSanitizer';
 import path from 'node:path';
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
@@ -215,7 +216,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   const doFetch = async (userAgent: string) => {
     const response = await fetch(url, {
       headers: { 'User-Agent': userAgent },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(12_000),
     });
     return response;
   };
@@ -236,58 +237,77 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     const text = await extractPdfText(buffer, 20);
     return { text, title: url.split('/').pop() || url };
   }
-  const html = await res.text();
-  info(`fetchUrlText: content retrieved from ${url} (${html.length} chars)`);
-  const metadata: UrlContentMetadata = {};
-
-  // HTML >600KB: usar JSDOM textContent directo (mas ligero que Readability, mejor que regex)
-  if (html.length > 600_000) {
-    warn(`fetchUrlText: HTML too large (${html.length} chars) for Readability, using textContent fallback for ${url}`);
+  let html = '';
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    const MAX_BYTES = 750_000;
     try {
-      const { JSDOM } = await import('jsdom');
-      const dom = new JSDOM(html, { url });
-      const doc = dom.window.document;
-      metadata.title = doc.querySelector('title')?.textContent?.trim() || undefined;
-      doc.querySelectorAll('script, style, noscript, iframe').forEach(el => el.remove());
-      const bodyText = doc.body?.textContent ?? doc.documentElement.textContent ?? '';
-      return { text: normalizeWhitespace(bodyText).slice(0, 12000), title: metadata.title || url, metadata };
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.length;
+          html += decoder.decode(value, { stream: true });
+          if (totalBytes > MAX_BYTES) {
+            warn(`fetchUrlText: Stream aborted after ${totalBytes} bytes for ${url}`);
+            await reader.cancel('Max bytes exceeded');
+            break;
+          }
+        }
+      }
+      html += decoder.decode();
     } catch (e) {
-      warn(`fetchUrlText: JSDOM textContent fallback failed for ${url}:`, e);
+      warn(`fetchUrlText: Error streaming body for ${url}:`, e);
     }
   } else {
-    try {
-      const { JSDOM } = await import('jsdom');
-      const { Readability } = await import('@mozilla/readability');
-      const dom = new JSDOM(html, { url });
-      const doc = dom.window.document;
-      metadata.title = (doc.querySelector('title')?.textContent?.trim() || doc.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim()) || undefined;
-      metadata.author = (doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || doc.querySelector('meta[property="article:author"]')?.getAttribute('content')?.trim()) || undefined;
-      metadata.date = (doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content')?.trim() || doc.querySelector('time')?.getAttribute('datetime')?.trim()) || undefined;
-      metadata.siteName = doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content')?.trim() || undefined;
-
-      const reader = new Readability(doc);
-      const article = reader.parse();
-      if (article?.textContent) return { text: normalizeWhitespace(article.textContent).slice(0, 12000), title: article.title || metadata.title || url, metadata };
-    } catch (e) {
-      warn(`fetchUrlText: JSDOM/Readability failed for ${url}:`, e);
-    }
+    html = await res.text();
   }
-  // Ultimo recurso: strip de tags via regex con mejor decodificacion de entidades HTML
-  const text = html
-    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#x27;/gi, "'")
-    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)));
-  return { text: normalizeWhitespace(text).slice(0, 8000), title: metadata.title || url, metadata };
-}
 
-function normalizeWhitespace(s: string): string { return s.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); }
+  info(`fetchUrlText: content retrieved from ${url} (${html.length} chars)`);
+
+  // Sanitize: remove hidden/invisible elements, comments, SVG, iframes etc.
+  // This reduces HTML size significantly before Readability.
+  let sanitizedHtml = sanitizeHtml(html);
+  info(`fetchUrlText: after sanitize: ${sanitizedHtml.length} chars (removed ${html.length - sanitizedHtml.length})`);
+
+  const metadata: UrlContentMetadata = {};
+
+  // Fast path: HTML very large even after sanitization → regex-based markdown extraction
+  if (sanitizedHtml.length > 600_000) {
+    warn(`fetchUrlText: HTML still too large after sanitize (${sanitizedHtml.length} chars), using regex markdown fallback for ${url}`);
+    const md = htmlToMarkdown(sanitizedHtml);
+    const text = stripInvisibleUnicode(md.text);
+    return { text: text.slice(0, 12000), title: md.title || url, metadata };
+  }
+
+  // Try Readability for clean extraction
+  try {
+    const { JSDOM } = await import('jsdom');
+    const { Readability } = await import('@mozilla/readability');
+    const dom = new JSDOM(sanitizedHtml, { url });
+    const doc = dom.window.document;
+    metadata.title = (doc.querySelector('title')?.textContent?.trim() || doc.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim()) || undefined;
+    metadata.author = (doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || doc.querySelector('meta[property="article:author"]')?.getAttribute('content')?.trim()) || undefined;
+    metadata.date = (doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content')?.trim() || doc.querySelector('time')?.getAttribute('datetime')?.trim()) || undefined;
+    metadata.siteName = doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content')?.trim() || undefined;
+
+    const reader = new Readability(doc);
+    const article = reader.parse();
+    if (article?.textContent) {
+      const text = stripInvisibleUnicode(normalizeWhitespace(article.textContent));
+      return { text: text.slice(0, 12000), title: article.title || metadata.title || url, metadata };
+    }
+  } catch (e) {
+    warn(`fetchUrlText: JSDOM/Readability failed for ${url}:`, e);
+  }
+
+  // Last resort: regex markdown extraction from sanitized HTML
+  const md = htmlToMarkdown(sanitizedHtml);
+  const text = stripInvisibleUnicode(md.text);
+  return { text: text.slice(0, 8000), title: md.title || metadata.title || url, metadata };
+}
 
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs' as any);

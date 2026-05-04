@@ -313,6 +313,10 @@ function getCorporateCitationAliases(corporate: string): string[] {
     if (bracketedAbbrev) {
         aliases.add(bracketedAbbrev);
     }
+    const mixedCaseBracketedAbbrev = cleanedCorporate.match(/[\[(]([A-Za-z\u00C0-\u024F]{2,15})[\])]/)?.[1];
+    if (mixedCaseBracketedAbbrev) {
+        aliases.add(mixedCaseBracketedAbbrev);
+    }
 
     const words = cleanedCorporate
         .split(/\s+/)
@@ -323,8 +327,9 @@ function getCorporateCitationAliases(corporate: string): string[] {
     aliases.add(cleanedCorporate);
 
     if (significantWords.length >= 2) {
-        const acronymWords = bracketedAbbrev
-            ? significantWords.filter(word => word.toUpperCase() !== bracketedAbbrev.toUpperCase())
+        const explicitAbbrev = bracketedAbbrev ?? mixedCaseBracketedAbbrev;
+        const acronymWords = explicitAbbrev
+            ? significantWords.filter(word => word.toUpperCase() !== explicitAbbrev.toUpperCase())
             : significantWords;
         if (acronymWords.length >= 2) {
             const letters = acronymWords.map(word => word[0].toUpperCase());

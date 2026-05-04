@@ -248,6 +248,48 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('Ministerio de Tecnologías de la Información y las Comunicaciones [MinTIC], 2024');
     });
 
+    it('should convert mixed-case institutional acronym citations into Word citation fields', async () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La inversiÃ³n pÃºblica fortaleciÃ³ la conectividad regional (MinTIC, 2024).',
+            },
+            {
+                type: 'Reference',
+                text: 'Ministerio de TecnologÃ­as de la InformaciÃ³n y las Comunicaciones [MinTIC]. (2024). MinTIC invertirÃ¡ $17.022 millones para conectar hogares. https://mintic.gov.co',
+                metadata: {},
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('MinTIC, 2024');
+    });
+
+    it('should convert news citations when reference dates include month and day', async () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La conectividad local fue descrita en prensa especializada (DPL News, 2022).',
+            },
+            {
+                type: 'Reference',
+                text: 'DPL News. (2022, abril 25). Colombia | Fatiga: el rappi de ApartadÃ³ que sueÃ±a con conectar a todo un paÃ­s. https://dplnews.com/article',
+                metadata: {},
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('DPL News, 2022');
+    });
+
     it('should keep consecutive list items together across page boundaries', async () => {
         const blocks = [
             { type: 'Heading1', text: 'Resultados' },

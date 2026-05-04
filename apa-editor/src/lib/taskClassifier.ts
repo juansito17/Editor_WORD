@@ -50,53 +50,49 @@ export function getSkillComplexity(skillRole?: string): TaskComplexity | undefin
     return SKILL_COMPLEXITY_MAP[skillRole];
 }
 
-/** El AI decide qué tipo de tarea es — siempre retorna simple_edit si hay documento */
+/** El AI decide qué tipo de tarea es mediante prompts; el clasificador no interpreta el texto. */
 export function classifyTaskType(
-    message: string,
+    _message: string,
     _editScope: EditScope,
     _hasWebContext: boolean,
     hasDocument: boolean,
 ): TaskType {
     if (!hasDocument) return 'general_query';
-    const lower = message.toLowerCase();
-    const isReview = /\b(revisa|revision|revisión|audita|auditor[ií]a|informe|omisiones|errores de formato)\b/.test(lower);
-    const forbidsEdit = /\b(sin modificar|no modifiques|no editar|sin editar)\b/.test(lower);
-    const explicitEdit = /\b(corrige|corrigir|modifica|reescribe|agrega|añade|elimina|aplica)\b/.test(lower);
-    if (isReview && forbidsEdit && !explicitEdit) return 'document_review';
     return 'simple_edit';
 }
 
-/** Determina el numero maximo de loops del agente */
+/** Determina el numero maximo de loops del agente sin interpretar el texto del usuario. */
 export function classifyTaskComplexity(
     _message: string,
-    _hasDocument: boolean,
+    hasDocument: boolean,
     _editScope: EditScope,
     hasLongFormPlan: boolean,
     skillMaxLoops?: number,
     blockCount?: number,
     referenceCount?: number,
 ): { complexity: TaskComplexity; maxLoops: number } {
-    if (hasLongFormPlan) return { complexity: 'complex', maxLoops: 4 };
-
-    const lower = _message.toLowerCase();
-    const asksResearch = /\b(busca|investiga|fuentes?|referencias reales|web|internet|verifica cada referencia)\b/.test(lower);
-    const asksFullReview = /\b(revisa todo|documento completo|todas las citas|todas las fuentes|todas las referencias)\b/.test(lower);
-    const isSimpleDirect = /\b(agrega|añade|corrige el formato|corrige)\b/.test(lower) && !asksResearch && !asksFullReview;
-
-    let baseLoops = skillMaxLoops ?? (isSimpleDirect ? 2 : 3);
-    if (asksResearch || asksFullReview) baseLoops = Math.max(baseLoops, 5);
     const extraForLargeDoc = blockCount && blockCount > 40 ? 2 : 0;
+    const extraForVeryLargeDoc = blockCount && blockCount > 100 ? 2 : 0;
 
-    // Escalar segun lotes de referencias necesarios para barrer todo el documento
+    // Escala por referencias disponibles, no por palabras del usuario.
     const referenceBatches = referenceCount && referenceCount > 10
         ? Math.ceil(referenceCount / 10)
         : 0;
     const extraForReferences = referenceBatches > 0
-        ? Math.min(10, referenceBatches + 4)
+        ? Math.min(8, referenceBatches + 2)
         : 0;
 
+    if (hasLongFormPlan) {
+        const maxLoops = Math.min(12, Math.max(6,
+            4 + extraForLargeDoc + extraForVeryLargeDoc + Math.min(4, extraForReferences),
+        ));
+        return { complexity: 'complex', maxLoops };
+    }
+
+    const baseLoops = skillMaxLoops ?? (hasDocument ? 3 : 2);
+
     const maxLoops = Math.min(15, Math.max(2,
-        baseLoops + extraForLargeDoc + extraForReferences,
+        baseLoops + extraForLargeDoc + extraForVeryLargeDoc + extraForReferences,
     ));
 
     const complexity: TaskComplexity = maxLoops >= 6 ? 'complex' : maxLoops >= 5 ? 'moderate' : 'simple';

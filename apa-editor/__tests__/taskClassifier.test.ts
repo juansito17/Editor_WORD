@@ -1,84 +1,97 @@
 import { describe, it, expect } from 'vitest';
 import { classifyTaskComplexity, classifyTaskType, buildVisibleTaskSteps } from '../src/lib/taskClassifier';
 
-describe('classifyTaskType — intención de revisión sin edición', () => {
-    it('clasifica auditorías documentales sin edición como document_review', () => {
+describe('classifyTaskType - sin heuristicas por texto', () => {
+    it('delega la intencion documental al modelo y retorna simple_edit si hay documento', () => {
         const taskType = classifyTaskType(
-            'Revisa el documento completo contra esta guía, sin modificar nada. Devuelve un informe con omisiones y errores de formato.',
-            'full', false, true,
-        );
-
-        expect(taskType).toBe('document_review');
-    });
-
-    it('mantiene ediciones explícitas como simple_edit', () => {
-        const taskType = classifyTaskType(
-            'Corrige las citas del documento en APA 7',
+            'Revisa el documento completo contra esta guia, sin modificar nada. Devuelve un informe con omisiones y errores de formato.',
             'full', false, true,
         );
 
         expect(taskType).toBe('simple_edit');
     });
+
+    it('retorna general_query cuando no hay documento', () => {
+        const taskType = classifyTaskType(
+            'Corrige las citas del documento en APA 7',
+            'full', false, false,
+        );
+
+        expect(taskType).toBe('general_query');
+    });
 });
 
-describe('classifyTaskComplexity — detección de intención por mensaje', () => {
-    it('asigna maxLoops alto para tareas que requieren investigación web', () => {
-        const { maxLoops } = classifyTaskComplexity(
-            'busca referencias reales sobre transformación digital',
+describe('classifyTaskComplexity - presupuesto por estructura', () => {
+    it('no cambia maxLoops por el contenido textual si la estructura es igual', () => {
+        const { maxLoops: simpleText } = classifyTaskComplexity(
+            'agrega un parrafo sobre conclusiones',
             true, 'full', false,
         );
-        expect(maxLoops).toBeGreaterThanOrEqual(5);
-    });
-
-    it('asigna maxLoops alto para revisión completa del documento', () => {
-        const { maxLoops } = classifyTaskComplexity(
-            'revisa todo el documento y corrige todas las citas',
-            true, 'full', false,
-        );
-        expect(maxLoops).toBeGreaterThanOrEqual(5);
-    });
-
-    it('reduce maxLoops para ediciones simples directas', () => {
-        const { maxLoops: simple } = classifyTaskComplexity(
-            'agrega un párrafo sobre conclusiones',
-            true, 'full', false,
-        );
-        const { maxLoops: complex } = classifyTaskComplexity(
+        const { maxLoops: researchText } = classifyTaskComplexity(
             'busca todas las fuentes y verifica cada referencia del documento completo',
             true, 'full', false,
         );
-        expect(simple).toBeLessThan(complex);
+
+        expect(researchText).toBe(simpleText);
     });
 
     it('incrementa maxLoops con documentos grandes (>40 bloques)', () => {
-        const { maxLoops: pequeño } = classifyTaskComplexity(
+        const { maxLoops: pequeno } = classifyTaskComplexity(
             'corrige el formato', true, 'full', false, undefined, 10,
         );
         const { maxLoops: grande } = classifyTaskComplexity(
             'corrige el formato', true, 'full', false, undefined, 45,
         );
-        expect(grande).toBeGreaterThan(pequeño);
+        expect(grande).toBeGreaterThan(pequeno);
     });
 
-    it('respeta skillMaxLoops como base cuando está presente', () => {
-        const { maxLoops } = classifyTaskComplexity(
-            'tarea genérica', true, 'full', false, 1,
+    it('incrementa maxLoops con documentos muy grandes (>100 bloques)', () => {
+        const { maxLoops: mediano } = classifyTaskComplexity(
+            'texto irrelevante para el clasificador', true, 'full', false, undefined, 45,
         );
-        // Con skillMaxLoops=1 y sin extras debería ser bajo
+        const { maxLoops: grande } = classifyTaskComplexity(
+            'texto irrelevante para el clasificador', true, 'full', false, undefined, 139,
+        );
+        expect(grande).toBeGreaterThan(mediano);
+    });
+
+    it('incrementa maxLoops por volumen de referencias', () => {
+        const { maxLoops: sinRefs } = classifyTaskComplexity(
+            'texto irrelevante para el clasificador', true, 'full', false, undefined, 20, 0,
+        );
+        const { maxLoops: conRefs } = classifyTaskComplexity(
+            'texto irrelevante para el clasificador', true, 'full', false, undefined, 20, 22,
+        );
+        expect(conRefs).toBeGreaterThan(sinRefs);
+    });
+
+    it('respeta skillMaxLoops como base cuando esta presente', () => {
+        const { maxLoops } = classifyTaskComplexity(
+            'tarea generica', true, 'full', false, 1,
+        );
         expect(maxLoops).toBeLessThanOrEqual(3);
     });
 
     it('retorna complex para long-form plan sin importar el mensaje', () => {
         const { complexity, maxLoops } = classifyTaskComplexity(
-            'agrega un párrafo', true, 'full', true, // hasLongFormPlan=true
+            'agrega un parrafo', true, 'full', true,
         );
         expect(complexity).toBe('complex');
-        expect(maxLoops).toBe(4);
+        expect(maxLoops).toBe(6);
     });
 
-    it('no excede el máximo de 15 loops por ninguna combinación de factores', () => {
+    it('aumenta maxLoops para long-form por tamano del documento y referencias', () => {
+        const { complexity, maxLoops } = classifyTaskComplexity(
+            'texto semanticamente irrelevante para el clasificador',
+            true, 'full', true, undefined, 139, 22,
+        );
+        expect(complexity).toBe('complex');
+        expect(maxLoops).toBeGreaterThanOrEqual(10);
+    });
+
+    it('no excede el maximo de 15 loops por ninguna combinacion de factores', () => {
         const { maxLoops } = classifyTaskComplexity(
-            'busca todas las fuentes y verifica todas las referencias de todo el documento completo',
+            'texto semanticamente irrelevante para el clasificador',
             true, 'full', false, 20, 100, 100,
         );
         expect(maxLoops).toBeLessThanOrEqual(15);
@@ -86,8 +99,8 @@ describe('classifyTaskComplexity — detección de intención por mensaje', () =
 
     it('clasifica como complex cuando maxLoops >= 6', () => {
         const { complexity } = classifyTaskComplexity(
-            'busca fuentes y revisa todo el documento completo',
-            true, 'full', false, undefined, 50,
+            'texto semanticamente irrelevante para el clasificador',
+            true, 'full', false, undefined, 50, 22,
         );
         expect(complexity).toBe('complex');
     });
@@ -100,8 +113,8 @@ describe('classifyTaskComplexity — detección de intención por mensaje', () =
     });
 });
 
-describe('buildVisibleTaskSteps — pasos visibles del plan', () => {
-    it('incluye paso de búsqueda cuando se planifica web_search', () => {
+describe('buildVisibleTaskSteps - pasos visibles del plan', () => {
+    it('incluye paso de busqueda cuando se planifica web_search', () => {
         const steps = buildVisibleTaskSteps(
             'research_edit', 'complex',
             ['web_search'], [], 'full', true,
@@ -109,7 +122,7 @@ describe('buildVisibleTaskSteps — pasos visibles del plan', () => {
         expect(steps.some(s => s.toLowerCase().includes('internet'))).toBe(true);
     });
 
-    it('incluye paso de verificación cuando se planifica verify_links', () => {
+    it('incluye paso de verificacion cuando se planifica verify_links', () => {
         const steps = buildVisibleTaskSteps(
             'format_review', 'moderate',
             ['verify_links'], [], 'full', true,
@@ -125,17 +138,17 @@ describe('buildVisibleTaskSteps — pasos visibles del plan', () => {
         expect(steps.some(s => s.includes('Editor_de_Estilo'))).toBe(true);
     });
 
-    it('siempre inicia con análisis de la petición', () => {
+    it('siempre inicia con analisis de la peticion', () => {
         const steps = buildVisibleTaskSteps('general_query', 'simple', [], [], 'full', false);
         expect(steps[0]).toContain('Analizar');
     });
 
-    it('termina con verificación de bloques generados', () => {
+    it('termina con verificacion de bloques generados', () => {
         const steps = buildVisibleTaskSteps('simple_edit', 'simple', [], [], 'full', true);
         expect(steps[steps.length - 1]).toContain('Verificar');
     });
 
-    it('no incluye aplicar cambios para revisión documental sin edición', () => {
+    it('no incluye aplicar cambios para revision documental sin edicion', () => {
         const steps = buildVisibleTaskSteps('document_review', 'complex', [], [], 'full', true);
 
         expect(steps.some(s => s.includes('Aplicar cambios'))).toBe(false);

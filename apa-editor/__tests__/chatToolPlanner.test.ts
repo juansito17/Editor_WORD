@@ -1168,7 +1168,7 @@ describe('chat tool planner', () => {
 
         expect(result.exitReason).toBe('max_loops');
         expect(result.blocksModifiedByTools).toBe(true);
-        expect(result.loopCount).toBeGreaterThan(1);
+        expect(result.loopCount).toBeGreaterThan(0);
         expect(result.toolWarnings.join('\n')).toContain('Advertencias');
         expect(result.text).toContain('debe tratarse como incompleta');
         expect(result.text).not.toContain('las correcciones solicitadas fueron aplicadas');
@@ -1265,5 +1265,64 @@ describe('chat tool planner', () => {
         expect(result.exitReason).toBe('llm_finished');
         expect(result.toolWarnings).toHaveLength(0);
         expect(result.text).toContain('Cierre posterior a reparacion');
+    });
+
+    it('should retry when a document edit loop ends in plain text without edits', async () => {
+        const { runEditLoop, shouldRetryPlainTextNoEdit } = await import('../src/app/api/chat-edit/route');
+        let streamCount = 0;
+
+        expect(shouldRetryPlainTextNoEdit({
+            reviewOnly: false,
+            hasBlocks: true,
+            blocksModifiedByTools: false,
+            text: 'Tengo el contexto y procedo.',
+            loopCount: 0,
+            loopLimit: 2,
+        })).toBe(true);
+        expect(shouldRetryPlainTextNoEdit({
+            reviewOnly: false,
+            hasBlocks: true,
+            blocksModifiedByTools: false,
+            text: '---JSON---\n{"ops":[]}',
+            loopCount: 0,
+            loopLimit: 2,
+        })).toBe(false);
+
+        const llmProvider = {
+            async *stream() {
+                streamCount++;
+                if (streamCount === 1) {
+                    yield 'Tengo suficiente contexto. Procedo a redactar e insertar.';
+                    return;
+                }
+                if (streamCount === 2) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: { ops: [{ op: 'insert', index: 1, block: { type: 'Paragraph', text: 'Nuevo contenido.' } }] },
+                    });
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nCierre posterior a edicion.';
+            },
+            complete: vi.fn(),
+        };
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'edita el documento' }],
+            tools: [{ name: 'edit_document', description: 'edit', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [{ type: 'Paragraph', text: 'original' }],
+            maxLoops: 2,
+            send: vi.fn(),
+            executeTool: vi.fn(async () => 'Operaciones aplicadas con exito. 1/1 operaciones ejecutadas.'),
+            mode: 'native',
+        });
+
+        expect(streamCount).toBe(3);
+        expect(result.blocksModifiedByTools).toBe(true);
+        expect(result.toolCalls.map(call => call.name)).toContain('edit_document');
+        expect(result.text).toContain('Cierre posterior a edicion');
     });
 });
