@@ -11,17 +11,16 @@ function sseResponse(events: string[]) {
     const body = new ReadableStream({
         start(controller) {
             for (const event of events) {
-                controller.enqueue(new TextEncoder().encode(`data: ${event}\n`));
+                controller.enqueue(new TextEncoder().encode(`data: ${event}\n\n`));
             }
             controller.close();
         },
     });
 
-    return {
-        ok: true,
-        body,
-        text: async () => '',
-    };
+    return new Response(body, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+    });
 }
 
 describe('DeepSeekProvider', () => {
@@ -93,7 +92,8 @@ describe('DeepSeekProvider', () => {
             chunks.push(chunk);
         }
 
-        expect(chunks).toEqual(['\x00THOUGHT\x00pensando', 'respuesta']);
+        expect(chunks.slice(0, 2)).toEqual(['\x00THOUGHT\x00pensando', 'respuesta']);
+        expect(chunks.at(-1)).toMatch(/^\x00USAGE\x00/);
         await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('respuesta');
     });
 
@@ -112,7 +112,8 @@ describe('DeepSeekProvider', () => {
             chunks.push(chunk);
         }
 
-        expect(chunks).toEqual(['\x00TOOL_CALL\x00{"name":"search_document","args":{"query":"APA"}}\n']);
+        expect(chunks[0]).toBe('\x00TOOL_CALL\x00{"id":"call_1","name":"search_document","args":{"query":"APA"}}\n');
+        expect(chunks.at(-1)).toMatch(/^\x00USAGE\x00/);
     });
 
     it('expone un plan de migración AI SDK basado en el mismo catálogo', () => {
