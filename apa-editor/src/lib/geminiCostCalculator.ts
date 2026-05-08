@@ -12,6 +12,7 @@ export interface GeminiUsageMetadata {
     candidatesTokenCount: number;
     totalTokenCount: number;
     thoughtsTokenCount?: number;
+    cacheHitTokens?: number;
 }
 
 export interface GeminiCostBreakdown {
@@ -34,6 +35,7 @@ interface PricingTier {
     upTo: number | null; // Máximo de tokens de entrada para este tramo (null = sin límite)
     input: number;       // Precio por 1M tokens de entrada
     output: number;      // Precio por 1M tokens de salida
+    cacheHit?: number;   // Precio por 1M tokens de entrada (cache hit)
 }
 
 // Ordenados de menor a mayor upTo; el último tramo siempre tiene upTo: null
@@ -70,6 +72,18 @@ const GEMINI_PRICING: Record<string, PricingTier[]> = {
     ],
     'gemma-4-31b-it': [
         { upTo: null, input: 0.00, output: 0.00 },
+    ],
+    'deepseek-chat': [
+        { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.014 },
+    ],
+    'deepseek-reasoner': [
+        { upTo: null, input: 0.55, output: 2.19, cacheHit: 0.14 },
+    ],
+    'deepseek-v4-flash': [
+        { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.0028 },
+    ],
+    'deepseek-v4-pro': [
+        { upTo: null, input: 0.435, output: 0.87, cacheHit: 0.003625 },
     ],
 };
 
@@ -114,11 +128,19 @@ export function calculateGeminiCost(
 
     const inputTokens = usage.promptTokenCount ?? 0;
     const outputTokens = usage.candidatesTokenCount ?? 0;
+    const cacheHitTokens = usage.cacheHitTokens ?? 0;
 
     // Seleccionar el tramo de precio según la cantidad de tokens de entrada
     const tier = selectTier(pricing, inputTokens);
 
-    const inputCost = (inputTokens / 1_000_000) * tier.input;
+    let inputCost = 0;
+    if (cacheHitTokens > 0 && tier.cacheHit !== undefined) {
+        const cacheMissTokens = Math.max(0, inputTokens - cacheHitTokens);
+        inputCost = (cacheMissTokens / 1_000_000) * tier.input + (cacheHitTokens / 1_000_000) * tier.cacheHit;
+    } else {
+        inputCost = (inputTokens / 1_000_000) * tier.input;
+    }
+
     const outputCost = (outputTokens / 1_000_000) * tier.output;
     const totalCost = inputCost + outputCost;
 

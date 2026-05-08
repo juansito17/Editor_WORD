@@ -11,6 +11,242 @@ import { info, warn } from '../../logger';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 
+// ── Raw DeepSeek API helpers ────────────────────────────────────────────────
+// The @ai-sdk/openai-compatible adapter cannot inject `reasoning_content` into
+// individual assistant messages (it is not a standard OpenAI field).
+// When prior turns contain reasoning_content we bypass the ai-sdk and POST
+// directly to the DeepSeek API so we have full control over the payload.
+
+interface RawDeepSeekMessage {
+    role: 'system' | 'user' | 'assistant' | 'tool';
+    content: string | null;
+    reasoning_content?: string;
+    tool_calls?: Array<{
+        id: string;
+        type: 'function';
+        function: { name: string; arguments: string };
+    }>;
+    tool_call_id?: string;
+    name?: string;
+}
+
+function buildRawDeepSeekMessages(
+    system: string,
+    messages: LLMMessage[],
+): RawDeepSeekMessage[] {
+    const result: RawDeepSeekMessage[] = [];
+    if (system.trim()) result.push({ role: 'system', content: system.trim() });
+
+    // Track pending tool_calls so we can pair tool results with their call ids
+    const pendingCallIds: string[] = [];
+
+    for (const msg of messages) {
+        if (msg.parts && msg.parts.length > 0) {
+            const rawParts = msg.parts as any[];
+
+            // Gather function calls
+            const toolCalls = rawParts
+                .filter(p => p.functionCall)
+                .map((p, idx) => ({
+                    id: `call_raw_${result.length}_${idx}`,
+                    type: 'function' as const,
+                    function: {
+                        name: String(p.functionCall.name ?? ''),
+                        arguments: JSON.stringify(p.functionCall.args ?? {}),
+                    },
+                }));
+
+            // Gather function responses
+            const responsesParts = rawParts.filter(p => p.functionResponse);
+
+            if (toolCalls.length > 0) {
+                // Extract reasoning_content if stored
+                const reasoningPart = rawParts.find(p => typeof p.reasoningContent === 'string');
+                const assistantMsg: RawDeepSeekMessage = {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: toolCalls,
+                };
+                if (reasoningPart?.reasoningContent) {
+                    assistantMsg.reasoning_content = reasoningPart.reasoningContent;
+                }
+                result.push(assistantMsg);
+                pendingCallIds.push(...toolCalls.map(tc => tc.id));
+            }
+
+            for (let i = 0; i < responsesParts.length; i++) {
+                const p = responsesParts[i];
+                const callId = pendingCallIds.shift() ?? `call_raw_fallback_${i}`;
+                const content = typeof p.functionResponse?.response?.result === 'string'
+                    ? p.functionResponse.response.result
+                    : JSON.stringify(p.functionResponse?.response?.result ?? '');
+                result.push({
+                    role: 'tool',
+                    content,
+                    tool_call_id: callId,
+                    name: String(p.functionResponse?.name ?? 'unknown_tool'),
+                });
+            }
+            continue;
+        }
+
+        if (msg.role === 'tool') {
+            const callId = pendingCallIds.shift() ?? 'call_unknown';
+            result.push({ role: 'tool', content: String(msg.content ?? ''), tool_call_id: callId });
+            continue;
+        }
+
+        const content = String(msg.content ?? '');
+        if (!content.trim() && msg.role === 'assistant') continue;
+        result.push({ role: msg.role as RawDeepSeekMessage['role'], content });
+    }
+
+    return result;
+}
+
+function rawToolsPayload(tools: unknown[] | undefined): object[] | undefined {
+    if (!Array.isArray(tools) || tools.length === 0) return undefined;
+    return tools.map((rawTool: any) => ({
+        type: 'function',
+        function: {
+            name: String(rawTool.name ?? rawTool.function?.name ?? ''),
+            description: String(rawTool.description ?? rawTool.function?.description ?? ''),
+            parameters: rawTool.function?.parameters ?? rawTool.parameters ?? { type: 'object', properties: {} },
+        },
+    }));
+}
+
+async function* streamRawDeepSeek(params: {
+    apiKey: string;
+    apiModel: string;
+    system: string;
+    messages: LLMMessage[];
+    tools?: unknown[];
+    maxTokens: number;
+    signal?: AbortSignal;
+    includeThoughts: boolean;
+}): AsyncGenerator<string> {
+    const { apiKey, apiModel, system, messages, tools, maxTokens, signal, includeThoughts } = params;
+
+    const rawMessages = buildRawDeepSeekMessages(system, messages);
+    const rawTools = rawToolsPayload(tools);
+
+    const body: Record<string, unknown> = {
+        model: apiModel,
+        messages: rawMessages,
+        max_tokens: maxTokens,
+        stream: true,
+        stream_options: { include_usage: true },
+    };
+    if (rawTools && rawTools.length > 0) {
+        body.tools = rawTools;
+        body.tool_choice = 'auto';
+    }
+
+    const response = await fetch(`${DEEPSEEK_BASE_URL}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: signal ?? AbortSignal.timeout(600_000),
+    });
+
+    if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        throw new Error(`DeepSeek raw API error ${response.status}: ${errText}`);
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('DeepSeek raw: no response body reader');
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const pendingToolCalls: Map<number, { id: string; name: string; args: string }> = new Map();
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheHitTokens = 0;
+
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+
+            for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed || trimmed === 'data: [DONE]') continue;
+                if (!trimmed.startsWith('data: ')) continue;
+
+                let chunk: any;
+                try { chunk = JSON.parse(trimmed.slice(6)); } catch { continue; }
+
+                // Usage (from stream_options)
+                if (chunk.usage) {
+                    inputTokens = chunk.usage.prompt_tokens ?? inputTokens;
+                    outputTokens = chunk.usage.completion_tokens ?? outputTokens;
+                    if (chunk.usage.prompt_cache_hit_tokens) cacheHitTokens = chunk.usage.prompt_cache_hit_tokens;
+                }
+
+                const delta = chunk.choices?.[0]?.delta;
+                if (!delta) continue;
+
+                // Reasoning
+                if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+                    if (includeThoughts) yield `\x00THOUGHT\x00${delta.reasoning_content}`;
+                }
+
+                // Text
+                if (typeof delta.content === 'string' && delta.content) {
+                    yield delta.content;
+                }
+
+                // Tool calls (streamed incrementally)
+                if (Array.isArray(delta.tool_calls)) {
+                    for (const tc of delta.tool_calls) {
+                        const idx = tc.index ?? 0;
+                        if (!pendingToolCalls.has(idx)) {
+                            pendingToolCalls.set(idx, {
+                                id: tc.id ?? `call_stream_${idx}`,
+                                name: tc.function?.name ?? '',
+                                args: '',
+                            });
+                        }
+                        const pending = pendingToolCalls.get(idx)!;
+                        if (tc.id) pending.id = tc.id;
+                        // name is only sent once in the first chunk — never concatenate
+                        if (tc.function?.name && !pending.name) pending.name = tc.function.name;
+                        // arguments ARE streamed across multiple chunks — always append
+                        if (tc.function?.arguments) pending.args += tc.function.arguments;
+                    }
+                }
+
+                // Finish
+                const finishReason = chunk.choices?.[0]?.finish_reason;
+                if (finishReason === 'tool_calls' || (finishReason && pendingToolCalls.size > 0)) {
+                    for (const [, tc] of pendingToolCalls) {
+                        let parsedArgs: unknown = {};
+                        try { parsedArgs = JSON.parse(tc.args); } catch { parsedArgs = {}; }
+                        yield `\x00TOOL_CALL\x00${JSON.stringify({ id: tc.id, name: tc.name, args: parsedArgs })}\n`;
+                    }
+                    pendingToolCalls.clear();
+                }
+            }
+        }
+    } finally {
+        reader.releaseLock();
+    }
+
+    yield `\x00USAGE\x00${JSON.stringify({
+        model: apiModel,
+        usage: { promptTokenCount: inputTokens, candidatesTokenCount: outputTokens, totalTokenCount: inputTokens + outputTokens, cacheHitTokens },
+    })}`;
+}
+
 export type DeepSeekModelId =
     | 'deepseek-v4-flash'
     | 'deepseek-v4-pro'
@@ -114,15 +350,12 @@ function clampMaxOutputTokens(requested: unknown, modelInfo: DeepSeekModelInfo):
     return Math.max(1, Math.min(parsed, modelInfo.maxOutput));
 }
 
-function normalizeAiSdkUsage(raw: {
-    inputTokens?: number;
-    outputTokens?: number;
-    totalTokens?: number;
-}): Record<string, unknown> {
+function normalizeAiSdkUsage(raw: any): Record<string, unknown> {
     return {
-        promptTokenCount: Number(raw.inputTokens ?? 0),
-        candidatesTokenCount: Number(raw.outputTokens ?? 0),
+        promptTokenCount: Number(raw.inputTokens ?? raw.promptTokens ?? 0),
+        candidatesTokenCount: Number(raw.outputTokens ?? raw.completionTokens ?? 0),
         totalTokenCount: Number(raw.totalTokens ?? 0),
+        cacheHitTokens: Number(raw.promptTokensDetails?.cachedTokens ?? 0),
     };
 }
 
@@ -181,7 +414,17 @@ function buildAiSdkMessages(
 
             if (assistantContent.length > 0) {
                 pendingToolCalls = assistantContent.map(part => ({ id: part.toolCallId, name: part.toolName }));
-                result.push({ role: 'assistant', content: assistantContent });
+                // DeepSeek thinking mode: if the model emitted reasoning_content in this turn,
+                // it must be sent back verbatim in the next request inside the assistant message.
+                // We stored it in a { reasoningContent } part in route.ts (thoughtBuffer).
+                const reasoningPart = (msg.parts as any[]).find(p => typeof p.reasoningContent === 'string');
+                const assistantMsg: any = { role: 'assistant', content: assistantContent };
+                if (reasoningPart?.reasoningContent) {
+                    assistantMsg.experimental_providerMetadata = {
+                        openaiCompatible: { reasoning_content: reasoningPart.reasoningContent },
+                    };
+                }
+                result.push(assistantMsg);
             }
             if (toolContent.length > 0) {
                 result.push({ role: 'tool', content: toolContent });
@@ -347,6 +590,30 @@ export class DeepSeekProvider implements LLMProvider {
                             ? 'medium'
                             : 'high',
             };
+        }
+
+        // If any prior assistant message carries reasoning_content (stored as
+        // { reasoningContent } in parts by route.ts), the @ai-sdk/openai-compatible
+        // adapter cannot inject it into the API payload.  We detect this and fall
+        // back to a raw fetch so reasoning is preserved across all rounds.
+        const needsRawFetch = messages.some(m =>
+            Array.isArray(m.parts) &&
+            (m.parts as any[]).some(p => typeof p.reasoningContent === 'string' && p.reasoningContent),
+        );
+
+        if (needsRawFetch) {
+            info(`[deepseek-ai-sdk] stream() using raw fetch (reasoning_content round-trip) model=${this.model}`);
+            yield* streamRawDeepSeek({
+                apiKey,
+                apiModel: modelInfo.apiModel,
+                system,
+                messages,
+                tools: options?.tools,
+                maxTokens: clampMaxOutputTokens(options?.maxOutputTokens, modelInfo),
+                signal: options?.signal,
+                includeThoughts,
+            });
+            return;
         }
 
         info(`[deepseek-ai-sdk] stream() model=${this.model} apiModel=${modelInfo.apiModel} msgs=${requestMessages.length} hasTools=${Boolean(aiSdkTools)} toolCount=${aiSdkTools ? Object.keys(aiSdkTools).length : 0}`);

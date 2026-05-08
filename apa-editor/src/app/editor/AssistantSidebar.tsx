@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   Bot,
+  Brain,
   ChevronDown,
   FilePlus,
   ImagePlus,
@@ -14,6 +15,7 @@ import {
   PlusCircle,
   Undo2,
   User,
+  Wrench,
   X,
   Check,
 } from 'lucide-react';
@@ -279,7 +281,7 @@ export function AssistantSidebar({
                     <div className="flex items-center space-x-2 mb-1 opacity-70">
                       {msg.role === 'user' ? <User className="w-3 h-3" /> : <Bot className="w-3 h-3" />}
                       <span className="text-[9px] uppercase font-bold tracking-widest">
-                        {msg.role === 'user' ? 'Tú' : 'IA'}
+                        {msg.role === 'user' ? 'TÃº' : 'IA'}
                       </span>
                     </div>
                     {(msg.reasoningSteps && msg.reasoningSteps.length > 0) || (msg.thoughts && msg.thoughts.length > 0) || (msg.thinkingStream && msg.content === '__thinking__')
@@ -288,10 +290,10 @@ export function AssistantSidebar({
                     <MessageBody msg={msg} />
                     {msg.role === 'assistant' && msg.costInfo && (
                       <div className="mt-1.5 pt-1.5 border-t border-neutral-100 text-[10px] text-neutral-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <span>💰 ${msg.costInfo.totalCost.toFixed(6)} USD</span>
-                        <span className="text-neutral-300">•</span>
+                        <span>ðŸ’° ${msg.costInfo.totalCost.toFixed(6)} USD</span>
+                        <span className="text-neutral-300">â€¢</span>
                         <span>{msg.costInfo.inputTokens.toLocaleString()} entrada + {msg.costInfo.outputTokens.toLocaleString()} salida</span>
-                        <span className="text-neutral-300">•</span>
+                        <span className="text-neutral-300">â€¢</span>
                         <span className="truncate max-w-[120px]" title={msg.costInfo.model}>{msg.costInfo.model}</span>
                       </div>
                     )}
@@ -485,11 +487,12 @@ function MessageProcessCard({
         ? 'text-sky-600'
         : 'text-neutral-600';
 
-  // Orden estrictamente cronológico
+  // Orden estrictamente cronolÃ³gico
   const sortedSteps = [...steps].sort((a, b) => a.stepIndex - b.stepIndex);
+  const groupedSteps = groupProcessSteps(sortedSteps);
 
   return (
-    <div className="mb-2 rounded-lg border border-neutral-200 text-xs overflow-hidden font-mono">
+    <div className="mb-2 overflow-hidden rounded-lg border border-slate-200 bg-white text-xs shadow-sm">
       <button
         onClick={() => setExpandedThoughts(prev => {
           const next = new Set(prev);
@@ -497,7 +500,7 @@ function MessageProcessCard({
           else next.add(index);
           return next;
         })}
-        className="w-full cursor-pointer select-none px-3 py-1.5 font-medium text-neutral-500 flex items-center justify-between gap-1.5 hover:bg-neutral-100 transition-colors bg-neutral-50"
+        className="w-full cursor-pointer select-none bg-slate-50 px-3 py-2 text-left transition-colors hover:bg-slate-100"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           {hasFailures ? (
@@ -505,7 +508,7 @@ function MessageProcessCard({
           ) : hasRunning ? (
             <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
           ) : hasPending ? (
-            <span className="shrink-0 text-sky-500 text-[11px]">•</span>
+            <span className="shrink-0 text-sky-500 text-[11px]">â€¢</span>
           ) : (
             <span className="shrink-0 text-emerald-500 text-[11px]">?</span>
           )}
@@ -533,7 +536,7 @@ function MessageProcessCard({
                 <span className="font-semibold uppercase tracking-wide text-neutral-400">Plan</span>
                 <span>{msg.taskPlan.steps.length} paso{msg.taskPlan.steps.length !== 1 ? 's' : ''}</span>
                 <span>-</span>
-                <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteración estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
+                <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteraciÃ³n estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
                 {msg.taskPlan.selectedSkills.length > 0 && (
                   <>
                     <span>-</span>
@@ -553,16 +556,24 @@ function MessageProcessCard({
             </div>
           )}
 
-          {sortedSteps.length > 0 && (
-            <div className="relative pl-1.5 space-y-3 py-1">
-              {sortedSteps.map((step, stepIdx) => {
+          {groupedSteps.length > 0 && (
+            <div className="space-y-3 py-1">
+              {groupedSteps.map(group => (
+                <div key={`${group.phase}-${group.startIndex}`} className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                    <span>{getPhaseLabel(group.phase)}</span>
+                    <span className="h-px flex-1 bg-slate-100" />
+                    <span>{group.steps.length}</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {group.steps.map((step, stepIdx) => {
                 const safeStepLabel = repairVisibleText(step.label);
                 const safeStepDetail = repairVisibleText(step.detail);
                 const state = getDisplayStepState(step, msgFinished);
                 
                 const isLast = stepIdx === sortedSteps.length - 1;
                 
-                // Iconos y colores según el estado
+                // Iconos y colores segÃºn el estado
                 const statusColor = state === 'failed'
                   ? 'bg-amber-100 border-amber-400 text-amber-600'
                   : state === 'running'
@@ -580,8 +591,8 @@ function MessageProcessCard({
                       : 'text-neutral-500';
 
                 return (
-                  <div key={`${step.stepIndex}-${stepIdx}`} className="relative flex items-start gap-2.5">
-                    {/* Columna izquierda: Icono y línea */}
+                  <div key={`${step.stepIndex}-${stepIdx}`} className="relative flex items-start gap-2.5 rounded-md border border-slate-200 bg-white px-2.5 py-2">
+                    {/* Columna izquierda: Icono y lÃ­nea */}
                     <div className="relative flex flex-col items-center w-5 shrink-0">
                       <div className={`flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] ${statusColor} z-10 bg-white`}>
                         {state === 'failed' ? (
@@ -600,17 +611,28 @@ function MessageProcessCard({
                     </div>
 
                     {/* Columna derecha: Contenido del paso */}
-                    <div className={`flex-1 text-[11px] min-w-0 pt-0.5 pb-2 ${textColor}`}>
-                      <div className={`font-medium ${state === 'running' ? 'font-semibold text-blue-700' : ''}`}>{safeStepLabel}</div>
+                    <div className={`flex-1 text-[11px] min-w-0 pt-0.5 ${textColor}`}>
+                      <div className={`flex min-w-0 flex-wrap items-center gap-1.5 font-medium ${state === 'running' ? 'font-semibold text-blue-700' : ''}`}>
+                        <span className="truncate">{safeStepLabel}</span>
+                        {step.toolName && (
+                          <span className="inline-flex max-w-full items-center gap-1 rounded bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
+                            <Wrench className="h-2.5 w-2.5 shrink-0" />
+                            <span className="truncate">{formatToolName(step.toolName)}</span>
+                          </span>
+                        )}
+                      </div>
                       {safeStepDetail && (
-                        <p className={`mt-1 whitespace-pre-wrap ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} bg-white/50 rounded-sm leading-relaxed`}>
-                          {safeStepDetail}
+                        <p title={safeStepDetail} className={`mt-1 ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} leading-relaxed`}>
+                          {summarizeProcessText(safeStepDetail, 180)}
                         </p>
                       )}
                     </div>
                   </div>
                 );
-              })}
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
 
@@ -619,15 +641,15 @@ function MessageProcessCard({
           )}
 
           {msg.thoughts && msg.thoughts.length > 0 && (
-            <details className="pt-1.5 border-t border-neutral-100 mt-1.5 group">
-              <summary className="flex items-center gap-1.5 text-[11px] italic text-neutral-400 cursor-pointer select-none list-none hover:text-neutral-500 transition-colors">
-                <span className="shrink-0 font-semibold not-italic">...</span>
-                <span>Detalle del análisis - {msg.thoughts.reduce((sum, thought) => sum + thought.length, 0).toLocaleString()} caracteres</span>
-                <span className="ml-auto text-[9px] not-italic group-open:rotate-180 transition-transform">?</span>
+            <details className="pt-2 border-t border-slate-100 mt-2 group">
+              <summary className="flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none list-none hover:text-slate-700 transition-colors">
+                <Brain className="h-3 w-3 shrink-0" />
+                <span>Detalle del anÃ¡lisis - {msg.thoughts.reduce((sum, thought) => sum + thought.length, 0).toLocaleString()} caracteres</span>
+                <ChevronDown className="ml-auto h-3 w-3 transition-transform group-open:rotate-180" />
               </summary>
-              <div className="mt-1.5 pl-4 border-l-2 border-neutral-100">
+              <div className="mt-2 max-h-56 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2">
                 {msg.thoughts.map((thought, thoughtIdx) => (
-                  <p key={thoughtIdx} className="text-[10px] leading-relaxed text-neutral-400 font-mono whitespace-pre-wrap mt-1">
+                  <p key={thoughtIdx} className="mt-1 first:mt-0 text-[10px] leading-relaxed text-slate-500 whitespace-pre-wrap">
                     {repairVisibleText(thought)}
                   </p>
                 ))}
@@ -638,6 +660,46 @@ function MessageProcessCard({
       )}
     </div>
   );
+}
+
+function groupProcessSteps(steps: ReasoningStep[]) {
+  const groups: Array<{ phase: ReasoningStep['phase']; startIndex: number; steps: ReasoningStep[] }> = [];
+  for (const step of steps) {
+    const last = groups.at(-1);
+    if (last && last.phase === step.phase) {
+      last.steps.push(step);
+    } else {
+      groups.push({ phase: step.phase, startIndex: step.stepIndex, steps: [step] });
+    }
+  }
+  return groups;
+}
+
+function getPhaseLabel(phase: ReasoningStep['phase']) {
+  switch (phase) {
+    case 'plan':
+      return 'PlanificaciÃ³n';
+    case 'skill_route':
+      return 'EspecializaciÃ³n';
+    case 'execute':
+      return 'Herramientas';
+    case 'verify':
+      return 'VerificaciÃ³n';
+    case 'reflect':
+      return 'SÃ­ntesis';
+    default:
+      return 'Proceso';
+  }
+}
+
+function summarizeProcessText(value: string, limit: number) {
+  const compact = value.replace(/\s+/g, ' ').trim();
+  if (compact.length <= limit) return compact;
+  return `${compact.slice(0, Math.max(0, limit - 1)).trimEnd()}â€¦`;
+}
+
+function formatToolName(name: string) {
+  return name.replace(/^skill_/, '').replace(/_/g, ' ');
 }
 
 /** Panel colapsable que muestra el pensamiento del modelo en streaming (tiempo real). */
@@ -666,7 +728,7 @@ function ThinkingStreamPanel({ text, isActive }: { text: string; isActive: boole
         {isActive ? (
           <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin" />
         ) : (
-          <span className="shrink-0 text-emerald-500 text-[12px]">✓</span>
+          <span className="shrink-0 text-emerald-500 text-[12px]">âœ“</span>
         )}
         <span className="flex-1 text-left truncate">
           {isActive ? 'Pensando...' : 'Pensamiento completado'}
@@ -693,15 +755,44 @@ function ThinkingStreamPanel({ text, isActive }: { text: string; isActive: boole
 }
 
 /**
- * Corrige tablas markdown que el LLM escribe sin saltos de línea entre filas.
+ * Corrige tablas markdown que el LLM escribe sin saltos de lÃ­nea entre filas.
  * Solo aplica el fix seguro: "||" como delimitador de fila.
- * La reparación principal ocurre en el servidor (fixMarkdownTablesInText).
+ * La reparaciÃ³n principal ocurre en el servidor (fixMarkdownTablesInText).
  */
 function fixInlineMarkdownTables(text: string): string {
   if (!text.includes('|')) return text;
-  // "||" es un delimitador de fila en tablas inline (celda vacía entre dos pipes).
+  // "||" es un delimitador de fila en tablas inline (celda vacÃ­a entre dos pipes).
   // Es seguro porque "||" nunca aparece en texto normal.
   return text.replace(/\|\|/g, '|\n|');
+}
+
+/**
+ * Normaliza markdown generado por el LLM para que ReactMarkdown lo renderice
+ * correctamente:
+ *
+ * 1. Separa con lÃ­nea en blanco las lÃ­neas que empiezan con marcadores de
+ *    bloque (**, ##, -, 1., >) cuando la lÃ­nea anterior no estÃ¡ vacÃ­a.
+ *
+ * 2. Inserta un espacio antes de ** o * que cierran inmediatamente despuÃ©s
+ *    de una URL. El autolinkeo GFM consume los asteriscos como parte del
+ *    link si estÃ¡n pegados, rompiendo el bold/italic resultante.
+ *    Ejemplo: "https://example.com/**" â†’ "https://example.com/ **"
+ */
+function normalizeMarkdownForChat(text: string): string {
+  if (!text) return text;
+  const result = text.replace(/(https?:\/\/[^\s)>"']+?)(\.?\*{1,2}(?!\w))/g, (_m: string, url: string, marker: string) => url + ' ' + marker);
+  const segs = result.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    const prev = out[out.length - 1];
+    const isBlockStart = /^(#{1,6}\s|\*\*|[-*+]\s|\d+\.\s|>\s)/.test(seg.trimStart());
+    if (isBlockStart && prev !== undefined && prev.trim() !== '') {
+      out.push('');
+    }
+    out.push(seg);
+  }
+  return out.join('\n');
 }
 
 function separateGluedMarkdownTables(text: string): string {
@@ -818,7 +909,7 @@ function normalizeBrokenTableRows(rows: string[]): string[] {
     firstDataCell &&
     /^\d+\.?$/.test(firstDataCell)
   ) {
-    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.º |');
+    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.Âº |');
   }
 
   return normalizedRows;
@@ -879,22 +970,22 @@ function normalizeGluedNumberedLists(text: string): string {
 function separateKnownSummaryTitles(text: string): string {
   const titles = [
     'Correcciones aplicadas',
-    'Referencias huérfanas eliminadas',
+    'Referencias huÃ©rfanas eliminadas',
     'URLs agregadas a referencias incompletas',
-    'Corrección de formato en cita',
+    'CorrecciÃ³n de formato en cita',
     'Todo en regla.',
   ];
 
   return titles.reduce((current, title) => {
     const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return current
-      .replace(new RegExp(`([^\\n])(${escaped})(?=[A-ZÁÉÍÓÚÑ])`, 'g'), '$1\n\n$2')
-      .replace(new RegExp(`(${escaped})(?=[A-ZÁÉÍÓÚÑ])`, 'g'), '$1\n\n');
+      .replace(new RegExp(`([^\\n])(${escaped})(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘])`, 'g'), '$1\n\n$2')
+      .replace(new RegExp(`(${escaped})(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘])`, 'g'), '$1\n\n');
   }, text);
 }
 
 function separateClosingSummary(text: string): string {
-  return text.replace(/([a-záéíóúñ])Todo en regla\./gi, '$1\n\nTodo en regla.');
+  return text.replace(/([a-zÃ¡Ã©Ã­Ã³ÃºÃ±])Todo en regla\./gi, '$1\n\nTodo en regla.');
 }
 
 function convertTabbedBlocksToMarkdownTables(text: string): string {
@@ -945,7 +1036,7 @@ function convertTabbedBlocksToMarkdownTables(text: string): string {
 }
 
 function autolinkBareUrls(text: string): string {
-  return text.replace(/(^|[\s(])((?:https?:\/\/|www\.)[^\s<>)]+)(?=$|[\s).,;:!?])/g, (_match, prefix: string, rawUrl: string) => {
+  return text.replace(/(^|[\s(])((?:https?:\/\/|www\.)[^\s<>\)*]+)(?=$|[\s).,;:!?*])/g, (_match, prefix: string, rawUrl: string) => {
     const href = rawUrl.startsWith('www.') ? `https://${rawUrl}` : rawUrl;
     return `${prefix}[${rawUrl}](${href})`;
   });
@@ -953,7 +1044,7 @@ function autolinkBareUrls(text: string): string {
 
 function normalizeBoldQuestionBlocks(text: string): string {
   return text
-    .replace(/([^\n])(\*\*¿)/g, '$1\n\n$2')
+    .replace(/([^\n])(\*\*Â¿)/g, '$1\n\n$2')
     .replace(/(\*\*[^*\n]+[?:]\*\*)(?=\S)/g, '$1\n\n')
     .split('\n')
     .map(line => {
@@ -968,14 +1059,14 @@ export function normalizeChatMarkdown(text: string): string {
     .replace(/([^\n#])(\s*#{1,6}\s+)/g, '$1\n\n$2')
     .replace(/([^\n#])(\s*#{1,6})(?=[^#\s])/g, '$1\n\n$2')
     .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')
-    .replace(/([^\n])((?:Referencias huÃ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃ³n de formato en cita)(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘]))/g, '$1\n\n$2')
-    .replace(/((?:Referencias huÃ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃ³n de formato en cita))(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘])/g, '$1\n\n')
+    .replace(/([^\n])((?:Referencias huÃƒÂ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃƒÂ³n de formato en cita)(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜]))/g, '$1\n\n$2')
+    .replace(/((?:Referencias huÃƒÂ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃƒÂ³n de formato en cita))(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜])/g, '$1\n\n')
     .replace(
-      /(^|\n)(#{1,6}\s+\d+(?:\.\d+)*\.\s+[^\n:]{3,120}?)(Omisiones?:|Elementos?\s+sobrantes?:|Formato\/Jerarquía:|Formato\/Jerarquia:|Contenido\s+general\s+conforme\.|Jerarquía:|Jerarquia:|Conforme\.)/g,
+      /(^|\n)(#{1,6}\s+\d+(?:\.\d+)*\.\s+[^\n:]{3,120}?)(Omisiones?:|Elementos?\s+sobrantes?:|Formato\/JerarquÃ­a:|Formato\/Jerarquia:|Contenido\s+general\s+conforme\.|JerarquÃ­a:|Jerarquia:|Conforme\.)/g,
       '$1$2\n\n$3',
     )
     .replace(/([.!?])(\s*#{1,6}\s+\d)/g, '$1\n\n$2')
-    .replace(/([.!?])((?:Omisiones?|Elementos?\s+sobrantes?|Formato\/Jerarquía|Formato\/Jerarquia|Jerarquía|Jerarquia|Conforme):)/g, '$1\n\n$2')
+    .replace(/([.!?])((?:Omisiones?|Elementos?\s+sobrantes?|Formato\/JerarquÃ­a|Formato\/Jerarquia|JerarquÃ­a|Jerarquia|Conforme):)/g, '$1\n\n$2')
     .replace(/\n{3,}/g, '\n\n');
 }
 
@@ -1017,7 +1108,7 @@ function splitChatTables(text: string): ChatContentPart[] {
 
     let end = fixed.length;
     const afterStart = fixed.slice(start);
-    const nextSection = afterStart.search(/\n\s*(?:#{1,6}\s|\d+\.\s|[A-ZÁÉÍÓÚÑ][^\n]{0,80}:)/);
+    const nextSection = afterStart.search(/\n\s*(?:#{1,6}\s|\d+\.\s|[A-ZÃÃ‰ÃÃ“ÃšÃ‘][^\n]{0,80}:)/);
     if (nextSection > 0) end = start + nextSection;
 
     const candidate = fixed.slice(start, end).trim();
@@ -1115,7 +1206,7 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
     return (
       <p className="leading-relaxed flex items-center gap-1.5 text-xs">
         <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
-        Generando gráfica con Python/matplotlib...
+        Generando grÃ¡fica con Python/matplotlib...
       </p>
     );
   }
@@ -1143,7 +1234,7 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
         {msg.selectionPreview && (
           <details className="mt-2 rounded-lg border border-blue-400/40 bg-blue-700/20 text-xs open:bg-blue-700/10">
             <summary className="cursor-pointer select-none px-2.5 py-1.5 font-semibold text-blue-100 list-none flex items-center gap-1.5">
-              <span>Selección del canvas</span>
+              <span>SelecciÃ³n del canvas</span>
               <span className="ml-auto opacity-60 text-[10px]">?</span>
             </summary>
             <p className="px-2.5 pb-2.5 pt-1 border-t border-blue-400/30 text-blue-100/90 leading-relaxed whitespace-pre-wrap">
@@ -1192,7 +1283,7 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
               hr: () => <hr aria-hidden="true" />,
             }}
           >
-            {part.text}
+            {normalizeMarkdownForChat(part.text)}
           </ReactMarkdown>
         )
       ))}

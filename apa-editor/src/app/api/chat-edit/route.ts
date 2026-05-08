@@ -5449,6 +5449,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         let streamThoughtCount = 0;
         let streamTextChars = 0;
         let streamUsageCount = 0;
+        let thoughtBuffer = ''; // Accumulate reasoning_content for DeepSeek thinking mode
         const tStreamStart = Date.now();
 
         for await (const chunk of stream) {
@@ -5468,6 +5469,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 }
             } else if (chunk.startsWith('\x00THOUGHT\x00')) {
                 streamThoughtCount++;
+                thoughtBuffer += chunk.slice('\x00THOUGHT\x00'.length);
                 try { await send({ thinking_delta: chunk.slice('\x00THOUGHT\x00'.length) }); } catch { /* ignore */ }
             } else if (chunk.startsWith('\x00USAGE\x00')) {
                 streamUsageCount++;
@@ -5790,9 +5792,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             });
         } else {
             // ── Native mode: use functionCall/functionResponse parts ──
-            const assistantParts = toolCallsThisTurn.map(tc => ({
+            // Include reasoning_content (thoughtBuffer) so DeepSeek thinking mode
+            // can receive it back on the next API call and avoid the
+            // "reasoning_content must be passed back" error.
+            const assistantParts: any[] = [];
+            if (thoughtBuffer) {
+                assistantParts.push({ reasoningContent: thoughtBuffer });
+            }
+            assistantParts.push(...toolCallsThisTurn.map(tc => ({
                 functionCall: { name: tc.name, args: tc.args },
-            }));
+            })));
             messages.push({ role: 'assistant', content: '', parts: assistantParts });
 
             const functionResponseParts: any[] = [];

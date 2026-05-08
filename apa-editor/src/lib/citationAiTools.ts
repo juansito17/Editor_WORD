@@ -94,7 +94,12 @@ type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
     mode: CitationToolMode;
 };
 
-const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem']);
+const TEXT_BLOCK_TYPES = new Set([
+    'Paragraph', 'Abstract', 'BlockQuote', 'ListItem',
+    // Also scan headings and captions — citations can appear there too
+    'Heading', 'SectionHeader', 'Caption', 'Header', 'Subheading',
+    'TableCaption', 'FigureCaption', 'Note',
+]);
 
 const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:s\.f\.|n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
 
@@ -244,6 +249,10 @@ function buildAuditPrompt(blocks: any[], userMessage?: string): string {
         'Verifica que para tres o más autores se use "et al." desde la primera cita intratextual. Omite el bloque TitlePage de esta regla.',
         'Marca solo los casos que no tengan respaldo claro en las referencias finales o cuya correspondencia sea demasiado ambigua.',
         'No inventes referencias.',
+        '',
+        'REGLA CRÍTICA — DOS DIRECCIONES:',
+        '1. CITAS SIN REFERENCIA (huérfanas): busca cada cita parentética del texto (Autor, Año) y verifica que exista la referencia correspondiente en la bibliografía final. Si no existe, repórtala como issue.',
+        '2. REFERENCIAS SIN CITA (referencias fantasma): verifica que cada referencia de la bibliografía final aparezca citada al menos una vez en el texto. Si no aparece, repórtala como issue.',
     ].join('\n');
 
     return [
