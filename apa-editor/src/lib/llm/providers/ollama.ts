@@ -252,7 +252,6 @@ export class OllamaProvider implements LLMProvider {
         }
 
         const reader = res.body.getReader();
-        let accumulatedThinking = '';
         let thinkingStarted = false;
         let thinkingFinished = false;
 
@@ -263,7 +262,6 @@ export class OllamaProvider implements LLMProvider {
                 if (!thinkingStarted) {
                     thinkingStarted = true;
                 }
-                accumulatedThinking += thinkingDelta;
                 yield `\x00THOUGHT\x00${thinkingDelta}`;
             }
 

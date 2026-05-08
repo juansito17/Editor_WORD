@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { jsonrepair } from 'jsonrepair';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { findSkill } from './skills';

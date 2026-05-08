@@ -310,7 +310,7 @@ function getReviewedBlocks(review: unknown): ApaBlock[] | null {
     return normalizeApaBlocks((review as { blocks: unknown[] }).blocks);
 }
 
-function actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
+function _actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
     if (blocks.length < 2) return false;
     const htmlTagRe = /<\/?(?:div|span|p|br|h[1-6]|ul|ol|li|table|td|tr|th|strong|em|b|i|a)\b[^>]*>/i;
     if (blocks.some((b) => htmlTagRe.test(b.text))) return false;

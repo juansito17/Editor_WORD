@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import type { ZaiModelId, GeminiRestModelId } from '@/lib/llm/types';
 import type { AiProviderId } from '@/lib/llm';
 import { normalizeSpacing } from '@/lib/normalizeSpacing';
 

@@ -24,7 +24,7 @@ describe('GeminiRestProvider', () => {
         const fetchMock = vi.mocked(global.fetch as any);
         let cacheCreateCount = 0;
 
-        fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        fetchMock.mockImplementation(async (input: RequestInfo | URL, _init?: RequestInit) => {
             const url = String(input);
             if (url.includes('/cachedContents')) {
                 cacheCreateCount += 1;
@@ -76,7 +76,7 @@ describe('GeminiRestProvider', () => {
     it('falls back to inline system instruction when prompt cache creation fails', async () => {
         const fetchMock = vi.mocked(global.fetch as any);
 
-        fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        fetchMock.mockImplementation(async (input: RequestInfo | URL, _init?: RequestInit) => {
             const url = String(input);
             if (url.includes('/cachedContents')) {
                 return {

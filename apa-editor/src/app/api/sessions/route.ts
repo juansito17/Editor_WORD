@@ -7,9 +7,21 @@ import { info, warn } from '@/lib/logger';
 
 const DATA_DIR = path.join(process.cwd(), 'data', 'sessions');
 const INDEX_FILE = path.join(DATA_DIR, '_index.json');
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 function sessionPath(id: string) {
-  return path.join(DATA_DIR, `${id}.json`);
+  if (!SESSION_ID_RE.test(id)) {
+    throw new Error('Invalid session id');
+  }
+
+  const baseDir = path.resolve(DATA_DIR);
+  const resolved = path.resolve(baseDir, `${id}.json`);
+  const relative = path.relative(baseDir, resolved);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error('Invalid session path');
+  }
+
+  return resolved;
 }
 
 type SessionSummary = {
@@ -190,8 +202,8 @@ export async function GET(req: Request) {
   const rebuild = searchParams.get('rebuild') === 'true';
 
   if (id) {
-    const filePath = sessionPath(id);
     try {
+      const filePath = sessionPath(id);
       const stat = fs.statSync(filePath);
       const stream = fs.createReadStream(filePath);
       return new Response(Readable.toWeb(stream) as ReadableStream, {
@@ -200,7 +212,10 @@ export async function GET(req: Request) {
           'Content-Length': stat.size.toString(),
         },
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Invalid session')) {
+        return Response.json({ error: 'Invalid id' }, { status: 400 });
+      }
       return Response.json({ error: 'Not found' }, { status: 404 });
     }
   }
@@ -214,7 +229,14 @@ export async function PUT(req: Request) {
     const sessions = await req.json() as unknown;
     if (!Array.isArray(sessions)) return Response.json({ error: 'Expected array' }, { status: 400 });
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    await Promise.all(sessions.filter((s): s is StoredSession => Boolean((s as StoredSession | null)?.id)).map(async session => {
+    const validSessions = sessions.filter((s): s is StoredSession => {
+      const id = (s as StoredSession | null)?.id;
+      return typeof id === 'string' && SESSION_ID_RE.test(id);
+    });
+    if (validSessions.length !== sessions.length) {
+      return Response.json({ error: 'Invalid session id' }, { status: 400 });
+    }
+    await Promise.all(validSessions.map(async session => {
       await writeSession(session);
       await updateIndex(sessionSummary(session));
     }));
@@ -228,6 +250,7 @@ export async function PATCH(req: Request) {
   try {
     const session = await req.json() as StoredSession;
     if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
+    if (!SESSION_ID_RE.test(session.id)) return Response.json({ error: 'Invalid id' }, { status: 400 });
     await Promise.all([
       writeSession(session),
       updateIndex(sessionSummary(session)),
@@ -243,6 +266,7 @@ export async function DELETE(req: Request) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
     if (!id) return Response.json({ error: 'Missing id' }, { status: 400 });
+    if (!SESSION_ID_RE.test(id)) return Response.json({ error: 'Invalid id' }, { status: 400 });
     try { fs.unlinkSync(sessionPath(id)); } catch { /* already gone */ }
     removeFromIndex(id);
     return Response.json({ ok: true });

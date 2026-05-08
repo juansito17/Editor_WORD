@@ -1142,7 +1142,7 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
     if (m.title) {
         // Title case APA 7 para el título (palabras menores sin capitalizar salvo al inicio)
         const titleMinor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
-        const apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
+        const _apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
             const clean = word.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
             if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
             return word.toLowerCase();
@@ -1187,7 +1187,7 @@ async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<str
         // APA 7: número en negrita en su propio párrafo (Caption), título en itálicas en el siguiente párrafo.
         // Igual que tablas: dos párrafos separados, título en title case.
         const titleMinor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
-        const apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
+        const _apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
             const clean = word.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
             if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
             return word.toLowerCase();

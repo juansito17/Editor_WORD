@@ -43,7 +43,7 @@ import {
 import { buildGeminiContents } from '@/lib/llm/providers/gemini-rest';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
-import { loadSkills, findSkill, selectSkillByTriggers, invalidateSkillsCache } from '@/lib/skills';
+import { loadSkills, findSkill, invalidateSkillsCache } from '@/lib/skills';
 import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
 import { formatMemoryForPrompt } from '@/lib/userMemory';
 import { verifyEditWithAi, shouldVerifyEdit } from '@/lib/editVerifier';
@@ -1046,53 +1046,6 @@ function selectRelevantReferenceBlocks(_message: string, blocks: any[]): any[] {
         .slice(0, 4);
 }
 
-/**
- * Heuristica: retorna false si el dominio de la URL no comparte palabras
- * con el texto de la referencia. Erra hacia permitir la URL (solo bloquea
- * casos claramente no relacionados).
- */
-function isUrlPotentiallyRelevantToReference(url: string, refText: string): boolean {
-    if (!refText.trim()) return true;
-    try {
-        const hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
-        // Allow known DOI resolvers
-        if (hostname === 'doi.org' || hostname.endsWith('.doi.org')) return true;
-        const domainName = hostname.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ');
-        const domainWords = domainName.split(/\s+/).filter(w => w.length > 2);
-        if (domainWords.length === 0) return true;
-        const refLower = refText.toLowerCase();
-        return domainWords.some(dw => refLower.includes(dw));
-    } catch {
-        return false;
-    }
-}
-
-function selectReferenceContentFetchUrls(blocks: any[], maxUrls = 6): string[] {
-    if (!Array.isArray(blocks) || blocks.length === 0) return [];
-
-    const prioritizedUrls = blocks
-        .filter(block => block?.type === 'Reference')
-        .map(block => ({
-            score: scoreReferenceBlockForLookup(block),
-            urls: extractRefUrls([block]),
-            refText: String(block.text || ''),
-        }))
-        .filter(entry => entry.urls.length > 0)
-        .sort((a, b) => b.score - a.score);
-
-    const selected: string[] = [];
-    for (const entry of prioritizedUrls) {
-        for (const url of entry.urls) {
-            if (selected.includes(url)) continue;
-            if (!isUrlPotentiallyRelevantToReference(url, entry.refText)) continue;
-            selected.push(url);
-            if (selected.length >= maxUrls) return selected;
-        }
-    }
-
-    return extractRefUrls(blocks).slice(0, maxUrls);
-}
-
 function analyzeReferenceScopeEdit(originalBlocks: any[], finalBlocks: any[], opCount: number): { tooBroad: boolean; detail: string } {
     if (!Array.isArray(originalBlocks) || !Array.isArray(finalBlocks)) {
         return { tooBroad: false, detail: '' };
@@ -2021,7 +1974,7 @@ export const normalizeSpacingForTest = normalizeSpacing;
 export const normalizeBlocksSpacingForTest = normalizeBlocksSpacing;
 
 /* spacing normalization is applied generically in normalizeBlocksSpacing. */
-function unusedSpacingNormalizationOnlyRequest(_message: string): boolean {
+function _unusedSpacingNormalizationOnlyRequest(_message: string): boolean {
     const lower = '';
     const asksSpacingNormalization = false
         || false
@@ -2775,6 +2728,13 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
     }
 
     return { blocks: result, warnings, appliedCount };
+}
+
+export function isDangerouslyPartialLegacyBlocks(originalBlocks: unknown, candidateBlocks: unknown, replaceDocument?: unknown): boolean {
+    if (replaceDocument === true) return false;
+    if (!Array.isArray(originalBlocks) || !Array.isArray(candidateBlocks)) return false;
+    if (originalBlocks.length < 10) return false;
+    return candidateBlocks.length < Math.ceil(originalBlocks.length * 0.7);
 }
 
 function countAppliedOpsForDisplay(totalOps: number, changedUnits: number, warnings: string[] | undefined): number {
@@ -4088,7 +4048,7 @@ export async function executeTool(
 
             if (textMatch || metaMatch) {
                 // Mostrar el preview de DONDE ocurrio el match, no solo el text
-                let previewParts: string[] = [];
+                const previewParts: string[] = [];
                 if (textMatch) {
                     previewParts.push(`text: "${textToSearch.slice(0, 200)}${textToSearch.length > 200 ? '...' : ''}"`);
                 }
@@ -6213,13 +6173,14 @@ function stripAllToolMarkers(text: string): string {
 // ── Handler principal ─────────────────────────────────────────────────────────
 
 export async function POST(req: Request) {
-    let {
-        blocks,
+    const body = await req.json();
+    let blocks = body.blocks;
+    const {
         message,
         history,
         provider,
         apiKey: bodyApiKey,
-        githubToken,
+        githubToken: requestGithubToken,
         copilotModel,
         copilotReasoningEffort,
         fallbackModels: rawFallbackModels,
@@ -6253,19 +6214,17 @@ export async function POST(req: Request) {
         ollamaBaseUrl,
         ollamaModelId,
         deepseekModel,
-    } = await req.json();
+    } = body;
 
     // Resolver token Codex: prioridad request body → variable de entorno
     const codexToken = bodyCodexToken?.trim() || process.env.OPENAI_CODEX_TOKEN?.trim() || undefined;
     // Resolver GitHub token: prioridad request body → variables de entorno (mismas que usa resolveGitHubTokenFromSources)
-    const effectiveGithubToken = (githubToken as string | undefined)?.trim()
+    const githubToken = (requestGithubToken as string | undefined)?.trim()
         || process.env.COPILOT_GITHUB_TOKEN?.trim()
         || process.env.GH_TOKEN?.trim()
         || process.env.GITHUB_TOKEN?.trim()
         || process.env.GITHUB_PAT?.trim()
         || undefined;
-    // Reasignar para que todos los usos subsiguientes tengan el token resuelto
-    githubToken = effectiveGithubToken;
     if (!githubToken) {
         warn('[setup] No se encontró githubToken en el request ni en variables de entorno (COPILOT_GITHUB_TOKEN, GH_TOKEN, GITHUB_TOKEN, GITHUB_PAT). fix_merged_words usará el cache de Copilot si existe.');
     }
@@ -6343,7 +6302,7 @@ export async function POST(req: Request) {
             }
             info(`[history] turns=${recentHistory.length} chars≈${recentHistory.reduce((s, m) => s + m.content.length, 0)} hasSummary=${hasSummary}`);
             
-            const historyContext = recentHistory.length > 0
+            const _historyContext = recentHistory.length > 0
                 ? `\n\n[CONTEXTO HISTÓRICO DE LA CONVERSACIÓN]:\n${recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content}`).join('\n\n')}`
                 : '';
 
@@ -7978,7 +7937,7 @@ export async function POST(req: Request) {
                             continue;
                         }
                         // Context guard: truncar resultados grandes antes de inyectar al contexto (patrón openclaw)
-                        let result = guardToolResult(rawResult, call.name);
+                        const result = guardToolResult(rawResult, call.name);
                         logToolCall(call.name, Date.now() - toolStartMs, result.length, call.args);
                         executedToolNames.push(call.name);
                         executedToolKeys.add(buildToolExecutionKey(call));
@@ -9002,6 +8961,28 @@ export async function POST(req: Request) {
                         }
                     } else if (Array.isArray(parsed.blocks)) {
                         // Formato legacy: la IA devolvió bloques completos
+                        if (
+                            hasDocument
+                            && !sectionInfo
+                            && isDangerouslyPartialLegacyBlocks(blocks, parsed.blocks, parsed?.replace_document)
+                            && generationAttempt < 2
+                        ) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            retryGenContext = [
+                                '\n\n[CORRECCION AUTOMATICA: devolviste muy pocos bloques para un documento completo.]',
+                                `El documento original tiene ${blocks.length} bloques y tu respuesta legacy blocks solo devolvio ${parsed.blocks.length}.`,
+                                'Esto puede borrar contenido no relacionado. En este intento usa ops quirurgicas para modificar solo los bloques necesarios.',
+                                'Si de verdad necesitas reemplazar todo el documento, devuelve replace_document:true y conserva todo el contenido requerido.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, {
+                                phase: 'reflect',
+                                label: 'Reintentando - salida parcial',
+                                detail: `blocks legacy parcial: ${parsed.blocks.length}/${blocks.length}`,
+                                outcome: 'failed',
+                            });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
+                        }
                         finalBlocks = parsed.blocks;
                         // Si fue un edit de sección, parchar los bloques devueltos en el documento completo
                         if (finalBlocks && sectionInfo) {

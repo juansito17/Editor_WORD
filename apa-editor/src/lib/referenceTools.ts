@@ -15,7 +15,7 @@ function parsePositiveIntEnv(name: string, fallback: number): number {
   return Math.floor(numeric);
 }
 
-const WEB_SEARCH_TIMEOUT_MS = parsePositiveIntEnv('WEB_SEARCH_TIMEOUT_MS', 25_000);
+const _WEB_SEARCH_TIMEOUT_MS = parsePositiveIntEnv('WEB_SEARCH_TIMEOUT_MS', 25_000);
 
 // ── SSRF guard ──────────────────────────────────────────────────────────────
 
@@ -278,7 +278,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
 
   // Sanitize: remove hidden/invisible elements, comments, SVG, iframes etc.
   // This reduces HTML size significantly before Readability.
-  let sanitizedHtml = sanitizeHtml(html);
+  const sanitizedHtml = sanitizeHtml(html);
   info(`fetchUrlText: after sanitize: ${sanitizedHtml.length} chars (removed ${html.length - sanitizedHtml.length})`);
 
   const metadata: UrlContentMetadata = {};

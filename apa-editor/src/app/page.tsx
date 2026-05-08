@@ -55,7 +55,7 @@ type ZaiModelId = 'glm-5.1' | 'glm-5' | 'glm-5-turbo' | 'glm-4.7' | 'glm-4.7-fla
 type ZaiWebSearchBackend = 'gemini' | 'zai';
 type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner' | 'deepseek-v4-pro';
 
-const ZAI_MODEL_OPTIONS: ZaiModelId[] = [
+const _ZAI_MODEL_OPTIONS: ZaiModelId[] = [
   'glm-5.1',
   'glm-5',
   'glm-5-turbo',
@@ -64,7 +64,7 @@ const ZAI_MODEL_OPTIONS: ZaiModelId[] = [
   'glm-4.7-flashx',
 ];
 
-const DEEPSEEK_MODEL_OPTIONS: DeepSeekModelId[] = [
+const _DEEPSEEK_MODEL_OPTIONS: DeepSeekModelId[] = [
   'deepseek-chat',
   'deepseek-reasoner',
   'deepseek-v4-pro',
@@ -2068,7 +2068,6 @@ ${baseMsg}` : ''}`
               }
             }
             if (payload.thinking_end && typeof payload.thinking_end === 'string') {
-              const finalSnap = thinkingStreamRef.current;
               thinkingStreamRef.current = '';
               lastThinkingFlushRef.current = 0;
               setChatthread(prev => {
