@@ -50,6 +50,8 @@ export interface LLMStreamOptions {
     tools?: unknown[];
     /** tool_choice opcional para providers que lo soportan. */
     toolChoice?: unknown;
+    /** Límite explícito de tokens de salida para providers que lo soportan. */
+    maxOutputTokens?: number;
     /** Claude Code: ID para iniciar sesión nueva (--session-id) */
     sessionId?: string;
     /** Claude Code: ID para reanudar sesión existente (--resume) */

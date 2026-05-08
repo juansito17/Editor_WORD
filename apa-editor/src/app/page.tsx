@@ -53,7 +53,7 @@ type CodexNativeWebSearchMode = 'cached' | 'live';
 type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
 type ZaiModelId = 'glm-5.1' | 'glm-5' | 'glm-5-turbo' | 'glm-4.7' | 'glm-4.7-flash' | 'glm-4.7-flashx';
 type ZaiWebSearchBackend = 'gemini' | 'zai';
-type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner' | 'deepseek-v4-pro';
+type DeepSeekModelId = 'deepseek-v4-flash' | 'deepseek-v4-pro' | 'deepseek-chat' | 'deepseek-reasoner';
 
 const _ZAI_MODEL_OPTIONS: ZaiModelId[] = [
   'glm-5.1',
@@ -65,9 +65,10 @@ const _ZAI_MODEL_OPTIONS: ZaiModelId[] = [
 ];
 
 const _DEEPSEEK_MODEL_OPTIONS: DeepSeekModelId[] = [
+  'deepseek-v4-flash',
+  'deepseek-v4-pro',
   'deepseek-chat',
   'deepseek-reasoner',
-  'deepseek-v4-pro',
 ];
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
@@ -465,8 +466,8 @@ export default function Home() {
     return '';
   });
   const [deepseekModel, setDeepseekModel] = useState<DeepSeekModelId>(() => {
-    if (typeof window === 'undefined') return 'deepseek-chat';
-    return (localStorage.getItem('apa-deepseek-model') ?? 'deepseek-chat') as DeepSeekModelId;
+    if (typeof window === 'undefined') return 'deepseek-v4-flash';
+    return (localStorage.getItem('apa-deepseek-model') ?? 'deepseek-v4-flash') as DeepSeekModelId;
   });
   const [deepseekApiKeyInput, setDeepseekApiKeyInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-deepseek-api-key') ?? '';

@@ -11,8 +11,10 @@
     "test": "vitest run --maxWorkers=1 --no-file-parallelism"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "^2.0.47",
     "@mozilla/readability": "^0.6.0",
     "@types/katex": "^0.16.8",
+    "ai": "^6.0.176",
     "docx": "^9.6.0",
     "framer-motion": "^12.35.0",
     "gaxios": "^7.1.4",

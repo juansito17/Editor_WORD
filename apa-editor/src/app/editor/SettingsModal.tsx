@@ -604,9 +604,10 @@ export function SettingsModal(props: SettingsModalProps) {
                         >
                           {DEEPSEEK_MODEL_OPTIONS.map(model => (
                             <option key={model} value={model}>
-                              {model === 'deepseek-chat' ? 'DeepSeek Chat (rápido, sin razonamiento)' : 
-                               model === 'deepseek-reasoner' ? 'DeepSeek Reasoner (con razonamiento)' :
-                               'DeepSeek v4 Pro (alto rendimiento)'}
+                              {model === 'deepseek-v4-flash' ? 'DeepSeek V4 Flash (actual, recomendado)' :
+                               model === 'deepseek-v4-pro' ? 'DeepSeek V4 Pro (alto rendimiento)' :
+                               model === 'deepseek-chat' ? 'DeepSeek Chat (alias legacy)' :
+                               'DeepSeek Reasoner (alias legacy)'}
                             </option>
                           ))}
                         </select>
@@ -626,7 +627,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         />
                       </div>
                       <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-xs text-blue-800">
-                        API key gratuita en <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer" className="underline">platform.deepseek.com</a>. Precios: $0.28/M input, $0.42/M output.
+                        API key en <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer" className="underline">platform.deepseek.com</a>. Los aliases deepseek-chat/deepseek-reasoner se mantienen solo por compatibilidad.
                       </div>
                     </>
                   )}

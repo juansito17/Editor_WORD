@@ -1,44 +1,121 @@
-import { info } from '../../logger';
+import { info, warn } from '../../logger';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 
-export type DeepSeekModelId = 'deepseek-chat' | 'deepseek-reasoner' | 'deepseek-v4-pro';
+export type DeepSeekModelId =
+    | 'deepseek-v4-flash'
+    | 'deepseek-v4-pro'
+    | 'deepseek-chat'
+    | 'deepseek-reasoner';
 
-export const DEEPSEEK_DEFAULT_MODEL: DeepSeekModelId = 'deepseek-chat';
+export const DEEPSEEK_DEFAULT_MODEL: DeepSeekModelId = 'deepseek-v4-flash';
 
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 const DEEPSEEK_CHAT_URL = `${DEEPSEEK_BASE_URL}/v1/chat/completions`;
+const DEEPSEEK_DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
 interface DeepSeekModelInfo {
     name: string;
+    apiModel: string;
     reasoning: boolean;
     contextWindow: number;
     maxOutput: number;
+    supportsTools: boolean;
+    supportsJsonOutput: boolean;
+    supportsImages: boolean;
+    deprecated?: boolean;
+    deprecationDate?: string;
+    replacement?: DeepSeekModelId;
+    costPerMillionTokens?: {
+        inputCacheHit?: number;
+        inputCacheMiss: number;
+        output: number;
+    };
 }
 
-const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> = {
-    'deepseek-chat': {
-        name: 'DeepSeek Chat (V4 Flash)',
+export const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> = {
+    'deepseek-v4-flash': {
+        name: 'DeepSeek V4 Flash',
+        apiModel: 'deepseek-v4-flash',
         reasoning: false,
         contextWindow: 1_000_000,
         maxOutput: 384000,
-    },
-    'deepseek-reasoner': {
-        name: 'DeepSeek Reasoner',
-        reasoning: true,
-        contextWindow: 128000,
-        maxOutput: 8192,
+        supportsTools: true,
+        supportsJsonOutput: true,
+        supportsImages: false,
+        costPerMillionTokens: { inputCacheHit: 0.028, inputCacheMiss: 0.14, output: 0.28 },
     },
     'deepseek-v4-pro': {
-        name: 'DeepSeek v4 Pro',
+        name: 'DeepSeek V4 Pro',
+        apiModel: 'deepseek-v4-pro',
         reasoning: false,
         contextWindow: 1_000_000,
         maxOutput: 384000,
+        supportsTools: true,
+        supportsJsonOutput: true,
+        supportsImages: false,
+        costPerMillionTokens: { inputCacheHit: 0.145, inputCacheMiss: 1.74, output: 3.48 },
+    },
+    'deepseek-chat': {
+        name: 'DeepSeek Chat (alias heredado de V4 Flash sin thinking)',
+        apiModel: 'deepseek-chat',
+        reasoning: false,
+        contextWindow: 1_000_000,
+        maxOutput: 384000,
+        supportsTools: true,
+        supportsJsonOutput: true,
+        supportsImages: false,
+        deprecated: true,
+        deprecationDate: '2026-07-24',
+        replacement: 'deepseek-v4-flash',
+        costPerMillionTokens: { inputCacheHit: 0.028, inputCacheMiss: 0.14, output: 0.28 },
+    },
+    'deepseek-reasoner': {
+        name: 'DeepSeek Reasoner (alias heredado de V4 Flash con thinking)',
+        apiModel: 'deepseek-reasoner',
+        reasoning: true,
+        contextWindow: 1_000_000,
+        maxOutput: 384000,
+        supportsTools: true,
+        supportsJsonOutput: true,
+        supportsImages: false,
+        deprecated: true,
+        deprecationDate: '2026-07-24',
+        replacement: 'deepseek-v4-flash',
+        costPerMillionTokens: { inputCacheHit: 0.028, inputCacheMiss: 0.14, output: 0.28 },
     },
 };
 
+export const DEEPSEEK_MODEL_OPTIONS = Object.keys(DEEPSEEK_MODEL_CATALOG) as DeepSeekModelId[];
+
+export const DEEPSEEK_AI_SDK_MIGRATION_TARGET = {
+    packageName: '@ai-sdk/openai-compatible',
+    createProvider: 'createOpenAICompatible',
+    baseURL: `${DEEPSEEK_BASE_URL}/v1`,
+    reasoningField: 'reasoning_content',
+} as const;
+
 function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
+}
+
+function clampMaxOutputTokens(requested: unknown, modelInfo: DeepSeekModelInfo): number {
+    const parsed = typeof requested === 'number' && Number.isFinite(requested)
+        ? Math.trunc(requested)
+        : DEEPSEEK_DEFAULT_MAX_OUTPUT_TOKENS;
+    return Math.max(1, Math.min(parsed, modelInfo.maxOutput));
+}
+
+function extractDeepSeekErrorMessage(detail: string): string {
+    try {
+        const parsed = JSON.parse(detail) as {
+            error?: { message?: string };
+            message?: string;
+        };
+        return parsed.error?.message || parsed.message || detail;
+    } catch {
+        return detail;
+    }
 }
 
 // ── OpenAI-format message building ────────────────────────────────────────────
@@ -284,6 +361,12 @@ export class DeepSeekProvider implements LLMProvider {
         const includeThoughts = options?.includeThoughts !== false;
         const modelInfo = DEEPSEEK_MODEL_CATALOG[this.model];
         const hasImages = Boolean(options?.images?.length);
+        if (hasImages && !modelInfo.supportsImages) {
+            throw new Error(`DeepSeek: el modelo ${this.model} no soporta entrada de imágenes en la API actual. Usa Gemini/Z.AI para tareas con imágenes o elimina los adjuntos.`);
+        }
+        if (modelInfo.deprecated) {
+            warn(`DeepSeek: ${this.model} es un alias heredado y será deprecado${modelInfo.deprecationDate ? ` el ${modelInfo.deprecationDate}` : ''}. Usa ${modelInfo.replacement ?? DEEPSEEK_DEFAULT_MODEL}.`);
+        }
 
         // Build OpenAI-format messages (converts Gemini parts to OpenAI tool_calls)
         const requestMessages = buildOpenAIMessages(
@@ -293,11 +376,11 @@ export class DeepSeekProvider implements LLMProvider {
         );
 
         const requestBody: Record<string, unknown> = {
-            model: this.model,
+            model: modelInfo.apiModel,
             messages: requestMessages,
             stream: true,
             stream_options: { include_usage: true },
-            max_tokens: modelInfo.maxOutput,
+            max_tokens: clampMaxOutputTokens(options?.maxOutputTokens, modelInfo),
         };
 
         if (typeof options?.thinkingBudget === 'number' && modelInfo.reasoning) {
@@ -315,13 +398,15 @@ export class DeepSeekProvider implements LLMProvider {
         const tools = options?.tools;
         const hasTools = Array.isArray(tools) && tools.length > 0;
         info(`[deepseek] stream() model=${this.model} msgs=${requestMessages.length} hasTools=${hasTools} toolCount=${hasTools ? tools!.length : 0}`);
-        if (hasTools) {
+        if (hasTools && modelInfo.supportsTools) {
             requestBody.tools = convertToolsToOpenAI(tools!);
             const tc = convertToolChoice(options?.toolChoice);
             if (tc !== undefined) {
                 requestBody.tool_choice = tc;
             }
             info(`[deepseek] tools sent: ${(requestBody.tools as any[]).map((t: any) => t.function.name).join(', ')}`);
+        } else if (hasTools) {
+            warn(`[deepseek] tools requested but ${this.model} does not advertise tool support; tools were omitted.`);
         }
         info(`[deepseek] requestBody keys: ${Object.keys(requestBody).join(', ')}`);
 
@@ -338,7 +423,7 @@ export class DeepSeekProvider implements LLMProvider {
         });
 
         if (!res.ok || !res.body) {
-            const detail = await res.text().catch(() => '');
+            const detail = extractDeepSeekErrorMessage(await res.text().catch(() => ''));
             if (res.status === 401)
                 throw new Error(
                     'DeepSeek: API key inválida o expirada. Verifica tu DEEPSEEK_API_KEY.',

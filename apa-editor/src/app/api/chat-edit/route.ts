@@ -3697,13 +3697,13 @@ async function planToolCallsWithDeepSeek(
     const systemPrompt = 'Eres un planificador ESTÁTICO de herramientas. Tu única función es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni después, sin markdown.';
 
     try {
-        const modelName = deepseekModel?.trim() || 'deepseek-chat';
+        const modelName = deepseekModel?.trim() || 'deepseek-v4-flash';
         info(`[planner] DeepSeek model=${modelName}`);
         const llm = createProvider({ type: 'deepseek', apiKey: deepseekApiKey, deepseekModel: modelName });
         const raw = await llm.complete(systemPrompt, [
             ...history,
             { role: 'user', content: planningPrompt }
-        ]);
+        ], { maxOutputTokens: 2048, includeThoughts: false });
 
         return parsePlannedCallsFromJson(raw);
     } catch (e) {
@@ -4940,7 +4940,7 @@ export interface RunEditLoopParams {
     maxLoops: number;
     send: (data: object) => Promise<void>;
     executeTool: (call: ToolCall) => Promise<string>;
-    /** 'native' = API function calling (Gemini, Copilot). 'text' = <|tool_call|> markers (DeepSeek, Ollama, ZAI, ClaudeCode, etc.) */
+    /** 'native' = API function calling (Gemini, Copilot, DeepSeek). 'text' = <|tool_call|> markers (Ollama, ZAI, ClaudeCode, etc.) */
     mode?: 'native' | 'text';
     /** Solo revisión/auditoría: permitir inspección y cerrar con informe, sin exigir edición. */
     reviewOnly?: boolean;

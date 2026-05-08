@@ -45,9 +45,10 @@ export const ZAI_MODEL_OPTIONS = [
 export type ZaiModelId = typeof ZAI_MODEL_OPTIONS[number];
 
 export const DEEPSEEK_MODEL_OPTIONS = [
+  'deepseek-v4-flash',
+  'deepseek-v4-pro',
   'deepseek-chat',
   'deepseek-reasoner',
-  'deepseek-v4-pro',
 ] as const;
 
 export type DeepSeekModelId = typeof DEEPSEEK_MODEL_OPTIONS[number];
