@@ -146,38 +146,29 @@ function extractRefUrls(blocks: any[]): string[] {
     if (!Array.isArray(blocks)) return [];
     const urls = new Set<string>();
 
-    const trimTrailingPunctuation = (value: string): string => {
-        const trailingChars = new Set(['.', ',', ';', ')', ']']);
-        let end = value.length;
-        while (end > 0 && trailingChars.has(value[end - 1])) end--;
-        return value.slice(0, end);
-    };
-
     const extractUrlsFromText = (text: string): string[] => {
+        // Match http/https URLs. Stops at whitespace and common delimiters.
+        // Parentheses are allowed since valid URLs can contain them.
+        const urlRegex = /https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi;
         const found: string[] = [];
-        const stops = new Set([' ', '\n', '\t', '\r', ',', ';', ')', ']']);
-        let cursor = 0;
-
-        while (cursor < text.length) {
-            const httpIdx = text.indexOf('http://', cursor);
-            const httpsIdx = text.indexOf('https://', cursor);
-
-            let start = -1;
-            if (httpIdx === -1) start = httpsIdx;
-            else if (httpsIdx === -1) start = httpIdx;
-            else start = Math.min(httpIdx, httpsIdx);
-            if (start === -1) break;
-
-            let end = start;
-            while (end < text.length && !stops.has(text[end])) end++;
-            const candidate = trimTrailingPunctuation(text.slice(start, end));
-            if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
-                found.push(candidate);
+        let match;
+        while ((match = urlRegex.exec(text)) !== null) {
+            let candidate = match[0];
+            // Strip leading paren if the URL was wrapped like (https://...)
+            if (candidate.startsWith('(') && candidate.endsWith(')')) {
+                candidate = candidate.slice(1, -1);
             }
-
-            cursor = Math.max(end, start + 1);
+            // Strip trailing punctuation that belongs to surrounding text.
+            // Don't strip ) if the URL contains a ( — it's likely part of the URL.
+            if (candidate.includes('(')) {
+                candidate = candidate.replace(/[.,;:!?]+$/, '');
+            } else {
+                candidate = candidate.replace(/[.,;:!?)]+$/, '');
+            }
+            // Validate structurally
+            try { new URL(candidate); } catch { continue; }
+            found.push(candidate);
         }
-
         return found;
     };
 
@@ -189,6 +180,43 @@ function extractRefUrls(blocks: any[]): string[] {
         }
     }
     return [...urls];
+}
+
+/**
+ * Compara el titulo/siteName/dominio de la pagina descargada contra el texto
+ * del bloque de referencia. Si ninguna palabra significativa de la pagina
+ * aparece en la referencia, emite una advertencia de posible error de URL.
+ */
+function detectClaimMismatch(referenceText: string, pageTitle: string, pageSiteName?: string, resolvedDomain?: string): string {
+    if (!pageTitle && !pageSiteName) return '';
+
+    // Strip URLs from reference text so domain words in the URL don't
+    // mask a genuine content mismatch
+    const refWithoutUrls = referenceText.replace(/https?:\/\/[^\s]+/gi, '');
+    const refLower = refWithoutUrls.toLowerCase();
+
+    let domainName = '';
+    if (resolvedDomain) {
+        domainName = resolvedDomain.replace(/^www\./, '').replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ');
+    }
+
+    const pageTokens = new Set(
+        [pageTitle, pageSiteName, domainName]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .split(/[\s\-_.]+/)
+            .filter(w => w.length > 3)
+    );
+
+    const matches = [...pageTokens].filter(token => refLower.includes(token));
+
+    if (matches.length === 0 && pageTokens.size >= 2) {
+        const pageLabel = pageSiteName || domainName || pageTitle.slice(0, 60);
+        return `REFERENCE-CONTENT MISMATCH: La pagina web parece ser de "${pageLabel}" pero la referencia podria estar describiendo una fuente distinta. Verifica que la URL corresponda realmente a la fuente citada.`;
+    }
+
+    return '';
 }
 
 function getFetchBatchEndIndex(call: ToolCall, totalReferences: number): number | null {
@@ -1018,6 +1046,27 @@ function selectRelevantReferenceBlocks(_message: string, blocks: any[]): any[] {
         .slice(0, 4);
 }
 
+/**
+ * Heuristica: retorna false si el dominio de la URL no comparte palabras
+ * con el texto de la referencia. Erra hacia permitir la URL (solo bloquea
+ * casos claramente no relacionados).
+ */
+function isUrlPotentiallyRelevantToReference(url: string, refText: string): boolean {
+    if (!refText.trim()) return true;
+    try {
+        const hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+        // Allow known DOI resolvers
+        if (hostname === 'doi.org' || hostname.endsWith('.doi.org')) return true;
+        const domainName = hostname.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ');
+        const domainWords = domainName.split(/\s+/).filter(w => w.length > 2);
+        if (domainWords.length === 0) return true;
+        const refLower = refText.toLowerCase();
+        return domainWords.some(dw => refLower.includes(dw));
+    } catch {
+        return false;
+    }
+}
+
 function selectReferenceContentFetchUrls(blocks: any[], maxUrls = 6): string[] {
     if (!Array.isArray(blocks) || blocks.length === 0) return [];
 
@@ -1026,6 +1075,7 @@ function selectReferenceContentFetchUrls(blocks: any[], maxUrls = 6): string[] {
         .map(block => ({
             score: scoreReferenceBlockForLookup(block),
             urls: extractRefUrls([block]),
+            refText: String(block.text || ''),
         }))
         .filter(entry => entry.urls.length > 0)
         .sort((a, b) => b.score - a.score);
@@ -1034,6 +1084,7 @@ function selectReferenceContentFetchUrls(blocks: any[], maxUrls = 6): string[] {
     for (const entry of prioritizedUrls) {
         for (const url of entry.urls) {
             if (selected.includes(url)) continue;
+            if (!isUrlPotentiallyRelevantToReference(url, entry.refText)) continue;
             selected.push(url);
             if (selected.length >= maxUrls) return selected;
         }
@@ -4306,7 +4357,27 @@ export async function executeTool(
                 try {
                     const fetched = await fetchUrlText(url);
                     const passages = extractRelevantPassages(fetched.text, query);
-                    return { url, title: fetched.title, passages };
+                    const result: any = { url, title: fetched.title, passages, resolvedUrl: fetched.resolvedUrl };
+
+                    // Domain mismatch detection
+                    if (fetched.resolvedUrl && fetched.resolvedUrl !== url) {
+                        try {
+                            const stripWWW = (h: string) => h.replace(/^www\./, '');
+                            const originalDomain = stripWWW(parsedUrl.hostname);
+                            const resolvedDomain = stripWWW(new URL(fetched.resolvedUrl).hostname);
+                            if (originalDomain !== resolvedDomain) {
+                                result.domainChanged = true;
+                                result.warning = `REDIRECT DETECTADO: ${originalDomain} -> ${resolvedDomain}`;
+                            }
+                        } catch { /* ignore URL parse failures */ }
+                    }
+
+                    // Include page metadata
+                    if (fetched.metadata) {
+                        result.metadata = fetched.metadata;
+                    }
+
+                    return result;
                 } catch (e: any) {
                     return { url, error: e?.message ?? 'Error al acceder' };
                 }
@@ -4314,6 +4385,36 @@ export async function executeTool(
         );
 
         await send({ status: 'thinking' });
+
+        // Post-process results: attach claim-mismatch warnings
+        for (const r of results) {
+            if (r.status !== 'fulfilled') continue;
+            const data = r.value;
+            if ('error' in data) continue;
+            const pageTitle = data.metadata?.title || data.title;
+            if (!pageTitle || pageTitle === data.url) continue;
+
+            // Try to find the reference block that contains this URL
+            let refBlock = targetBlocks.find(b => {
+                const urls = extractRefUrls([b]);
+                return urls.includes(data.url);
+            });
+            // Fallback: if the URL was provided explicitly (not from a block),
+            // use the first available target block as context for mismatch detection
+            if (!refBlock && targetBlocks.length > 0) {
+                refBlock = targetBlocks[0];
+            }
+            if (refBlock && typeof data.url === 'string') {
+                let resolvedDomain = '';
+                try { resolvedDomain = new URL(data.resolvedUrl || data.url).hostname; } catch { /* */ }
+                data.mismatchWarning = detectClaimMismatch(
+                    String(refBlock.text || ''),
+                    pageTitle,
+                    data.metadata?.siteName,
+                    resolvedDomain,
+                );
+            }
+        }
 
         const lines: string[] = [
             `CONTENIDO DE REFERENCIAS — búsqueda: "${query}"`,
@@ -4327,7 +4428,13 @@ export async function executeTool(
                 lines.push(`❌ ${data.url}\n   Error: ${data.error}`);
             } else {
                 lines.push(`✅ ${data.url}`);
+                if (data.resolvedUrl && data.resolvedUrl !== data.url) {
+                    lines.push(`   🔀 URL resuelta: ${data.resolvedUrl}`);
+                    if (data.warning) lines.push(`   ⚠️ ${data.warning}`);
+                }
                 if (data.title && data.title !== data.url) lines.push(`   Título: ${data.title}`);
+                if (data.metadata?.siteName) lines.push(`   Sitio: ${data.metadata.siteName}`);
+                if (data.mismatchWarning) lines.push(`   🚨 ${data.mismatchWarning}`);
                 lines.push(`   Pasajes relevantes:\n${data.passages}`);
             }
             lines.push('');
@@ -5443,7 +5550,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         const isTruncatedToolCallSystemError = trimmedBuffer.includes('[SYSTEM ERROR: The tool call') && trimmedBuffer.includes('truncated due to max_tokens limit');
             if (isTruncatedToolCallSystemError && loopCount < hardLoopLimit - 1) {
                 warn(`[single-loop] Ronda ${loopCount + 1}: tool call truncado por max_tokens detectado en buffer. Extendiendo loop para reintento.`);
-                const nextLoopLimit = Math.max(loopLimit, Math.min(hardLoopLimit, loopCount + 2));
+                const nextLoopLimit = Math.min(hardLoopLimit, loopLimit + 1);
                 loopLimit = nextLoopLimit;
                 messages.push({
                     role: 'user',

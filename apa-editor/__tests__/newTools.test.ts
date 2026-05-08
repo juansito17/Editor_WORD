@@ -314,6 +314,86 @@ describe('executeTool - reference content tools', () => {
         expect(referenceTools.fetchUrlText).not.toHaveBeenCalled();
         expect(result).toBe('');
     });
+
+    it('verify_reference_content_APA7 muestra redirect warning cuando el dominio cambia', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'GoDaddy Marketplace',
+            text: 'Aprende que es un marketplace y como funciona. Sin contenido sobre El Colombiano.',
+            resolvedUrl: 'https://www.godaddy.com/resources/latam/stories/marketplace-que-es-y-como-funciona',
+            metadata: { siteName: 'GoDaddy' },
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'El Colombiano. (2024). Noticia sobre Puerto Antioquia. https://www.elcolombiano.com/negocios/puerto-antioquia' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'verify_reference_content_APA7', args: { query: 'Puerto Antioquia', start: 0, limit: 1 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(1);
+        expect(result).toContain('✅');
+        expect(result).toContain('🔀 URL resuelta');
+        expect(result).toContain('REDIRECT DETECTADO');
+        expect(result).toContain('elcolombiano.com');
+        expect(result).toContain('godaddy.com');
+    });
+
+    it('verify_reference_content_APA7 detecta mismatch cuando pagina y referencia no coinciden', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'GoDaddy Marketplace: Que es y como funciona',
+            text: 'Contenido sobre ecommerce y plataformas de venta online. No hay informacion sobre Puerto Antioquia.',
+            resolvedUrl: 'https://www.godaddy.com/resources/latam/stories/marketplace-que-es-y-como-funciona',
+            metadata: { siteName: 'GoDaddy', title: 'GoDaddy Marketplace: Que es y como funciona' },
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            // Reference text describes a newspaper article but the URL goes to GoDaddy
+            { type: 'Reference', text: 'El Colombiano. (2024). Puerto Antioquia abrira en 2025. https://www.godaddy.com/resources/latam/stories/marketplace-que-es-y-como-funciona' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'verify_reference_content_APA7', args: { query: 'Puerto Antioquia', blockIndices: [0] } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        // The page is from GoDaddy but the reference claims "El Colombiano"
+        // The mismatch should be detected since the GoDaddy site name/title doesn't
+        // match the claimed newspaper source
+        expect(result).toContain('REFERENCE-CONTENT MISMATCH');
+        expect(result).toContain('GoDaddy');
+    });
+
+    it('fetch_batch_references incluye resolvedUrl y metadata en la salida', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente verificada',
+            text: 'Contenido relevante sobre el tema consultado con datos verificables.',
+            resolvedUrl: 'https://example.com/ref-final',
+            metadata: { siteName: 'Ejemplo.com' },
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = Array.from({ length: 5 }, (_, index) => ({
+            type: 'Reference',
+            text: `Autor ${index}. (2024). Titulo ${index}. https://example.com/ref-${index}`,
+        }));
+
+        const result = await executeToolForTest(
+            { name: 'fetch_batch_references', args: { query: 'tema', start: 0, limit: 2 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('✅');
+        expect(result).toContain('🔀 URL resuelta');
+        expect(result).toContain('https://example.com/ref-final');
+        expect(result).toContain('Ejemplo.com');
+    });
 });
 
 // ── Tests: ask_clarification ──────────────────────────────────────────────────
@@ -560,5 +640,101 @@ describe('executeTool — version history tools', () => {
         expect(result).toContain('Laudon, K. C., & Traver, C. G.');
         expect(result).toContain('https://books.google.com/example');
         expect(result).not.toContain('Linares Giraldo');
+    });
+});
+
+// ── Tests: extractRelevantPassages ──────────────────────────────────────────────
+
+describe('extractRelevantPassages', () => {
+    it('retorna header prominente cuando no hay coincidencias semanticas', async () => {
+        const { extractRelevantPassages } = await import('../src/lib/searchService');
+
+        const text = 'Lorem ipsum dolor sit amet consectetur adipiscing elit. '.repeat(30) +
+            'Nulla facilisi donec auctor magna vitae nisi hendrerit fermentum. '.repeat(30);
+
+        const result = extractRelevantPassages(text, 'Puerto Antioquia comercio exterior Uraba', 2000);
+
+        expect(result).toContain('NO SE ENCONTRARON COINCIDENCIAS SEMANTICAS');
+        expect(result).toContain('POSIBLE ERROR DE URL');
+        expect(result).toContain('Previsualizacion del contenido');
+        expect(result.length).toBeLessThan(1500); // preview limit 800 + header
+    });
+
+    it('muestra coverage warning cuando muy pocos pasajes coinciden', async () => {
+        const { extractRelevantPassages } = await import('../src/lib/searchService');
+
+        // Many passages about topic A, one line about topic B
+        const baseText = 'El sector agroindustrial de Uraba ha crecido significativamente. '.repeat(25);
+        const matchingLine = 'Puerto Antioquia iniciara operaciones en 2025 con gran impacto economico.';
+        const text = baseText + matchingLine;
+
+        const result = extractRelevantPassages(text, 'Puerto Antioquia', 2000);
+
+        // Should find the one matching passage but also warn about low coverage
+        expect(result).toContain('Puerto Antioquia');
+        expect(result).toContain('coincidieron con la busqueda');
+    });
+
+    it('retorna pasajes normales cuando hay buenas coincidencias', async () => {
+        const { extractRelevantPassages } = await import('../src/lib/searchService');
+
+        const text = 'Puerto Antioquia es un proyecto estrategico. '.repeat(5) +
+            'El puerto de Uraba transformara la region. '.repeat(5);
+
+        const result = extractRelevantPassages(text, 'Puerto Antioquia Uraba', 2000);
+
+        expect(result).toContain('Puerto Antioquia');
+        expect(result).not.toContain('NO SE ENCONTRARON COINCIDENCIAS SEMANTICAS');
+        expect(result).not.toContain('POSIBLE ERROR DE URL');
+    });
+});
+
+// ── Tests: extractRefUrls (extraccion de URLs de referencias) ───────────────────
+
+describe('extractRefUrls via verify_reference_content_APA7', () => {
+    it('extrae URLs con parentesis correctamente', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Pagina con parentesis',
+            text: 'Contenido relevante sobre el tema consultado para validacion.',
+            resolvedUrl: 'https://en.wikipedia.org/wiki/E-commerce_(book)',
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Wikipedia. (2024). E-commerce (book). https://en.wikipedia.org/wiki/E-commerce_(book)' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'verify_reference_content_APA7', args: { query: 'e-commerce book', start: 0, limit: 1 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        // Should have fetched the URL with parentheses intact
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledWith('https://en.wikipedia.org/wiki/E-commerce_(book)');
+        expect(result).toContain('✅');
+    });
+
+    it('extrae correctamente URLs con punto final de oracion', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'DOI Page',
+            text: 'Contenido del articulo para verificacion.',
+            resolvedUrl: 'https://doi.org/10.1234/example',
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor. (2024). Titulo. https://doi.org/10.1234/example.' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'verify_reference_content_APA7', args: { query: 'autor titulo', start: 0, limit: 1 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        // The trailing dot should have been stripped
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledWith('https://doi.org/10.1234/example');
+        expect(result).toContain('✅');
     });
 });

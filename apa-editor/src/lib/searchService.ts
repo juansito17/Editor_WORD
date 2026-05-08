@@ -296,9 +296,24 @@ export function extractRelevantPassages(text: string, query: string, maxChars = 
         return { p, score };
     });
     const relevant = scored.filter(r => r.score > 0).sort((a, b) => b.score - a.score);
-    if (relevant.length === 0) return text.slice(0, maxChars) + (text.length > maxChars ? '\n\n[...Sin coincidencias directas...]' : '');
+    if (relevant.length === 0) {
+        const preview = text.slice(0, Math.min(maxChars, 800));
+        const header = '⚠️⚠️⚠️ NO SE ENCONTRARON COINCIDENCIAS SEMANTICAS ⚠️⚠️⚠️\n' +
+            'El contenido recuperado NO contiene los terminos de busqueda.\n' +
+            'POSIBLE ERROR DE URL: la pagina podria hablar de un tema completamente distinto.\n' +
+            'Verifica manualmente que la URL corresponda a la fuente citada.\n\n' +
+            `Previsualizacion del contenido (primeros ${Math.min(maxChars, 800)} caracteres):\n`;
+        const suffix = text.length > Math.min(maxChars, 800) ? '\n\n[...El resto del contenido tampoco mostro coincidencias...]' : '';
+        return header + preview + suffix;
+    }
 
-    let out = '';
+    // Signal low coverage: if very few passages matched, the content may be off-topic
+    const coverageRatio = relevant.length / Math.max(passages.length, 1);
+    const coverageWarning = coverageRatio < 0.05 && passages.length > 10
+        ? `\n⚠️ Solo ${(coverageRatio * 100).toFixed(1)}% de los pasajes coincidieron con la busqueda. El contenido parece ser de un tema diferente.\n`
+        : '';
+
+    let out = coverageWarning;
     let truncated = false;
     for (const { p } of relevant) {
         const cleaned = p.trim();

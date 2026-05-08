@@ -918,20 +918,21 @@ describe('chat tool planner', () => {
         vi.mocked(referenceTools.fetchUrlText)
             .mockResolvedValueOnce({
                 title: 'Fuente A ampliada',
-                text: 'Contenido detallado de la fuente A con datos verificables y contexto académico.',
+                text: 'Contenido detallado de la fuente A con datos verificables y contexto academico.',
                 resolvedUrl: 'https://example.com/a',
             })
             .mockRejectedValueOnce(new Error('timeout'));
 
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');
-        const result = await performWebSearch('consulta enriquecida', 'test-key');
+        const result = await performWebSearch('fuente A datos verificables', 'test-key');
 
         expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(2);
         expect(result.result.sourceExcerpts).toEqual([
             {
                 title: 'Fuente A ampliada',
                 uri: 'https://example.com/a',
-                excerpt: 'Contenido detallado de la fuente A con datos verificables y contexto académico.',
+                excerpt: 'Contenido detallado de la fuente A con datos verificables y contexto academico.',
+                metadata: undefined,
             },
         ]);
     });
