@@ -249,9 +249,17 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
         .replace(/\s+/g, ' ')
         .trim();
 
-    const matches = [...normalized.matchAll(/([^,]+),\s*([^,]+?\.)/g)]
-        .map(m => ({ last: m[1].trim(), first: m[2].trim() }))
-        .filter(person => person.last);
+    const commaParts = normalized.split(',').map(part => part.trim()).filter(Boolean);
+    const matches: Array<{ last?: string; first?: string }> = [];
+    for (let index = 0; index < commaParts.length - 1; index += 2) {
+        const last = commaParts[index];
+        const first = commaParts[index + 1];
+        if (!last || !/^([A-Z]\.\s*)+$/i.test(first)) {
+            matches.length = 0;
+            break;
+        }
+        matches.push({ last, first });
+    }
 
     if (matches.length > 0) return matches;
     return author.trim() ? [{ corporate: author.trim() }] : [];
@@ -280,8 +288,7 @@ function truncateAuthors(ref: { author?: string; authors?: AuthorEntry[] }, lang
     if (authors.length <= 20) {
         const allButLast = authors.slice(0, -1).map(fmtAuthorEntry).join(', ');
         const last = fmtAuthorEntry(authors[authors.length - 1]);
-        const conj = lang === 'en' ? '&' : (last.match(/^[iI]/) && !last.match(/^[iI][aeiouAEIOU]/) ? 'e' : 'y');
-        return `${allButLast}, ${conj} ${last}`;
+        return `${allButLast}, & ${last}`;
     }
     const first19 = authors.slice(0, 19).map(fmtAuthorEntry).join(', ');
     const last = fmtAuthorEntry(authors[authors.length - 1]);

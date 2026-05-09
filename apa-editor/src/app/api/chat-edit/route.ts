@@ -174,8 +174,15 @@ function extractRefUrls(blocks: any[]): string[] {
 
     for (const b of blocks) {
         if (b.type === 'Reference' && b.text) {
-            for (const url of extractUrlsFromText(String(b.text))) {
+            const text = String(b.text);
+            for (const url of extractUrlsFromText(text)) {
                 urls.add(url);
+            }
+            const doiRegex = /\b10\.\d{4,9}\/[^\s<>"{}|\\^`\[\]]+/gi;
+            let doiMatch;
+            while ((doiMatch = doiRegex.exec(text)) !== null) {
+                const doi = doiMatch[0].replace(/[.,;:!?)]+$/, '');
+                urls.add(`https://doi.org/${doi}`);
             }
         }
     }
@@ -1715,12 +1722,13 @@ export async function reconcileToolPlanWithAi(params: {
         'edit_document: aplica cambios locales exactos al documento. Para sustituciones textuales simples y seguras en referencias, devuelve localTextPatch con search, replace y blockType.',
         'correct_in_text_citations: corrige citas intratextuales existentes en APA 7 usando como fuente de verdad la bibliografia final.',
         'audit_in_text_citations: audita citas intratextuales existentes contra la bibliografia final y reporta correspondencias faltantes o ambiguas.',
-        'audit_all_links: extrae automaticamente todas las URLs de las referencias del documento y verifica si responden.',
+        'audit_all_links: extrae automaticamente las URLs/DOIs de las referencias del documento y verifica solo conectividad HTTP. No valida APA 7 ni contenido.',
         'fetch_batch_references: lee por lotes el contenido real de las referencias del documento para barridos generales.',
-        'Regla de alcance: para barridos generales usa audit_all_links y fetch_batch_references; reserva check_link_connectivity y verify_reference_content_APA7 para URLs o blockIndices concretos.',
-        'check_link_connectivity: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos.',
+        'Regla de alcance: para barridos generales usa audit_all_links solo si necesitas links activos/caidos y fetch_batch_references si necesitas contenido/metadatos. Reserva check_link_connectivity y verify_reference_content_APA7 para URLs o blockIndices concretos.',
+        'check_link_connectivity: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos. No valida autor, año, título, formato APA 7 ni correspondencia semántica.',
         'verify_reference_content_APA7: lee el contenido real de URLs o bloques Reference concretos y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando. No encuentra fuentes nuevas por sí sola.',
         'web_search: busca fuentes nuevas en internet cuando el usuario pide evidencia externa, fuentes reales, referencias nuevas o contenido nuevo sustentado con citas, especialmente si no hay una URL o bloque Reference concreto.',
+        'Interpretacion obligatoria: si los resultados dicen "BARRIDO COMPLETADO CON LIMITACIONES", "No se encontraron URLs o DOIs", errores, redirects o mismatch, no cierres afirmando que todas las referencias cumplen APA 7; reporta pendientes y cobertura parcial.',
         'Si ya estás en una tarea de validación o corrección semántica de referencias con check_link_connectivity, web_search, verify_reference_content_APA7 o correct_references, NO agregues grep_search, search_document ni read_blocks: esas herramientas no aportan a esa fase.',
         'Si el usuario pide agregar referencias nuevas, buscar fuentes nuevas o redactar contenido nuevo con citas/referencias APA, web_search debe cubrir la búsqueda externa; NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
         'Decide por intención semántica completa del mensaje, no por palabras sueltas.',
@@ -2201,6 +2209,12 @@ function referenceBlockHasLocator(block: any): boolean {
         || /\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i.test(text);
 }
 
+function wouldRemoveReferenceLocator(originalBlock: any, nextBlock: any): boolean {
+    return originalBlock?.type === 'Reference'
+        && referenceBlockHasLocator(originalBlock)
+        && !referenceBlockHasLocator(nextBlock);
+}
+
 export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
@@ -2284,7 +2298,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     // Guard: evitar reemplazo destructivo de contenido textual
                     const origText = typeof original?.text === 'string' ? original.text : '';
                     const newText = typeof op.block?.text === 'string' ? op.block.text : '';
-                    if (origText.length > 100 && newText.length < origText.length * 0.15 && newText.length < 60) {
+                    if (wouldRemoveReferenceLocator(original, op.block)) {
+                        const w = `Op modify[${op.index}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                        warnings.push(w);
+                        warn('applyOps', w);
+                    } else if (origText.length > 100 && newText.length < origText.length * 0.15 && newText.length < 60) {
                         const w = `Op modify[${op.index}]: rechazada por riesgo de pérdida de contenido (original ${origText.length} chars → nuevo ${newText.length} chars).`;
                         warnings.push(w);
                         warn('applyOps', w);
@@ -2382,7 +2400,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 const origTextReplace = typeof original?.text === 'string' ? original.text : '';
                 const newTextReplace = typeof op.block?.text === 'string' ? op.block.text : '';
                 // Guard: evitar reemplazo destructivo de contenido textual (opuesto: largo → corto)
-                if (origTextReplace.length > 100 && newTextReplace.length < origTextReplace.length * 0.15 && newTextReplace.length < 60) {
+                if (wouldRemoveReferenceLocator(original, op.block)) {
+                    const w = `Op replace_text[${targetIdx}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                    warnings.push(w);
+                    warn('applyOps', w);
+                } else if (origTextReplace.length > 100 && newTextReplace.length < origTextReplace.length * 0.15 && newTextReplace.length < 60) {
                     const w = `Op replace_text[${targetIdx}]: rechazada por riesgo de pérdida de contenido (original ${origTextReplace.length} chars → nuevo ${newTextReplace.length} chars).`;
                     warnings.push(w);
                     warn('applyOps', w);
@@ -2496,6 +2518,12 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 if (expectedType && !typesMatch) continue;
                 const patched = applyPatch(blk) as typeof blk;
                 if (JSON.stringify(patched) !== JSON.stringify(blk)) {
+                    if (wouldRemoveReferenceLocator(blk, patched)) {
+                        const w = `Op patch_text_all[${i}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                        warnings.push(w);
+                        warn('applyOps', w);
+                        continue;
+                    }
                     result[i] = patched;
                     changed++;
                     appliedCount++;
@@ -2677,6 +2705,12 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     warnings.push(w);
                     warn('applyOps', w);
                 } else {
+                    if (wouldRemoveReferenceLocator(blk, patched)) {
+                        const w = `Op patch_text[${ptIdx}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                        warnings.push(w);
+                        warn('applyOps', w);
+                        continue;
+                    }
                     result[ptIdx] = patched;
                     appliedCount++;
                 }
@@ -2720,7 +2754,17 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
         } else if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
             if (op.from >= 0 && op.from < result.length) {
                 const [block] = result.splice(op.from, 1);
-                const insertIdx = Math.min(Math.max(op.to, 0), result.length);
+                let insertIdx = Math.min(Math.max(op.to, 0), result.length);
+                const bibliographyStart = findBibliographyStartIndex(result);
+                if (bibliographyStart !== -1) {
+                    if (block?.type === 'Reference' && insertIdx < bibliographyStart) {
+                        insertIdx = result.length;
+                        info('applyOps Op move: bloque Reference reubicado dentro de la bibliografia final.');
+                    } else if (block?.type !== 'Reference' && insertIdx >= bibliographyStart) {
+                        insertIdx = bibliographyStart;
+                        info('applyOps Op move: bloque no-Reference reubicado antes de la bibliografia final.');
+                    }
+                }
                 result.splice(insertIdx, 0, block);
                 appliedCount++;
             }
@@ -4215,9 +4259,10 @@ export async function executeTool(
             );
             await send({ status: 'thinking' });
             return [
-                'VERIFICACIÓN REAL DE URLs (comprobadas mediante HTTP — distingue activas, inactivas y casos no verificables automáticamente):',
+                'VERIFICACIÓN REAL DE URL/DOI (comprobadas mediante HTTP — distingue activas, inactivas y casos no verificables automáticamente):',
+                'ALCANCE: esta herramienta solo confirma conectividad. No valida formato APA 7, metadatos bibliográficos ni que la página corresponda semánticamente con la referencia.',
                 lines.join('\n'),
-                '\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina o corrige solo las referencias cuya URL esté marcada con ❌. Si está marcada con ⚠️, NO la reemplaces automáticamente: requiere validación manual o evidencia web adicional.',
+                '\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina o corrige solo las referencias cuya URL/DOI esté marcada con ❌. Si está marcada con ⚠️, NO la reemplaces automáticamente: requiere validación manual o evidencia web adicional. Si necesitas validar autor, fecha, título o contenido, usa verify_reference_content_APA7/fetch_batch_references.',
             ].join('\n');
         } catch (e) {
             await send({ status: 'thinking' });
@@ -4233,6 +4278,9 @@ export async function executeTool(
         const blockIndices = call.name === 'verify_reference_content_APA7' && Array.isArray(call.args.blockIndices) 
             ? call.args.blockIndices.map(Number).filter(n => Number.isFinite(n)) 
             : null;
+        const hasExplicitUrls = call.name === 'verify_reference_content_APA7'
+            && Array.isArray(call.args.urls)
+            && call.args.urls.some((url: unknown) => typeof url === 'string' && /^https?:\/\//i.test(url));
 
         const rawStartIndex = Number(call.args.startIndex ?? call.args.start ?? 0);
         const startIndex = Number.isFinite(rawStartIndex) ? Math.max(0, Math.floor(rawStartIndex)) : 0;
@@ -4243,7 +4291,7 @@ export async function executeTool(
         const referenceBlocks = blocks.filter(b => b.type === 'Reference');
         const totalReferences = referenceBlocks.length;
         
-        if (totalReferences === 0) {
+        if (totalReferences === 0 && !hasExplicitUrls) {
             await send({ status: 'thinking' });
             return 'No se encontraron bloques de Referencia en el documento actual.';
         }
@@ -4253,11 +4301,10 @@ export async function executeTool(
         let nextIndex = startIndex;
 
         if (call.name === 'verify_reference_content_APA7') {
-            const hasUrls = Array.isArray(call.args.urls) && call.args.urls.length > 0;
             if (blockIndices && blockIndices.length > 0) {
                 targetBlocks = blockIndices.map(idx => blocks[idx]).filter(b => b && b.type === 'Reference');
                 rangeLabel = `bloques [${blockIndices.join(', ')}]`;
-            } else if (!hasUrls) {
+            } else if (!hasExplicitUrls) {
                 nextIndex = Math.min(startIndex + limit, totalReferences);
                 targetBlocks = referenceBlocks.slice(startIndex, nextIndex);
                 rangeLabel = `indices ${startIndex} a ${nextIndex - 1}`;
@@ -4281,7 +4328,9 @@ export async function executeTool(
 
         if (urlsToFetch.length === 0) {
             await send({ status: 'thinking' });
-            if (call.name === 'verify_reference_content_APA7') return '';
+            if (call.name === 'verify_reference_content_APA7') {
+                return `No se encontraron URLs o DOIs verificables en ${rangeLabel || 'el rango solicitado'}. No se validó contenido externo ni metadatos APA 7.`;
+            }
             return `Paginación progresada: procesadas referencias de la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}. Estas referencias particulares no contenían URLs válidas.\n\n-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`;
         }
 
@@ -4376,14 +4425,20 @@ export async function executeTool(
             }
         }
 
+        const fulfilledResults = results.map(r => r.status === 'fulfilled' ? r.value : { url: '?', error: String((r as PromiseRejectedResult).reason) });
+        const successfulFetches = fulfilledResults.filter(data => !('error' in data)).length;
+        const failedFetches = fulfilledResults.length - successfulFetches;
+        const warningCount = fulfilledResults.filter((data: any) => !('error' in data) && (data.warning || data.mismatchWarning)).length;
+
         const lines: string[] = [
             `CONTENIDO DE REFERENCIAS — búsqueda: "${query}"`,
             `URLs consultadas: ${urlsToFetch.length}`,
+            `Resultado de lectura: ${successfulFetches} leída${successfulFetches === 1 ? '' : 's'}, ${failedFetches} fallida${failedFetches === 1 ? '' : 's'}, ${warningCount} con advertencia${warningCount === 1 ? '' : 's'}.`,
+            'ALCANCE APA 7: esta herramienta aporta evidencia de contenido y metadatos sugeridos. No convierte por sí sola una referencia en correcta; autor, fecha, título y fuente deben coincidir con la referencia antes de corregir.',
             '',
         ];
 
-        for (const r of results) {
-            const data = r.status === 'fulfilled' ? r.value : { url: '?', error: String((r as PromiseRejectedResult).reason) };
+        for (const data of fulfilledResults) {
             if ('error' in data) {
                 lines.push(`❌ ${data.url}\n   Error: ${data.error}`);
             } else {
@@ -4393,6 +4448,8 @@ export async function executeTool(
                     if (data.warning) lines.push(`   ⚠️ ${data.warning}`);
                 }
                 if (data.title && data.title !== data.url) lines.push(`   Título: ${data.title}`);
+                if (data.metadata?.author) lines.push(`   Autor sugerido: ${data.metadata.author}`);
+                if (data.metadata?.date) lines.push(`   Fecha sugerida: ${data.metadata.date}`);
                 if (data.metadata?.siteName) lines.push(`   Sitio: ${data.metadata.siteName}`);
                 if (data.mismatchWarning) lines.push(`   🚨 ${data.mismatchWarning}`);
                 lines.push(`   Pasajes relevantes:\n${data.passages}`);
@@ -4400,11 +4457,22 @@ export async function executeTool(
             lines.push('');
         }
 
-        lines.push(`-> PROGRESO DE LA TAREA: procesadas referencias desde la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}.`);
-        if (nextIndex < totalReferences) {
-            lines.push(`-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`);
+        const isExplicitUrlOnlyVerification = call.name === 'verify_reference_content_APA7'
+            && hasExplicitUrls
+            && targetBlocks.length === 0;
+        if (isExplicitUrlOnlyVerification) {
+            lines.push(`-> ALCANCE DE LA TAREA: verificación puntual de ${urlsToFetch.length} URL${urlsToFetch.length === 1 ? '' : 's'} explícita${urlsToFetch.length === 1 ? '' : 's'} proporcionada${urlsToFetch.length === 1 ? '' : 's'}. No es una revisión completa de la bibliografía.`);
         } else {
-            lines.push(`-> ¡Has terminado de revisar todas las referencias! Si ya aplicaste los últimos cambios, pasa a generación libre.`);
+            lines.push(`-> PROGRESO DE LA TAREA: procesadas referencias desde la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}.`);
+        }
+        if (!isExplicitUrlOnlyVerification && nextIndex < totalReferences) {
+            lines.push(`-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`);
+        } else if (!isExplicitUrlOnlyVerification) {
+            if (failedFetches > 0 || warningCount > 0) {
+                lines.push(`-> BARRIDO COMPLETADO CON LIMITACIONES: se cubrió el rango disponible, pero ${failedFetches} URL/DOI fallaron y ${warningCount} tuvieron advertencias. No afirmes que todas las referencias son correctas en APA 7; reporta estos pendientes o valida con evidencia adicional.`);
+            } else {
+                lines.push(`-> BARRIDO COMPLETADO: se leyeron las URLs/DOIs disponibles en todas las referencias del rango solicitado. Si ya aplicaste los últimos cambios, pasa a generación libre.`);
+            }
         }
 
         return lines.join('\n');
@@ -4632,9 +4700,17 @@ export async function executeTool(
             await send({ status: 'thinking' });
             if (!fetched.text.trim()) return `No se pudo extraer texto de ${rawUrl}.`;
             const excerpt = fetched.text.replace(/\s+/g, ' ').trim().slice(0, 6000);
+            const metadataLines = [
+                fetched.resolvedUrl && fetched.resolvedUrl !== rawUrl ? `URL resuelta: ${fetched.resolvedUrl}` : '',
+                fetched.metadata?.author ? `Autor sugerido por metadatos: ${fetched.metadata.author}` : '',
+                fetched.metadata?.date ? `Fecha sugerida por metadatos: ${fetched.metadata.date}` : '',
+                fetched.metadata?.siteName ? `Sitio: ${fetched.metadata.siteName}` : '',
+            ].filter(Boolean);
             return [
                 `CONTENIDO DE ${rawUrl}:`,
                 fetched.title ? `Título: ${fetched.title}` : '',
+                ...metadataLines,
+                metadataLines.length > 0 ? 'Nota APA 7: usa estos metadatos solo si coinciden con el contenido; no inventes autor, fecha ni titulo si no aparecen con claridad.' : '',
                 '',
                 excerpt,
                 excerpt.length >= 6000 ? '\n[...contenido truncado a 6000 caracteres]' : '',
@@ -6822,7 +6898,9 @@ export async function POST(req: Request) {
                                 }
                             }
                             const unusedLines = result.unusedReferences.length > 0
-                                ? `Referencias sin uso (no eliminadas):\n${result.unusedReferences.map(r => `  - Bloque ${r.blockIndex}: ${r.author} (${r.year}) — "${r.referenceText}"`).join('\n')}`
+                                ? deletedCount > 0
+                                    ? `Referencias eliminadas:\n${result.unusedReferences.map(r => `  - Bloque ${r.blockIndex}: ${r.author} (${r.year}) — "${r.referenceText}"`).join('\n')}`
+                                    : `Referencias sin uso (no eliminadas):\n${result.unusedReferences.map(r => `  - Bloque ${r.blockIndex}: ${r.author} (${r.year}) — "${r.referenceText}"`).join('\n')}`
                                 : 'Todas las referencias estan citadas en el texto.';
                             furSummary = {
                                 deletedCount,

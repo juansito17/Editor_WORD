@@ -281,5 +281,8 @@ describe('webSearch()', () => {
       expect(context).toContain('INSTRUCCIONES DE USO DE ESTE CONTEXTO');
       expect(context).toContain('NO digas que no tienes información actualizada');
       expect(context).toContain('No incluyas una lista de referencias o URLs salvo que el usuario la pida explícitamente');
+      expect(context).toContain('REGLA APA 7');
+      expect(context).toContain('URL_ENCONTRADA');
+      expect(context).not.toContain('FUENTES REALES (URLs verificadas');
     });
 });

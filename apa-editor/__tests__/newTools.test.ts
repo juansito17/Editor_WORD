@@ -167,7 +167,12 @@ describe('executeTool — web_fetch', () => {
         vi.mocked(referenceTools.fetchUrlText).mockResolvedValueOnce({
             title: 'Página de prueba',
             text: 'Este es el contenido recuperado de la página web.',
-            resolvedUrl: 'https://example.com/articulo',
+            resolvedUrl: 'https://example.com/articulo-final',
+            metadata: {
+                author: 'Autor de prueba',
+                date: '2024-05-01',
+                siteName: 'Sitio de prueba',
+            },
         });
 
         const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
@@ -178,6 +183,10 @@ describe('executeTool — web_fetch', () => {
         );
 
         expect(result).toContain('https://example.com/articulo');
+        expect(result).toContain('URL resuelta: https://example.com/articulo-final');
+        expect(result).toContain('Autor sugerido por metadatos: Autor de prueba');
+        expect(result).toContain('Fecha sugerida por metadatos: 2024-05-01');
+        expect(result).toContain('Nota APA 7');
         expect(result).toContain('Este es el contenido recuperado');
         expect(result).toContain('Página de prueba');
     });
@@ -210,6 +219,8 @@ describe('executeTool - link auditing', () => {
 
         expect(referenceTools.verifyUrls).toHaveBeenCalledWith(['https://example.com/explicit']);
         expect(result).toContain('https://example.com/explicit');
+        expect(result).toContain('solo confirma conectividad');
+        expect(result).toContain('No valida formato APA 7');
         expect(result).not.toContain('https://example.com/document-url');
     });
 
@@ -236,6 +247,27 @@ describe('executeTool - link auditing', () => {
         expect(result).toContain('https://example.com/a');
         expect(result).toContain('https://example.org/b');
         expect(result).not.toContain('https://example.net/no-reference');
+    });
+
+    it('audit_all_links normaliza DOIs sin URL a doi.org para verificar conectividad', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.verifyUrls).mockResolvedValueOnce([
+            { url: 'https://doi.org/10.1234/example-doi', alive: true, status: 200 },
+        ]);
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor, A. (2024). Articulo. Revista. DOI: 10.1234/example-doi.' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'audit_all_links', args: {} },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(referenceTools.verifyUrls).toHaveBeenCalledWith(['https://doi.org/10.1234/example-doi']);
+        expect(result).toContain('https://doi.org/10.1234/example-doi');
+        expect(result).toContain('URL/DOI');
     });
 });
 
@@ -299,7 +331,69 @@ describe('executeTool - reference content tools', () => {
         expect(result).toContain('https://example.com/ref-1');
     });
 
-    it('verify_reference_content_APA7 no produce OK util cuando el rango no tiene URLs', async () => {
+    it('verify_reference_content_APA7 procesa URLs explicitas aunque el documento no tenga referencias', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente pegada por el usuario',
+            text: 'Contenido real de la fuente con autor, fecha y tema verificable.',
+            resolvedUrl: 'https://example.com/fuente',
+            metadata: { siteName: 'Example' },
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = await executeToolForTest(
+            {
+                name: 'verify_reference_content_APA7',
+                args: { query: 'autor fecha titulo', urls: ['https://example.com/fuente'] },
+            },
+            [{ type: 'Paragraph', text: 'Documento sin bibliografia final.' }],
+            undefined,
+            undefined,
+            noopSend,
+        );
+
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(1);
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledWith('https://example.com/fuente');
+        expect(result).toContain('Fuente pegada por el usuario');
+        expect(result).toContain('verificación puntual');
+        expect(result).toContain('No es una revisión completa de la bibliografía');
+        expect(result).not.toContain('No se encontraron bloques de Referencia');
+        expect(result).not.toContain('procesadas referencias desde la 0 a la 0');
+    });
+
+    it('verify_reference_content_APA7 no reporta bibliografia completa cuando solo valida URLs explicitas', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente externa',
+            text: 'Contenido externo suficiente para una verificacion puntual.',
+            resolvedUrl: 'https://example.com/externa',
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor, A. (2024). A. https://example.com/a' },
+            { type: 'Reference', text: 'Autor, B. (2024). B. https://example.com/b' },
+        ];
+
+        const result = await executeToolForTest(
+            {
+                name: 'verify_reference_content_APA7',
+                args: { query: 'validar fuente externa', urls: ['https://example.com/externa'] },
+            },
+            blocks,
+            undefined,
+            undefined,
+            noopSend,
+        );
+
+        expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(1);
+        expect(result).toContain('verificación puntual');
+        expect(result).toContain('No es una revisión completa de la bibliografía');
+        expect(result).not.toContain('¡Has terminado de revisar todas las referencias!');
+    });
+
+    it('verify_reference_content_APA7 reporta explicitamente cuando el rango no tiene URLs ni DOIs', async () => {
         const referenceTools = await import('@/lib/referenceTools');
         const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
         const blocks = [
@@ -312,7 +406,8 @@ describe('executeTool - reference content tools', () => {
         );
 
         expect(referenceTools.fetchUrlText).not.toHaveBeenCalled();
-        expect(result).toBe('');
+        expect(result).toContain('No se encontraron URLs o DOIs verificables');
+        expect(result).toContain('No se validó contenido externo ni metadatos APA 7');
     });
 
     it('verify_reference_content_APA7 muestra redirect warning cuando el dominio cambia', async () => {
@@ -393,6 +488,62 @@ describe('executeTool - reference content tools', () => {
         expect(result).toContain('🔀 URL resuelta');
         expect(result).toContain('https://example.com/ref-final');
         expect(result).toContain('Ejemplo.com');
+    });
+
+    it('fetch_batch_references no declara exito total cuando una URL falla', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText)
+            .mockResolvedValueOnce({
+                title: 'Fuente valida',
+                text: 'Contenido relevante y verificable sobre el tema consultado.',
+                resolvedUrl: 'https://example.com/ref-0',
+            })
+            .mockRejectedValueOnce(new Error('HTTP 404'));
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor 0. (2024). Titulo 0. https://example.com/ref-0' },
+            { type: 'Reference', text: 'Autor 1. (2024). Titulo 1. https://example.com/ref-1' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'fetch_batch_references', args: { query: 'tema', start: 0, limit: 2 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Resultado de lectura: 1 leída, 1 fallida');
+        expect(result).toContain('BARRIDO COMPLETADO CON LIMITACIONES');
+        expect(result).toContain('No afirmes que todas las referencias son correctas en APA 7');
+        expect(result).not.toContain('¡Has terminado de revisar todas las referencias!');
+    });
+
+    it('verify_reference_content_APA7 incluye autor y fecha sugeridos sin tratarlos como correccion automatica', async () => {
+        const referenceTools = await import('@/lib/referenceTools');
+        vi.mocked(referenceTools.fetchUrlText).mockResolvedValue({
+            title: 'Fuente con metadatos',
+            text: 'Contenido relevante con datos suficientes para contrastar la referencia.',
+            resolvedUrl: 'https://example.com/ref-0',
+            metadata: {
+                author: 'Organización Ejemplo',
+                date: '2025-03-04',
+                siteName: 'Ejemplo',
+            },
+        });
+
+        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const blocks = [
+            { type: 'Reference', text: 'Autor 0. (2024). Titulo 0. https://example.com/ref-0' },
+        ];
+
+        const result = await executeToolForTest(
+            { name: 'verify_reference_content_APA7', args: { query: 'datos suficientes', start: 0, limit: 1 } },
+            blocks, undefined, undefined, noopSend,
+        );
+
+        expect(result).toContain('Autor sugerido: Organización Ejemplo');
+        expect(result).toContain('Fecha sugerida: 2025-03-04');
+        expect(result).toContain('ALCANCE APA 7');
+        expect(result).toContain('deben coincidir con la referencia');
     });
 });
 

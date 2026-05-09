@@ -510,4 +510,72 @@ describe('applyOps - preserva bibliografia final', () => {
         expect(result.blocks[0].text).toBe('Cita antigua en el cuerpo.');
         expect(result.blocks[1].text).toBe('Cita nueva. (2024). Fuente. https://example.com');
     });
+
+    it('rechaza patch_text que elimina la URL o DOI de una referencia existente', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable. https://example.com/fuente' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'patch_text',
+            index: 0,
+            search: ' https://example.com/fuente',
+            replace: '',
+        }]);
+
+        expect(result.blocks[0].text).toBe('Autor, A. (2024). Fuente verificable. https://example.com/fuente');
+        expect(result.appliedCount).toBe(0);
+        expect(result.warnings.join(' ')).toContain('URL o DOI');
+    });
+
+    it('rechaza modify que degrada una referencia existente quitando su localizador', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable. https://example.com/fuente' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'modify',
+            index: 0,
+            block: { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable.' },
+        }]);
+
+        expect(result.blocks[0].text).toContain('https://example.com/fuente');
+        expect(result.appliedCount).toBe(0);
+        expect(result.warnings.join(' ')).toContain('URL o DOI');
+    });
+
+    it('move no deja bloques Reference antes del cuerpo del documento', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Heading1', text: 'Cuerpo' },
+            { type: 'Paragraph', text: 'Contenido.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com/a' },
+            { type: 'Reference', text: 'Autor, B. (2025). Fuente. https://example.com/b' },
+        ];
+
+        const result = applyOps(original, [{ op: 'move', from: 4, to: 0 }]);
+
+        expect(result.blocks.slice(0, 3).map(block => block.type)).toEqual(['Heading1', 'Paragraph', 'Heading1']);
+        expect(result.blocks.at(-1)?.text).toBe('Autor, B. (2025). Fuente. https://example.com/b');
+    });
+
+    it('move reubica bloques no-Reference antes de la bibliografia final', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Heading1', text: 'Cuerpo' },
+            { type: 'Paragraph', text: 'Contenido.' },
+            { type: 'Paragraph', text: 'Nota metodologica.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com/a' },
+        ];
+
+        const result = applyOps(original, [{ op: 'move', from: 1, to: 5 }]);
+
+        expect(result.blocks.at(-1)?.type).toBe('Reference');
+        expect(result.blocks[2].text).toBe('Contenido.');
+        expect(result.blocks[3].text).toBe('Referencias');
+    });
 });

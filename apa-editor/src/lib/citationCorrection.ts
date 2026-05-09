@@ -25,6 +25,7 @@ export type CitationIssue = {
     year: string;
     blockIndex: number;
     blockType: string;
+    reason?: string;
 };
 
 export type CitationAuditResult = {
@@ -91,6 +92,15 @@ function parseNarrativeCandidateInner(inner: string): { year: string; locator: s
     };
 }
 
+function trimNarrativeAuthorCue(rawCue: string): { cue: string; offset: number } {
+    const leadingPhrase = rawCue.match(/^(?:datos\s+adaptados\s+de|adaptado\s+de|tomado\s+de|fuente:?)\s+/i);
+    if (leadingPhrase) {
+        const cue = rawCue.slice(leadingPhrase[0].length).trimStart();
+        return { cue, offset: rawCue.length - rawCue.trimStart().length + leadingPhrase[0].length };
+    }
+    return { cue: rawCue, offset: rawCue.length - rawCue.trimStart().length };
+}
+
 function findNarrativeCitationCandidates(text: string): NarrativeCitationCandidate[] {
     const candidates: NarrativeCitationCandidate[] = [];
     let cursor = 0;
@@ -109,26 +119,30 @@ function findNarrativeCitationCandidates(text: string): NarrativeCitationCandida
         }
 
         const cueStart = findNarrativeAuthorCueStart(text, parenStart);
-        const rawCue = text.slice(cueStart, parenStart).trim();
+        const rawCueWithSpacing = text.slice(cueStart, parenStart);
+        const rawCue = rawCueWithSpacing.trim();
+        const trimmedCue = trimNarrativeAuthorCue(rawCueWithSpacing);
+        const authorCue = trimmedCue.cue.trim();
         const cueWords = rawCue.split(/\s+/).filter(Boolean);
-        if (!rawCue || cueWords.length > 12) {
+        const authorCueWords = authorCue.split(/\s+/).filter(Boolean);
+        if (!authorCue || authorCueWords.length > 12) {
             cursor = parenEnd + 1;
             continue;
         }
 
-        const hasUppercaseToken = cueWords.some(word => /[A-ZÁÉÍÓÚÜÑ]/.test(word));
+        const hasUppercaseToken = authorCueWords.some(word => /[A-ZÁÉÍÓÚÜÑ]/.test(word));
         if (!hasUppercaseToken) {
             cursor = parenEnd + 1;
             continue;
         }
 
-        let trimmedCueStart = cueStart;
+        let trimmedCueStart = cueStart + trimmedCue.offset;
         while (trimmedCueStart < parenStart && /\s/.test(text[trimmedCueStart])) trimmedCueStart++;
 
         candidates.push({
             start: trimmedCueStart,
             end: parenEnd + 1,
-            authorCue: rawCue,
+            authorCue,
             year: parsedInner.year,
             locator: parsedInner.locator,
             secondYear: parsedInner.secondYear,
@@ -209,9 +223,17 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
         .replace(/\s+/g, ' ')
         .trim();
 
-    const matches = [...normalized.matchAll(/([^,]+),\s*([^,]+?\.)/g)]
-        .map(match => ({ last: match[1].trim(), first: match[2].trim() }))
-        .filter(person => person.last);
+    const commaParts = normalized.split(',').map(part => part.trim()).filter(Boolean);
+    const matches: Array<{ last?: string; first?: string }> = [];
+    for (let index = 0; index < commaParts.length - 1; index += 2) {
+        const last = commaParts[index];
+        const first = commaParts[index + 1];
+        if (!last || !/^([A-Z]\.\s*)+$/i.test(first)) {
+            matches.length = 0;
+            break;
+        }
+        matches.push({ last, first });
+    }
 
     if (matches.length > 0) return matches;
     return author.trim() ? [{ corporate: author.trim() }] : [];
@@ -451,6 +473,49 @@ function formatParentheticalAuthor(ref: CitationReference, originalCue: string, 
     return `${surnames[0]} et al.`;
 }
 
+function isPersonalAuthorCitationStyleCompliant(ref: CitationReference, authorCue: string): boolean {
+    const authors = splitAuthors(ref.author);
+    if (authors.length === 0 || authors[0].corporate) return true;
+
+    const normalizedCue = normalizeCitationKey(authorCue);
+    const surnames = authors
+        .map(author => author.last?.trim())
+        .filter((surname): surname is string => Boolean(surname));
+    if (surnames.length === 0) return true;
+
+    if (surnames.length === 1) {
+        return normalizedCue === normalizeCitationKey(surnames[0]);
+    }
+
+    if (surnames.length === 2) {
+        const expected = new Set([
+            normalizeCitationKey(`${surnames[0]} & ${surnames[1]}`),
+            normalizeCitationKey(`${surnames[0]} and ${surnames[1]}`),
+            normalizeCitationKey(`${surnames[0]} y ${surnames[1]}`),
+        ]);
+        return expected.has(normalizedCue);
+    }
+
+    return normalizedCue === normalizeCitationKey(`${surnames[0]} et al.`);
+}
+
+function getCitationStyleIssueReason(ref: CitationReference, authorCue: string): string | null {
+    if (isPersonalAuthorCitationStyleCompliant(ref, authorCue)) return null;
+
+    const authors = splitAuthors(ref.author);
+    const surnames = authors
+        .map(author => author.last?.trim())
+        .filter((surname): surname is string => Boolean(surname));
+
+    if (surnames.length === 2 && /\bet\s+al\.?/i.test(authorCue)) {
+        return 'APA 7 no usa "et al." para obras de dos autores en citas intratextuales; deben aparecer ambos autores.';
+    }
+    if (surnames.length >= 3 && !/\bet\s+al\.?/i.test(authorCue)) {
+        return 'APA 7 usa el primer autor seguido de "et al." para obras de tres o más autores en citas intratextuales.';
+    }
+    return 'La forma de autores de la cita intratextual no coincide con la regla APA 7 para el número de autores de la referencia.';
+}
+
 function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, seenCorporate?: Set<string>): string {
     const effectiveAuthor = (ref.fullName && /^[A-ZÁÉÍÓÚÜÑ]{2,15}$/.test(ref.author.trim()))
         ? `${ref.fullName} [${ref.author.trim()}]`
@@ -500,29 +565,57 @@ function formatLocator(locator?: string): string {
     return trimmed.startsWith(',') ? trimmed : `, ${trimmed}`;
 }
 
+function getCitationPartSortKey(part: string, ref: CitationReference | null, authorCue: string, yearText: string): string {
+    const author = ref?.author || authorCue;
+    const year = ref?.year || yearText;
+    return `${normalizeCitationKey(author)}|${year.toLowerCase()}|${normalizeCitationKey(part)}`;
+}
+
+function isCitationPartOrderCompliant(parts: Array<{ part: string; sortKey: string }>): boolean {
+    if (parts.length < 2) return true;
+    const sorted = [...parts].sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'es', { sensitivity: 'base' }));
+    return parts.every((item, index) => item.part === sorted[index].part);
+}
+
 function correctParentheticalCitations(text: string, index: Map<string, CitationReference>, seenCorporate?: Set<string>): { text: string; changes: number } {
     let changes = 0;
     const corrected = text.replace(PARENTHETICAL_CITATION_RE, (fullMatch, inner) => {
         const parts = String(inner).split(';').map((part: string) => part.trim()).filter(Boolean);
         let changedInMatch = false;
 
-        const correctedParts = parts.map(part => {
+        const sortableParts: Array<{ part: string; sortKey: string; originalIndex: number; resolved: boolean }> = [];
+        const correctedParts = parts.map((part, originalIndex) => {
             const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
-            if (!yearMatch) return part;
+            if (!yearMatch) {
+                sortableParts.push({ part, sortKey: normalizeCitationKey(part), originalIndex, resolved: false });
+                return part;
+            }
 
             const yearText = yearMatch[1];
             const authorCue = part.slice(0, yearMatch.index).replace(/,\s*$/, '').trim();
             const locator = part.slice((yearMatch.index ?? 0) + yearText.length);
             const ref = resolveReference(index, authorCue, yearText);
-            if (!ref) return part;
+            if (!ref) {
+                sortableParts.push({ part, sortKey: getCitationPartSortKey(part, null, authorCue, yearText), originalIndex, resolved: false });
+                return part;
+            }
 
             const targetYear = ref.year || yearText;
             const correctedPart = `${formatParentheticalAuthor(ref, authorCue, seenCorporate)}, ${targetYear}${formatLocator(locator)}`;
             if (correctedPart !== part) changedInMatch = true;
+            sortableParts.push({ part: correctedPart, sortKey: getCitationPartSortKey(correctedPart, ref, authorCue, yearText), originalIndex, resolved: true });
             return correctedPart;
         });
 
-        const joined = `(${correctedParts.join('; ')})`;
+        const canSortParts = sortableParts.length === correctedParts.length && sortableParts.every(item => item.resolved);
+        const orderedParts = canSortParts
+            ? [...sortableParts]
+                .sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'es', { sensitivity: 'base' }) || a.originalIndex - b.originalIndex)
+                .map(item => item.part)
+            : correctedParts;
+        if (orderedParts.join('; ') !== correctedParts.join('; ')) changedInMatch = true;
+
+        const joined = `(${orderedParts.join('; ')})`;
         if (joined !== fullMatch || changedInMatch) {
             changes += 1;
         }
@@ -632,6 +725,7 @@ function auditParentheticalCitations(
         }
 
         const parts = String(inner).split(';').map((part: string) => part.trim()).filter(Boolean);
+        const orderParts: Array<{ part: string; sortKey: string; resolved: boolean }> = [];
 
         for (const part of parts) {
             const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
@@ -644,9 +738,21 @@ function auditParentheticalCitations(
 
             total += 1;
             const ref = resolveReference(index, authorCue, yearText);
+            orderParts.push({ part, sortKey: getCitationPartSortKey(part, ref, authorCue, yearText), resolved: Boolean(ref) });
 
             if (ref) {
                 matched += 1;
+                const styleReason = getCitationStyleIssueReason(ref, authorCue);
+                if (styleReason) {
+                    issues.push({
+                        citationText: part,
+                        authorCue,
+                        year: yearText,
+                        blockIndex,
+                        blockType,
+                        reason: styleReason,
+                    });
+                }
                 continue;
             }
 
@@ -656,6 +762,18 @@ function auditParentheticalCitations(
                 year: yearText,
                 blockIndex,
                 blockType,
+            });
+        }
+
+        const canAuditOrder = orderParts.length === parts.length && orderParts.every(item => item.resolved);
+        if (canAuditOrder && !isCitationPartOrderCompliant(orderParts)) {
+            issues.push({
+                citationText: fullMatch,
+                authorCue: '',
+                year: '',
+                blockIndex,
+                blockType,
+                reason: 'APA 7 ordena las citas múltiples dentro de un mismo paréntesis alfabéticamente por autor.',
             });
         }
     }
@@ -680,6 +798,17 @@ function auditNarrativeCitations(
         const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (ref) {
             matched += 1;
+            const styleReason = getCitationStyleIssueReason(ref, candidate.authorCue);
+            if (styleReason) {
+                issues.push({
+                    citationText: text.slice(candidate.start, candidate.end),
+                    authorCue: candidate.authorCue.trim(),
+                    year: candidate.year.trim(),
+                    blockIndex,
+                    blockType,
+                    reason: styleReason,
+                });
+            }
             continue;
         }
 
@@ -790,23 +919,35 @@ export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorr
     }
 
     const updatedBlocks = blocks.map(block => {
-        if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') {
-            const result = enforceText(block.text);
-            if (result.text === block.text) return block;
-            modifiedBlocks += 1;
-            modifiedCitations += result.changes;
-            return { ...block, text: result.text };
+        let currentText = typeof block?.text === 'string' ? block.text : '';
+        let currentNote = typeof block?.metadata?.note === 'string' ? block.metadata.note : '';
+        let hasChanges = false;
+
+        if (TEXT_BLOCK_TYPES.has(block?.type) && currentText) {
+            const result = enforceText(currentText);
+            if (result.text !== currentText) {
+                currentText = result.text;
+                modifiedCitations += result.changes;
+                hasChanges = true;
+            }
         }
 
-        if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string') {
-            const result = enforceText(block.metadata.note);
-            if (result.text === block.metadata.note) return block;
-            modifiedBlocks += 1;
-            modifiedCitations += result.changes;
-            return { ...block, metadata: { ...block.metadata, note: result.text } };
+        if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && currentNote) {
+            const result = enforceText(currentNote);
+            if (result.text !== currentNote) {
+                currentNote = result.text;
+                modifiedCitations += result.changes;
+                hasChanges = true;
+            }
         }
 
-        return block;
+        if (!hasChanges) return block;
+        modifiedBlocks += 1;
+        return {
+            ...block,
+            text: currentText,
+            metadata: { ...block?.metadata, note: currentNote },
+        };
     });
 
     return { blocks: updatedBlocks, modifiedBlocks, modifiedCitations };

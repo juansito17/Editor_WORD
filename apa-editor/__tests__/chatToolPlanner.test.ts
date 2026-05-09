@@ -949,6 +949,11 @@ describe('chat tool planner', () => {
             title: 'Fuente A ampliada',
             text: 'Contenido estable de la fuente A para cache local.',
             resolvedUrl: 'https://example.com/a',
+            metadata: {
+                author: 'Fuente A Org',
+                date: '2024-02-03',
+                siteName: 'Fuente A',
+            },
         });
 
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');
@@ -957,6 +962,11 @@ describe('chat tool planner', () => {
 
         expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(1);
         expect(first.result.sourceExcerpts).toEqual(second.result.sourceExcerpts);
+        expect(second.result.sourceExcerpts?.[0]?.metadata).toEqual({
+            author: 'Fuente A Org',
+            date: '2024-02-03',
+            siteName: 'Fuente A',
+        });
     });
 
     it('should log the selected search mode', async () => {

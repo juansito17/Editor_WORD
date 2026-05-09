@@ -191,7 +191,41 @@ describe('buildApaFromCrossRef', () => {
             DOI: '10.1234/example',
         });
 
-        expect(reference).toBe('Smith, J., & Doe, A. (2024). Testing APA output. *Journal of Formatting, 12(3)*, 45-67. https://doi.org/10.1234/example');
+        expect(reference).toBe('Smith, J., & Doe, A. (2024). Testing APA output. *Journal of Formatting*, *12*(3), 45-67. https://doi.org/10.1234/example');
+    });
+
+    it('should format corporate CrossRef authors instead of treating them as unknown', () => {
+        const reference = buildApaFromCrossRef({
+            type: 'report',
+            title: ['Global report'],
+            author: [{ name: 'World Health Organization' }],
+            published: { 'date-parts': [[2023]] },
+            publisher: 'World Health Organization',
+            URL: 'https://example.org/report',
+        });
+
+        expect(reference).toContain('World Health Organization (2023).');
+        expect(reference).not.toContain('Autor desconocido');
+    });
+
+    it('should use CrossRef published-print or published-online dates when issued is missing', () => {
+        const printReference = buildApaFromCrossRef({
+            type: 'journal-article',
+            title: ['Print dated article'],
+            author: [{ family: 'Smith', given: 'Jane' }],
+            'published-print': { 'date-parts': [[2022]] },
+            'container-title': ['Journal of Dates'],
+        });
+        const onlineReference = buildApaFromCrossRef({
+            type: 'journal-article',
+            title: ['Online dated article'],
+            author: [{ family: 'Doe', given: 'Alex' }],
+            'published-online': { 'date-parts': [[2021]] },
+            'container-title': ['Journal of Dates'],
+        });
+
+        expect(printReference).toContain('(2022).');
+        expect(onlineReference).toContain('(2021).');
     });
 
     it('should use n.d. consistently when the year is missing', () => {

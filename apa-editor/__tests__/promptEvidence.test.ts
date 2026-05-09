@@ -23,6 +23,8 @@ describe('reference evidence prompt rules', () => {
         expect(prompt).toContain('chino, ruso, cirilico, hanzi');
         expect(prompt).toContain('COBERTURA TOTAL');
         expect(prompt).toContain('busca en internet cada referencia');
+        expect(prompt).toContain('BARRIDO COMPLETADO CON LIMITACIONES');
+        expect(prompt).toContain('No escribas que todas las referencias cumplen APA 7');
         expect(prompt).toContain('Esta prohibido responder solo con conteos o resumen narrativo');
         expect(prompt).toContain('promesas de acciones futuras');
         expect(prompt).toContain('REEMPLAZO DE FUENTES');
@@ -59,11 +61,30 @@ describe('reference evidence prompt rules', () => {
         expect(prompt).toContain('verify_reference_content_APA7');
         expect(prompt).toContain('fetch_batch_references');
         expect(prompt).toContain('COBERTURA TOTAL');
+        expect(prompt).toContain('audit_all_links/check_link_connectivity solo prueban conectividad HTTP');
+        expect(prompt).toContain('No validan APA 7');
+        expect(prompt).toContain('barrido con limitaciones');
+        expect(prompt).toContain('No afirmes que todas las referencias son correctas en APA 7');
         expect(prompt).toContain('**Referencia completa:**');
         expect(prompt).toContain('**Citas localizadas:**');
         expect(prompt).toContain('No cierres con solo conteos o resumen narrativo');
         expect(prompt).toContain('promesas de acciones futuras');
         expect(prompt).toContain('REEMPLAZO DE FUENTES');
         expect(prompt).toContain('no repitas web_search indefinidamente');
+    });
+
+    it('tool metadata distinguishes link connectivity from APA reference validation', async () => {
+        const tools = (await import('../src/config/tools.json')).default as Array<{ name: string; description: string }>;
+        const auditLinks = tools.find(tool => tool.name === 'audit_all_links')?.description ?? '';
+        const checkLink = tools.find(tool => tool.name === 'check_link_connectivity')?.description ?? '';
+        const verifyReference = tools.find(tool => tool.name === 'verify_reference_content_APA7')?.description ?? '';
+        const batchReferences = tools.find(tool => tool.name === 'fetch_batch_references')?.description ?? '';
+
+        expect(auditLinks.toLowerCase()).toContain('sólo');
+        expect(auditLinks).toContain('conectividad HTTP');
+        expect(auditLinks).toContain('no valida formato APA 7');
+        expect(checkLink).toContain('NO lee el contenido');
+        expect(verifyReference).toContain('cobertura parcial');
+        expect(batchReferences).toContain('continuar con startIndex/limit');
     });
 });

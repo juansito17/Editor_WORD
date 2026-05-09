@@ -21,7 +21,7 @@
     },
     {
         "name": "web_search",
-        "description": "Busca en internet referencias bibliograficas academicas, datos actualizados, autores, publicaciones, estadisticas o informacion factual verificada. El ano actual es {{year}}. DEBES usar este ano en tus busquedas cuando el usuario pida informacion reciente. Usala cuando el usuario pida fuentes reales, referencias verificadas, datos recientes, o cuando necesites informacion que no tienes disponible. Tambien usala para redactar, ampliar o insertar contenido nuevo cuando el usuario pide sustento externo, citas o referencias APA y no especifica fuentes concretas. CUANDO NO USAR: No la uses si ya tienes referencias suficientes en el documento o si el usuario solo pide corregir formato. No la uses mas de 3 veces por tarea. PREFIERE SOBRE: web_fetch o verify_reference_content_APA7 cuando no tienes una URL o bloque de referencia especifico. CASOS BORDE: Si el primer query no retorna resultados relevantes, reformula con terminos mas especificos o en ingles.",
+        "description": "Busca en internet referencias bibliograficas academicas, datos actualizados, autores, publicaciones, estadisticas o informacion factual. El ano actual es {{year}}. DEBES usar este ano en tus busquedas cuando el usuario pida informacion reciente. Usala cuando el usuario pida fuentes reales, datos recientes, o cuando necesites informacion que no tienes disponible. Tambien usala para redactar, ampliar o insertar contenido nuevo cuando el usuario pide sustento externo, citas o referencias APA y no especifica fuentes concretas. IMPORTANTE: los resultados de busqueda NO equivalen a lectura completa ni validacion APA; para confirmar autor, fecha, titulo o correspondencia de una referencia existente usa verify_reference_content_APA7/fetch_batch_references. CUANDO NO USAR: No la uses si ya tienes referencias suficientes en el documento o si el usuario solo pide corregir formato. No la uses mas de 3 veces por tarea. PREFIERE SOBRE: web_fetch o verify_reference_content_APA7 cuando no tienes una URL o bloque de referencia especifico. CASOS BORDE: Si el primer query no retorna resultados relevantes, reformula con terminos mas especificos o en ingles.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -53,7 +53,7 @@
     },
     {
         "name": "audit_all_links",
-        "description": "Extrae automáticamente y verifica el estado de TODAS las URLs presentes en las referencias del documento. Usa esto SÓLO cuando el usuario pida un chequeo general (ej: 'revisa los links', 'verifica las referencias'). NUNCA lo uses si la pregunta es puntual sobre una fuente específica, eso te gastará la cuota operativa.",
+        "description": "Extrae automáticamente y verifica la conectividad HTTP de TODAS las URLs/DOIs presentes en las referencias del documento. Usa esto SÓLO cuando el usuario pida chequear links rotos o disponibilidad general. IMPORTANTE: no valida formato APA 7, autor, año, título ni correspondencia semántica; para eso usa fetch_batch_references o verify_reference_content_APA7. NUNCA lo uses si la pregunta es puntual sobre una fuente específica.",
         "parameters": {
             "type": "object",
             "properties": {}
@@ -109,7 +109,7 @@
     },
     {
         "name": "web_fetch",
-        "description": "Recupera el contenido textual de una URL específica para extraer información de una fuente concreta. Úsala cuando el usuario proporcione una URL específica que quiera consultar, cuando necesites el contenido real de un sitio mencionado en el documento, o cuando quieras verificar o extraer texto de una fuente específica ya conocida. CUÁNDO NO USAR: No la uses si no tienes una URL exacta disponible; en ese caso usa web_search primero para encontrarla. No la uses para búsquedas generales (usa web_search). PREFIERE SOBRE: web_search cuando ya tienes la URL exacta de la fuente que necesitas verificar.",
+        "description": "Recupera el contenido textual de una URL específica para extraer información de una fuente concreta. Úsala cuando el usuario proporcione una URL específica que quiera consultar, cuando necesites el contenido real de un sitio mencionado en el documento, o cuando quieras verificar o extraer texto de una fuente específica ya conocida. Los metadatos devueltos son sugeridos: úsalos en APA 7 solo si coinciden con el contenido. CUÁNDO NO USAR: No la uses si no tienes una URL exacta disponible; en ese caso usa web_search primero para encontrarla. No la uses para búsquedas generales (usa web_search). PREFIERE SOBRE: web_search cuando ya tienes la URL exacta de la fuente que necesitas verificar.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -148,7 +148,7 @@
     },
     {
         "name": "verify_reference_content_APA7",
-        "description": "Lee el contenido real de una fuente web concreta para validacion bibliografica profunda (APA 7). Usala cuando ya existe una URL especifica o un bloque Reference especifico y el usuario quiere confirmar autor, ano, titulo, tema o correspondencia de esa fuente. NO la uses para buscar fuentes nuevas ni para sustentar contenido nuevo cuando no hay URL o blockIndices concretos; en ese caso usa web_search.",
+        "description": "Lee el contenido real de una fuente web concreta para validacion bibliografica profunda (APA 7). Usala cuando ya existe una URL especifica o un bloque Reference especifico y el usuario quiere confirmar autor, ano, titulo, tema o correspondencia de esa fuente. Si no encuentra URL/DOI o la lectura falla, debes reportar cobertura parcial y NO afirmar que la referencia es correcta. NO la uses para buscar fuentes nuevas ni para sustentar contenido nuevo cuando no hay URL o blockIndices concretos; en ese caso usa web_search.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -172,7 +172,7 @@
     },
     {
         "name": "fetch_batch_references",
-        "description": "Lee secuencialmente el contenido web de las referencias en lotes de 10. Usa ESTO SÓLO para el barrido / mantenimiento masivo de todo el documento. NUNCA lo uses para verificar una fuente en particular mencionada por el usuario.",
+        "description": "Lee secuencialmente el contenido web de las referencias en lotes. Usa ESTO SÓLO para barridos globales de referencias del documento. Debes continuar con startIndex/limit hasta cubrir todas las referencias solicitadas; si un lote falla, no tiene URL/DOI o queda pendiente, reporta cobertura parcial. NUNCA lo uses para verificar una fuente en particular mencionada por el usuario.",
         "parameters": {
             "type": "object",
             "properties": {

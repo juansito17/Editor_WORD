@@ -127,6 +127,45 @@ describe('correctInTextCitations', () => {
         expect(result.blocks[0].text).toBe('La evidencia empírica respalda este patrón (Laudon et al., 2021).');
     });
 
+    it('should sort multiple parenthetical citations alphabetically when all citations are resolved', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La evidencia compara dos hallazgos (Zeta, 2020; Alpha, 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Zeta, Z.', year: '2020' },
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Alpha, A.', year: '2021' },
+            },
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('La evidencia compara dos hallazgos (Alpha, 2021; Zeta, 2020).');
+    });
+
+    it('should not reorder unresolved multiple parenthetical citations', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La evidencia compara fuentes mixtas (Zeta, 2020; Alpha, 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Zeta, Z.', year: '2020' },
+            },
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.blocks[0].text).toBe('La evidencia compara fuentes mixtas (Zeta, 2020; Alpha, 2021).');
+    });
+
     it('should preserve narrative corporate citations with hyphenated institutional names', () => {
         const blocks = [
             {
@@ -223,6 +262,100 @@ describe('auditInTextCitations', () => {
         expect(result.matchedCitations).toBe(1);
         expect(result.unmatchedCitations).toBe(0);
         expect(result.issues).toHaveLength(0);
+    });
+
+    it('should flag et al. in text citations for works with exactly two authors', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'El comercio electrónico crece de forma sostenida (Laudon et al., 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = auditInTextCitations(blocks);
+
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(1);
+        expect(result.issues[0].reason).toContain('dos autores');
+    });
+
+    it('should flag full author lists in text citations for works with three or more authors', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La evidencia empírica respalda este patrón (Laudon, Traver y Smith, 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G., Smith, J. A.',
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = auditInTextCitations(blocks);
+
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(1);
+        expect(result.issues[0].reason).toContain('tres o más autores');
+    });
+
+    it('should flag unordered multiple parenthetical citations when all citations are resolved', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La evidencia compara dos hallazgos (Zeta, 2020; Alpha, 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Zeta, Z.', year: '2020' },
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Alpha, A.', year: '2021' },
+            },
+        ];
+
+        const result = auditInTextCitations(blocks);
+
+        expect(result.totalCitations).toBe(2);
+        expect(result.matchedCitations).toBe(2);
+        expect(result.unmatchedCitations).toBe(1);
+        expect(result.issues[0].reason).toContain('citas múltiples');
+    });
+
+    it('should not flag citation order when a multiple parenthetical citation is unresolved', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La evidencia compara fuentes mixtas (Zeta, 2020; Alpha, 2021).',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Zeta, Z.', year: '2020' },
+            },
+        ];
+
+        const result = auditInTextCitations(blocks);
+
+        expect(result.totalCitations).toBe(2);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(1);
+        expect(result.issues).toHaveLength(1);
+        expect(result.issues[0]).toMatchObject({
+            authorCue: 'Alpha',
+            year: '2021',
+        });
     });
 });
 
@@ -325,6 +458,79 @@ describe('findUnusedReferences', () => {
 
         expect(result.totalReferences).toBe(1);
         expect(result.unusedReferences).toHaveLength(0);
+    });
+
+    it('should count references cited only in APA table notes as used', () => {
+        const blocks = [
+            {
+                type: 'Table',
+                text: '| Variable | Valor |\n|---|---|\n| A | 10 |',
+                metadata: {
+                    title: 'Datos Descriptivos',
+                    note: 'Los datos fueron adaptados de la fuente institucional (Observatorio Digital, 2024).',
+                },
+            },
+            {
+                type: 'Reference',
+                text: 'Observatorio Digital. (2024). Informe anual de indicadores digitales. https://example.com/informe',
+                metadata: {},
+            },
+        ];
+
+        const result = findUnusedReferences(blocks);
+
+        expect(result.totalReferences).toBe(1);
+        expect(result.unusedReferences).toHaveLength(0);
+    });
+
+    it('should count references cited only in APA figure notes as used', () => {
+        const blocks = [
+            {
+                type: 'Figure',
+                metadata: {
+                    title: 'Tendencia Regional',
+                    note: 'La figura sintetiza datos publicados por la fuente oficial (Agencia Nacional, 2023).',
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Agencia Nacional', year: '2023' },
+                text: 'Agencia Nacional. (2023). Boletín estadístico anual. https://example.com/boletin',
+            },
+        ];
+
+        const result = findUnusedReferences(blocks);
+
+        expect(result.totalReferences).toBe(1);
+        expect(result.unusedReferences).toHaveLength(0);
+    });
+
+    it('should distinguish same-author same-year references with APA suffixes', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Los resultados iniciales fueron publicados por la misma organización (Data Lab, 2024a).',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Data Lab', year: '2024a' },
+                text: 'Data Lab. (2024a). Informe de resultados iniciales. https://example.com/a',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Data Lab', year: '2024b' },
+                text: 'Data Lab. (2024b). Informe de resultados finales. https://example.com/b',
+            },
+        ];
+
+        const result = findUnusedReferences(blocks);
+
+        expect(result.totalReferences).toBe(2);
+        expect(result.unusedReferences).toHaveLength(1);
+        expect(result.unusedReferences[0]).toMatchObject({
+            author: 'Data Lab',
+            year: '2024b',
+        });
     });
 });
 
@@ -492,6 +698,69 @@ describe('enforceParentheticalInTextCitations', () => {
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[0].text).toBe('(Laudon et al., 2021) sostienen que el sector sigue creciendo.');
+    });
+
+    it('should preserve narrative citation locators when converting to parenthetical format', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Laudon y Traver (2021, p. 45) describen la adopción digital.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                },
+            },
+        ];
+
+        const result = enforceParentheticalInTextCitations(blocks);
+
+        expect(result.blocks[0].text).toBe('(Laudon & Traver, 2021, p. 45) describen la adopción digital.');
+    });
+
+    it('should convert narrative citations in table notes to parenthetical format', () => {
+        const blocks = [
+            {
+                type: 'Table',
+                text: '| Variable | Valor |\n|---|---|\n| A | 10 |',
+                metadata: {
+                    title: 'Indicadores Digitales',
+                    note: 'Datos adaptados de Observatorio Digital (2024).',
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Observatorio Digital', year: '2024' },
+            },
+        ];
+
+        const result = enforceParentheticalInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].metadata.note).toBe('Datos adaptados de (Observatorio Digital, 2024).');
+    });
+
+    it('should not lose the second year when converting multi-year narrative citations', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'CCCE (2024, 2025) reportó variaciones anuales.',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'CCCE', year: '2024' },
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'CCCE', year: '2025' },
+            },
+        ];
+
+        const result = enforceParentheticalInTextCitations(blocks);
+
+        expect(result.blocks[0].text).toBe('(CCCE, 2024, 2025) reportó variaciones anuales.');
     });
 });
 

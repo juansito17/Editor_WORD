@@ -909,7 +909,7 @@ function normalizeBrokenTableRows(rows: string[]): string[] {
     firstDataCell &&
     /^\d+\.?$/.test(firstDataCell)
   ) {
-    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.Âº |');
+    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.º |');
   }
 
   return normalizedRows;
@@ -1044,7 +1044,7 @@ function autolinkBareUrls(text: string): string {
 
 function normalizeBoldQuestionBlocks(text: string): string {
   return text
-    .replace(/([^\n])(\*\*Â¿)/g, '$1\n\n$2')
+    .replace(/([^\n])(\*\*¿)/g, '$1\n\n$2')
     .replace(/(\*\*[^*\n]+[?:]\*\*)(?=\S)/g, '$1\n\n')
     .split('\n')
     .map(line => {

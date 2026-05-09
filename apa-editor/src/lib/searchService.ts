@@ -253,12 +253,12 @@ function isFreshExcerptCacheEntry(entry: SourceExcerptCacheEntry | null | undefi
 function getCachedSourceExcerpt(uri: string): SourceExcerpt | null {
     const cacheKey = buildSourceExcerptCacheKey(uri);
     const memoryEntry = sourceExcerptMemoryCache.get(cacheKey);
-    if (isFreshExcerptCacheEntry(memoryEntry)) return { title: memoryEntry.title, uri: memoryEntry.uri, excerpt: memoryEntry.excerpt };
+    if (isFreshExcerptCacheEntry(memoryEntry)) return { title: memoryEntry.title, uri: memoryEntry.uri, excerpt: memoryEntry.excerpt, metadata: memoryEntry.metadata };
     if (!shouldUsePersistentExcerptCache()) return null;
     const diskEntry = getFromCache(cacheKey) as SourceExcerptCacheEntry | null;
     if (!isFreshExcerptCacheEntry(diskEntry)) return null;
     sourceExcerptMemoryCache.set(cacheKey, diskEntry);
-    return { title: diskEntry.title, uri: diskEntry.uri, excerpt: diskEntry.excerpt };
+    return { title: diskEntry.title, uri: diskEntry.uri, excerpt: diskEntry.excerpt, metadata: diskEntry.metadata };
 }
 
 function setCachedSourceExcerpt(entry: SourceExcerpt): void {
@@ -474,7 +474,7 @@ export function buildWebSearchContext(result: SearchContextResult, mode: WebSear
         ].join('\n');
     }
 
-    const sourcesList = result.sources.slice(0, 8).map((s, i) => `[${i + 1}] ${s.title}\n    URL_EXACTA: "${s.uri}"`).join('\n');
+    const sourcesList = result.sources.slice(0, 8).map((s, i) => `[${i + 1}] ${s.title}\n    URL_ENCONTRADA: "${s.uri}"`).join('\n');
     const excerpts = (result.sourceExcerpts ?? []).map((entry, index) => {
         const metaLines = [];
         if (entry.metadata?.author) metaLines.push(`AUTOR SUGERIDO: ${entry.metadata.author}`);
@@ -483,7 +483,7 @@ export function buildWebSearchContext(result: SearchContextResult, mode: WebSear
 
         return [
             `[${index + 1}] ${entry.title}`,
-            `URL_EXACTA (copiar textualmente): "${entry.uri}"`,
+            `URL_LEIDA (copiar textualmente si citas esta fuente): "${entry.uri}"`,
             ...metaLines,
             `EXTRACTO: ${entry.excerpt}`
         ].join('\n');
@@ -496,13 +496,14 @@ export function buildWebSearchContext(result: SearchContextResult, mode: WebSear
         'NO digas que no tienes información actualizada: usa directamente estos hallazgos reales.',
         'No incluyas una lista de referencias o URLs salvo que el usuario la pida explícitamente.',
         'INSTRUCCIONES: Prioriza esta información. Usa los metadatos (Autor/Fecha) sugeridos solo si coinciden con el contenido del extracto.',
-        'REGLA DE URLs: Las URLs marcadas como URL_EXACTA son las UNICAS URLs validas. Copialas textualmente, caracter por caracter, incluyendo TODO el path. NO las reconstruyas desde el titulo, NO las infieras, NO las modifiques.',
+        'REGLA APA 7: no conviertas resultados de busqueda en referencias completas si no hay autor, fecha, titulo y URL suficientemente claros. Si falta un dato, reportalo como pendiente en vez de inventarlo.',
+        'REGLA DE URLs: URL_ENCONTRADA viene del proveedor de busqueda; URL_LEIDA significa que se pudo leer contenido/extracto. Copia las URLs textualmente, caracter por caracter, incluyendo TODO el path. NO las reconstruyas desde el titulo, NO las infieras, NO las modifiques.',
         '', 
         result.text.slice(0, 6000), 
         '', 
-        'FUENTES REALES (URLs verificadas — usar EXACTAMENTE como aparecen):',
+        'FUENTES ENCONTRADAS (usar EXACTAMENTE como aparecen; no todas fueron leidas):',
         sourcesList || 'Sin URLs.',
-        excerpts ? '\nEXTRACTOS DE FUENTES (Evidencia citable — URLs verificadas):' : '', 
+        excerpts ? '\nEXTRACTOS DE FUENTES LEIDAS (mejor evidencia citable):' : '', 
         excerpts
     ].filter(Boolean).join('\n');
 }

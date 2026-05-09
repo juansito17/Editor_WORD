@@ -45,8 +45,11 @@ export function isSsrfBlocked(url: string): boolean {
 
 export interface CrossRefWork {
   title?: string[];
-  author?: { given?: string; family?: string }[];
+  author?: { given?: string; family?: string; name?: string }[];
   issued?: { 'date-parts'?: number[][] };
+  published?: { 'date-parts'?: number[][] };
+  'published-print'?: { 'date-parts'?: number[][] };
+  'published-online'?: { 'date-parts'?: number[][] };
   'container-title'?: string[];
   volume?: string;
   issue?: string;
@@ -55,7 +58,7 @@ export interface CrossRefWork {
   URL?: string;
   type?: string;
   publisher?: string;
-  editor?: { given?: string; family?: string }[];
+  editor?: { given?: string; family?: string; name?: string }[];
 }
 
 export interface ResolvedReference {
@@ -84,7 +87,7 @@ type CrossRefSearchOptions = {
   rows?: number;
 };
 
-function formatAuthorList(authors: { given?: string; family?: string }[] = []): string {
+function formatAuthorList(authors: { given?: string; family?: string; name?: string }[] = []): string {
   const formatted = authors.map(formatAuthor).filter(Boolean);
   if (formatted.length === 0) return 'Autor desconocido';
   if (formatted.length === 1) return formatted[0];
@@ -109,16 +112,26 @@ export function extractDoi(input: string): string | null {
   return null;
 }
 
-function formatAuthor(a: { given?: string; family?: string }): string {
+function formatAuthor(a: { given?: string; family?: string; name?: string }): string {
+  const corporate = a.name?.trim();
+  if (corporate) return corporate.replace(/\.$/, '');
   const family = a.family?.trim() ?? '';
   const given = a.given?.trim() ?? '';
   const initials = given.split(/\s+/).map(n => n.charAt(0).toUpperCase() + '.').join(' ');
   return initials ? `${family}, ${initials}` : family;
 }
 
+function getCrossRefYear(work: CrossRefWork): string {
+  const dateParts = work.issued?.['date-parts']
+    ?? work.published?.['date-parts']
+    ?? work['published-print']?.['date-parts']
+    ?? work['published-online']?.['date-parts'];
+  return dateParts?.[0]?.[0]?.toString() ?? 'n.d.';
+}
+
 export function buildApaFromCrossRef(work: CrossRefWork): string {
   const authors = formatAuthorList(work.author ?? []);
-  const year = work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.';
+  const year = getCrossRefYear(work);
   const title = work.title?.[0] ?? 'Sin título';
   const journal = work['container-title']?.[0] ?? work.publisher ?? '';
   const locator = getAccessUrl(work);
@@ -127,8 +140,10 @@ export function buildApaFromCrossRef(work: CrossRefWork): string {
     return joinApaSegments([`${authors} (${year}).`, `*${title}*.`, journal ? `${journal}.` : '', locator]);
   }
 
-  const volumeIssue = [work.volume, work.issue ? `(${work.issue})` : ''].filter(Boolean).join('');
-  const journalSegment = journal ? `*${journal}${volumeIssue ? `, ${volumeIssue}` : ''}*${work.page ? `, ${work.page}` : ''}.` : work.page ? `${work.page}.` : '';
+  const volumeSegment = work.volume ? `, *${work.volume}*` : '';
+  const issueSegment = work.issue ? `(${work.issue})` : '';
+  const pagesSegment = work.page ? `, ${work.page}` : '';
+  const journalSegment = journal ? `*${journal}*${volumeSegment}${issueSegment}${pagesSegment}.` : work.page ? `${work.page}.` : '';
   return joinApaSegments([`${authors} (${year}).`, `${title}.`, journalSegment, locator]);
 }
 
@@ -143,7 +158,7 @@ export async function resolveDoi(doi: string): Promise<ResolvedReference> {
     type: 'doi',
     title: work.title?.[0] ?? 'Sin título',
     authors: formatAuthorList(work.author ?? []),
-    year: work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
+    year: getCrossRefYear(work),
     source: work['container-title']?.[0] ?? work.publisher ?? '',
     doi: work.DOI,
     url: work.URL,
@@ -160,7 +175,7 @@ function scoreCrossRefWork(work: CrossRefWork, query: string): number {
   const title = normalizeSearchString(work.title?.[0] ?? '');
   const authors = normalizeSearchString(formatAuthorList(work.author ?? []));
   const publisher = normalizeSearchString(work.publisher ?? '');
-  const year = work.issued?.['date-parts']?.[0]?.[0]?.toString() ?? '';
+  const year = getCrossRefYear(work);
   let score = 0;
   if (title && normalizedQuery.includes(title)) score += 8;
   if (title) score += title.split(' ').filter(token => token.length >= 4 && normalizedQuery.includes(token)).length;
@@ -189,7 +204,7 @@ async function fetchCrossRefBibliographicMatches(query: string, options: CrossRe
       .map(({ item }) => ({
         title: item.title?.[0] ?? 'Sin título',
         authors: formatAuthorList(item.author ?? []),
-        year: item.issued?.['date-parts']?.[0]?.[0]?.toString() ?? 'n.d.',
+        year: getCrossRefYear(item),
         source: item['container-title']?.[0] ?? item.publisher ?? '',
         doi: item.DOI,
         url: getAccessUrl(item),

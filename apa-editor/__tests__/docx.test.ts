@@ -168,6 +168,29 @@ describe('docxGenerator', () => {
         expect(bibliographyXml).toContain('<b:Pages>45-67</b:Pages>');
     });
 
+    it('should render APA 7 reference-list author separators with ampersand regardless of document language', async () => {
+        const blocks = [
+            { type: 'TitlePage', metadata: { lang: 'es' } },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'Book',
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                    title: 'E-commerce 2021',
+                    publisher: 'Pearson',
+                },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Laudon, K. C., &amp; Traver, C. G. (2021).');
+        expect(documentXml).not.toContain('Laudon, K. C., y Traver, C. G. (2021).');
+    });
+
     it('should convert corporate author parenthetical citations into Word citation fields', async () => {
         const blocks = [
             {
