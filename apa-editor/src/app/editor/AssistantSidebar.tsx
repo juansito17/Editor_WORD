@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -281,7 +281,7 @@ export function AssistantSidebar({
                     <div className="flex items-center space-x-2 mb-1 opacity-70">
                       {msg.role === 'user' ? <User className="w-3 h-3" /> : <Bot className="w-3 h-3" />}
                       <span className="text-[9px] uppercase font-bold tracking-widest">
-                        {msg.role === 'user' ? 'TÃº' : 'IA'}
+                        {msg.role === 'user' ? 'Tú' : 'IA'}
                       </span>
                     </div>
                     {(msg.reasoningSteps && msg.reasoningSteps.length > 0) || (msg.thoughts && msg.thoughts.length > 0) || (msg.thinkingStream && msg.content === '__thinking__')
@@ -567,68 +567,68 @@ function MessageProcessCard({
                   </div>
                   <div className="space-y-1.5">
                     {group.steps.map((step, stepIdx) => {
-                const safeStepLabel = repairVisibleText(step.label);
-                const safeStepDetail = repairVisibleText(step.detail);
-                const state = getDisplayStepState(step, msgFinished);
-                
-                const isLast = stepIdx === sortedSteps.length - 1;
-                
-                // Iconos y colores segÃºn el estado
-                const statusColor = state === 'failed'
-                  ? 'bg-amber-100 border-amber-400 text-amber-600'
-                  : state === 'running'
-                    ? 'bg-blue-100 border-blue-500 text-blue-600'
-                    : state === 'completed'
-                      ? 'bg-emerald-100 border-emerald-500 text-emerald-600'
-                      : 'bg-neutral-100 border-neutral-300 text-neutral-400';
-                      
-                const textColor = state === 'failed'
-                  ? 'text-amber-700'
-                  : state === 'running'
-                    ? 'text-blue-700'
-                    : state === 'completed'
-                      ? 'text-neutral-800'
-                      : 'text-neutral-500';
+                      const safeStepLabel = repairVisibleText(step.label);
+                      const safeStepDetail = repairVisibleText(step.detail);
+                      const state = getDisplayStepState(step, msgFinished);
 
-                return (
-                  <div key={`${step.stepIndex}-${stepIdx}`} className="relative flex items-start gap-2.5 rounded-md border border-slate-200 bg-white px-2.5 py-2">
-                    {/* Columna izquierda: Icono y lÃ­nea */}
-                    <div className="relative flex flex-col items-center w-5 shrink-0">
-                      <div className={`flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] ${statusColor} z-10 bg-white`}>
-                        {state === 'failed' ? (
-                          <span className="text-[10px] font-bold">!</span>
-                        ) : state === 'running' ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : state === 'completed' ? (
-                          <Check className="w-3 h-3 stroke-[3]" />
-                        ) : (
-                          <div className="h-1.5 w-1.5 rounded-full bg-neutral-300" />
-                        )}
-                      </div>
-                      {!isLast && (
-                        <div className={`absolute top-5 w-[2px] h-[calc(100%+12px)] ${state === 'completed' ? 'bg-emerald-200' : 'bg-neutral-200'}`} />
-                      )}
-                    </div>
+                      const isLast = stepIdx === sortedSteps.length - 1;
 
-                    {/* Columna derecha: Contenido del paso */}
-                    <div className={`flex-1 text-[11px] min-w-0 pt-0.5 ${textColor}`}>
-                      <div className={`flex min-w-0 flex-wrap items-center gap-1.5 font-medium ${state === 'running' ? 'font-semibold text-blue-700' : ''}`}>
-                        <span className="truncate">{safeStepLabel}</span>
-                        {step.toolName && (
-                          <span className="inline-flex max-w-full items-center gap-1 rounded bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
-                            <Wrench className="h-2.5 w-2.5 shrink-0" />
-                            <span className="truncate">{formatToolName(step.toolName)}</span>
-                          </span>
-                        )}
-                      </div>
-                      {safeStepDetail && (
-                        <p title={safeStepDetail} className={`mt-1 ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} leading-relaxed`}>
-                          {summarizeProcessText(safeStepDetail, 180)}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                );
+                      // Iconos y colores segÃºn el estado
+                      const statusColor = state === 'failed'
+                        ? 'bg-amber-100 border-amber-400 text-amber-600'
+                        : state === 'running'
+                          ? 'bg-blue-100 border-blue-500 text-blue-600'
+                          : state === 'completed'
+                            ? 'bg-emerald-100 border-emerald-500 text-emerald-600'
+                            : 'bg-neutral-100 border-neutral-300 text-neutral-400';
+
+                      const textColor = state === 'failed'
+                        ? 'text-amber-700'
+                        : state === 'running'
+                          ? 'text-blue-700'
+                          : state === 'completed'
+                            ? 'text-neutral-800'
+                            : 'text-neutral-500';
+
+                      return (
+                        <div key={`${step.stepIndex}-${stepIdx}`} className="relative flex items-start gap-2.5 rounded-md border border-slate-200 bg-white px-2.5 py-2">
+                          {/* Columna izquierda: Icono y lÃ­nea */}
+                          <div className="relative flex flex-col items-center w-5 shrink-0">
+                            <div className={`flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] ${statusColor} z-10 bg-white`}>
+                              {state === 'failed' ? (
+                                <span className="text-[10px] font-bold">!</span>
+                              ) : state === 'running' ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : state === 'completed' ? (
+                                <Check className="w-3 h-3 stroke-[3]" />
+                              ) : (
+                                <div className="h-1.5 w-1.5 rounded-full bg-neutral-300" />
+                              )}
+                            </div>
+                            {!isLast && (
+                              <div className={`absolute top-5 w-[2px] h-[calc(100%+12px)] ${state === 'completed' ? 'bg-emerald-200' : 'bg-neutral-200'}`} />
+                            )}
+                          </div>
+
+                          {/* Columna derecha: Contenido del paso */}
+                          <div className={`flex-1 text-[11px] min-w-0 pt-0.5 ${textColor}`}>
+                            <div className={`flex min-w-0 flex-wrap items-center gap-1.5 font-medium ${state === 'running' ? 'font-semibold text-blue-700' : ''}`}>
+                              <span className="truncate">{safeStepLabel}</span>
+                              {step.toolName && (
+                                <span className="inline-flex max-w-full items-center gap-1 rounded bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
+                                  <Wrench className="h-2.5 w-2.5 shrink-0" />
+                                  <span className="truncate">{formatToolName(step.toolName)}</span>
+                                </span>
+                              )}
+                            </div>
+                            {safeStepDetail && (
+                              <p title={safeStepDetail} className={`mt-1 ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} leading-relaxed`}>
+                                {summarizeProcessText(safeStepDetail, 180)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
                     })}
                   </div>
                 </div>

@@ -5516,7 +5516,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     toolChoice: { mode: 'AUTO' },
                 }),
         };
-        info(`[single-loop] Ronda ${loopCount + 1}: mode=${mode} isTextMode=${isTextMode} forceFinalNoTools=${forceFinalNoTools} tools=${(streamOptions.tools as any[])?.length ?? 0} toolNames=${(streamOptions.tools as any[])?.map((t: any) => t.name).join(', ') ?? 'none'}`);
+        info(`[single-loop] Ronda ${loopCount + 1}: mode=${mode} isTextMode=${isTextMode} forceFinalNoTools=${forceFinalNoTools} tools=${(streamOptions.tools as any[])?.length ?? 0}`);
 
         const stream = llmProvider.stream(effectiveSystem, messages, streamOptions);
 
@@ -6866,9 +6866,13 @@ export async function POST(req: Request) {
 
                         // ── enforce_parenthetical_citations ──
                         if (call.name === 'enforce_parenthetical_citations') {
+                            const t0ep = Date.now();
                             const result = enforceParentheticalInTextCitations(blocks ?? []);
                             blocks = result.blocks;
                             const modCount = result.modifiedBlocks ?? 0;
+                            const citCount = result.modifiedCitations ?? 0;
+                            if (modCount > 0) { blocksModifiedByTools = true; }
+                            info(`[loop enforce_parenthetical_citations] ${modCount} bloques ajustados, ${citCount} citas normalizadas (${Date.now() - t0ep}ms)`);
                             return [
                                 `━━━ HERRAMIENTA: enforce_parenthetical_citations ━━━`,
                                 `Resultado: ${modCount > 0 ? `${modCount} bloques ajustados a formato parentético` : 'Citas ya estaban en formato parentético APA 7'}.`,
@@ -7753,6 +7757,8 @@ export async function POST(req: Request) {
                             blocks = parentheticalCitationResult.blocks;
                             logToolCall(call.name, Date.now() - t0par, parentheticalCitationResult?.modifiedBlocks ?? 0, call.args);
                             const parModCount = parentheticalCitationResult?.modifiedBlocks ?? 0;
+                            const parCitCount = parentheticalCitationResult?.modifiedCitations ?? 0;
+                            info(`[loop enforce_parenthetical_citations] ${parModCount} bloques ajustados, ${parCitCount} citas normalizadas (${Date.now() - t0par}ms)`);
                             toolContextStr += [
                                 '',
                                 `━━━ HERRAMIENTA: ${call.name} ━━━`,
@@ -7814,6 +7820,7 @@ export async function POST(req: Request) {
                                 }
                             }
                             logToolCall(call.name, Date.now() - t0fur, furDeletedCount, call.args);
+                            info(`[loop find_unused_references] ${furResult.totalReferences} refs totales, ${furResult.unusedReferences.length} sin uso, ${furDeletedCount} eliminadas (${Date.now() - t0fur}ms)`);
                             const furLines = [
                                 '',
                                 `━━━ HERRAMIENTA: ${call.name} ━━━`,
