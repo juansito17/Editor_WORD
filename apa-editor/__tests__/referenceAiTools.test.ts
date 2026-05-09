@@ -178,6 +178,135 @@ describe('referenceAiTools', () => {
         expect(String(createMessageMock.mock.calls[0][1]?.[0]?.content ?? '')).toContain('https://doi.org/10.9999/example-doi');
     });
 
+    it('should reject AI updates that replace specific web reference metadata with generic placeholders', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'La IA propuso una referencia generica.',
+            updates: [
+                {
+                    blockIndex: 1,
+                    newText: 'Example Organization. (s.f.). *Documento en linea*. https://example.org/reports/annual-market-update',
+                    metadata: {
+                        type: 'InternetSite',
+                        author: 'Example Organization',
+                        year: 's.f.',
+                        title: 'Documento en linea',
+                        url: 'https://example.org/reports/annual-market-update',
+                    },
+                },
+            ],
+        })));
+
+        const originalReference = 'Example Organization. (2024, septiembre 17). *Annual market update and employment opportunities*. Example Organization. https://example.org/reports/annual-market-update';
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto.' },
+                {
+                    type: 'Reference',
+                    text: originalReference,
+                    metadata: {
+                        type: 'InternetSite',
+                        author: 'Example Organization',
+                        year: '2024',
+                        title: 'Annual market update and employment opportunities',
+                        url: 'https://example.org/reports/annual-market-update',
+                    },
+                },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige las referencias',
+        });
+
+        expect(result.modifiedBlocks).toBe(0);
+        expect(result.blocks[1].text).toBe(originalReference);
+        expect(result.explanation).toContain('rollback conservador');
+    });
+
+    it('should sort reference blocks alphabetically after correction review', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'Referencias revisadas sin cambios de texto.',
+            updates: [],
+        })));
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto del documento.' },
+                {
+                    type: 'Reference',
+                    text: 'Delta Institute. (2024). *Population statistics*. https://example.com/delta',
+                    metadata: { author: 'Delta Institute', year: '2024', title: 'Population statistics' },
+                },
+                {
+                    type: 'Reference',
+                    text: 'Beta News. (2026, febrero 5). *Commerce bulletin*. https://example.com/beta',
+                    metadata: { author: 'Beta News', year: '2026', title: 'Commerce bulletin' },
+                },
+                {
+                    type: 'Reference',
+                    text: 'City Telecom. (2025). *Enterprise services*. https://example.com/city',
+                    metadata: { author: 'City Telecom', year: '2025', title: 'Enterprise services' },
+                },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'todas las referencias si siguen apa 7?',
+        });
+
+        expect(result.blocks.slice(1).map(block => block.metadata.author)).toEqual([
+            'Beta News',
+            'City Telecom',
+            'Delta Institute',
+        ]);
+        expect(result.modifiedBlocks).toBeGreaterThan(0);
+    });
+
+    it('should report likely author-list et al. abbreviations as APA 7 pending issues', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'Referencias revisadas sin cambios seguros.',
+            updates: [],
+        })));
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto del documento.' },
+                {
+                    type: 'Reference',
+                    text: 'Smith, J., et al. (2023). Titulo del estudio. Revista Academica. https://doi.org/10.1234/example',
+                    metadata: { author: 'Smith, J., et al.', year: '2023', title: 'Titulo del estudio' },
+                },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'todas las referencias si siguen apa 7?',
+        });
+
+        expect(result.modifiedBlocks).toBe(0);
+        expect(result.explanation).toContain('et al.');
+        expect(result.explanation).toContain('APA 7');
+    });
+
+    it('should not warn when et al. appears outside the author segment', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'Referencias revisadas sin cambios seguros.',
+            updates: [],
+        })));
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto del documento.' },
+                {
+                    type: 'Reference',
+                    text: 'Research Group. (2023). Et al. in historical article titles: A review. *Journal of Examples*. https://doi.org/10.1234/example',
+                    metadata: { author: 'Research Group', year: '2023', title: 'Et al. in historical article titles: A review' },
+                },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'todas las referencias si siguen apa 7?',
+        });
+
+        expect(result.modifiedBlocks).toBe(0);
+        expect(result.explanation).not.toContain('abreviacion');
+        expect(result.explanation).not.toContain('abreviación');
+    });
+
     it('should compact reference review context while preserving original block indices', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'Se corrigio la ultima referencia.',

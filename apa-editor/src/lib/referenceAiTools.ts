@@ -94,6 +94,143 @@ function normalizeReferenceTextOutput(text?: string): string | undefined {
     return `${authorSegment} ${remainder}`.trim();
 }
 
+function normalizeSortKey(value: string): string {
+    return value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/^\s*["'“”‘’]+/, '')
+        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function getReferenceSortKey(block: any): string {
+    const metadata = block?.metadata && typeof block.metadata === 'object' ? block.metadata : {};
+    const author = typeof metadata.author === 'string' ? metadata.author : '';
+    const year = typeof metadata.year === 'string' ? metadata.year : '';
+    const title = typeof metadata.title === 'string' ? metadata.title : '';
+    const text = String(block?.text ?? '');
+
+    const textYearMatch = text.match(/\(\s*(?:s\.f\.|n\.d\.|\d{4}[a-z]?(?:,\s*[^)]*)?)\s*\)/i);
+    const textAuthor = textYearMatch?.index !== undefined ? text.slice(0, textYearMatch.index) : text;
+    const primary = author || textAuthor;
+    return [
+        normalizeSortKey(primary),
+        normalizeSortKey(year),
+        normalizeSortKey(title),
+        normalizeSortKey(text),
+    ].join('|');
+}
+
+function sortReferenceBlocksAlphabetically(blocks: any[]): { blocks: any[]; movedCount: number } {
+    let movedCount = 0;
+    const nextBlocks = [...blocks];
+
+    let runStart = -1;
+    const flushRun = (endExclusive: number) => {
+        if (runStart < 0 || endExclusive - runStart < 2) {
+            runStart = -1;
+            return;
+        }
+
+        const run = blocks
+            .slice(runStart, endExclusive)
+            .map((block, order) => ({ block, order, sortKey: getReferenceSortKey(block) }));
+        const sortedRun = [...run]
+            .sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'es', { sensitivity: 'base' }) || a.order - b.order);
+
+        sortedRun.forEach((entry, offset) => {
+            const targetIndex = runStart + offset;
+            if (entry.block !== blocks[targetIndex]) movedCount += 1;
+            nextBlocks[targetIndex] = entry.block;
+        });
+        runStart = -1;
+    };
+
+    blocks.forEach((block, index) => {
+        if (block?.type === 'Reference') {
+            if (runStart < 0) runStart = index;
+            return;
+        }
+        flushRun(index);
+    });
+    flushRun(blocks.length);
+
+    return movedCount > 0 ? { blocks: nextBlocks, movedCount } : { blocks, movedCount: 0 };
+}
+
+function isGenericOnlineTitle(text: string): boolean {
+    const normalized = normalizeSortKey(text);
+    return /\b(documento|articulo|pagina|recurso)\s+en\s+linea\b/i.test(normalized);
+}
+
+function removesSpecificDate(originalText: string, nextText: string): boolean {
+    const originalDate = originalText.match(/\(\s*\d{4}\s*,\s*[^)]{3,}\)/);
+    if (!originalDate) return false;
+    const originalYear = originalDate[0].match(/\d{4}/)?.[0];
+    if (!originalYear) return false;
+    const nextDate = nextText.match(/\(\s*(?:s\.f\.|n\.d\.|\d{4}(?:\s*,\s*[^)]{3,})?)\s*\)/i)?.[0] ?? '';
+    return nextDate === `(${originalYear})` || /s\.f\.|n\.d\./i.test(nextDate);
+}
+
+function shouldSkipReferenceUpdate(originalBlock: any, update: ReferenceAiUpdate): boolean {
+    const originalText = String(originalBlock?.text ?? '').trim();
+    const nextText = String(update.newText ?? '').trim();
+    if (!originalText || !nextText) return false;
+
+    const originalHasUsefulTitle = !isGenericOnlineTitle(originalText) && originalText.length > 40;
+    if (originalHasUsefulTitle && isGenericOnlineTitle(nextText)) return true;
+    if (removesSpecificDate(originalText, nextText)) return true;
+
+    const originalUrl = originalText.match(/https?:\/\/\S+/i)?.[0]?.replace(/[).,;]+$/, '');
+    if (originalUrl && !nextText.includes(originalUrl)) return true;
+
+    return false;
+}
+
+function getReferenceAuthorSegment(text: string): string {
+    const yearMatch = text.match(/\(\s*(?:s\.f\.|n\.d\.|\d{4}[a-z]?(?:,\s*[^)]*)?)\s*\)/i);
+    if (!yearMatch || yearMatch.index === undefined) return '';
+    return text.slice(0, yearMatch.index).trim();
+}
+
+function hasLikelyAuthorEtAlAbbreviation(block: any): boolean {
+    if (block?.type !== 'Reference') return false;
+    const text = String(block?.text ?? '');
+    const authorSegment = getReferenceAuthorSegment(text);
+    if (!authorSegment || !/\bet\s+al\.?/i.test(authorSegment)) return false;
+
+    const metadata = block?.metadata && typeof block.metadata === 'object' ? block.metadata : {};
+    const metadataAuthor = typeof metadata.author === 'string' ? metadata.author : '';
+    if (/\bet\s+al\.?/i.test(metadataAuthor)) return true;
+
+    // In reference lists, author abbreviations commonly appear as
+    // "Surname et al." or "Surname, A., et al." before the date.
+    return /(?:,\s*)?et\s+al\.?\s*$/i.test(authorSegment);
+}
+
+function collectReferenceWarnings(blocks: any[], skippedDestructiveUpdates: number): string[] {
+    const warnings: string[] = [];
+    if (skippedDestructiveUpdates > 0) {
+        warnings.push(`se ignoraron ${skippedDestructiveUpdates} actualizacion${skippedDestructiveUpdates === 1 ? '' : 'es'} insegura${skippedDestructiveUpdates === 1 ? '' : 's'} para no degradar evidencia bibliografica existente`);
+    }
+
+    const authorEtAlBlocks = blocks
+        .map((block, index) => ({ block, index }))
+        .filter(({ block }) => hasLikelyAuthorEtAlAbbreviation(block));
+    if (authorEtAlBlocks.length > 0) {
+        warnings.push(`quedan ${authorEtAlBlocks.length} posible${authorEtAlBlocks.length === 1 ? '' : 's'} abreviacion${authorEtAlBlocks.length === 1 ? '' : 'es'} de autores con "et al." en la lista de referencias; APA 7 lista todos los autores hasta 20 y, para 21 o mas, usa los primeros 19, puntos suspensivos y el autor final`);
+    }
+
+    return warnings;
+}
+
+function appendReferenceWarnings(explanation: string, warnings: string[]): string {
+    if (warnings.length === 0) return explanation;
+    return `${explanation} Pendiente: ${warnings.join('; ')}.`;
+}
+
 function buildReferenceContext(blocks: any[]) {
     const title = blocks.find(block => ['TitlePage', 'Title', 'Heading1'].includes(block?.type));
     const introParagraphs = blocks
@@ -353,6 +490,10 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
                 skippedDestructiveUpdates += 1;
                 return false;
             }
+            if (shouldSkipReferenceUpdate(original, update)) {
+                skippedDestructiveUpdates += 1;
+                return false;
+            }
             return true;
         })
         : [];
@@ -391,7 +532,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     }
 
     let modifiedBlocks = 0;
-    const updatedBlocks = input.blocks.map((block, index) => {
+    let updatedBlocks = input.blocks.map((block, index) => {
         const update = updates.find(item => item.blockIndex === index);
         const requiresTextRender = block?.type === 'Reference' && (!block.text || block.text.trim().length === 0);
 
@@ -428,6 +569,9 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         return { ...block, type: 'Reference', text: nextText, metadata: nextMetadata };
     });
 
+    const sorted = sortReferenceBlocksAlphabetically(updatedBlocks);
+    updatedBlocks = sorted.blocks;
+    modifiedBlocks += sorted.movedCount;
 
     if (modifiedBlocks > 0) {
         const beforeAudit = auditInTextCitations(input.blocks);
@@ -440,9 +584,10 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
             // que por naturaleza desajustan el match exacto con citas en el texto.
             const newOrphans = afterAudit.unmatchedCitations - beforeAudit.unmatchedCitations;
             const warningNote = `⚠️ Aviso: ${newOrphans} cita${newOrphans === 1 ? '' : 's'} en el texto quedaron sin correspondencia exacta. Puede requerir actualizar las citas intratextuales.`;
+            const baseExplanation = `${parsed.explanation?.trim() || `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`} ${warningNote}`;
             return {
                 blocks: updatedBlocks,
-                explanation: `${parsed.explanation?.trim() || `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`} ${warningNote}`,
+                explanation: appendReferenceWarnings(baseExplanation, collectReferenceWarnings(updatedBlocks, skippedDestructiveUpdates)),
                 modifiedBlocks,
                 updates,
             };
@@ -450,13 +595,15 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     }
 
 
+    const baseExplanation = skippedDestructiveUpdates > 0 && modifiedBlocks === 0
+        ? `rollback conservador: se ignoraron ${skippedDestructiveUpdates} actualizacion${skippedDestructiveUpdates === 1 ? '' : 'es'} de referencias porque habrian dejado bloques vacios o destruido evidencia bibliografica.`
+        : parsed.explanation?.trim() || (modifiedBlocks > 0
+            ? `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`
+            : 'La IA revisó las referencias y no detectó cambios seguros para aplicar.');
+
     return {
         blocks: updatedBlocks,
-        explanation: skippedDestructiveUpdates > 0 && modifiedBlocks === 0
-            ? `rollback conservador: se ignoraron ${skippedDestructiveUpdates} actualizacion${skippedDestructiveUpdates === 1 ? '' : 'es'} de referencias porque habrian dejado bloques vacios o destruido evidencia bibliografica.`
-            : parsed.explanation?.trim() || (modifiedBlocks > 0
-                ? `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`
-                : 'La IA revisó las referencias y no detectó cambios seguros para aplicar.'),
+        explanation: appendReferenceWarnings(baseExplanation, collectReferenceWarnings(updatedBlocks, skippedDestructiveUpdates)),
         modifiedBlocks,
         updates,
     };

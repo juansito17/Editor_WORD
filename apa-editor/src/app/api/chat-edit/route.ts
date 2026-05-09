@@ -6658,11 +6658,12 @@ export async function POST(req: Request) {
                         // ── correct_in_text_citations: run citation correction ──
                         if (call.name === 'correct_in_text_citations') {
                             const t0 = Date.now();
+                            const keepAlive = setInterval(() => { send({ status: 'thinking' }).catch(() => {}); }, 15000);
                             const result = await runCitationCorrectionWithAi({
                                 blocks: blocks ?? [],
                                 ...llmToolProviderInputForLoop,
                                 userMessage: intentMessage,
-                            });
+                            }).finally(() => clearInterval(keepAlive));
                             blocks = result.blocks;
                             const modCount = countStructuredReviewChanges(result);
                             if (modCount > 0) { blocksModifiedByTools = true; if (sessionId) snapshotVersion(sessionId, blocks, intentMessage || message || ''); }
