@@ -1234,7 +1234,7 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
         {msg.selectionPreview && (
           <details className="mt-2 rounded-lg border border-blue-400/40 bg-blue-700/20 text-xs open:bg-blue-700/10">
             <summary className="cursor-pointer select-none px-2.5 py-1.5 font-semibold text-blue-100 list-none flex items-center gap-1.5">
-              <span>SelecciÃ³n del canvas</span>
+              <span>Selección del canvas</span>
               <span className="ml-auto opacity-60 text-[10px]">?</span>
             </summary>
             <p className="px-2.5 pb-2.5 pt-1 border-t border-blue-400/30 text-blue-100/90 leading-relaxed whitespace-pre-wrap">

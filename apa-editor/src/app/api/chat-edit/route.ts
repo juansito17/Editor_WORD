@@ -82,6 +82,7 @@ import {
     buildVisibleTaskSteps,
     getSkillComplexity,
 } from '@/lib/taskClassifier';
+import type { TaskType } from '@/lib/taskClassifier';
 
 export { buildSearchQueries, performWebSearch };
 
@@ -1666,6 +1667,36 @@ async function classifyEditScopeLLM(
         return VALID_SCOPES.includes(clean) ? clean : 'full';
     } catch {
         return 'full';
+    }
+}
+
+export async function classifyTaskTypeLLM(
+    message: string,
+    hasDocument: boolean,
+    callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>,
+): Promise<TaskType> {
+    if (!hasDocument) return 'general_query';
+
+    const VALID_TYPES: TaskType[] = ['simple_edit', 'document_review', 'general_query'];
+    const systemPrompt = [
+        'Eres un clasificador semantico de intencion para un editor de documentos.',
+        'Responde UNICAMENTE con una de estas etiquetas: simple_edit, document_review, general_query.',
+        '',
+        'document_review: el usuario quiere leer, evaluar, auditar, analizar, resumir o comparar el documento y recibir un informe, sin pedir que el documento sea modificado.',
+        'simple_edit: el usuario pide cambiar, corregir, reemplazar, agregar, eliminar, reescribir o formatear contenido del documento.',
+        'general_query: no hay una tarea sobre el documento cargado.',
+        '',
+        'Si el usuario pide solo un informe o analisis, elige document_review aunque el documento este cargado.',
+        'Si hay duda entre revisar y editar, elige document_review salvo que haya una orden clara de modificar el documento.',
+    ].join('\n');
+    const prompt = `Mensaje completo del usuario:\n${message}\n\nQue tipo de tarea es? Responde una sola etiqueta.`;
+
+    try {
+        const result = await callModel(systemPrompt, prompt, AbortSignal.timeout(CLASSIFY_SCOPE_TIMEOUT_MS));
+        const clean = result.trim().toLowerCase().replace(/[^a-z_]/g, '') as TaskType;
+        return VALID_TYPES.includes(clean) ? clean : classifyTaskType(message, 'full', false, hasDocument);
+    } catch {
+        return classifyTaskType(message, 'full', false, hasDocument);
     }
 }
 
@@ -5038,6 +5069,34 @@ export function shouldRetryPlainTextNoEdit(params: {
         && params.loopCount < params.loopLimit - 1;
 }
 
+export function foldSeparatorText(text: string): { folded: string; indexMap: number[] } {
+    let folded = '';
+    const indexMap: number[] = [];
+    for (let index = 0; index < text.length; index++) {
+        const expanded = text[index]!.normalize('NFD');
+        for (const char of expanded) {
+            const code = char.charCodeAt(0);
+            if (code >= 0x0300 && code <= 0x036f) continue;
+            folded += char.toUpperCase();
+            indexMap.push(index);
+        }
+    }
+    return { folded, indexMap };
+}
+
+export function findSeparatorSpan(text: string, separator: string): { start: number; end: number } | null {
+    const source = foldSeparatorText(text);
+    const target = foldSeparatorText(separator).folded;
+    const foldedStart = source.folded.indexOf(target);
+    if (foldedStart === -1) return null;
+
+    const foldedEnd = foldedStart + target.length - 1;
+    const start = source.indexMap[foldedStart];
+    const endLastChar = source.indexMap[foldedEnd];
+    if (start === undefined || endLastChar === undefined) return null;
+    return { start, end: endLastChar + 1 };
+}
+
 // ── Text-mode helpers ──────────────────────────────────────────────────────────
 
 // ── Tool-call markers: canonical + LLM-generated variants ────────────────────────
@@ -5609,7 +5668,11 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const looksLikeTextToolCall = /<[\|｜][^>]*(tool_calls?|invoke)[^>]*>/i.test(trimmedBuffer)
                 || /<\/[\|｜][^>]*(tool_calls?|invoke)[^>]*>/i.test(trimmedBuffer)
                 || trimmedBuffer.includes('DSML');
-            if (forceFinalNoTools && looksLikeTextToolCall && loopCount < loopLimit - 1) {
+            if (forceFinalNoTools && looksLikeTextToolCall && loopCount < hardLoopLimit - 1) {
+                if (loopCount >= loopLimit - 1) {
+                    loopLimit = Math.min(hardLoopLimit, loopCount + 2);
+                }
+                const closureJsonShape = reviewOnly ? '{ "blocks": null }' : '{ "ops": [] }';
                 warn(`[single-loop] Ronda ${loopCount + 1}: DeepSeek generó tool call textual con herramientas deshabilitadas. Reintentando cierre textual.`);
                 messages.push({
                     role: 'user',
@@ -5618,9 +5681,11 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         'Las herramientas están deshabilitadas en este cierre. NO escribas etiquetas DSML, tool_calls, invoke ni JSON de herramientas.',
                         'Responde únicamente con:',
                         '---JSON---',
-                        '{ "blocks": null }',
+                        closureJsonShape,
                         '---EXPLICACIÓN---',
-                        'El informe solicitado por el usuario, en texto normal.',
+                        reviewOnly
+                            ? 'El informe solicitado por el usuario, en texto normal.'
+                            : 'Un cierre breve en texto normal indicando que los cambios aplicados ya quedaron incorporados.',
                     ].join('\n'),
                 });
                 loopCount++;
@@ -5773,10 +5838,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
             // Execute tools and collect results
             const resultBlocks: string[] = [];
-            for (const call of toolCallsThisTurn) {
+            let sendPromise = Promise.resolve();
+            const safeSend = (data: any) => {
+                sendPromise = sendPromise.then(() => send(data).catch(() => {}));
+                return sendPromise;
+            };
+
+            const executedTools = await Promise.all(toolCallsThisTurn.map(async (call) => {
                 const t0 = Date.now();
                 const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
-                await send({
+                await safeSend({
                     reasoning_step: {
                         phase: 'execute',
                         stepIndex: loopCount,
@@ -5802,10 +5873,27 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
                 const elapsed = Date.now() - t0;
                 info(`[single-loop] ${call.name} → ${status === 'ok' ? 'OK' : 'ERROR'} en ${elapsed}ms (${result.length} chars)`);
+
+                await safeSend({
+                    reasoning_step: {
+                        phase: 'execute',
+                        stepIndex: loopCount,
+                        label: stepInfo.label,
+                        detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}${status === 'ok' ? 'Completado' : 'Error'} · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
+                        toolName: call.name,
+                        status: 'completed',
+                        outcome: status === 'ok' ? 'ok' : 'failed',
+                    },
+                });
+
+                return { call, status, result, elapsed };
+            }));
+
+            for (const { call, status, result } of executedTools) {
                 if (status === 'ok' && resultLooksModified(call.name, result)) {
                     blocksModifiedByTools = true;
                 }
-                if (resultLooksLikeError(result) || resultLooksLikeWarning(call.name, result)) {
+                if (status === 'error' || resultLooksLikeWarning(call.name, result)) {
                     toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
                     if (call.name === 'edit_document') researchToolsLocked = true;
                 } else if (call.name === 'edit_document' && status === 'ok') {
@@ -5817,17 +5905,6 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     const firstLine = result.split('\n').find(l => l.trim().length > 0) ?? result.slice(0, 120);
                     toolResultLog.push({ name: call.name, summary: firstLine.trim() });
                 }
-                await send({
-                    reasoning_step: {
-                        phase: 'execute',
-                        stepIndex: loopCount,
-                        label: stepInfo.label,
-                        detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}${status === 'ok' ? 'Completado' : 'Error'} · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
-                        toolName: call.name,
-                        status: 'completed',
-                        outcome: status === 'ok' ? 'ok' : 'failed',
-                    },
-                });
 
                 resultBlocks.push([
                     TOOL_RESULT_MARKER,
@@ -5881,10 +5958,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             messages.push({ role: 'assistant', content: '', parts: assistantParts });
 
             const functionResponseParts: any[] = [];
-            for (const call of toolCallsThisTurn) {
+            let sendPromiseNative = Promise.resolve();
+            const safeSendNative = (data: any) => {
+                sendPromiseNative = sendPromiseNative.then(() => send(data).catch(() => {}));
+                return sendPromiseNative;
+            };
+
+            const executedToolsNative = await Promise.all(toolCallsThisTurn.map(async (call) => {
                 const t0 = Date.now();
                 const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
-                await send({
+                await safeSendNative({
                     reasoning_step: {
                         phase: 'execute',
                         stepIndex: loopCount,
@@ -5904,13 +5987,31 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
                 // Reuse per-tool limits from guardToolResult (head+tail, tool-specific)
                 result = guardToolResult(result, call.name);
+                const isError = resultLooksLikeError(result);
 
                 const elapsed = Date.now() - t0;
-                info(`[single-loop] ${call.name} → OK en ${elapsed}ms (${result.length} chars)`);
+                info(`[single-loop] ${call.name} → ${isError ? 'ERROR' : 'OK'} en ${elapsed}ms (${result.length} chars)`);
+
+                await safeSendNative({
+                    reasoning_step: {
+                        phase: 'execute',
+                        stepIndex: loopCount,
+                        label: stepInfo.label,
+                        detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}Completado · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
+                        toolName: call.name,
+                        status: 'completed',
+                        outcome: isError ? 'failed' : 'ok',
+                    },
+                });
+
+                return { call, result, isError, elapsed };
+            }));
+
+            for (const { call, result, isError } of executedToolsNative) {
                 if (resultLooksModified(call.name, result)) {
                     blocksModifiedByTools = true;
                 }
-                if (resultLooksLikeError(result) || resultLooksLikeWarning(call.name, result)) {
+                if (isError || resultLooksLikeWarning(call.name, result)) {
                     toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
                     if (call.name === 'edit_document') researchToolsLocked = true;
                 } else if (call.name === 'edit_document') {
@@ -5921,17 +6022,6 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     const firstLine = result.split('\n').find(l => l.trim().length > 0) ?? result.slice(0, 120);
                     toolResultLog.push({ name: call.name, summary: firstLine.trim() });
                 }
-                await send({
-                    reasoning_step: {
-                        phase: 'execute',
-                        stepIndex: loopCount,
-                        label: stepInfo.label,
-                        detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}Completado · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
-                        toolName: call.name,
-                        status: 'completed',
-                        outcome: resultLooksLikeError(result) ? 'failed' : 'ok',
-                    },
-                });
 
                 functionResponseParts.push({
                     functionResponse: {
@@ -6061,6 +6151,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         content: [
                             'Ya leíste suficiente contexto para avanzar. NO edites el documento.',
                             'Genera AHORA el informe solicitado con ---JSON--- {"blocks":null} y ---EXPLICACIÓN---.',
+                            'El informe completo visible para el usuario debe ir DESPUÉS de ---EXPLICACIÓN---. No escribas análisis antes de ---JSON---.',
+                            'No uses bloques de codigo ni fences Markdown. La primera linea de tu respuesta debe ser exactamente ---JSON---.',
                             'Formato obligatorio: Markdown limpio, titulo breve, introduccion en parrafo separado, secciones como "### 1. DATOS", subsecciones como "#### 4.1 ...", etiquetas en negrita en su propia linea y hallazgos con viñetas.',
                             'No pegues encabezados con texto, no uses "---" entre secciones y no uses tablas con tabs; si haces resumen final, usa tabla Markdown con pipes.',
                             'Enumera omisiones, sobrantes, errores de formato y jerarquía según la guía del usuario.',
@@ -6454,7 +6546,7 @@ export async function POST(req: Request) {
             const chain = createThinkingChain();
 
             // Paso 1: clasificar la tarea
-            const taskType = classifyTaskType(intentMessage, editScope, false, hasDocument);
+            const taskType = await classifyTaskTypeLLM(intentMessage, hasDocument, callModelForSummary);
             const reviewOnly = taskType === 'document_review';
             info(`[task] type=${taskType} editScope=${editScope} hasDocument=${hasDocument}`);
             const planStep = addStep(chain, {
@@ -7038,25 +7130,26 @@ export async function POST(req: Request) {
                     const finalText = loopResult.text;
                     const SEP = '---JSON---';
                     const EXP_SEP = '---EXPLICACIÓN---';
-                    const sepIdx = finalText.indexOf(SEP);
-                    const sepEndIdx = sepIdx !== -1 ? sepIdx + SEP.length : -1;
+                    const sepSpan = findSeparatorSpan(finalText, SEP);
+                    const sepIdx = sepSpan?.start ?? -1;
+                    const sepEndIdx = sepSpan?.end ?? -1;
 
                     let jsonRaw = '';
                     let explanationText = '';
                     if (sepEndIdx !== -1) {
                         const afterSep = finalText.slice(sepEndIdx);
-                        const expSepIdx = afterSep.indexOf(EXP_SEP);
-                        if (expSepIdx !== -1) {
-                            jsonRaw = afterSep.slice(0, expSepIdx).trim();
-                            explanationText = afterSep.slice(expSepIdx + EXP_SEP.length).trim();
+                        const expSepSpan = findSeparatorSpan(afterSep, EXP_SEP);
+                        if (expSepSpan) {
+                            jsonRaw = afterSep.slice(0, expSepSpan.start).trim();
+                            explanationText = afterSep.slice(expSepSpan.end).trim();
                         } else {
                             jsonRaw = afterSep.trim();
                         }
                     } else {
                         // No ---JSON--- found: check for ---EXPLICACIÓN--- without JSON (verification-only tasks)
-                        const expIdx = finalText.indexOf(EXP_SEP);
-                        if (expIdx !== -1) {
-                            explanationText = finalText.slice(expIdx + EXP_SEP.length).trim();
+                        const expSepSpan = findSeparatorSpan(finalText, EXP_SEP);
+                        if (expSepSpan) {
+                            explanationText = finalText.slice(expSepSpan.end).trim();
                         }
                     }
 
