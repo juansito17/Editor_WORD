@@ -5494,7 +5494,9 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'get_document_stats']);
     // Active research tools gather NEW information — they don't count as passive inspection
     const researchToolNames = new Set(['web_search', 'web_fetch', 'check_link_connectivity', 'resolve_doi', 'fetch_batch_references', 'verify_reference_content_APA7']);
-    const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'audit_in_text_citations', 'find_unused_references']);
+    const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'enforce_parenthetical_citations']);
+    const auditToolNames = new Set(['audit_in_text_citations', 'find_unused_references']);
+    const specializedToolNames = new Set([...correctionToolNames, ...auditToolNames]);
     const resultLooksLikeError = (result: string) => /^\s*error\b/i.test(result);
     const resultLooksLikeWarning = (callName: string, result: string) => {
         if (callName !== 'edit_document') return false;
@@ -5504,8 +5506,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         // edit_document is handled by blocksModifiedByTools (which checks actual applied count).
         // Counting it here would extend the loop even when 0 ops were applied.
         if (call.name === 'edit_document') return false;
-        // Correction tools are also covered by blocksModifiedByTools.
-        if (correctionToolNames.has(call.name)) return false;
+        // Correction/audit tools are covered separately.
+        if (specializedToolNames.has(call.name)) return false;
         // Inspection tools do not constitute progress.
         if (inspectionToolNames.has(call.name)) return false;
         // Any other tool (verify_reference_content_APA7, fetch_batch_references, skills,
@@ -5900,7 +5902,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     toolWarnings.length = 0;
                 }
                 // Registrar resultado de herramientas de corrección para el resumen final
-                if (status === 'ok' && correctionToolNames.has(call.name)) {
+                if (status === 'ok' && specializedToolNames.has(call.name)) {
                     // Extraer primera línea útil del resultado (sin prefijos de error)
                     const firstLine = result.split('\n').find(l => l.trim().length > 0) ?? result.slice(0, 120);
                     toolResultLog.push({ name: call.name, summary: firstLine.trim() });
@@ -5918,11 +5920,11 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 ].join('\n'));
             }
 
-            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'audit_in_text_citations', 'find_unused_references'];
-            const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionTools.includes(tc.name));
-            const wrapUp = usedCorrectionTool
+            const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name));
+            const usedAuditTool = toolCallsThisTurn.some(tc => auditToolNames.has(tc.name));
+            const wrapUp = usedCorrectionTool || usedAuditTool
                 ? [
-                    '✅ La herramienta se ejecutó correctamente.',
+                    usedCorrectionTool ? '✅ La herramienta se ejecutó correctamente.' : '✅ La auditoría se ejecutó correctamente.',
                     '',
                     'AHORA:',
                     '- Si la tarea del usuario requiere OTRA herramienta especializada (correct_references, correct_in_text_citations, fix_merged_words), llámala AHORA.',
@@ -5935,7 +5937,9 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     'Describe qué hizo cada herramienta y el resultado.',
                     '```',
                     '',
-                    'No sigas investigando si ya tienes los datos para editar. Usa edit_document.',
+                    usedCorrectionTool
+                        ? 'No sigas investigando si ya tienes los datos para editar. Usa edit_document.'
+                        : 'Si esta es una revisión sin ediciones, puedes seguir inspeccionando lo necesario para completar la cobertura y luego emitir el informe.',
                 ].join('\n')
                 : '';
 
@@ -6043,11 +6047,11 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             // generar instrucciones de cierre como MENSAJE SEPARADO (nunca mezclado
             // con functionResponse parts). Esto evita que los providers tengan que
             // separar texto de tool results manualmente.
-            const correctionTools = ['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'audit_in_text_citations', 'find_unused_references'];
-            const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionTools.includes(tc.name));
-            const wrapUpNative = usedCorrectionTool
+            const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name));
+            const usedAuditTool = toolCallsThisTurn.some(tc => auditToolNames.has(tc.name));
+            const wrapUpNative = usedCorrectionTool || usedAuditTool
                 ? [
-                    '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.',
+                    usedCorrectionTool ? '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.' : '✅ La auditoría se ejecutó correctamente.',
                     '',
                     'AHORA:',
                     '- Si la tarea del usuario requiere OTRA herramienta de corrección (correct_references, fix_merged_words, enforce_parenthetical_citations), llámala AHORA.',
@@ -6060,7 +6064,9 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     'Describe qué corrigió cada herramienta y el resultado.',
                     '```',
                     '',
-                    'No sigas investigando si ya tienes los datos para editar. Usa edit_document.',
+                    usedCorrectionTool
+                        ? 'No sigas investigando si ya tienes los datos para editar. Usa edit_document.'
+                        : 'Si esta es una revisión sin ediciones, puedes seguir inspeccionando lo necesario para completar la cobertura y luego emitir el informe.',
                 ].join('\n')
                 : '';
 

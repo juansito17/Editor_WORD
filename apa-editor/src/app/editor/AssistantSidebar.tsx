@@ -678,15 +678,15 @@ function groupProcessSteps(steps: ReasoningStep[]) {
 function getPhaseLabel(phase: ReasoningStep['phase']) {
   switch (phase) {
     case 'plan':
-      return 'PlanificaciÃ³n';
+      return 'Planificación';
     case 'skill_route':
-      return 'EspecializaciÃ³n';
+      return 'Especialización';
     case 'execute':
       return 'Herramientas';
     case 'verify':
-      return 'VerificaciÃ³n';
+      return 'Verificación';
     case 'reflect':
-      return 'SÃ­ntesis';
+      return 'Síntesis';
     default:
       return 'Proceso';
   }
