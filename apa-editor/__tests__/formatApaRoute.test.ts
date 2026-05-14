@@ -222,6 +222,47 @@ describe('format-apa route', () => {
         expect(finalPayload.blocks[1].text).toContain('Pearson.');
     });
 
+    it('should fall back cleanly when specialized AI reviews return no result', async () => {
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        generateContentMock
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        { type: 'Paragraph', text: 'Texto evaluado.' },
+                        { type: 'Reference', text: 'Autor, A. (2024). Titulo. Editorial.', metadata: { author: 'Autor, A.', year: '2024' } },
+                    ],
+                }),
+            })
+            .mockResolvedValueOnce({
+                text: JSON.stringify({
+                    blocks: [
+                        { type: 'Paragraph', text: 'Texto evaluado.' },
+                        { type: 'Reference', text: 'Autor, A. (2024). Titulo. Editorial.', metadata: { author: 'Autor, A.', year: '2024' } },
+                    ],
+                }),
+            });
+
+        runReferenceCorrectionWithAiMock.mockReturnValue(undefined);
+        runCitationCorrectionWithAiMock.mockReturnValue(undefined);
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'Texto con referencia' }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+        const loggedErrors = consoleErrorSpy.mock.calls.map(call => call.map(String).join(' ')).join('\n');
+
+        expect(response.status).toBe(200);
+        expect(finalPayload.blocks[0].text).toBe('Texto evaluado.');
+        expect(finalPayload.blocks[1].metadata.publisher).toBe('Editorial verificada');
+        expect(loggedErrors).not.toContain("Cannot read properties of undefined (reading 'then')");
+    });
+
     it('should honor gemini-api provider for structuring and specialized reviews', async () => {
         const fetchMock = vi.fn()
             .mockResolvedValueOnce({

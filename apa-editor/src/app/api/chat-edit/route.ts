@@ -1206,7 +1206,7 @@ function parsePositiveIntEnv(name: string, fallback: number): number {
     return Math.floor(numeric);
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+function withTimeout<T>(promise: Promise<T> | T, timeoutMs: number, label: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => {
             const timeoutError = new Error(`Timeout while executing ${label} (${timeoutMs}ms).`);
@@ -1214,7 +1214,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
             reject(timeoutError);
         }, timeoutMs);
 
-        promise
+        Promise.resolve(promise)
             .then(value => {
                 clearTimeout(timer);
                 resolve(value);
@@ -1474,6 +1474,13 @@ export async function runLongFormSubagents(params: {
     toolContextStr?: string;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
+    const send = async (data: object) => {
+        try {
+            await Promise.resolve(params.send(data));
+        } catch {
+            // Progress streaming is best-effort; subagent generation should continue.
+        }
+    };
     const topic = (params.docTitle || params.userMessage).trim();
     const systemPrompt = findSkill('section_writer')?.body ?? 'Eres un redactor académico experto en APA 7. Escribe texto formal, coherente y sin relleno. Por defecto usa citas parentéticas (Autor, Año); usa narrativa solo si el usuario lo exige. Para tres o más autores usa et al. desde la primera cita.';
     const chunks: string[] = new Array(plan.sections.length).fill('');
@@ -1501,7 +1508,7 @@ export async function runLongFormSubagents(params: {
     });
     let failedSections = 0;
 
-    await params.send({
+    await send({
         thought: `Subagente planner: plan de ${plan.pages} páginas (~${plan.totalWords} palabras) listo. RunID: ${runtimeRecord.runId}`,
     });
 
@@ -1525,7 +1532,7 @@ export async function runLongFormSubagents(params: {
                 modelHint: fallbackModels[0],
             });
 
-            await params.send({
+            await send({
                 thought: `Subagente writer (${section.heading}): intento ${attempt}/${maxRetries}, objetivo ~${section.targetWords} palabras.`,
             });
 
@@ -1582,7 +1589,7 @@ export async function runLongFormSubagents(params: {
                     terminal,
                 });
 
-                await params.send({
+                await send({
                     thought: terminal
                         ? `Subagente writer (${section.heading}) falló de forma definitiva: ${message}`
                         : `Subagente writer (${section.heading}) falló (reintento automático): ${message}`,

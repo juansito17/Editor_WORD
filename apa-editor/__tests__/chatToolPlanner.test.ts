@@ -4,6 +4,8 @@ const createMessageMock = vi.fn();
 const clientOptionsMock: any[] = [];
 const createCopilotChatCompletionMock = vi.fn();
 const extractCopilotToolCallsMock = vi.fn();
+const createProviderMock = vi.fn();
+let actualCreateProvider: typeof import('@/lib/llm')['createProvider'];
 
 vi.mock('@/lib/gemini-cli', () => ({
     GeminiCliClient: class {
@@ -50,12 +52,23 @@ vi.mock('@/lib/githubCopilot', () => ({
     streamCopilotTextCompletion: vi.fn(),
 }));
 
+vi.mock('@/lib/llm', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/lib/llm')>();
+    actualCreateProvider = actual.createProvider;
+    return {
+        ...actual,
+        createProvider: createProviderMock,
+    };
+});
+
 describe('chat tool planner', () => {
     beforeEach(() => {
         vi.resetModules();
         createMessageMock.mockReset();
         createCopilotChatCompletionMock.mockReset();
         extractCopilotToolCallsMock.mockReset();
+        createProviderMock.mockReset();
+        createProviderMock.mockImplementation((...args) => actualCreateProvider(...args));
         clientOptionsMock.length = 0;
         vi.stubEnv('VERBOSE', 'true');
         vi.stubEnv('GEMINI_API_KEY', '');
@@ -1152,6 +1165,44 @@ describe('chat tool planner', () => {
         expect(isRetryableSubagentError(timeoutError)).toBe(true);
         expect(isRetryableSubagentError(overloadError)).toBe(true);
         expect(isRetryableSubagentError(authError)).toBe(false);
+    });
+
+    it('should keep long-form subagents running when progress sends fail', async () => {
+        const { runLongFormSubagents } = await import('../src/app/api/chat-edit/route');
+        createProviderMock.mockReturnValue({
+            complete: vi.fn(async () => 'Contenido generado por subagente.'),
+        });
+        const send = vi.fn()
+            .mockImplementationOnce(() => { throw new Error('client disconnected'); })
+            .mockRejectedValueOnce(new Error('stream closed'))
+            .mockResolvedValue(undefined);
+
+        const result = await runLongFormSubagents({
+            plan: {
+                pages: 1,
+                totalWords: 300,
+                sections: [
+                    {
+                        id: 'section_1',
+                        agentName: 'Redactor',
+                        role: 'writer',
+                        heading: 'Desarrollo',
+                        task: 'Redactar el desarrollo.',
+                        targetWords: 300,
+                    },
+                ],
+            },
+            userMessage: 'Redacta una pagina sobre el tema.',
+            provider: 'gemini-api',
+            fallbackModels: ['gemini-2.5-flash-lite'],
+            cliFallbackToApiEnabled: false,
+            send,
+        });
+
+        expect(createProviderMock).toHaveBeenCalledTimes(1);
+        expect(result.failedSections).toBe(0);
+        expect(result.draft).toContain('## Desarrollo');
+        expect(result.draft).toContain('Contenido generado por subagente.');
     });
 
     it('should not report verified success when max loops are exhausted after partial edits', async () => {

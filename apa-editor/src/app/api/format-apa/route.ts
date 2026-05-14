@@ -94,7 +94,7 @@ function parsePositiveIntEnv(name: string, fallback: number): number {
     return Math.floor(parsed);
 }
 
-function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T> | T, timeoutMs: number, label: string): Promise<T> {
     const controller = new AbortController();
     return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -103,7 +103,7 @@ function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T>, tim
             reject(withStatus(timeoutError, 408));
         }, timeoutMs);
 
-        promiseFactory(controller.signal)
+        Promise.resolve(promiseFactory(controller.signal))
             .then(value => {
                 clearTimeout(timer);
                 resolve(value);
