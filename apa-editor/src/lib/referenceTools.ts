@@ -7,6 +7,9 @@ import { info, warn } from './logger';
 import { collectGeminiApiKeys, parseGeminiAuth } from './geminiAuth';
 import { sanitizeHtml, stripInvisibleUnicode, normalizeWhitespace, htmlToMarkdown } from './htmlSanitizer';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -231,7 +234,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   const doFetch = async (userAgent: string) => {
     const response = await fetch(url, {
       headers: { 'User-Agent': userAgent },
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(20_000),
     });
     return response;
   };
@@ -333,21 +336,73 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   return { text: text.slice(0, 8000), title: md.title || metadata.title || url, resolvedUrl, metadata };
 }
 
-export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs' as any);
-  await import('pdfjs-dist/legacy/build/pdf.worker.mjs' as any);
-  const standardFontDataUrl = path.join(process.cwd(), 'node_modules', 'pdfjs-dist', 'standard_fonts') + path.sep;
-  const pdf = await pdfjs.getDocument({
-    data: new Uint8Array(buffer),
-    disableWorker: true,
-    standardFontDataUrl,
-  }).promise;
-  const parts: string[] = [];
-  for (let i = 1; i <= Math.min(pdf.numPages, maxPages); i++) {
-    const content = await (await pdf.getPage(i)).getTextContent();
-    parts.push(content.items.map((item: any) => item.str || '').join(' '));
+let pdfJsModulePromise: Promise<any> | null = null;
+let pdfJsStandardFontDataPath: string | null = null;
+
+async function loadPdfJsModule(): Promise<any> {
+  if (!pdfJsModulePromise) {
+    pdfJsModulePromise = import('pdfjs-dist/legacy/build/pdf.mjs').catch((err) => {
+      pdfJsModulePromise = null;
+      throw err;
+    });
   }
-  return parts.join('\n\n').slice(0, 15000);
+  return pdfJsModulePromise;
+}
+
+function resolvePdfJsStandardFontDataPath(): string {
+  if (!pdfJsStandardFontDataPath) {
+    try {
+      const pdfJsPackageJsonPath = require.resolve("pdfjs-dist/package.json");
+      const fontsDir = path.join(path.dirname(pdfJsPackageJsonPath), "standard_fonts");
+      // PDF.js strictly requires a trailing forward slash. 
+      // In Node.js, absolute paths often need the file:// protocol to be correctly loaded as URLs.
+      let normalizedPath = fontsDir.replace(/\\/g, '/');
+      if (!normalizedPath.endsWith('/')) normalizedPath += '/';
+      
+      if (normalizedPath.startsWith('/')) {
+        pdfJsStandardFontDataPath = `file://${normalizedPath}`;
+      } else if (/^[a-zA-Z]:/.test(normalizedPath)) {
+        pdfJsStandardFontDataPath = `file:///${normalizedPath}`;
+      } else {
+        pdfJsStandardFontDataPath = normalizedPath;
+      }
+    } catch (e) {
+      pdfJsStandardFontDataPath = "./node_modules/pdfjs-dist/standard_fonts/";
+    }
+  }
+  return pdfJsStandardFontDataPath;
+}
+
+export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
+  try {
+    const pdfjs = await loadPdfJsModule();
+    const pdf = await pdfjs.getDocument({
+      data: new Uint8Array(buffer),
+      disableWorker: true,
+      standardFontDataUrl: resolvePdfJsStandardFontDataPath(),
+    }).promise;
+
+    const parts: string[] = [];
+    const numPages = Math.min(pdf.numPages, maxPages);
+
+    for (let i = 1; i <= numPages; i++) {
+      const page = await pdf.getPage(i);
+      const textContent = await page.getTextContent();
+      const pageText = textContent.items
+        .map((item: any) => ("str" in item ? item.str : ""))
+        .filter(Boolean)
+        .join(" ");
+      
+      if (pageText) {
+        parts.push(pageText);
+      }
+    }
+
+    return parts.join("\n\n").slice(0, 15000);
+  } catch (error) {
+    warn(`extractPdfText: error al procesar el PDF:`, error);
+    throw new Error("Error interno al extraer el texto del PDF");
+  }
 }
 
 // ── Google Search grounding ──────────────────────────────────────────────────

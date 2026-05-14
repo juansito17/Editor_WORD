@@ -5459,11 +5459,19 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         llmOptions,
         blocks,
         maxLoops,
-        send,
+        send: rawSend,
         executeTool,
         mode = 'native',
         reviewOnly = false,
     } = params;
+
+    const send = async (data: object) => {
+        try {
+            await Promise.resolve(rawSend(data));
+        } catch {
+            // Progress streaming is best-effort; provider/tool loops must keep running.
+        }
+    };
 
     const isTextMode = mode === 'text';
 
@@ -5555,15 +5563,19 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
         // ── Emit progress: LLM deciding ──
         info(`[single-loop] Ronda ${loopCount + 1}/${loopLimit}: consultando LLM...`);
-        await send({
-            reasoning_step: {
-                phase: 'plan',
-                stepIndex: loopCount,
-                label: `Ronda ${loopCount + 1}/${loopLimit}`,
-                detail: 'El LLM está decidiendo si necesita herramientas o generar la respuesta final...',
-                status: 'running',
-            },
-        });
+        try {
+            await Promise.resolve(send({
+                reasoning_step: {
+                    phase: 'plan',
+                    stepIndex: loopCount,
+                    label: `Ronda ${loopCount + 1}/${loopLimit}`,
+                    detail: 'El LLM está decidiendo si necesita herramientas o generar la respuesta final...',
+                    status: 'running',
+                },
+            }));
+        } catch {
+            // A disconnected progress stream should not cancel the edit loop.
+        }
 
         const toolsForThisRound = researchToolsLocked && !reviewOnly
             ? tools.filter(tool => !researchToolNames.has(tool.name))
@@ -5842,7 +5854,13 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const resultBlocks: string[] = [];
             let sendPromise = Promise.resolve();
             const safeSend = (data: any) => {
-                sendPromise = sendPromise.then(() => send(data).catch(() => {}));
+                sendPromise = sendPromise.then(() => {
+                    try {
+                        return Promise.resolve(send(data)).catch(() => {});
+                    } catch {
+                        return undefined;
+                    }
+                });
                 return sendPromise;
             };
 
@@ -5964,7 +5982,13 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const functionResponseParts: any[] = [];
             let sendPromiseNative = Promise.resolve();
             const safeSendNative = (data: any) => {
-                sendPromiseNative = sendPromiseNative.then(() => send(data).catch(() => {}));
+                sendPromiseNative = sendPromiseNative.then(() => {
+                    try {
+                        return Promise.resolve(send(data)).catch(() => {});
+                    } catch {
+                        return undefined;
+                    }
+                });
                 return sendPromiseNative;
             };
 

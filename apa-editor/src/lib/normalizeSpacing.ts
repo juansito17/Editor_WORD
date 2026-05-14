@@ -10,7 +10,7 @@ export function normalizeSpacing(text: string): string {
     let result = withPlaceholders;
     result = result.replace(/(\p{L}{2,})(\d)/gu, '$1 $2');
     result = result.replace(/(\d)(\p{L}{2,}|\p{Ll})/gu, '$1 $2');
-    result = result.replace(/([.!?])(\p{Lu})/gu, '$1 $2');
+    result = result.replace(/(?<!\b\p{Lu})([.!?])(\p{Lu})/gu, '$1 $2');
     result = result.replace(/((?<!\d):|;)(\p{L}|\d)/gu, '$1 $2');
     result = result.replace(/,(\p{L})/gu, ', $1');
     result = result.replace(/(\p{L}),(\d)/gu, '$1, $2');

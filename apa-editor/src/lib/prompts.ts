@@ -165,6 +165,27 @@ export function buildDocumentPromptContext(params: {
                 const preview = String(b.text ?? b?.metadata?.title ?? b?.metadata?.author ?? '').slice(0, 60);
                 return `[${i}] ${b.type} | ${preview}`;
             }).join('\n');
+
+            // En modo references, incluir texto completo y URLs de todas las referencias
+            // para que el LLM pueda verificar metadata vs. contenido real sin perderlas en el preview de 60 chars.
+            let referenceDetailSection = '';
+            if (editScope === 'references') {
+                const refBlocks = blocks
+                    .map((b: any, i: number) => ({ block: b, index: i }))
+                    .filter(({ block }: any) => block?.type === 'Reference');
+                if (refBlocks.length > 0) {
+                    const detail = refBlocks.map(({ block, index }: any) => {
+                        const url = block?.metadata?.url || '';
+                        const doi = block?.metadata?.doi || '';
+                        const author = block?.metadata?.author || '';
+                        const year = block?.metadata?.year || '';
+                        const title = block?.metadata?.title || '';
+                        const fullText = String(block.text ?? '').trim();
+                        return `[${index}] | autor: ${author} | a\u00f1o: ${year} | t\u00edtulo: ${title} | URL: ${url} | DOI: ${doi}\n   Texto completo: ${fullText}`;
+                    }).join('\n\n');
+                    referenceDetailSection = `\n\nREFERENCIAS COMPLETAS (${refBlocks.length} bloques \u2014 URLs y metadata visibles para verificaci\u00f3n):\n${detail}\n`;
+                }
+            }
             const lastIdx = blocks.length - 1;
             return [
                 `DOCUMENTO (${blocks.length} bloques — modo compacto. El editor principal recibe solo el índice.)`,
@@ -182,6 +203,7 @@ export function buildDocumentPromptContext(params: {
                 `ÍNDICE DEL DOCUMENTO:`,
                 toc,
                 ``,
+                referenceDetailSection,
                 `NOTA: Si CONTEXTO DE LECTURA está vacío, para insertar al final usa op "insert" con "after":${lastIdx}. Para modificar usa replace_text con texto visible en el preview del ÍNDICE.`,
             ].join('\n');
         }

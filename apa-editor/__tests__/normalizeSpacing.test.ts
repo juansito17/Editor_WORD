@@ -94,6 +94,12 @@ describe('normalizeSpacing', () => {
     const input = '###1. DATOS\nFalta razón social.En2025 no aparece.';
     expect(normalizeSpacingForTest(input)).toBe('###1. DATOS\nFalta razón social. En 2025 no aparece.');
   });
+
+  it('preserves abbreviations like S.A.S or U.S.A. without adding spaces', () => {
+    expect(normalizeSpacingForTest('S.A.S')).toBe('S.A.S');
+    expect(normalizeSpacingForTest('U.S.A.')).toBe('U.S.A.');
+    expect(normalizeSpacingForTest('La empresa S.A.S. es grande')).toBe('La empresa S.A.S. es grande');
+  });
   it('normalizes decimal comma spacing for percentages and money only', () => {
     expect(normalizeDocumentSpacingTextForTest('96, 02% y 13, 5%')).toBe('96,02% y 13,5%');
     expect(normalizeDocumentSpacingTextForTest('$145, 4 billones y 684, 6 millones')).toBe('$145,4 billones y 684,6 millones');

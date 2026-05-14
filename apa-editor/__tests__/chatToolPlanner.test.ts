@@ -1188,6 +1188,94 @@ describe('chat tool planner', () => {
         expect(result.text).not.toContain('las correcciones solicitadas fueron aplicadas');
     });
 
+    it('should keep native tool execution alive when progress sends throw or reject', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+        let streamCount = 0;
+
+        const llmProvider = {
+            async *stream() {
+                streamCount++;
+                if (streamCount === 1) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: { ops: [{ op: 'patch_text', search: 'original', replace: 'fixed' }] },
+                    });
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nCierre final tras envio fallido.';
+            },
+            complete: vi.fn(),
+        };
+        const send = vi.fn()
+            .mockImplementationOnce(() => { throw new Error('client disconnected'); })
+            .mockRejectedValueOnce(new Error('stream closed'))
+            .mockResolvedValue(undefined);
+        const executeTool = vi.fn(async () => 'Operaciones aplicadas con exito. 1/1 operaciones ejecutadas.');
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'corrige' }],
+            tools: [{ name: 'edit_document', description: 'edit', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [{ type: 'Paragraph', text: 'original' }],
+            maxLoops: 1,
+            send,
+            executeTool,
+            mode: 'native',
+        });
+
+        expect(executeTool).toHaveBeenCalledTimes(1);
+        expect(streamCount).toBe(2);
+        expect(result.exitReason).toBe('llm_finished');
+        expect(result.blocksModifiedByTools).toBe(true);
+        expect(result.text).toContain('Cierre final tras envio fallido');
+    });
+
+    it('should keep text-mode tool execution alive when progress sends throw or reject', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+        let streamCount = 0;
+
+        const llmProvider = {
+            async *stream() {
+                streamCount++;
+                if (streamCount === 1) {
+                    yield '<|tool_call|>' + JSON.stringify({
+                        name: 'edit_document',
+                        args: { ops: [{ op: 'insert', index: 1, block: { type: 'Paragraph', text: 'Nuevo contenido.' } }] },
+                    }) + '<|/tool_call|>';
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nCierre textual tras envio fallido.';
+            },
+            complete: vi.fn(),
+        };
+        const send = vi.fn()
+            .mockImplementationOnce(() => { throw new Error('client disconnected'); })
+            .mockRejectedValueOnce(new Error('stream closed'))
+            .mockResolvedValue(undefined);
+        const executeTool = vi.fn(async () => 'Operaciones aplicadas con exito. 1/1 operaciones ejecutadas.');
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'edita el documento' }],
+            tools: [{ name: 'edit_document', description: 'edit', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [{ type: 'Paragraph', text: 'original' }],
+            maxLoops: 1,
+            send,
+            executeTool,
+            mode: 'text',
+        });
+
+        expect(executeTool).toHaveBeenCalledTimes(1);
+        expect(streamCount).toBe(2);
+        expect(result.exitReason).toBe('llm_finished');
+        expect(result.blocksModifiedByTools).toBe(true);
+        expect(result.text).toContain('Cierre textual tras envio fallido');
+    });
+
     it('should extend the loop once to allow a final response after edits', async () => {
         const { runEditLoop } = await import('../src/app/api/chat-edit/route');
         let streamCount = 0;
