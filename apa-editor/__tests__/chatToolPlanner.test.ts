@@ -1284,6 +1284,53 @@ describe('chat tool planner', () => {
         expect(result.text).toContain('Cierre final tras envio fallido');
     });
 
+    it('should emit distinct progress steps for repeated native tool calls in the same round', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+        let streamCount = 0;
+
+        const llmProvider = {
+            async *stream() {
+                streamCount++;
+                if (streamCount === 1) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'read_blocks',
+                        args: { from: 0, to: 5 },
+                    });
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'read_blocks',
+                        args: { from: 10, to: 15 },
+                    });
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nLectura completada.';
+            },
+            complete: vi.fn(),
+        };
+        const send = vi.fn();
+
+        await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'lee varios bloques' }],
+            tools: [{ name: 'read_blocks', description: 'read', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: Array.from({ length: 20 }, (_, index) => ({ type: 'Paragraph', text: `bloque ${index}` })),
+            maxLoops: 2,
+            send,
+            executeTool: vi.fn(async (call: any) => `Leidos ${call.args.from}-${call.args.to}`),
+            mode: 'native',
+        });
+
+        const completedReadSteps = send.mock.calls
+            .map(([payload]) => payload?.reasoning_step)
+            .filter(step => step?.phase === 'execute' && step?.toolName === 'read_blocks' && step?.status === 'completed');
+
+        expect(completedReadSteps).toHaveLength(2);
+        expect(new Set(completedReadSteps.map(step => step.stepIndex)).size).toBe(2);
+        expect(completedReadSteps.map(step => step.detail).join('\n')).toContain('0');
+        expect(completedReadSteps.map(step => step.detail).join('\n')).toContain('10');
+    });
+
     it('should keep text-mode tool execution alive when progress sends throw or reject', async () => {
         const { runEditLoop } = await import('../src/app/api/chat-edit/route');
         let streamCount = 0;

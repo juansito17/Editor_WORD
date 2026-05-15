@@ -5871,13 +5871,14 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 return sendPromise;
             };
 
-            const executedTools = await Promise.all(toolCallsThisTurn.map(async (call) => {
+            const executedTools = await Promise.all(toolCallsThisTurn.map(async (call, callIndex) => {
                 const t0 = Date.now();
                 const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
+                const toolStepIndex = loopCount * 1000 + callIndex + 1;
                 await safeSend({
                     reasoning_step: {
                         phase: 'execute',
-                        stepIndex: loopCount,
+                        stepIndex: toolStepIndex,
                         label: stepInfo.label,
                         detail: stepInfo.detail || 'Ejecutando herramienta...',
                         toolName: call.name,
@@ -5904,7 +5905,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 await safeSend({
                     reasoning_step: {
                         phase: 'execute',
-                        stepIndex: loopCount,
+                        stepIndex: toolStepIndex,
                         label: stepInfo.label,
                         detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}${status === 'ok' ? 'Completado' : 'Error'} · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
                         toolName: call.name,
@@ -5999,13 +6000,14 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 return sendPromiseNative;
             };
 
-            const executedToolsNative = await Promise.all(toolCallsThisTurn.map(async (call) => {
+            const executedToolsNative = await Promise.all(toolCallsThisTurn.map(async (call, callIndex) => {
                 const t0 = Date.now();
                 const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
+                const toolStepIndex = loopCount * 1000 + callIndex + 1;
                 await safeSendNative({
                     reasoning_step: {
                         phase: 'execute',
-                        stepIndex: loopCount,
+                        stepIndex: toolStepIndex,
                         label: stepInfo.label,
                         detail: stepInfo.detail || 'Ejecutando herramienta...',
                         toolName: call.name,
@@ -6030,7 +6032,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 await safeSendNative({
                     reasoning_step: {
                         phase: 'execute',
-                        stepIndex: loopCount,
+                        stepIndex: toolStepIndex,
                         label: stepInfo.label,
                         detail: `${stepInfo.detail ? stepInfo.detail + ' · ' : ''}Completado · ${elapsed > 1000 ? `${(elapsed / 1000).toFixed(1)}s` : `${elapsed}ms`} · ${result.length} chars`,
                         toolName: call.name,
