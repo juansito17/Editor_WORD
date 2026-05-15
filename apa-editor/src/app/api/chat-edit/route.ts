@@ -7611,97 +7611,7 @@ export async function POST(req: Request) {
                 }
                 info(`[loop] ${loopCount + 1}/${dynamicMaxLoops} final tools: [${callsToRun.map(c => c.name).join(', ') || 'none'}]`);
 
-                // Bug #5 fix: Post-skill body reading. Si se activó un skill que depende
-                // del contenido del documento (ej: Motor_de_Citacion_Correct) y el doc está
-                // en modo lazy, inyectar read_blocks del cuerpo automáticamente.
-                // Itera en chunks de 30 bloques para cubrir todo el cuerpo, no solo el primer chunk.
-                const isLazyDoc = Array.isArray(blocks) && blocks.length > 60 && hasDocument;
-                if (activatedSkillRole && isLazyDoc && callsToRun.length === 0) {
-                    const refStart = blocks!.findIndex((b: any, i: number) => i > 10 && b?.type === 'Reference');
-                    const bodyEnd = refStart > 0 ? refStart - 1 : blocks!.length - 11;
-                    for (let chunkStart = 5; chunkStart <= bodyEnd; chunkStart += 30) {
-                        const chunkEnd = Math.min(bodyEnd, chunkStart + 29);
-                        const chunkKey = buildToolExecutionKey({ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } });
-                        if (!executedToolKeys.has(chunkKey)) {
-                            callsToRun = [{ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } }];
-                            const postSkillStep = addStep(chain, { phase: 'plan', label: 'Leyendo cuerpo del documento', detail: `Skill ${activatedSkillRole} requiere leer el cuerpo — read_blocks(${chunkStart}, ${chunkEnd})` });
-                            await send({ reasoning_step: postSkillStep });
-                            loopExitReason = 'safety_net_escalate_read';
-                            info(`[loop] Post-skill: inyectando read_blocks(${chunkStart}, ${chunkEnd}) para cuerpo tras activar skill=${activatedSkillRole} (chunk ${chunkStart}-${chunkEnd})`);
-                            break;
-                        }
-                    }
-                }
-
                 if (callsToRun.length === 0) {
-                    // Safety net: si el doc esta en modo lazy (>60 bloques), el editor no vera
-                    // contenido real. Inyectar grep_search automatico en vez de salir sin datos.
-                    if (isLazyDoc) {
-                        const quotedPhrases = intentMessage.match(/"[^"]{3,80}"/g) ?? [];
-                        const keyPhrases = quotedPhrases
-                            .map((q: string) => q.replace(/"/g, '').trim())
-                            .filter((p: string) => p.length >= 4)
-                            .slice(0, 3);
-                        // Si no hay frases entre comillas, buscar terminos clave como nombres propios
-                        if (keyPhrases.length === 0) {
-                            const properNouns = intentMessage.match(/\b[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{3,}(?:\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,}){0,2}\b/g) ?? [];
-                            const stopwords = new Set(['Nota', 'Elaboración', 'Únicamente', 'Ajusta', 'Ejemplo', 'Para', 'Tabla', 'Heading', 'Figure', 'Reference']);
-                            for (const noun of properNouns) {
-                                if (!stopwords.has(noun) && !keyPhrases.includes(noun) && noun.length >= 4) {
-                                    keyPhrases.push(noun);
-                                }
-                                if (keyPhrases.length >= 3) break;
-                            }
-                        }
-                        // Fallback: palabras clave del mensaje
-                        if (keyPhrases.length === 0) {
-                            const words = intentMessage.split(/\s+/).filter((w: string) => w.length > 6 && !/^(modifica|Únicamente|reemplaza|Elaboración|información|documento|referencias?|competidores?)$/i.test(w));
-                            keyPhrases.push(...words.slice(0, 3));
-                        }
-                        const autoRegex = keyPhrases.length > 0
-                            ? keyPhrases.map((p: string) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-                            : null;
-                        const safetyCall = autoRegex
-                            ? { name: 'grep_search' as const, args: { regex: autoRegex, case_insensitive: true } }
-                            : null;
-                        const safetyKey = safetyCall ? buildToolExecutionKey(safetyCall) : null;
-                        // Si el grep_search ya fue ejecutado, escalar a read_blocks del cuerpo
-                        // en lugar de rendirse. Itera en chunks de 30 para cubrir todo el cuerpo.
-                        if (!safetyKey || executedToolKeys.has(safetyKey)) {
-                            const refStart = Array.isArray(blocks)
-                                ? blocks.findIndex((b: any, i: number) => i > 10 && b?.type === 'Reference')
-                                : -1;
-                            const bodyEnd = refStart > 0 ? refStart - 1 : blocks!.length - 11;
-                            let foundUnreadChunk = false;
-                            for (let chunkStart = 5; chunkStart <= bodyEnd; chunkStart += 30) {
-                                const chunkEnd = Math.min(bodyEnd, chunkStart + 29);
-                                const readKey = buildToolExecutionKey({ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } });
-                                if (!executedToolKeys.has(readKey)) {
-                                    callsToRun = [{ name: 'read_blocks', args: { from: chunkStart, to: chunkEnd } }];
-                                    const escalateStep = addStep(chain, { phase: 'plan', label: 'Leyendo cuerpo del documento', detail: `Safety net: escalando a read_blocks(${chunkStart}, ${chunkEnd}) — cuerpo del texto` });
-                                    await send({ reasoning_step: escalateStep });
-                                    loopExitReason = 'safety_net_escalate_read';
-                                    info(`[loop] Safety net: grep ya usado, escalando a read_blocks(${chunkStart}, ${chunkEnd}) — cuerpo (${blocks!.length} bloques totales, chunk ${chunkStart}-${chunkEnd})`);
-                                    foundUnreadChunk = true;
-                                    break;
-                                }
-                            }
-                            if (!foundUnreadChunk) {
-                                const doneStep = addStep(chain, { phase: 'plan', label: 'Contexto listo', detail: '', outcome: 'ok' });
-                                await send({ reasoning_step: doneStep });
-                                loopExitReason = 'no_tools_safety_loop';
-                                break;
-                            }
-                        } else {
-                            callsToRun = [safetyCall!];
-                            const safetyStep = addStep(chain, { phase: 'plan', label: 'Buscando en documento', detail: `Safety net: grep_search automatico para "${keyPhrases.slice(0, 2).join('", "')}"` });
-                            await send({ reasoning_step: safetyStep });
-                            loopExitReason = 'safety_net_grep';
-                            info(`[loop] Safety net: inyectando grep_search para doc lazy (${blocks.length} bloques) — frases: ${keyPhrases.join(', ')}`);
-                            // No hacer break — ejecutar el grep_search y seguir el loop
-                        }
-                    } else {
-                        // Doc no-lazy: intentar el flujo normal de retry con AI
                         if (loopCount === 0) {
                             const hint = await buildNoToolsRetryHintWithAi({
                                 message: intentMessage,
@@ -7774,7 +7684,6 @@ export async function POST(req: Request) {
                             break;
                         }
                     }
-                }
 
                 // Detección de bucles: inspeccionar callsToRun antes de ejecutar
                 {
@@ -8437,89 +8346,6 @@ export async function POST(req: Request) {
                 }
 
                 loopCount++;
-            }
-
-            // Pre-flight lazy mode: si el planner no leyó nada y el doc es grande,
-            // ejecutar read_blocks directamente antes de la generación.
-            // No dependemos del LLM para garantizar que el editor tenga contexto real.
-            if (blocks && blocks.length > 60 && !documentToolContext && cumulativePlannerOps.length === 0) {
-                try {
-                    // Leer: (1) encabezados, (2) cuerpo del texto, (3) referencias finales.
-                    // El cuerpo es crítico para tareas de edición/corrección de citas.
-                    const tailFrom = Math.max(0, blocks.length - 10);
-                    const refStart = blocks.findIndex((b: any, i: number) => i > 10 && b?.type === 'Reference');
-                    const bodyEnd = refStart > 0 ? refStart - 1 : blocks.length - 11;
-                    const bodyFrom = 5;
-                    const bodyTo = Math.min(bodyEnd, bodyFrom + 29);
-                    const hasBody = bodyTo >= bodyFrom && bodyFrom < blocks.length;
-
-                    const readJobs: Promise<string>[] = [
-                        executeTool(
-                            { name: 'read_blocks', args: { from: 0, to: Math.min(4, blocks.length - 1) } },
-                            blocks,
-                            effectiveApiKey,
-                            webSearchPrimaryModel as WebSearchModelId | undefined,
-                            send,
-                            intentMessage,
-                            docTitle,
-                            undefined,
-                            false,
-                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
-                        ),
-                    ];
-
-                    if (hasBody) {
-                        readJobs.push(
-                            executeTool(
-                                { name: 'read_blocks', args: { from: bodyFrom, to: bodyTo } },
-                                blocks,
-                                effectiveApiKey,
-                                webSearchPrimaryModel as WebSearchModelId | undefined,
-                                send,
-                                intentMessage,
-                                docTitle,
-                                undefined,
-                                false,
-                                { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
-                            ),
-                        );
-                    }
-
-                    readJobs.push(
-                        executeTool(
-                            { name: 'read_blocks', args: { from: tailFrom, to: blocks.length - 1 } },
-                            blocks,
-                            effectiveApiKey,
-                            webSearchPrimaryModel as WebSearchModelId | undefined,
-                            send,
-                            intentMessage,
-                            docTitle,
-                            undefined,
-                            false,
-                            { provider, codexManagedWebSearchEnabled: Boolean(codexManagedWebSearchEnabled), webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto', zaiApiKey: typeof bodyApiKey === 'string' ? bodyApiKey : undefined },
-                        ),
-                    );
-
-                    const results = await Promise.all(readJobs);
-                    const fmt = (result: string, label: string) => [
-                        `━━━ HERRAMIENTA: read_blocks ━━━`,
-                        `Parámetros: ${label}`,
-                        `Resultado:`,
-                        result,
-                        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-                    ].join('\n');
-                    const headResult = results[0];
-                    const bodyResult = hasBody ? results[1] : null;
-                    const tailResult = hasBody ? results[2] : results[1];
-                    const sections = [
-                        fmt(headResult, `{"from":0,"to":${Math.min(4, blocks.length - 1)}}`),
-                        bodyResult ? fmt(bodyResult, `{"from":${bodyFrom},"to":${bodyTo}}`) : null,
-                        fmt(tailResult, `{"from":${tailFrom},"to":${blocks.length - 1}}`),
-                    ].filter(Boolean);
-                    documentToolContext = sections.join('\n\n');
-                } catch (preflightErr) {
-                    warn('[lazy-preflight] read_blocks falló:', preflightErr);
-                }
             }
 
             if (!disableEnrichment && !webContext && hasDocument && toolContextStr.includes('correct_references')) {
