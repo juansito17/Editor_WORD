@@ -231,6 +231,12 @@ function areBlocksEqual(left: any[] | null | undefined, right: any[] | null | un
   }
 }
 
+function summarizeTimelineThought(value: string): string {
+  const compact = value.replace(/\s+/g, ' ').trim();
+  if (compact.length <= 140) return compact;
+  return `${compact.slice(0, 139).trimEnd()}...`;
+}
+
 function findRelatedComments(solvedComment: { id: string; blockIndices: number[]; status: string }, allComments: { id: string; blockIndices: number[]; status: string }[]): { id: string; blockIndices: number[]; status: string }[] {
   const solvedIndices = new Set(solvedComment.blockIndices);
   const minSolved = Math.min(...solvedComment.blockIndices);
@@ -2046,7 +2052,22 @@ ${baseMsg}` : ''}`
                 const next = [...prev];
                 const last = next[next.length - 1];
                 if (last && last.role === 'assistant') {
-                  next[next.length - 1] = { ...last, thoughts: [...(last.thoughts || []), payload.thought] };
+                  const steps = last.reasoningSteps ?? [];
+                  const maxStepIndex = steps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
+                  const thoughtStep: ReasoningStep = {
+                    phase: 'thought',
+                    stepIndex: maxStepIndex + 0.1,
+                    label: 'Pensamiento',
+                    detail: summarizeTimelineThought(payload.thought),
+                    fullText: payload.thought,
+                    status: 'completed',
+                    outcome: 'ok',
+                  };
+                  next[next.length - 1] = {
+                    ...last,
+                    thoughts: [...(last.thoughts || []), payload.thought],
+                    reasoningSteps: [...steps, thoughtStep],
+                  };
                 }
                 return next;
               });
@@ -2091,10 +2112,22 @@ ${baseMsg}` : ''}`
                 const next = [...prev];
                 const last = next[next.length - 1];
                 if (last?.role === 'assistant') {
+                  const steps = last.reasoningSteps ?? [];
+                  const maxStepIndex = steps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
+                  const thoughtStep: ReasoningStep = {
+                    phase: 'thought',
+                    stepIndex: maxStepIndex + 0.1,
+                    label: 'Pensamiento',
+                    detail: summarizeTimelineThought(payload.thinking_end),
+                    fullText: payload.thinking_end,
+                    status: 'completed',
+                    outcome: 'ok',
+                  };
                   next[next.length - 1] = {
                     ...last,
                     thinkingStream: undefined,
                     thoughts: [...(last.thoughts || []), payload.thinking_end],
+                    reasoningSteps: [...steps, thoughtStep],
                   };
                 }
                 return next;

@@ -474,6 +474,7 @@ function MessageProcessCard({
     msg.content !== '__searching__' &&
     msg.content !== '__checkpoint__';
   const { counts, activeStep, headerLabel, totalCount } = getProcessSummary(steps, msgFinished, msg.taskPlan);
+  const hasTimelineThoughts = steps.some(step => step.phase === 'thought');
   const safeHeaderLabel = repairVisibleText(headerLabel);
   const safeActiveDetail = repairVisibleText(activeStep?.detail);
   const hasRunning = counts.running > 0;
@@ -569,12 +570,16 @@ function MessageProcessCard({
                     {group.steps.map((step, stepIdx) => {
                       const safeStepLabel = repairVisibleText(step.label);
                       const safeStepDetail = repairVisibleText(step.detail);
+                      const safeFullText = repairVisibleText(step.fullText);
                       const state = getDisplayStepState(step, msgFinished);
+                      const isThoughtStep = step.phase === 'thought';
 
                       const isLast = stepIdx === sortedSteps.length - 1;
 
                       // Iconos y colores segÃºn el estado
-                      const statusColor = state === 'failed'
+                      const statusColor = isThoughtStep
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-500'
+                        : state === 'failed'
                         ? 'bg-amber-100 border-amber-400 text-amber-600'
                         : state === 'running'
                           ? 'bg-blue-100 border-blue-500 text-blue-600'
@@ -582,7 +587,9 @@ function MessageProcessCard({
                             ? 'bg-emerald-100 border-emerald-500 text-emerald-600'
                             : 'bg-neutral-100 border-neutral-300 text-neutral-400';
 
-                      const textColor = state === 'failed'
+                      const textColor = isThoughtStep
+                        ? 'text-indigo-700'
+                        : state === 'failed'
                         ? 'text-amber-700'
                         : state === 'running'
                           ? 'text-blue-700'
@@ -595,7 +602,9 @@ function MessageProcessCard({
                           {/* Columna izquierda: Icono y lÃ­nea */}
                           <div className="relative flex flex-col items-center w-5 shrink-0">
                             <div className={`flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] ${statusColor} z-10 bg-white`}>
-                              {state === 'failed' ? (
+                              {isThoughtStep ? (
+                                <Brain className="w-3 h-3" />
+                              ) : state === 'failed' ? (
                                 <span className="text-[10px] font-bold">!</span>
                               ) : state === 'running' ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -622,9 +631,24 @@ function MessageProcessCard({
                               )}
                             </div>
                             {safeStepDetail && (
-                              <p title={safeStepDetail} className={`mt-1 ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} leading-relaxed`}>
-                                {summarizeProcessText(safeStepDetail, 180)}
-                              </p>
+                              isThoughtStep ? (
+                                <details className="mt-1 group rounded border border-indigo-100 bg-indigo-50/50">
+                                  <summary className="flex cursor-pointer select-none items-center gap-1 px-2 py-1 text-[10px] text-indigo-600 list-none">
+                                    <span className="min-w-0 flex-1 truncate">{summarizeProcessText(safeStepDetail, 150)}</span>
+                                    {safeFullText && (
+                                      <span className="shrink-0 text-[9px] tabular-nums text-indigo-300">{safeFullText.length.toLocaleString()} car.</span>
+                                    )}
+                                    <ChevronDown className="h-3 w-3 shrink-0 text-indigo-400 transition-transform group-open:rotate-180" />
+                                  </summary>
+                                  <div className="max-h-44 overflow-y-auto border-t border-indigo-100 px-2 py-1.5 text-[10px] leading-relaxed text-slate-600 whitespace-pre-wrap">
+                                    {safeFullText || safeStepDetail}
+                                  </div>
+                                </details>
+                              ) : (
+                                <p title={safeStepDetail} className={`mt-1 ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} leading-relaxed`}>
+                                  {summarizeProcessText(safeStepDetail, 180)}
+                                </p>
+                              )
                             )}
                           </div>
                         </div>
@@ -640,7 +664,7 @@ function MessageProcessCard({
             <ThinkingStreamPanel text={msg.thinkingStream} isActive />
           )}
 
-          {msg.thoughts && msg.thoughts.length > 0 && (
+          {msg.thoughts && msg.thoughts.length > 0 && !hasTimelineThoughts && (
             <details className="pt-2 border-t border-slate-100 mt-2 group">
               <summary className="flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none list-none hover:text-slate-700 transition-colors">
                 <Brain className="h-3 w-3 shrink-0" />
@@ -687,6 +711,8 @@ function getPhaseLabel(phase: ReasoningStep['phase']) {
       return 'Verificación';
     case 'reflect':
       return 'Síntesis';
+    case 'thought':
+      return 'Pensamiento';
     default:
       return 'Proceso';
   }

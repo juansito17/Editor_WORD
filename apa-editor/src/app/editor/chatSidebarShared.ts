@@ -1,8 +1,9 @@
 export interface ReasoningStep {
-  phase: 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect';
+  phase: 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect' | 'thought';
   stepIndex: number;
   label: string;
   detail: string;
+  fullText?: string;
   status?: 'pending' | 'running' | 'completed' | 'failed';
   confidence?: number;
   toolName?: string;
