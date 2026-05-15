@@ -357,9 +357,10 @@ async function loadPdfJsModule(): Promise<any> {
 function resolvePdfJsStandardFontDataPath(): string {
   if (!pdfJsStandardFontDataPath) {
     try {
-      const pdfJsPackageJsonPath = require.resolve("pdfjs-dist/package.json");
-      const fontsDir = path.join(path.dirname(pdfJsPackageJsonPath), "standard_fonts");
-      // Use absolute file:// URL for standard fonts to ensure pdf.js can find them in all environments.
+      // In Next.js/Turbopack, require.resolve("pdfjs-dist/package.json") can return 
+      // virtual paths containing decorators like "[externals]". 
+      // Using process.cwd() is more reliable for finding node_modules on disk.
+      const fontsDir = path.resolve(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts");
       const url = require('node:url').pathToFileURL(fontsDir).toString();
       pdfJsStandardFontDataPath = url.endsWith('/') ? url : `${url}/`;
     } catch {
