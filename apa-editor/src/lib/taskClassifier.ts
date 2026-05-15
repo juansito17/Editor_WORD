@@ -1,4 +1,4 @@
-﻿/**
+/**
  * taskClassifier.ts
  * Genera los pasos visibles del plan de ejecución.
  * La clasificación de intención queda en manos del AI.
@@ -73,26 +73,27 @@ export function classifyTaskComplexity(
 ): { complexity: TaskComplexity; maxLoops: number } {
     const extraForLargeDoc = blockCount && blockCount > 40 ? 2 : 0;
     const extraForVeryLargeDoc = blockCount && blockCount > 100 ? 2 : 0;
+    const extraForHugeDoc = blockCount && blockCount > 200 ? 4 : 0;
 
     // Escala por referencias disponibles, no por palabras del usuario.
     const referenceBatches = referenceCount && referenceCount > 10
         ? Math.ceil(referenceCount / 10)
         : 0;
     const extraForReferences = referenceBatches > 0
-        ? Math.min(8, referenceBatches + 2)
+        ? Math.min(15, referenceBatches + 4)
         : 0;
 
     if (hasLongFormPlan) {
-        const maxLoops = Math.min(12, Math.max(6,
-            4 + extraForLargeDoc + extraForVeryLargeDoc + Math.min(4, extraForReferences),
+        const maxLoops = Math.min(20, Math.max(6,
+            4 + extraForLargeDoc + extraForVeryLargeDoc + extraForHugeDoc + Math.min(6, extraForReferences),
         ));
         return { complexity: 'complex', maxLoops };
     }
 
     const baseLoops = skillMaxLoops ?? (hasDocument ? 3 : 2);
 
-    const maxLoops = Math.min(15, Math.max(2,
-        baseLoops + extraForLargeDoc + extraForVeryLargeDoc + extraForReferences,
+    const maxLoops = Math.min(30, Math.max(2,
+        baseLoops + extraForLargeDoc + extraForVeryLargeDoc + extraForHugeDoc + extraForReferences,
     ));
 
     const complexity: TaskComplexity = maxLoops >= 6 ? 'complex' : maxLoops >= 5 ? 'moderate' : 'simple';

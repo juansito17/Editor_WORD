@@ -343,7 +343,11 @@ let pdfJsStandardFontDataPath: string | null = null;
 
 async function loadPdfJsModule(): Promise<any> {
   if (!pdfJsModulePromise) {
-    pdfJsModulePromise = import('pdfjs-dist/legacy/build/pdf.mjs').catch((err) => {
+    pdfJsModulePromise = import('pdfjs-dist/legacy/build/pdf.mjs').then(pdfjs => {
+      const workerPath = require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
+      pdfjs.GlobalWorkerOptions.workerSrc = require('node:url').pathToFileURL(workerPath).href;
+      return pdfjs;
+    }).catch((err) => {
       pdfJsModulePromise = null;
       throw err;
     });

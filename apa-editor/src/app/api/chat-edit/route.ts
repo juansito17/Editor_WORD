@@ -1,4 +1,4 @@
-import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery, isGeminiSearchCooldownActive } from '@/lib/referenceTools';
+﻿import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery, isGeminiSearchCooldownActive } from '@/lib/referenceTools';
 import { prepareHistory } from '@/lib/historyUtils';
 import { warn, info } from '@/lib/logger';
 import { cleanSchemaForGemini } from '@/lib/geminiSchema';
@@ -7156,13 +7156,13 @@ export async function POST(req: Request) {
                     }
                     const loopCompletionWarnings: string[] = [];
                     if (loopResult.exitReason === 'max_loops') {
-                        loopCompletionWarnings.push('Se alcanzÃ³ el lÃ­mite de iteraciones antes de una finalizaciÃ³n normal; trata la ejecuciÃ³n como incompleta hasta verificar los puntos pendientes.');
+                        loopCompletionWarnings.push('Se alcanzo el limite de iteraciones antes de una finalizacion normal; trata la ejecucion como incompleta hasta verificar los puntos pendientes.');
                     }
                     if (loopResult.toolWarnings.length > 0) {
                         loopCompletionWarnings.push(`Advertencias de herramientas:\n${loopResult.toolWarnings.map(w => `- ${w}`).join('\n')}`);
                     }
                     const loopCompletionWarningSuffix = loopCompletionWarnings.length > 0
-                        ? `\n\nâš ï¸ ${loopCompletionWarnings.join('\n\n')}`
+                        ? `\n\n⚠️ ${loopCompletionWarnings.join('\n\n')}`
                         : '';
 
                     // ── Parse the final response ──
