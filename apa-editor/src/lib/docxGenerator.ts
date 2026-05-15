@@ -281,7 +281,7 @@ function toEnDash(pages: string): string {
 }
 
 // APA 7: si hay más de 20 autores mostrar los primeros 19, luego … y el último
-function truncateAuthors(ref: { author?: string; authors?: AuthorEntry[] }, lang: 'en' | 'es' = 'es'): string {
+function truncateAuthors(ref: { author?: string; authors?: AuthorEntry[] }, _lang: 'en' | 'es' = 'es'): string {
     const authors = resolveAuthors(ref);
     if (authors.length === 0) return ref.author?.trim() || '';
     if (authors.length === 1) return fmtAuthorEntry(authors[0]);

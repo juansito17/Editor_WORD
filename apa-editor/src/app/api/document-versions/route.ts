@@ -1,5 +1,11 @@
 import { listVersions, restoreVersion } from '@/lib/documentVersionStore';
 
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isValidSessionId(value: unknown): value is string {
+    return typeof value === 'string' && SESSION_ID_RE.test(value);
+}
+
 /**
  * GET /api/document-versions?sessionId=<id>
  * Lista las versiones guardadas para una sesión (sin bloques, solo metadata).
@@ -10,8 +16,15 @@ export async function GET(req: Request) {
     if (!sessionId) {
         return Response.json({ error: 'sessionId requerido' }, { status: 400 });
     }
-    const versions = listVersions(sessionId);
-    return Response.json({ versions });
+    if (!isValidSessionId(sessionId)) {
+        return Response.json({ error: 'sessionId inválido' }, { status: 400 });
+    }
+    try {
+        const versions = listVersions(sessionId);
+        return Response.json({ versions });
+    } catch {
+        return Response.json({ error: 'Error interno' }, { status: 500 });
+    }
 }
 
 /**
@@ -25,6 +38,9 @@ export async function POST(req: Request) {
         const { sessionId, versionId } = body ?? {};
         if (!sessionId || !versionId) {
             return Response.json({ error: 'sessionId y versionId requeridos' }, { status: 400 });
+        }
+        if (!isValidSessionId(sessionId)) {
+            return Response.json({ error: 'sessionId inválido' }, { status: 400 });
         }
         const blocks = restoreVersion(sessionId, versionId);
         if (!blocks) {

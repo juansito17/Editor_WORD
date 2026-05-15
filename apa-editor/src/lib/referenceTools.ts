@@ -366,7 +366,7 @@ function resolvePdfJsStandardFontDataPath(): string {
       } else {
         pdfJsStandardFontDataPath = normalizedPath;
       }
-    } catch (e) {
+    } catch {
       pdfJsStandardFontDataPath = "./node_modules/pdfjs-dist/standard_fonts/";
     }
   }

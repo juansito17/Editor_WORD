@@ -825,15 +825,21 @@ export function renderDocumentBlock({
       const latexText = equationText
         .replace(/\*\*([^*]+)\*\*/g, '\\mathbf{$1}')
         .replace(/\*([^*\n]+)\*/g, '\\textit{$1}');
+      const escapeHtml = (value: string) => value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
       let rendered = '';
       try {
         rendered = katex.renderToString(latexText, {
           displayMode: true,
           throwOnError: false,
-          trust: true,
+          trust: false,
         });
       } catch {
-        rendered = `<span style="color:red">${equationText}</span>`;
+        rendered = `<span style="color:red">${escapeHtml(equationText)}</span>`;
       }
       return (
         <div

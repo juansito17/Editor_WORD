@@ -136,4 +136,11 @@ describe('documentVersionStore', () => {
 
         expect(v!.messageSnippet.length).toBe(80);
     });
+
+    it('rechaza sessionId inválidos en lugar de normalizarlos a otro archivo', async () => {
+        const { listVersions, snapshotVersion } = await import('../src/lib/documentVersionStore');
+
+        expect(() => listVersions('../session-1')).toThrow('Invalid session id');
+        expect(() => snapshotVersion('session/1', [{ type: 'Paragraph', text: 'x' }], 'msg')).toThrow('Invalid session id');
+    });
 });

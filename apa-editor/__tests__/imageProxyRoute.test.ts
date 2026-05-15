@@ -52,5 +52,9 @@ describe('image-proxy route', () => {
 
         expect(response.status).toBe(200);
         expect(response.headers.get('content-type')).toBe('image/png');
+        expect(vi.mocked(global.fetch as any).mock.calls[0][1]).toMatchObject({
+            redirect: 'manual',
+            dispatcher: expect.any(Object),
+        });
     });
 });

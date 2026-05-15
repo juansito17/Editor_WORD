@@ -68,7 +68,7 @@ describe('chat tool planner', () => {
         createCopilotChatCompletionMock.mockReset();
         extractCopilotToolCallsMock.mockReset();
         createProviderMock.mockReset();
-        createProviderMock.mockImplementation((...args) => actualCreateProvider(...args));
+        createProviderMock.mockImplementation((...args: Parameters<typeof actualCreateProvider>) => actualCreateProvider(...args));
         clientOptionsMock.length = 0;
         vi.stubEnv('VERBOSE', 'true');
         vi.stubEnv('GEMINI_API_KEY', '');
@@ -1179,6 +1179,7 @@ describe('chat tool planner', () => {
 
         const result = await runLongFormSubagents({
             plan: {
+                enabled: true,
                 pages: 1,
                 totalWords: 300,
                 sections: [

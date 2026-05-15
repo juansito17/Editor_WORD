@@ -15,6 +15,7 @@ import { createHash } from 'crypto';
 
 const MAX_VERSIONS_PER_SESSION = 10;
 const VERSIONS_DIR = path.join(process.cwd(), 'data', 'document-versions');
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 export interface DocumentVersion {
     /** ID único de la versión */
@@ -43,9 +44,18 @@ function ensureVersionsDir(): void {
 }
 
 function storePath(sessionId: string): string {
-    // Sanitizar sessionId para uso en nombre de archivo
-    const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
-    return path.join(VERSIONS_DIR, `${safe}.json`);
+    if (!SESSION_ID_RE.test(sessionId)) {
+        throw new Error('Invalid session id');
+    }
+
+    const baseDir = path.resolve(VERSIONS_DIR);
+    const resolved = path.resolve(baseDir, `${sessionId}.json`);
+    const relative = path.relative(baseDir, resolved);
+    if (relative.startsWith('..') || path.isAbsolute(relative)) {
+        throw new Error('Invalid session path');
+    }
+
+    return resolved;
 }
 
 function loadStore(sessionId: string): VersionStore {

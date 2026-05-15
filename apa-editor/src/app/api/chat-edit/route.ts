@@ -7168,7 +7168,6 @@ export async function POST(req: Request) {
                     const SEP = '---JSON---';
                     const EXP_SEP = '---EXPLICACIÓN---';
                     const sepSpan = findSeparatorSpan(finalText, SEP);
-                    const sepIdx = sepSpan?.start ?? -1;
                     const sepEndIdx = sepSpan?.end ?? -1;
 
                     let jsonRaw = '';

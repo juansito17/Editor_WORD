@@ -120,10 +120,8 @@ function findNarrativeCitationCandidates(text: string): NarrativeCitationCandida
 
         const cueStart = findNarrativeAuthorCueStart(text, parenStart);
         const rawCueWithSpacing = text.slice(cueStart, parenStart);
-        const rawCue = rawCueWithSpacing.trim();
         const trimmedCue = trimNarrativeAuthorCue(rawCueWithSpacing);
         const authorCue = trimmedCue.cue.trim();
-        const cueWords = rawCue.split(/\s+/).filter(Boolean);
         const authorCueWords = authorCue.split(/\s+/).filter(Boolean);
         if (!authorCue || authorCueWords.length > 12) {
             cursor = parenEnd + 1;
