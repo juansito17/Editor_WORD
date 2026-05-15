@@ -470,6 +470,51 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
         ].filter(Boolean).join(' ').trim();
     }
 
+    if (type === 'ConferenceProceedings') {
+        return [
+            `${author} (${year}). ${title}.`,
+            ref.conferenceName?.trim() ? `${ref.conferenceName.trim()}.` : '',
+            ref.publisher?.trim() ? `${ref.publisher.trim()}.` : '',
+            url,
+        ].filter(Boolean).join(' ').trim();
+    }
+
+    if (type === 'Patent') {
+        return [
+            `${author} (${year}). ${title}${ref.patentNumber?.trim() ? ` (${ref.patentNumber.trim()})` : ''}.`,
+            ref.countryRegion?.trim() ? `${ref.countryRegion.trim()}.` : '',
+            url,
+        ].filter(Boolean).join(' ').trim();
+    }
+
+    if (type === 'Case') {
+        return [
+            `${title}${ref.caseNumber?.trim() ? `, ${ref.caseNumber.trim()}` : ''} (${year}).`,
+            ref.court?.trim() ? `${ref.court.trim()}.` : '',
+            ref.reporter?.trim() ? `${ref.reporter.trim()}.` : '',
+            url,
+        ].filter(Boolean).join(' ').trim();
+    }
+
+    if (type === 'ElectronicSource') {
+        const version = ref.version?.trim() ? ` (Version ${ref.version.trim()})` : '';
+        return [
+            `${author} (${year}). ${title}${version} [Software/data set].`,
+            ref.publisher?.trim() ? `${ref.publisher.trim()}.` : '',
+            url,
+        ].filter(Boolean).join(' ').trim();
+    }
+
+    if (['Film', 'SoundRecording', 'Performance', 'Art', 'Interview'].includes(type)) {
+        const descriptor = type === 'Art' ? ref.medium?.trim() || 'Artwork' : type.replace(/([A-Z])/g, ' $1').trim();
+        const source = ref.productionCompany?.trim() || ref.broadcaster?.trim() || ref.institution?.trim() || ref.theater?.trim() || ref.publisher?.trim() || '';
+        return [
+            `${author} (${year}). ${title} [${descriptor}].`,
+            source ? `${source}.` : '',
+            url,
+        ].filter(Boolean).join(' ').trim();
+    }
+
     // Build edition string: prefer editionFormatted (already has parens), else build from edition
     // Never use both — editionFormatted wins
     const editionStr = ref.editionFormatted?.trim()
@@ -536,6 +581,27 @@ function buildReferenceRuns(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): (
         if (publisher) {
             runs.push(new TextRun({ text: `${publisher}. `, ...base }));
         }
+    } else if (type === 'ConferenceProceedings') {
+        runs.push(new TextRun({ text: `${title}. `, ...base }));
+        if (ref.conferenceName?.trim()) runs.push(new TextRun({ text: `${ref.conferenceName.trim()}. `, ...base, italics: true }));
+        if (ref.publisher?.trim()) runs.push(new TextRun({ text: `${ref.publisher.trim()}. `, ...base }));
+    } else if (type === 'Patent') {
+        runs.push(new TextRun({ text: `${title}${ref.patentNumber?.trim() ? ` (${ref.patentNumber.trim()})` : ''}. `, ...base, italics: true }));
+        if (ref.countryRegion?.trim()) runs.push(new TextRun({ text: `${ref.countryRegion.trim()}. `, ...base }));
+    } else if (type === 'Case') {
+        runs.length = 0;
+        runs.push(new TextRun({ text: `${title}${ref.caseNumber?.trim() ? `, ${ref.caseNumber.trim()}` : ''} (${year}). `, ...base, italics: true }));
+        if (ref.court?.trim()) runs.push(new TextRun({ text: `${ref.court.trim()}. `, ...base }));
+        if (ref.reporter?.trim()) runs.push(new TextRun({ text: `${ref.reporter.trim()}. `, ...base }));
+    } else if (type === 'ElectronicSource') {
+        const version = ref.version?.trim() ? ` (Version ${ref.version.trim()})` : '';
+        runs.push(new TextRun({ text: `${title}${version} [Software/data set]. `, ...base, italics: true }));
+        if (ref.publisher?.trim()) runs.push(new TextRun({ text: `${ref.publisher.trim()}. `, ...base }));
+    } else if (['Film', 'SoundRecording', 'Performance', 'Art', 'Interview'].includes(type)) {
+        const descriptor = type === 'Art' ? ref.medium?.trim() || 'Artwork' : type.replace(/([A-Z])/g, ' $1').trim();
+        const source = ref.productionCompany?.trim() || ref.broadcaster?.trim() || ref.institution?.trim() || ref.theater?.trim() || ref.publisher?.trim() || '';
+        runs.push(new TextRun({ text: `${title} [${descriptor}]. `, ...base, italics: true }));
+        if (source) runs.push(new TextRun({ text: `${source}. `, ...base }));
     } else {
         // Build edition string: prefer editionFormatted, else build from edition (never both)
         const editionStr = ref.editionFormatted?.trim()
@@ -646,6 +712,70 @@ function looksLikeWebsite(url: string, journal: string, volume: string, pages: s
     return Boolean(url) && !journal && !volume && !pages;
 }
 
+function classifySpecializedReference(author: string, title: string, tail: string, _url: string): Partial<ReferenceMetadata> | null {
+    const joined = `${author} ${title} ${tail}`.toLocaleLowerCase();
+
+    const patentNumber = tail.match(/\b(?:U\.?S\.?\s*)?(?:patent\s*(?:no\.?|number)?\s*)?([A-Z]{0,4}\d{6,}[A-Z0-9]*)\b/i)?.[1] ?? '';
+    if (/\bpatent|patente\b/i.test(joined) || patentNumber) {
+        return {
+            type: 'Patent',
+            ...(patentNumber ? { patentNumber } : {}),
+            countryRegion: /united states|u\.s\.|us\b/i.test(joined) ? 'United States' : '',
+        };
+    }
+
+    if (/\bv\.| v |supreme court|court|tribunal|corte|sentencia|case no\.|caso\b/i.test(joined)) {
+        const caseNumber = tail.match(/\b(?:No\.|No|Case No\.?|Caso)\s*([A-Z0-9.-]+)/i)?.[1] ?? '';
+        const court = tail.match(/\b((?:Supreme Court|Court of [^.]+|Corte [^.]+|Tribunal [^.]+))\b/i)?.[1] ?? '';
+        return { type: 'Case', ...(caseNumber ? { caseNumber } : {}), ...(court ? { court } : {}) };
+    }
+
+    if (/\bconference|proceedings|congreso|simposio|symposium|ponencia|actas\b/i.test(joined)) {
+        const conferenceName = tail.match(/\b(?:In|En)\s+(.+?)(?:\.|,|$)/i)?.[1]?.trim() || tail.split(/\.\s+/)[0]?.trim() || '';
+        return { type: 'ConferenceProceedings', ...(conferenceName ? { conferenceName: cleanTrailingPeriod(conferenceName) } : {}) };
+    }
+
+    if (/\bsoftware|computer software|repositorio|repository|github|dataset|data set|base de datos|version|versi[oó]n\b/i.test(joined)) {
+        const version = tail.match(/\((?:Version|Versi[oó]n|v\.?)\s*([^)]+)\)/i)?.[1] ?? '';
+        const titleVersion = title.match(/\((?:Version|Versi[oÃ³]n|v\.?)\s*([^)]+)\)/i)?.[1] ?? '';
+        const detectedVersion = titleVersion || version;
+        return { type: 'ElectronicSource', ...(detectedVersion ? { version: detectedVersion.trim() } : {}) };
+    }
+
+    if (/\bfilm|movie|motion picture|documentary|pel[ií]cula|documental\b/i.test(joined)) {
+        const productionCompany = tail.split(/\.\s+/).map(cleanTrailingPeriod).filter(Boolean).at(-1) ?? '';
+        return { type: 'Film', ...(productionCompany ? { productionCompany } : {}) };
+    }
+
+    if (/\bsong|album|podcast|sound recording|audio|canci[oó]n|grabaci[oó]n\b/i.test(joined)) {
+        const albumTitle = tail.match(/\b(?:On|En)\s+(.+?)(?:\.|$)/i)?.[1]?.trim() ?? '';
+        return { type: 'SoundRecording', ...(albumTitle ? { albumTitle: cleanTrailingPeriod(albumTitle) } : {}) };
+    }
+
+    if (/\bperformance|theater|theatre|obra de teatro|presentaci[oó]n\b/i.test(joined)) {
+        const theater = tail.match(/\b(?:at|en)\s+(.+?)(?:\.|$)/i)?.[1]?.trim() ?? '';
+        return { type: 'Performance', ...(theater ? { theater: cleanTrailingPeriod(theater) } : {}) };
+    }
+
+    if (/\bpainting|photograph|artwork|museum|museo|pintura|fotograf[ií]a|obra de arte\b/i.test(joined)) {
+        const medium = title.match(/\[([^\]]+)\]/)?.[1] ?? tail.match(/\[([^\]]+)\]/)?.[1] ?? '';
+        const institution = tail.split(/\.\s+/).map(cleanTrailingPeriod).filter(Boolean).at(-1) ?? '';
+        return { type: 'Art', ...(medium ? { medium } : {}), ...(institution ? { institution } : {}) };
+    }
+
+    if (/\binterview|entrevista\b/i.test(joined)) {
+        return { type: 'Interview', authorRole: 'Interviewee' };
+    }
+
+    if (/\b(thesis|dissertation|tesis|disertaci[oó]n)\b/i.test(joined)) {
+        const thesisType = tail.match(/\[([^\]]*(?:thesis|dissertation|tesis|disertaci[oó]n)[^\]]*)\]/i)?.[1] ?? '';
+        const institution = tail.split(/\.\s+/).map(cleanTrailingPeriod).filter(Boolean).at(-1) ?? '';
+        return { type: 'Report', ...(thesisType ? { thesisType } : {}), ...(institution ? { institution } : {}) };
+    }
+
+    return null;
+}
+
 function parseJournalTail(tail: string): Pick<ReferenceMetadata, 'journal' | 'volume' | 'issue' | 'pages'> | null {
     const normalizedTail = cleanTrailingPeriod(tail);
     const articleMatch = normalizedTail.match(/^(.+?)(?:,\s*(\d+))?(?:\(([^)]+)\))?(?:,\s*([A-Z]?\d+(?:\s*[-–]\s*[A-Z]?\d+)?))?$/);
@@ -704,6 +834,20 @@ export function parseReferenceText(text: string): ReferenceMetadata {
         const tail = cleanTrailingPeriod(articlePattern[4]);
         const journalTail = parseJournalTail(tail);
         const bookSectionTail = parseBookSectionTail(tail);
+        const specialized = classifySpecializedReference(author, title, tail, url);
+
+        if (specialized) {
+            const segments = tail.split(/\.\s+/).map(cleanTrailingPeriod).filter(Boolean);
+            return {
+                ...specialized,
+                author,
+                year,
+                title,
+                publisher: segments.at(-1) ?? '',
+                url,
+                doi,
+            };
+        }
 
         if (journalTail) {
             return {
@@ -770,6 +914,18 @@ export function parseReferenceText(text: string): ReferenceMetadata {
         const year = m[2].trim();
         const title = cleanTrailingPeriod(m[3]);
         const publisher = cleanTrailingPeriod(m[4]);
+        const specialized = classifySpecializedReference(author, title, publisher, url);
+        if (specialized) {
+            return {
+                ...specialized,
+                author,
+                year,
+                title,
+                publisher,
+                url,
+                doi,
+            };
+        }
         const type = looksLikeReport(author, title, publisher, url) ? 'Report' : looksLikeWebsite(url, '', '', '') ? 'InternetSite' : 'Book';
         return {
             type,
@@ -788,6 +944,18 @@ export function parseReferenceText(text: string): ReferenceMetadata {
         const author = cleanAuthorSegment(m2[1]);
         const year = m2[2].trim();
         const title = cleanTrailingPeriod(m2[3]);
+        const specialized = classifySpecializedReference(author, title, '', url);
+        if (specialized) {
+            return {
+                ...specialized,
+                author,
+                year,
+                title,
+                publisher: '',
+                url,
+                doi,
+            };
+        }
         const type = looksLikeWebsite(url, '', '', '') ? 'InternetSite' : looksLikeReport(author, title, '', url) ? 'Report' : 'Book';
         return {
             type,

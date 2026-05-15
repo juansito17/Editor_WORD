@@ -21,6 +21,14 @@ describe('APA regression fixtures', () => {
         if (expected.pages) expect(parsed.pages).toBe(expected.pages);
         if (expected.doi) expect(parsed.doi).toBe(expected.doi);
         if (expected.url) expect(parsed.url).toBe(expected.url);
+        if (expected.conferenceName) expect(parsed.conferenceName).toBe(expected.conferenceName);
+        if (expected.patentNumber) expect(parsed.patentNumber).toBe(expected.patentNumber);
+        if (expected.court) expect(parsed.court).toBe(expected.court);
+        if (expected.caseNumber) expect(parsed.caseNumber).toBe(expected.caseNumber);
+        if (expected.version) expect(parsed.version).toBe(expected.version);
+        if (expected.productionCompany) expect(parsed.productionCompany).toBe(expected.productionCompany);
+        if (expected.medium) expect(parsed.medium).toBe(expected.medium);
+        if (expected.institution) expect(parsed.institution).toBe(expected.institution);
     });
 
     it('should generate bibliography xml for all regression fixtures without losing source types', async () => {
@@ -38,6 +46,12 @@ describe('APA regression fixtures', () => {
         expect(bibliographyXml).toContain('<b:SourceType>JournalArticle</b:SourceType>');
         expect(bibliographyXml).toContain('<b:SourceType>InternetSite</b:SourceType>');
         expect(bibliographyXml).toContain('<b:SourceType>Report</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>ConferenceProceedings</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>Patent</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>Case</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>ElectronicSource</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>Film</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:SourceType>Art</b:SourceType>');
     });
 
     it('should preserve Word APA XSL specialized source types and fields in bibliography xml', async () => {

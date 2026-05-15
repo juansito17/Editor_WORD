@@ -3,7 +3,7 @@ export type ApaReferenceFixture = {
     raw: string;
     xmlContains?: string[];
     expected: {
-        type: 'Book' | 'JournalArticle' | 'InternetSite' | 'Report';
+        type: 'Book' | 'BookSection' | 'JournalArticle' | 'InternetSite' | 'Report' | 'ConferenceProceedings' | 'Patent' | 'Case' | 'ElectronicSource' | 'Film' | 'Art';
         author?: string;
         year?: string;
         title?: string;
@@ -14,6 +14,14 @@ export type ApaReferenceFixture = {
         pages?: string;
         doi?: string;
         url?: string;
+        conferenceName?: string;
+        patentNumber?: string;
+        court?: string;
+        caseNumber?: string;
+        version?: string;
+        productionCompany?: string;
+        medium?: string;
+        institution?: string;
     };
 };
 
@@ -124,5 +132,84 @@ export const apaReferenceFixtures: ApaReferenceFixture[] = [
             url: 'https://www.cdc.gov/about/',
         },
         xmlContains: ['<b:SourceType>InternetSite</b:SourceType>', '<b:URL>https://www.cdc.gov/about/</b:URL>'],
+    },
+    {
+        id: 'conference-proceedings',
+        raw: 'Garcia, M. (2024). AI in learning. In International Education Conference. Academic Press. https://example.com/conference',
+        expected: {
+            type: 'ConferenceProceedings',
+            author: 'Garcia, M.',
+            year: '2024',
+            title: 'AI in learning',
+            conferenceName: 'International Education Conference',
+            publisher: 'Academic Press',
+            url: 'https://example.com/conference',
+        },
+        xmlContains: ['<b:SourceType>ConferenceProceedings</b:SourceType>', '<b:ConferenceName>International Education Conference</b:ConferenceName>'],
+    },
+    {
+        id: 'patent-basic',
+        raw: 'Perez, A. (2022). Adaptive document editor. U.S. Patent US1234567.',
+        expected: {
+            type: 'Patent',
+            author: 'Perez, A.',
+            year: '2022',
+            title: 'Adaptive document editor',
+            patentNumber: 'US1234567',
+        },
+        xmlContains: ['<b:SourceType>Patent</b:SourceType>', '<b:PatentNumber>US1234567</b:PatentNumber>'],
+    },
+    {
+        id: 'legal-case',
+        raw: 'Example v. Sample. (2020). Supreme Court. Case No. 123.',
+        expected: {
+            type: 'Case',
+            author: 'Example v. Sample.',
+            year: '2020',
+            title: 'Supreme Court',
+            caseNumber: '123',
+        },
+        xmlContains: ['<b:SourceType>Case</b:SourceType>', '<b:CaseNumber>123</b:CaseNumber>'],
+    },
+    {
+        id: 'software-electronic-source',
+        raw: 'OpenAI. (2024). Whisper (Version 3) [Computer software]. GitHub. https://github.com/openai/whisper',
+        expected: {
+            type: 'ElectronicSource',
+            author: 'OpenAI.',
+            year: '2024',
+            title: 'Whisper (Version 3) [Computer software]',
+            publisher: 'GitHub',
+            version: '3',
+            url: 'https://github.com/openai/whisper',
+        },
+        xmlContains: ['<b:SourceType>ElectronicSource</b:SourceType>', '<b:Version>3</b:Version>'],
+    },
+    {
+        id: 'film-basic',
+        raw: 'Lopez, C. (2021). Research methods [Film]. Academic Films.',
+        expected: {
+            type: 'Film',
+            author: 'Lopez, C.',
+            year: '2021',
+            title: 'Research methods [Film]',
+            publisher: 'Academic Films',
+            productionCompany: 'Academic Films',
+        },
+        xmlContains: ['<b:SourceType>Film</b:SourceType>', '<b:ProductionCompany>Academic Films</b:ProductionCompany>'],
+    },
+    {
+        id: 'art-basic',
+        raw: 'Rivera, D. (1931). Mural study [Painting]. Museum of Modern Art.',
+        expected: {
+            type: 'Art',
+            author: 'Rivera, D.',
+            year: '1931',
+            title: 'Mural study [Painting]',
+            publisher: 'Museum of Modern Art',
+            medium: 'Painting',
+            institution: 'Museum of Modern Art',
+        },
+        xmlContains: ['<b:SourceType>Art</b:SourceType>', '<b:Medium>Painting</b:Medium>'],
     },
 ];

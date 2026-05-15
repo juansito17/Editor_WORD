@@ -1962,7 +1962,23 @@ ${baseMsg}` : ''}`
         }),
       });
 
-      if (!response.ok || !response.body) throw new Error('Failed to chat-edit');
+      if (!response.ok || !response.body) {
+        let detail = '';
+        try {
+          const text = await response.text();
+          const dataLine = text.split('\n').find(line => line.startsWith('data: '));
+          const rawPayload = dataLine ? dataLine.slice(6) : text;
+          try {
+            const parsed = JSON.parse(rawPayload);
+            detail = String(parsed.message ?? parsed.error ?? text).trim();
+          } catch {
+            detail = text.trim();
+          }
+        } catch {
+          detail = '';
+        }
+        throw new Error(detail || `Error HTTP ${response.status} en chat-edit`);
+      }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -2423,11 +2439,14 @@ ${baseMsg}` : ''}`
           return prev;
         });
       } else {
-        console.error(error);
+        console.warn('[chat-edit]', error?.message ?? error);
+        const errorMessage = error?.message
+          ? `Lo siento, hubo un error al procesar tu solicitud: ${error.message}`
+          : 'Lo siento, hubo un error al procesar tu solicitud.';
         setChatthread(prev => {
           const next = [...prev];
           const last = next[next.length - 1];
-          next[next.length - 1] = { role: 'assistant', content: 'Lo siento, hubo un error al procesar tu solicitud.', thoughts: last?.thoughts };
+          next[next.length - 1] = { role: 'assistant', content: errorMessage, thoughts: last?.thoughts };
           return next;
         });
       }
