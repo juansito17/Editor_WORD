@@ -120,6 +120,11 @@ describe('format-apa route', () => {
         expect(response.status).toBe(200);
         expect(runReferenceCorrectionWithAiMock).toHaveBeenCalledTimes(1);
         expect(runCitationCorrectionWithAiMock).toHaveBeenCalledTimes(1);
+        expect(generateContentMock.mock.calls[0][0]).toContain('ConferenceProceedings');
+        expect(generateContentMock.mock.calls[0][0]).toContain('Patent');
+        expect(generateContentMock.mock.calls[0][0]).toContain('ElectronicSource');
+        expect(generateContentMock.mock.calls[1][0]).toContain('APASeventhEdition.xsl');
+        expect(generateContentMock.mock.calls[1][0]).toContain('caseNumber');
         expect(finalPayload.blocks[0].text).toBe('Hallazgo relevante (Laudon & Traver, 2021).');
         expect(finalPayload.blocks[1].text).toContain('Pearson.');
         expect(payloads.some(payload => payload.status === 'Revisando referencias con IA especializada...')).toBe(true);

@@ -28,13 +28,16 @@ Corregir y normalizar referencias de tipos especializados con criterio conservad
 3. Prioriza DOI sobre URL cuando ambos existan. El DOI siempre como URL completa: `https://doi.org/10.xxxx/xxxxx`. Nunca como `doi: 10.xxx` ni formato abreviado.
 4. Mantiene consistencia entre texto visible y metadata estructurada.
 5. Respeta sangria francesa y puntuacion APA en el texto de referencia.
-6. Mapeo obligatorio del campo `metadata.type` segun el tipo de fuente:
-   - Tesis/disertacion → `"Report"`
-   - Ponencia/actas de conferencia → `"BookSection"`
-   - Dataset → `"DocumentFromInternetSite"`
-   - Software/repositorio → `"DocumentFromInternetSite"`
-   - Material audiovisual → `"DocumentFromInternetSite"`
-   - Normativa/legislacion → `"Report"`
+6. Mapeo obligatorio del campo `metadata.type` segun el tipo de fuente, usando tipos compatibles con Word APA 7 / `APASeventhEdition.xsl`:
+   - Tesis/disertacion -> `"Report"` con `thesisType`, `institution` y `department` si aparecen.
+   - Ponencia/actas de conferencia -> `"ConferenceProceedings"` con `conferenceName` y `pages` si aparecen.
+   - Dataset -> `"ElectronicSource"` con `version`, DOI/URL y `publisher` o `institution` si aparecen.
+   - Software/repositorio -> `"ElectronicSource"` con `version`, DOI/URL y `publisher` si aparecen.
+   - Material audiovisual -> `"Film"`, `"SoundRecording"`, `"Performance"` o `"Interview"` segun corresponda, con `productionCompany`, `broadcaster`, `albumTitle`, `recordingNumber` o `authorRole` si aparecen.
+   - Arte/imagen/museo -> `"Art"` con `medium` e `institution` si aparecen.
+   - Patentes -> `"Patent"` con `patentNumber` y `countryRegion` si aparecen.
+   - Jurisprudencia/casos legales -> `"Case"` con `court`, `caseNumber` y `reporter` si aparecen.
+   - Normativa/legislacion -> `"Report"` si es documento institucional; `"Case"` si corresponde a jurisprudencia; `"Misc"` solo si no encaja.
 
 ## Salida Esperada
 

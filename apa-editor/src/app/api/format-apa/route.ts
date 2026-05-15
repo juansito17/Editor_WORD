@@ -29,6 +29,28 @@ const ALLOWED_BLOCK_TYPES = new Set([
     'TableOfContents',
 ]);
 
+const WORD_APA_REFERENCE_TYPES = [
+    'Book',
+    'BookSection',
+    'JournalArticle',
+    'ArticleInAPeriodical',
+    'ConferenceProceedings',
+    'Report',
+    'SoundRecording',
+    'Performance',
+    'Art',
+    'DocumentFromInternetSite',
+    'InternetSite',
+    'Film',
+    'Interview',
+    'Patent',
+    'ElectronicSource',
+    'Case',
+    'Misc',
+].join(', ');
+
+const REFERENCE_TYPE_INSTRUCTIONS = `Para cada bloque Reference incluye en metadata el campo "type" OBLIGATORIO usando los SourceType compatibles con Word APA 7 / APASeventhEdition.xsl: ${WORD_APA_REFERENCE_TYPES}. Usa "JournalArticle" para revista academica con volumen/numero/paginas; "ArticleInAPeriodical" para periodico, revista no academica o blog periodico; "Book" para libro; "BookSection" para capitulo de libro editado; "ConferenceProceedings" para ponencia o actas; "Report" para informe, tesis o documento institucional; "InternetSite" para pagina web; "DocumentFromInternetSite" para documento web de organismo; "Patent" para patentes; "Case" para jurisprudencia/casos legales; "Film", "SoundRecording", "Performance", "Art" o "Interview" para materiales audiovisuales, arte, presentaciones o entrevistas; "ElectronicSource" para software, dataset o repositorio; "Misc" solo si no encaja en otra categoria. Si aplica, conserva metadata especifica como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version y numberVolumes.`;
+
 type ApaBlock = {
     type: string;
     text: string;
@@ -402,7 +424,7 @@ export async function POST(req: Request) {
                     const prompt = `${actorSkill?.body ?? 'Actúa como un editor experto en estilo APA 7ª Edición...'}\n\nTEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):\n${currentTextChunk}`;
 
                     const rawActorResult = await invokeModel(
-                        'Eres un editor estructural experto en normas APA 7ª edición. Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura. Para cada bloque Reference incluye en metadata el campo "type" OBLIGATORIO: "JournalArticle" si hay revista con volumen/número, "Book" si hay editorial, "Report" si el autor es un organismo oficial, "InternetSite" si solo hay URL, "DocumentFromInternetSite" para documentos de organismos con URL.',
+                        `Eres un editor estructural experto en normas APA 7ª edición. Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura. ${REFERENCE_TYPE_INSTRUCTIONS}`,
                         prompt,
                         provider,
                         apiKey,
@@ -448,7 +470,7 @@ export async function POST(req: Request) {
                                 const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
                                 const verificationResult = await invokeModel(
-                                    'Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type (uno de: JournalArticle, Book, Report, InternetSite, DocumentFromInternetSite); si falta, infierelo del texto de la referencia.',
+                                    `Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type compatible con Word APA 7. ${REFERENCE_TYPE_INSTRUCTIONS}`,
                                     verificationPrompt,
                                     provider,
                                     apiKey,

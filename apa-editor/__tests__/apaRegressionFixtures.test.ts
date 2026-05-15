@@ -40,6 +40,84 @@ describe('APA regression fixtures', () => {
         expect(bibliographyXml).toContain('<b:SourceType>Report</b:SourceType>');
     });
 
+    it('should preserve Word APA XSL specialized source types and fields in bibliography xml', async () => {
+        const blocks = [
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'ConferenceProceedings',
+                    author: 'Garcia, M.',
+                    year: '2024',
+                    title: 'AI in learning',
+                    conferenceName: 'International Education Conference',
+                    pages: '10-18',
+                    url: 'https://example.com/conference',
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'Patent',
+                    author: 'Perez, A.',
+                    year: '2022',
+                    title: 'Adaptive document editor',
+                    patentNumber: 'US1234567',
+                    countryRegion: 'United States',
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'Case',
+                    title: 'Example v. Sample',
+                    year: '2020',
+                    court: 'Supreme Court',
+                    caseNumber: '123',
+                    reporter: 'U.S.',
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'Film',
+                    author: 'Lopez, C.',
+                    year: '2021',
+                    title: 'Research methods',
+                    productionCompany: 'Academic Films',
+                    countryRegion: 'Colombia',
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'Art',
+                    author: 'Rivera, D.',
+                    year: '1931',
+                    title: 'Mural study',
+                    medium: 'Painting',
+                    institution: 'Museum of Modern Art',
+                },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
+
+        expect(bibliographyXml).toContain('<b:SourceType>ConferenceProceedings</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:ConferenceName>International Education Conference</b:ConferenceName>');
+        expect(bibliographyXml).toContain('<b:SourceType>Patent</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:PatentNumber>US1234567</b:PatentNumber>');
+        expect(bibliographyXml).toContain('<b:SourceType>Case</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:Court>Supreme Court</b:Court>');
+        expect(bibliographyXml).toContain('<b:CaseNumber>123</b:CaseNumber>');
+        expect(bibliographyXml).toContain('<b:SourceType>Film</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:ProductionCompany>Academic Films</b:ProductionCompany>');
+        expect(bibliographyXml).toContain('<b:SourceType>Art</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:Artist>');
+        expect(bibliographyXml).toContain('<b:Medium>Painting</b:Medium>');
+    });
+
     it.each(apaReferenceFixtures)('should preserve xml fingerprint for fixture $id', async ({ raw, xmlContains = [] }) => {
         const blocks = [{ type: 'Reference', metadata: parseReferenceText(raw) }];
         const buffer = await generateApaDocxBuffer(blocks);

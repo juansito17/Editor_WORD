@@ -36,6 +36,7 @@ export type ReferenceMetadata = {
     type?: string;
     author?: string;                // string form (legacy / display)
     authors?: AuthorEntry[];        // structured form — preferred; eliminates splitAuthors() parsing
+    authorRole?: string;            // Word bibliography author role override
     year?: string;
     title?: string;
     publisher?: string;
@@ -52,6 +53,24 @@ export type ReferenceMetadata = {
     edition?: string;               // Book: raw edition label e.g. "3rd" or "3.ª"
     editionFormatted?: string;      // Book: pre-formatted edition string e.g. "(3rd ed.)" — overrides edition
     siteName?: string;              // InternetSite: name of the website (e.g. "CDC", "OMS")
+    medium?: string;
+    conferenceName?: string;
+    thesisType?: string;
+    institution?: string;
+    department?: string;
+    countryRegion?: string;
+    distributor?: string;
+    productionCompany?: string;
+    broadcaster?: string;
+    albumTitle?: string;
+    recordingNumber?: string;
+    theater?: string;
+    court?: string;
+    caseNumber?: string;
+    reporter?: string;
+    patentNumber?: string;
+    version?: string;
+    numberVolumes?: string;
 };
 
 const WORD_CITATION_LCID = '1033';
@@ -171,6 +190,30 @@ function normalizeSourceType(ref: ReferenceMetadata): string {
     const type = ref.type;
     const hasEdition = !!(ref.edition || ref.editionFormatted);
     const hasPublisher = !!ref.publisher;
+    const wordSourceTypes = new Set([
+        'Book',
+        'BookSection',
+        'JournalArticle',
+        'ArticleInAPeriodical',
+        'ConferenceProceedings',
+        'Report',
+        'SoundRecording',
+        'Performance',
+        'Art',
+        'DocumentFromInternetSite',
+        'InternetSite',
+        'Film',
+        'Interview',
+        'Patent',
+        'ElectronicSource',
+        'Case',
+        'Misc',
+    ]);
+
+    if (type && wordSourceTypes.has(type)) {
+        if ((type === 'InternetSite' || type === 'DocumentFromInternetSite') && hasEdition) return 'Book';
+        return type;
+    }
 
     switch (type) {
         case 'JournalArticle':
@@ -2170,7 +2213,12 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
             .ele('b:RefOrder').txt(String(index + 1)).up();
 
         if (ref.author) {
-            const authorNode = source.ele('b:Author').ele('b:Author');
+            const authorRoleByType: Record<string, string> = {
+                Art: 'Artist',
+                Interview: 'Interviewee',
+            };
+            const authorRole = ref.authorRole?.trim() || authorRoleByType[sourceType] || 'Author';
+            const authorNode = source.ele('b:Author').ele(`b:${authorRole}`);
             const authors = splitAuthors(String(ref.author));
             if (authors.some(author => author.corporate)) {
                 authorNode.ele('b:Corporate').txt(authors[0].corporate ?? '').up();
@@ -2226,6 +2274,30 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
         if (ref.issue) source.ele('b:Issue').txt(String(ref.issue)).up();
         if (ref.pages) source.ele('b:Pages').txt(String(ref.pages)).up();
         if (ref.url) source.ele('b:URL').txt(String(ref.url)).up();
+        const wordFieldMap: Array<[keyof ReferenceMetadata, string]> = [
+            ['medium', 'Medium'],
+            ['conferenceName', 'ConferenceName'],
+            ['thesisType', 'ThesisType'],
+            ['institution', 'Institution'],
+            ['department', 'Department'],
+            ['countryRegion', 'CountryRegion'],
+            ['distributor', 'Distributor'],
+            ['productionCompany', 'ProductionCompany'],
+            ['broadcaster', 'Broadcaster'],
+            ['albumTitle', 'AlbumTitle'],
+            ['recordingNumber', 'RecordingNumber'],
+            ['theater', 'Theater'],
+            ['court', 'Court'],
+            ['caseNumber', 'CaseNumber'],
+            ['reporter', 'Reporter'],
+            ['patentNumber', 'PatentNumber'],
+            ['version', 'Version'],
+            ['numberVolumes', 'NumberVolumes'],
+        ];
+        wordFieldMap.forEach(([metadataKey, xmlName]) => {
+            const value = ref[metadataKey];
+            if (value) source.ele(`b:${xmlName}`).txt(String(value)).up();
+        });
         
         if (ref.doi) {
             const cleanDoi = sanitizeDoi(ref.doi);

@@ -87,4 +87,53 @@ describe('reference evidence prompt rules', () => {
         expect(verifyReference).toContain('cobertura parcial');
         expect(batchReferences).toContain('continuar con startIndex/limit');
     });
+
+    it('editor prompt and tools expose specialized Word APA reference types', async () => {
+        const { buildMainEditorPrompt } = await import('../src/lib/prompts');
+        const tools = (await import('../src/config/tools.json')).default as Array<{ name: string; description: string }>;
+
+        const prompt = buildMainEditorPrompt({
+            webContext: '',
+            verifyContext: '',
+            doiContext: '',
+            skillContext: '',
+            longFormContext: '',
+            longFormDraftContext: '',
+            intentMessage: 'Corrige referencias especializadas',
+            effectiveMessage: 'Corrige referencias especializadas',
+            hasDocument: true,
+            sectionInfo: null,
+            editScope: 'references',
+            blocksJson: null,
+            blocks: [{ type: 'Reference', text: 'Example. (2024). Title. https://example.com' }],
+            agentRole: 'writer',
+        } as any);
+        const correctReferences = tools.find(tool => tool.name === 'correct_references')?.description ?? '';
+
+        for (const expected of ['ConferenceProceedings', 'Patent', 'Case', 'ElectronicSource', 'Film', 'Art', 'Interview']) {
+            expect(prompt).toContain(expected);
+            expect(correctReferences).toContain(expected);
+        }
+        for (const expectedField of ['conferenceName', 'patentNumber', 'court', 'medium', 'productionCompany', 'version']) {
+            expect(prompt).toContain(expectedField);
+            expect(correctReferences).toContain(expectedField);
+        }
+    });
+
+    it('reference skills teach the same specialized SourceType vocabulary', async () => {
+        const { findSkill } = await import('../src/lib/skills');
+        const skills = [
+            findSkill('internal_structurer_actor')?.body ?? '',
+            findSkill('internal_structurer_evaluator')?.body ?? '',
+            findSkill('internal_reference_corrector')?.body ?? '',
+            findSkill('internal_specialized_references')?.body ?? '',
+        ].join('\n');
+
+        for (const expected of ['APASeventhEdition.xsl', 'ConferenceProceedings', 'Patent', 'Case', 'ElectronicSource', 'Art']) {
+            expect(skills).toContain(expected);
+        }
+        for (const expectedField of ['conferenceName', 'patentNumber', 'court', 'medium', 'productionCompany']) {
+            expect(skills).toContain(expectedField);
+        }
+    });
 });

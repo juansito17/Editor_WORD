@@ -334,6 +334,8 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'REGLA MÁS IMPORTANTE: Debes revisar TODAS las referencias proporcionadas en el contexto. Para cada una, verifica formato APA 7 completo: puntuación, cursivas, sentence case, orden de elementos, metadatos, conectores entre autores, y consistencia texto/metadata. Si una referencia ya está correcta, no generes update para ella, pero DEBES haberla revisado. Las referencias marcadas needsReview=true son prioritarias.',
         'Debes corregir la lista final de referencias del documento usando APA 7.',
         'Corrige puntuación, orden de elementos, uso de cursivas, capitalización, metadatos y consistencia entre texto y metadata.',
+        'metadata.type debe usar tipos compatibles con Word APA 7 / APASeventhEdition.xsl: Book, BookSection, JournalArticle, ArticleInAPeriodical, ConferenceProceedings, Report, SoundRecording, Performance, Art, DocumentFromInternetSite, InternetSite, Film, Interview, Patent, ElectronicSource, Case o Misc.',
+        'Para fuentes especializadas conserva campos como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, recordingNumber, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version, numberVolumes y authorRole cuando existan o sean inferibles sin inventar datos.',
         'Regla crítica: si metadata.author contiene varios autores personales, devuélvelo en forma canónica para procesamiento interno, por ejemplo "Laudon, K. C., Traver, C. G."; no uses "y" ni "&" dentro de metadata.author.',
         'No toques bloques que no sean Reference.',
         'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',

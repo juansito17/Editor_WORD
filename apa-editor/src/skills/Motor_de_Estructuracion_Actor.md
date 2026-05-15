@@ -66,7 +66,7 @@ Debes usar los siguientes tipos: "TitlePage", "Abstract", "Title", "Heading1", "
 
 7. **REFERENCIAS:**
    - Cada entrada es un bloque "Reference" con metadatos completos. El campo `metadata` DEBE incluir:
-     - `type`: **OBLIGATORIO.** Usa `"JournalArticle"` si hay revista con volumen/número/páginas; `"Book"` si hay editorial (Pearson, Springer, McGraw-Hill, etc.); `"BookSection"` si es un capítulo de libro editado (formato "In Editor (Ed.), *Título del libro*"); `"Report"` si el texto dice informe/reporte/guidelines o el autor es un organismo (OMS, OPS, MINSAL, APA, etc.); `"InternetSite"` si solo hay URL sin editorial; `"DocumentFromInternetSite"` para documentos de organismos con URL.
+     - `type`: **OBLIGATORIO.** Usa tipos compatibles con Word APA 7 / `APASeventhEdition.xsl`: `"Book"`, `"BookSection"`, `"JournalArticle"`, `"ArticleInAPeriodical"`, `"ConferenceProceedings"`, `"Report"`, `"SoundRecording"`, `"Performance"`, `"Art"`, `"DocumentFromInternetSite"`, `"InternetSite"`, `"Film"`, `"Interview"`, `"Patent"`, `"ElectronicSource"`, `"Case"` o `"Misc"`. Usa `"JournalArticle"` si hay revista academica con volumen/número/páginas; `"ArticleInAPeriodical"` para periódico, revista no académica o blog periódico; `"Book"` si hay editorial; `"BookSection"` para capítulo de libro editado; `"ConferenceProceedings"` para ponencia/actas; `"Report"` para informe, tesis o documento institucional; `"InternetSite"` para página web; `"DocumentFromInternetSite"` para documentos web de organismos; `"ElectronicSource"` para software, dataset o repositorio; `"Patent"` para patentes; `"Case"` para jurisprudencia; `"Film"`, `"SoundRecording"`, `"Performance"`, `"Art"` o `"Interview"` para audiovisuales, arte, presentaciones o entrevistas; `"Misc"` solo si no encaja en lo anterior.
      - `author`: apellido(s) e inicial(es) de todos los autores (Ej: `"García, J. A., & López, M."`).
      - `year`: año de publicación. Si no hay año visible, usa `"s.f."` (sin fecha).
      - `title`: título del artículo/libro/informe. NO incluyas cursivas, asteriscos ni etiquetas de formato.
@@ -78,6 +78,7 @@ Debes usar los siguientes tipos: "TitlePage", "Abstract", "Title", "Heading1", "
      - `url`: URL completa (solo si no hay DOI).
      - `editor`: nombre(s) del editor(es) del libro (solo para `BookSection`, p. ej. `"M. López & R. Pérez"`).
      - `bookTitle`: título del libro contenedor (solo para `BookSection`, sin cursivas ni asteriscos).
+     - Campos especializados si aplican: `conferenceName`, `thesisType`, `institution`, `department`, `medium`, `productionCompany`, `broadcaster`, `albumTitle`, `recordingNumber`, `theater`, `court`, `caseNumber`, `reporter`, `patentNumber`, `countryRegion`, `distributor`, `version`, `numberVolumes`, `authorRole`.
    - **CRÍTICO:** El campo `text` de cada bloque "Reference" debe contener la cadena bibliográfica completa y legible (Ej: "Laudon, K. C., & Traver, C. G. (2021). *E-commerce*. Pearson.").
    - No incluyas el encabezado "Referencias" más de una vez.
    - No conserves etiquetas HTML como `<i>`, `<em>`, `<b>` o similares dentro del texto de las referencias.
