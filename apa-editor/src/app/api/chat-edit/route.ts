@@ -1,4 +1,4 @@
-﻿import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery, isGeminiSearchCooldownActive } from '@/lib/referenceTools';
+import { verifyUrls, resolveDoi, buildApaFromCrossRef, searchCrossRefByBibliographicQuery, isGeminiSearchCooldownActive } from '@/lib/referenceTools';
 import { prepareHistory } from '@/lib/historyUtils';
 import { warn, info } from '@/lib/logger';
 import { cleanSchemaForGemini } from '@/lib/geminiSchema';
@@ -3728,11 +3728,11 @@ async function planToolCallsWithOllama(
     const toolList = availableTools.map(t => `- ${t.name}: ${t.description}`).join('\n');
     const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) +
         `\n\nHERRAMIENTAS DISPONIBLES:\n${toolList}\n\n` +
-        `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningÃºn texto antes ni despuÃ©s, sin markdown.\n` +
+        `Tu respuesta debe ser EXCLUSIVAMENTE el array JSON, sin ningún texto antes ni después, sin markdown.\n` +
         `Formato exacto: [{"name":"tool_name","args":{}}]\n` +
         `Si no se necesita ninguna herramienta: []\n` +
-        `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada mÃ¡s.`;
-    const systemPrompt = 'Eres un planificador ESTÃ TICO de herramientas. Tu Ãºnica funciÃ³n es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni despuÃ©s, sin markdown.';
+        `IMPORTANTE: Tu primera respuesta debe comenzar con [ y terminar con ]. Nada más.`;
+    const systemPrompt = 'Eres un planificador ESTÁTICO de herramientas. Tu única función es ANALIZAR el mensaje del usuario y devolver un array JSON con los nombres de las acciones que el editor necesita preparar. Solo analiza el texto y devuelve JSON. Tu respuesta: SOLO el array JSON, sin texto antes ni después, sin markdown.';
 
     try {
         info(`[planner] Ollama model=${ollamaModelId?.trim() || 'default'}`);
@@ -5070,7 +5070,6 @@ export function shouldRetryPlainTextNoEdit(params: {
 }): boolean {
     return !params.reviewOnly
         && params.hasBlocks
-        && !params.blocksModifiedByTools
         && params.text.trim().length > 0
         && !params.text.includes('---JSON---')
         && params.loopCount < params.loopLimit - 1;
@@ -5505,6 +5504,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     const toolWarnings: string[] = [];
     let warningRepairAttempts = 0;
     const MAX_WARNING_REPAIR_ATTEMPTS = 2;
+    let emptyResponseRetries = 0;
+    const MAX_EMPTY_RESPONSE_RETRIES = 2;
     const readBlockCoverage = new Set<number>();
     const inspectionToolNames = new Set(['read_blocks', 'search_document', 'grep_search', 'get_document_stats']);
     // Active research tools gather NEW information — they don't count as passive inspection
@@ -5734,25 +5735,45 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             }
 
             // If the LLM generated no meaningful text and didn't call tools,
-            // it may be stuck or lost in context. Retry once with a nudge.
+            // it may be stuck or lost in context. Retry up to MAX_EMPTY_RESPONSE_RETRIES times.
             if (!trimmedBuffer && loopCount > 0) {
-                warn(`[single-loop] Ronda ${loopCount + 1}: LLM no generó texto ni herramientas — inyectando recordatorio y reintentando`);
-                messages.push({
-                    role: 'user',
-                    content: [
-                        '[RECORDATORIO] No se recibió tu respuesta. Debes generar AHORA el resultado final.',
-                        '',
-                        'Formato requerido:',
-                        '```',
-                        '---JSON---',
-                        finalJsonShape,
-                        '---EXPLICACIÓN---',
-                        'Tu explicación aquí.',
-                        '```',
-                        '',
-                        'NO llames herramientas en esta ronda. Solo genera el JSON y la explicación.',
-                    ].join('\n'),
-                });
+                emptyResponseRetries++;
+                if (emptyResponseRetries > MAX_EMPTY_RESPONSE_RETRIES) {
+                    // LLM is stuck in a pure-thinking loop — force final output
+                    warn(`[single-loop] Ronda ${loopCount + 1}: LLM stuck after ${emptyResponseRetries} empty retries — forcing final response`);
+                    forceFinalNoTools = true;
+                    messages.push({
+                        role: 'user',
+                        content: [
+                            '[CIERRE FORZADO] Has generado respuestas vacías repetidamente.',
+                            'Debes generar AHORA el cierre final con los cambios ya aplicados. NO llames más herramientas.',
+                            '',
+                            'Formato obligatorio:',
+                            '---JSON---',
+                            '{"ops":[]}',
+                            '---EXPLICACIÓN---',
+                            'Resume los cambios ya realizados y cierra.',
+                        ].join('\n'),
+                    });
+                } else {
+                    warn(`[single-loop] Ronda ${loopCount + 1}: LLM no generó texto ni herramientas — inyectando recordatorio y reintentando (intento ${emptyResponseRetries}/${MAX_EMPTY_RESPONSE_RETRIES})`);
+                    messages.push({
+                        role: 'user',
+                        content: [
+                            '[RECORDATORIO] No se recibió tu respuesta. Debes generar AHORA el resultado final.',
+                            '',
+                            'Formato requerido:',
+                            '```',
+                            '---JSON---',
+                            finalJsonShape,
+                            '---EXPLICACIÓN---',
+                            'Tu explicación aquí.',
+                            '```',
+                            '',
+                            'NO llames herramientas en esta ronda. Solo genera el JSON y la explicación.',
+                        ].join('\n'),
+                    });
+                }
                 loopCount++;
                 continue;
             }
@@ -5770,13 +5791,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     role: 'user',
                     content: [
                         '[FORMATO ESTRUCTURADO REQUERIDO]',
-                        'Una respuesta en texto plano no modifica el documento.',
-                        'Si el documento debe cambiar, llama edit_document con operaciones concretas.',
-                        'Si decides no cambiarlo, cierra con:',
+                        blocksModifiedByTools 
+                            ? 'Ya has realizado cambios en el documento, pero tu respuesta actual está en texto plano.' 
+                            : 'Una respuesta en texto plano no modifica el documento.',
+                        'Para cerrar la tarea, DEBES usar el formato estructurado:',
                         '---JSON---',
                         '{"ops":[]}',
-                        '---EXPLICACION---',
-                        'Explica que no se aplicaron cambios y por que.',
+                        '---EXPLICACIÓN---',
+                        blocksModifiedByTools
+                            ? 'Proporciona una explicación DETALLADA y COMPLETA de todos los cambios realizados y los resultados finales.'
+                            : 'Explica detalladamente por qué no se aplicaron cambios y cuáles fueron tus hallazgos.',
                         'No cierres en texto plano.',
                     ].join('\n'),
                 });
@@ -6045,6 +6069,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             }));
 
             for (const { call, result, isError } of executedToolsNative) {
+                emptyResponseRetries = 0; // LLM called tools — reset stuck-detection counter
                 if (resultLooksModified(call.name, result)) {
                     blocksModifiedByTools = true;
                 }
@@ -6067,7 +6092,6 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     },
                 });
             }
-
             const responseContent = toolCallsThisTurn
                 .map((tc, i) => {
                     const resp = functionResponseParts[i]?.functionResponse?.response?.result ?? '';
@@ -6085,17 +6109,9 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const wrapUpNative = usedCorrectionTool || usedAuditTool
                 ? [
                     usedCorrectionTool ? '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.' : '✅ La auditoría se ejecutó correctamente.',
-                    '',
-                    'AHORA:',
-                    '- Si la tarea del usuario requiere OTRA herramienta de corrección (correct_references, fix_merged_words, enforce_parenthetical_citations), llámala AHORA.',
-                    '- Si necesitas INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto), usa edit_document AHORA con TODAS las operaciones en una sola llamada.',
-                    '- Si YA aplicaste todos los cambios necesarios, genera el resultado final:',
-                    '```',
-                    '---JSON---',
-                    '{ "ops": [] }',
                     '---EXPLICACIÓN---',
-                    'Describe qué corrigió cada herramienta y el resultado.',
-                    '```',
+                    'Proporciona una explicación DETALLADA y COMPLETA de qué corrigió cada herramienta, qué hallazgos hubo en la auditoría y el resultado final.',
+                    'No cierres en texto plano.',
                     '',
                     usedCorrectionTool
                         ? 'No sigas investigando si ya tienes los datos para editar. Usa edit_document.'
@@ -6272,7 +6288,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     '---JSON---',
                     '{"ops":[]}',
                     '---EXPLICACIÓN---',
-                    'Resume con precision que se agrego o cambio, y menciona que no hiciste verificacion adicional si no la hiciste.',
+                    'Proporciona una explicación DETALLADA y COMPLETA de todos los cambios realizados (agregados o modificados), las fuentes verificadas y cualquier limitación o punto que no se pudo validar.',
                 ].join('\n'),
             });
         }

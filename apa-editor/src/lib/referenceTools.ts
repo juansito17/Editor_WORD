@@ -343,11 +343,10 @@ let pdfJsStandardFontDataPath: string | null = null;
 
 async function loadPdfJsModule(): Promise<any> {
   if (!pdfJsModulePromise) {
-    pdfJsModulePromise = import('pdfjs-dist/legacy/build/pdf.mjs').then(pdfjs => {
-      const workerPath = require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
-      pdfjs.GlobalWorkerOptions.workerSrc = require('node:url').pathToFileURL(workerPath).href;
-      return pdfjs;
-    }).catch((err) => {
+    // In Node.js environment with pdfjs-dist 5.x, we use the legacy build for better compatibility.
+    // We don't set workerSrc and use disableWorker: true to run on the main thread,
+    // avoiding module resolution issues with Turbopack/Next.js workers.
+    pdfJsModulePromise = import('pdfjs-dist/legacy/build/pdf.mjs').catch((err) => {
       pdfJsModulePromise = null;
       throw err;
     });
@@ -360,23 +359,14 @@ function resolvePdfJsStandardFontDataPath(): string {
     try {
       const pdfJsPackageJsonPath = require.resolve("pdfjs-dist/package.json");
       const fontsDir = path.join(path.dirname(pdfJsPackageJsonPath), "standard_fonts");
-      // PDF.js strictly requires a trailing forward slash. 
-      // In Node.js, absolute paths often need the file:// protocol to be correctly loaded as URLs.
-      let normalizedPath = fontsDir.replace(/\\/g, '/');
-      if (!normalizedPath.endsWith('/')) normalizedPath += '/';
-      
-      if (normalizedPath.startsWith('/')) {
-        pdfJsStandardFontDataPath = `file://${normalizedPath}`;
-      } else if (/^[a-zA-Z]:/.test(normalizedPath)) {
-        pdfJsStandardFontDataPath = `file:///${normalizedPath}`;
-      } else {
-        pdfJsStandardFontDataPath = normalizedPath;
-      }
+      // Use absolute file:// URL for standard fonts to ensure pdf.js can find them in all environments.
+      const url = require('node:url').pathToFileURL(fontsDir).toString();
+      pdfJsStandardFontDataPath = url.endsWith('/') ? url : `${url}/`;
     } catch {
       pdfJsStandardFontDataPath = "./node_modules/pdfjs-dist/standard_fonts/";
     }
   }
-  return pdfJsStandardFontDataPath;
+  return pdfJsStandardFontDataPath!;
 }
 
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
