@@ -19,6 +19,8 @@ export interface GeminiCostBreakdown {
     model: string;
     inputTokens: number;
     outputTokens: number;
+    cacheHitTokens: number;
+    billableInputTokens: number;
     inputCost: number;
     outputCost: number;
     totalCost: number;
@@ -74,10 +76,10 @@ const GEMINI_PRICING: Record<string, PricingTier[]> = {
         { upTo: null, input: 0.00, output: 0.00 },
     ],
     'deepseek-chat': [
-        { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.014 },
+        { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.0028 },
     ],
     'deepseek-reasoner': [
-        { upTo: null, input: 0.55, output: 2.19, cacheHit: 0.14 },
+        { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.0028 },
     ],
     'deepseek-v4-flash': [
         { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.0028 },
@@ -148,6 +150,8 @@ export function calculateGeminiCost(
         model,
         inputTokens,
         outputTokens,
+        cacheHitTokens,
+        billableInputTokens: Math.max(0, inputTokens - cacheHitTokens),
         inputCost: Math.round(inputCost * 1_000_000) / 1_000_000,
         outputCost: Math.round(outputCost * 1_000_000) / 1_000_000,
         totalCost: Math.round(totalCost * 1_000_000) / 1_000_000,

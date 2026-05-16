@@ -4,15 +4,16 @@
  * Emite ReasoningStep estructurados que el frontend puede mostrar en tiempo real.
  */
 
-export type ReasoningPhase = 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect';
+export type ReasoningPhase = 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect' | 'thought';
 export type StepOutcome = 'ok' | 'partial' | 'skipped' | 'failed';
-export type StepStatus = 'pending' | 'running' | 'completed' | 'skipped';
+export type StepStatus = 'pending' | 'running' | 'completed' | 'skipped' | 'failed';
 
 export interface ReasoningStep {
     phase: ReasoningPhase;
     stepIndex: number;
     label: string;
     detail: string;
+    fullText?: string;
     confidence?: number;    // 0-1, usado en skill_route
     toolName?: string;      // herramienta o skill involucrada
     outcome?: StepOutcome;  // se rellena tras la ejecución
@@ -95,4 +96,5 @@ export const PHASE_ICONS: Record<ReasoningPhase, string> = {
     execute: '▶',
     verify: '✓',
     reflect: '💭',
+    thought: 'thinking',
 };

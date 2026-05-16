@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
+import { AnimatePresence, motion } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -289,12 +290,18 @@ export function AssistantSidebar({
                       : null}
                     <MessageBody msg={msg} />
                     {msg.role === 'assistant' && msg.costInfo && (
-                      <div className="mt-1.5 pt-1.5 border-t border-neutral-100 text-[10px] text-neutral-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <span>ðŸ’° ${msg.costInfo.totalCost.toFixed(6)} USD</span>
-                        <span className="text-neutral-300">â€¢</span>
-                        <span>{msg.costInfo.inputTokens.toLocaleString()} entrada + {msg.costInfo.outputTokens.toLocaleString()} salida</span>
-                        <span className="text-neutral-300">â€¢</span>
-                        <span className="truncate max-w-[120px]" title={msg.costInfo.model}>{msg.costInfo.model}</span>
+                      <div className="mt-1.5 border-t border-neutral-100 pt-1.5 text-[10px] text-neutral-400">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="font-medium text-neutral-500">${msg.costInfo.totalCost.toFixed(6)} USD</span>
+                          <span className="text-neutral-300">-</span>
+                          <span className="truncate max-w-[150px]" title={msg.costInfo.model}>{msg.costInfo.model}</span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span>{msg.costInfo.inputTokens.toLocaleString()} entrada</span>
+                          <span>{msg.costInfo.outputTokens.toLocaleString()} salida</span>
+                          <span>{(msg.costInfo.cacheHitTokens ?? 0).toLocaleString()} cache</span>
+                          <span>{(msg.costInfo.billableInputTokens ?? Math.max(0, msg.costInfo.inputTokens - (msg.costInfo.cacheHitTokens ?? 0))).toLocaleString()} entrada facturable</span>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -467,6 +474,251 @@ function MessageProcessCard({
   setExpandedThoughts: React.Dispatch<React.SetStateAction<Set<number>>>;
 }) {
   const isOpen = expandedThoughts.has(index);
+  const baseSteps: ReasoningStep[] = msg.reasoningSteps ?? [];
+  const msgFinished = typeof msg.content === 'string' &&
+    msg.content !== '' &&
+    msg.content !== '__thinking__' &&
+    msg.content !== '__searching__' &&
+    msg.content !== '__checkpoint__';
+
+  const baseHasThoughts = baseSteps.some(step => step.phase === 'thought');
+  const maxBaseStepIndex = baseSteps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
+  const fallbackThoughtSteps: ReasoningStep[] = baseHasThoughts
+    ? []
+    : (msg.thoughts ?? []).map((thought, thoughtIdx) => ({
+        phase: 'thought' as const,
+        stepIndex: maxBaseStepIndex + 0.01 + thoughtIdx / 100,
+        label: `Pensamiento ${thoughtIdx + 1}`,
+        detail: summarizeProcessText(repairVisibleText(thought), 180),
+        fullText: thought,
+        status: 'completed' as const,
+        outcome: 'ok' as const,
+      }));
+  const liveThinkingStep: ReasoningStep[] = msg.thinkingStream && msg.content === '__thinking__'
+    ? [{
+        phase: 'thought',
+        stepIndex: maxBaseStepIndex + fallbackThoughtSteps.length + 0.05,
+        label: 'Pensando...',
+        detail: summarizeProcessText(repairVisibleText(msg.thinkingStream), 180),
+        fullText: msg.thinkingStream,
+        status: 'running',
+      }]
+    : [];
+  const steps = [...baseSteps, ...fallbackThoughtSteps, ...liveThinkingStep].sort((a, b) => a.stepIndex - b.stepIndex);
+  const { counts, activeStep, headerLabel, totalCount } = getProcessSummary(steps, msgFinished, msg.taskPlan);
+  const safeHeaderLabel = repairVisibleText(headerLabel);
+  const safeActiveDetail = repairVisibleText(activeStep?.detail);
+  const hasRunning = counts.running > 0;
+  const hasPending = counts.pending > 0;
+  const hasFailures = counts.failed > 0;
+  const planCount = msg.taskPlan?.steps.length ?? 0;
+  const processTone = hasFailures
+    ? 'text-amber-700'
+    : hasRunning
+      ? 'text-blue-600'
+      : hasPending
+        ? 'text-sky-600'
+        : 'text-neutral-600';
+
+  return (
+    <div className="mb-2 overflow-hidden border-b border-slate-200 bg-white text-xs">
+      <button
+        type="button"
+        onClick={() => setExpandedThoughts(prev => {
+          const next = new Set(prev);
+          if (next.has(index)) next.delete(index);
+          else next.add(index);
+          return next;
+        })}
+        className="group flex w-full cursor-pointer select-none items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-slate-50"
+      >
+        {hasFailures ? (
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-50 text-[11px] font-semibold text-amber-600">!</span>
+        ) : hasRunning ? (
+          <span className="shrink-0 inline-block h-4 w-4 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+        ) : hasPending ? (
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center text-sky-500">
+            <span className="h-1.5 w-1.5 rounded-full bg-current" />
+          </span>
+        ) : (
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+            <Check className="h-3 w-3 stroke-[3]" />
+          </span>
+        )}
+
+        <div className="min-w-0 flex-1">
+          <div className={`truncate font-medium ${processTone}`}>{safeHeaderLabel}</div>
+          {(activeStep?.detail || totalCount > 0 || planCount > 0) && (
+            <div className="truncate text-[10px] text-neutral-400">
+              {activeStep?.detail
+                ? safeActiveDetail
+                : totalCount > 0
+                  ? `${counts.completed} listo${counts.completed !== 1 ? 's' : ''} - ${counts.pending} pendiente${counts.pending !== 1 ? 's' : ''}${counts.failed > 0 ? ` - ${counts.failed} alerta${counts.failed !== 1 ? 's' : ''}` : ''}`
+                  : `${planCount} paso${planCount !== 1 ? 's' : ''} planificado${planCount !== 1 ? 's' : ''}`}
+            </div>
+          )}
+        </div>
+
+        <span className="shrink-0 text-[10px] tabular-nums text-neutral-400">{totalCount > 0 ? totalCount : planCount}</span>
+        <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-neutral-400 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+      </button>
+
+      <AnimatePresence initial={false}>
+        {isOpen && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
+            className="overflow-hidden"
+          >
+            <div className="border-t border-slate-100 px-3 pb-3 pt-2">
+              {msg.taskPlan && (
+                <div className="mb-3">
+                  <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
+                    <span className="font-semibold uppercase tracking-wide">Plan</span>
+                    <span>{msg.taskPlan.steps.length} paso{msg.taskPlan.steps.length !== 1 ? 's' : ''}</span>
+                    <span>-</span>
+                    <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteración estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
+                    {msg.taskPlan.selectedSkills.length > 0 && (
+                      <>
+                        <span>-</span>
+                        <span>{msg.taskPlan.selectedSkills.length} habilidad{msg.taskPlan.selectedSkills.length !== 1 ? 'es' : ''}</span>
+                      </>
+                    )}
+                  </div>
+                  {msg.taskPlan.steps.length > 0 && (
+                    <ol className="space-y-1 text-[10px] text-neutral-500">
+                      {msg.taskPlan.steps.slice(0, 6).map((planStep, planIdx) => (
+                        <li key={planIdx} className="flex gap-2">
+                          <span className="w-4 shrink-0 tabular-nums text-neutral-300">{planIdx + 1}</span>
+                          <span className="min-w-0 flex-1">{repairVisibleText(planStep)}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+
+              {steps.length > 0 && (
+                <div className="relative">
+                  <div className="absolute bottom-2 left-[7px] top-2 w-px bg-slate-200" />
+                  <div className="space-y-2">
+                    {steps.map((step, stepIdx) => {
+                      const safeStepLabel = repairVisibleText(step.label);
+                      const safeStepDetail = repairVisibleText(step.detail);
+                      const safeFullText = repairVisibleText(step.fullText);
+                      const state = getDisplayStepState(step, msgFinished);
+                      const isThoughtStep = step.phase === 'thought';
+                      const phaseChanged = stepIdx === 0 || steps[stepIdx - 1]?.phase !== step.phase;
+                      const markerClass = isThoughtStep
+                        ? 'border-indigo-300 bg-indigo-50 text-indigo-500'
+                        : state === 'failed'
+                          ? 'border-amber-400 bg-amber-50 text-amber-600'
+                          : state === 'running'
+                            ? 'border-blue-500 bg-blue-50 text-blue-600'
+                            : state === 'completed'
+                              ? 'border-emerald-500 bg-emerald-50 text-emerald-600'
+                              : 'border-neutral-300 bg-white text-neutral-400';
+                      const textColor = isThoughtStep
+                        ? 'text-indigo-700'
+                        : state === 'failed'
+                          ? 'text-amber-700'
+                          : state === 'running'
+                            ? 'text-blue-700'
+                            : 'text-neutral-700';
+
+                      return (
+                        <motion.div
+                          key={`${step.stepIndex}-${stepIdx}`}
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.16, delay: Math.min(stepIdx * 0.015, 0.12) }}
+                          className="relative pl-6"
+                        >
+                          {phaseChanged && (
+                            <div className="mb-1 text-[9px] font-semibold uppercase tracking-wide text-slate-400">
+                              {getPhaseLabel(step.phase)}
+                            </div>
+                          )}
+                          <div className={`absolute left-0 top-4 z-10 flex h-3.5 w-3.5 items-center justify-center rounded-full border ${markerClass}`}>
+                            {isThoughtStep ? (
+                              <Brain className="h-2.5 w-2.5" />
+                            ) : state === 'failed' ? (
+                              <span className="text-[9px] font-bold leading-none">!</span>
+                            ) : state === 'running' ? (
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                            ) : state === 'completed' ? (
+                              <Check className="h-2.5 w-2.5 stroke-[3]" />
+                            ) : (
+                              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 pb-1">
+                            <div className={`flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] font-medium ${textColor}`}>
+                              <span className="truncate">{safeStepLabel}</span>
+                              {state === 'running' && (
+                                <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-pulse" />
+                              )}
+                              {step.toolName && (
+                                <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] text-slate-500">
+                                  <Wrench className="h-2.5 w-2.5 shrink-0" />
+                                  <span className="truncate">{formatToolName(step.toolName)}</span>
+                                </span>
+                              )}
+                            </div>
+
+                            {safeStepDetail && (
+                              isThoughtStep ? (
+                                <details className="group mt-1">
+                                  <summary className="flex cursor-pointer select-none items-center gap-1 text-[10px] text-indigo-500 transition-colors hover:text-indigo-700 list-none">
+                                    <span className="min-w-0 flex-1 truncate">{summarizeProcessText(safeStepDetail, 150)}</span>
+                                    {safeFullText && (
+                                      <span className="shrink-0 text-[9px] tabular-nums text-indigo-300">{safeFullText.length.toLocaleString()} car.</span>
+                                    )}
+                                    <ChevronDown className="h-3 w-3 shrink-0 text-indigo-300 transition-transform duration-200 group-open:rotate-180" />
+                                  </summary>
+                                  <div className="mt-1 max-h-44 overflow-y-auto rounded-md bg-indigo-50/60 px-2 py-1.5 text-[10px] leading-relaxed text-slate-600 whitespace-pre-wrap">
+                                    {safeFullText || safeStepDetail}
+                                    {state === 'running' && (
+                                      <span className="ml-0.5 inline-block h-3 w-1 bg-indigo-400 align-middle animate-pulse" />
+                                    )}
+                                  </div>
+                                </details>
+                              ) : (
+                                <p title={safeStepDetail} className={`mt-0.5 text-[10px] leading-relaxed ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'}`}>
+                                  {summarizeProcessText(safeStepDetail, 180)}
+                                </p>
+                              )
+                            )}
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function _LegacyMessageProcessCard({
+  index,
+  msg,
+  expandedThoughts,
+  setExpandedThoughts,
+}: {
+  index: number;
+  msg: ChatMessage;
+  expandedThoughts: Set<number>;
+  setExpandedThoughts: React.Dispatch<React.SetStateAction<Set<number>>>;
+}) {
+  const isOpen = expandedThoughts.has(index);
   const steps: ReasoningStep[] = msg.reasoningSteps ?? [];
   const msgFinished = typeof msg.content === 'string' &&
     msg.content !== '' &&
@@ -488,7 +740,7 @@ function MessageProcessCard({
         ? 'text-sky-600'
         : 'text-neutral-600';
 
-  // Orden estrictamente cronolÃ³gico
+  // Orden estrictamente cronológico
   const sortedSteps = [...steps].sort((a, b) => a.stepIndex - b.stepIndex);
   const groupedSteps = groupProcessSteps(sortedSteps);
 
@@ -509,7 +761,7 @@ function MessageProcessCard({
           ) : hasRunning ? (
             <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
           ) : hasPending ? (
-            <span className="shrink-0 text-sky-500 text-[11px]">â€¢</span>
+            <span className="shrink-0 text-sky-500 text-[11px]">•</span>
           ) : (
             <span className="shrink-0 text-emerald-500 text-[11px]">?</span>
           )}
@@ -537,7 +789,7 @@ function MessageProcessCard({
                 <span className="font-semibold uppercase tracking-wide text-neutral-400">Plan</span>
                 <span>{msg.taskPlan.steps.length} paso{msg.taskPlan.steps.length !== 1 ? 's' : ''}</span>
                 <span>-</span>
-                <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteraciÃ³n estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
+                <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteración estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
                 {msg.taskPlan.selectedSkills.length > 0 && (
                   <>
                     <span>-</span>
@@ -576,7 +828,7 @@ function MessageProcessCard({
 
                       const isLast = stepIdx === sortedSteps.length - 1;
 
-                      // Iconos y colores segÃºn el estado
+                      // Iconos y colores según el estado
                       const statusColor = isThoughtStep
                         ? 'bg-indigo-50 border-indigo-300 text-indigo-500'
                         : state === 'failed'
@@ -599,7 +851,7 @@ function MessageProcessCard({
 
                       return (
                         <div key={`${step.stepIndex}-${stepIdx}`} className="relative flex items-start gap-2.5 rounded-md border border-slate-200 bg-white px-2.5 py-2">
-                          {/* Columna izquierda: Icono y lÃ­nea */}
+                          {/* Columna izquierda: Icono y línea */}
                           <div className="relative flex flex-col items-center w-5 shrink-0">
                             <div className={`flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] ${statusColor} z-10 bg-white`}>
                               {isThoughtStep ? (
@@ -668,7 +920,7 @@ function MessageProcessCard({
             <details className="pt-2 border-t border-slate-100 mt-2 group">
               <summary className="flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none list-none hover:text-slate-700 transition-colors">
                 <Brain className="h-3 w-3 shrink-0" />
-                <span>Detalle del anÃ¡lisis - {msg.thoughts.reduce((sum, thought) => sum + thought.length, 0).toLocaleString()} caracteres</span>
+                <span>Detalle del análisis - {msg.thoughts.reduce((sum, thought) => sum + thought.length, 0).toLocaleString()} caracteres</span>
                 <ChevronDown className="ml-auto h-3 w-3 transition-transform group-open:rotate-180" />
               </summary>
               <div className="mt-2 max-h-56 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2">
@@ -721,7 +973,7 @@ function getPhaseLabel(phase: ReasoningStep['phase']) {
 function summarizeProcessText(value: string, limit: number) {
   const compact = value.replace(/\s+/g, ' ').trim();
   if (compact.length <= limit) return compact;
-  return `${compact.slice(0, Math.max(0, limit - 1)).trimEnd()}â€¦`;
+  return `${compact.slice(0, Math.max(0, limit - 1)).trimEnd()}...`;
 }
 
 function formatToolName(name: string) {
@@ -754,7 +1006,7 @@ function ThinkingStreamPanel({ text, isActive }: { text: string; isActive: boole
         {isActive ? (
           <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin" />
         ) : (
-          <span className="shrink-0 text-emerald-500 text-[12px]">âœ“</span>
+          <Check className="h-3 w-3 shrink-0 text-emerald-500" />
         )}
         <span className="flex-1 text-left truncate">
           {isActive ? 'Pensando...' : 'Pensamiento completado'}
@@ -781,13 +1033,13 @@ function ThinkingStreamPanel({ text, isActive }: { text: string; isActive: boole
 }
 
 /**
- * Corrige tablas markdown que el LLM escribe sin saltos de lÃ­nea entre filas.
+ * Corrige tablas markdown que el LLM escribe sin saltos de línea entre filas.
  * Solo aplica el fix seguro: "||" como delimitador de fila.
- * La reparaciÃ³n principal ocurre en el servidor (fixMarkdownTablesInText).
+ * La reparación principal ocurre en el servidor (fixMarkdownTablesInText).
  */
 function fixInlineMarkdownTables(text: string): string {
   if (!text.includes('|')) return text;
-  // "||" es un delimitador de fila en tablas inline (celda vacÃ­a entre dos pipes).
+  // "||" es un delimitador de fila en tablas inline (celda vacía entre dos pipes).
   // Es seguro porque "||" nunca aparece en texto normal.
   return text.replace(/\|\|/g, '|\n|');
 }
@@ -796,13 +1048,13 @@ function fixInlineMarkdownTables(text: string): string {
  * Normaliza markdown generado por el LLM para que ReactMarkdown lo renderice
  * correctamente:
  *
- * 1. Separa con lÃ­nea en blanco las lÃ­neas que empiezan con marcadores de
- *    bloque (**, ##, -, 1., >) cuando la lÃ­nea anterior no estÃ¡ vacÃ­a.
+ * 1. Separa con línea en blanco las líneas que empiezan con marcadores de
+ *    bloque (**, ##, -, 1., >) cuando la línea anterior no está vacía.
  *
- * 2. Inserta un espacio antes de ** o * que cierran inmediatamente despuÃ©s
+ * 2. Inserta un espacio antes de ** o * que cierran inmediatamente después
  *    de una URL. El autolinkeo GFM consume los asteriscos como parte del
- *    link si estÃ¡n pegados, rompiendo el bold/italic resultante.
- *    Ejemplo: "https://example.com/**" â†’ "https://example.com/ **"
+ *    link si están pegados, rompiendo el bold/italic resultante.
+ *    Ejemplo: "https://example.com/**" -> "https://example.com/ **"
  */
 function normalizeMarkdownForChat(text: string): string {
   if (!text) return text;
@@ -935,7 +1187,7 @@ function normalizeBrokenTableRows(rows: string[]): string[] {
     firstDataCell &&
     /^\d+\.?$/.test(firstDataCell)
   ) {
-    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.º |');
+    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.Âº |');
   }
 
   return normalizedRows;
@@ -996,22 +1248,22 @@ function normalizeGluedNumberedLists(text: string): string {
 function separateKnownSummaryTitles(text: string): string {
   const titles = [
     'Correcciones aplicadas',
-    'Referencias huÃ©rfanas eliminadas',
+    'Referencias huérfanas eliminadas',
     'URLs agregadas a referencias incompletas',
-    'CorrecciÃ³n de formato en cita',
+    'Corrección de formato en cita',
     'Todo en regla.',
   ];
 
   return titles.reduce((current, title) => {
     const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return current
-      .replace(new RegExp(`([^\\n])(${escaped})(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘])`, 'g'), '$1\n\n$2')
-      .replace(new RegExp(`(${escaped})(?=[A-ZÃÃ‰ÃÃ“ÃšÃ‘])`, 'g'), '$1\n\n');
+      .replace(new RegExp(`([^\\n])(${escaped})(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜])`, 'g'), '$1\n\n$2')
+      .replace(new RegExp(`(${escaped})(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜])`, 'g'), '$1\n\n');
   }, text);
 }
 
 function separateClosingSummary(text: string): string {
-  return text.replace(/([a-zÃ¡Ã©Ã­Ã³ÃºÃ±])Todo en regla\./gi, '$1\n\nTodo en regla.');
+  return text.replace(/([a-zÃƒÂ¡ÃƒÂ©ÃƒÂ­ÃƒÂ³ÃƒÂºÃƒÂ±])Todo en regla\./gi, '$1\n\nTodo en regla.');
 }
 
 function convertTabbedBlocksToMarkdownTables(text: string): string {
@@ -1070,7 +1322,7 @@ function autolinkBareUrls(text: string): string {
 
 function normalizeBoldQuestionBlocks(text: string): string {
   return text
-    .replace(/([^\n])(\*\*¿)/g, '$1\n\n$2')
+    .replace(/([^\n])(\*\*Â¿)/g, '$1\n\n$2')
     .replace(/(\*\*[^*\n]+[?:]\*\*)(?=\S)/g, '$1\n\n')
     .split('\n')
     .map(line => {
@@ -1085,14 +1337,14 @@ export function normalizeChatMarkdown(text: string): string {
     .replace(/([^\n#])(\s*#{1,6}\s+)/g, '$1\n\n$2')
     .replace(/([^\n#])(\s*#{1,6})(?=[^#\s])/g, '$1\n\n$2')
     .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')
-    .replace(/([^\n])((?:Referencias huÃƒÂ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃƒÂ³n de formato en cita)(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜]))/g, '$1\n\n$2')
-    .replace(/((?:Referencias huÃƒÂ©rfanas eliminadas|URLs agregadas a referencias incompletas|CorrecciÃƒÂ³n de formato en cita))(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜])/g, '$1\n\n')
+    .replace(/([^\n])((?:Referencias huérfanas eliminadas|URLs agregadas a referencias incompletas|Corrección de formato en cita)(?=[A-ZÁÉÍÓÚÑ]))/g, '$1\n\n$2')
+    .replace(/((?:Referencias huérfanas eliminadas|URLs agregadas a referencias incompletas|Corrección de formato en cita))(?=[A-ZÁÉÍÓÚÑ])/g, '$1\n\n')
     .replace(
-      /(^|\n)(#{1,6}\s+\d+(?:\.\d+)*\.\s+[^\n:]{3,120}?)(Omisiones?:|Elementos?\s+sobrantes?:|Formato\/JerarquÃ­a:|Formato\/Jerarquia:|Contenido\s+general\s+conforme\.|JerarquÃ­a:|Jerarquia:|Conforme\.)/g,
+      /(^|\n)(#{1,6}\s+\d+(?:\.\d+)*\.\s+[^\n:]{3,120}?)(Omisiones?:|Elementos?\s+sobrantes?:|Formato\/Jerarquía:|Formato\/Jerarquia:|Contenido\s+general\s+conforme\.|Jerarquía:|Jerarquia:|Conforme\.)/g,
       '$1$2\n\n$3',
     )
     .replace(/([.!?])(\s*#{1,6}\s+\d)/g, '$1\n\n$2')
-    .replace(/([.!?])((?:Omisiones?|Elementos?\s+sobrantes?|Formato\/JerarquÃ­a|Formato\/Jerarquia|JerarquÃ­a|Jerarquia|Conforme):)/g, '$1\n\n$2')
+    .replace(/([.!?])((?:Omisiones?|Elementos?\s+sobrantes?|Formato\/Jerarquía|Formato\/Jerarquia|Jerarquía|Jerarquia|Conforme):)/g, '$1\n\n$2')
     .replace(/\n{3,}/g, '\n\n');
 }
 
@@ -1134,7 +1386,7 @@ function splitChatTables(text: string): ChatContentPart[] {
 
     let end = fixed.length;
     const afterStart = fixed.slice(start);
-    const nextSection = afterStart.search(/\n\s*(?:#{1,6}\s|\d+\.\s|[A-ZÃÃ‰ÃÃ“ÃšÃ‘][^\n]{0,80}:)/);
+    const nextSection = afterStart.search(/\n\s*(?:#{1,6}\s|\d+\.\s|[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜][^\n]{0,80}:)/);
     if (nextSection > 0) end = start + nextSection;
 
     const candidate = fixed.slice(start, end).trim();
@@ -1232,7 +1484,7 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
     return (
       <p className="leading-relaxed flex items-center gap-1.5 text-xs">
         <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
-        Generando grÃ¡fica con Python/matplotlib...
+        Generando gráfica con Python/matplotlib...
       </p>
     );
   }

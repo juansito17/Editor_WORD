@@ -39,6 +39,10 @@ export interface CostInfo {
   model: string;
   inputTokens: number;
   outputTokens: number;
+  cacheHitTokens?: number;
+  billableInputTokens?: number;
+  inputCost?: number;
+  outputCost?: number;
   totalCost: number;
   currency: string;
 }

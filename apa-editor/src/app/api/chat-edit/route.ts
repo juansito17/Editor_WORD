@@ -5546,6 +5546,23 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     };
     // Acumula resultados de herramientas de corrección para el resumen final dinámico
     const toolResultLog: { name: string; summary: string }[] = [];
+    let capturedUsageInfo: { model: string; usage: GeminiUsageMetadata } | null = null;
+    const accumulateUsage = (model: string, rawUsage: any) => {
+        const promptTokenCount = Number(rawUsage?.promptTokenCount ?? rawUsage?.input_tokens ?? rawUsage?.prompt_tokens ?? 0);
+        const candidatesTokenCount = Number(rawUsage?.candidatesTokenCount ?? rawUsage?.output_tokens ?? rawUsage?.completion_tokens ?? 0);
+        const totalTokenCount = Number(rawUsage?.totalTokenCount ?? rawUsage?.total_tokens ?? promptTokenCount + candidatesTokenCount);
+        const cacheHitTokens = Number(rawUsage?.cacheHitTokens ?? rawUsage?.prompt_cache_hit_tokens ?? rawUsage?.promptTokensDetails?.cachedTokens ?? 0);
+        if (!capturedUsageInfo || capturedUsageInfo.model !== model) {
+            capturedUsageInfo = {
+                model,
+                usage: { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0, cacheHitTokens: 0 },
+            };
+        }
+        capturedUsageInfo.usage.promptTokenCount += promptTokenCount;
+        capturedUsageInfo.usage.candidatesTokenCount += candidatesTokenCount;
+        capturedUsageInfo.usage.totalTokenCount += totalTokenCount;
+        capturedUsageInfo.usage.cacheHitTokens = (capturedUsageInfo.usage.cacheHitTokens ?? 0) + cacheHitTokens;
+    };
     const getReadCoverage = () => {
         const total = Array.isArray(blocks) ? blocks.length : 0;
         if (total === 0) return { complete: true, covered: 0, total: 0, nextMissing: 0 };
@@ -5575,7 +5592,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             await Promise.resolve(send({
                 reasoning_step: {
                     phase: 'plan',
-                    stepIndex: loopCount,
+                    stepIndex: 1000 + loopCount * 100,
                     label: `Ronda ${loopCount + 1}/${loopLimit}`,
                     detail: 'El LLM está decidiendo si necesita herramientas o generar la respuesta final...',
                     status: 'running',
@@ -5607,6 +5624,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         let streamTextChars = 0;
         let streamUsageCount = 0;
         let thoughtBuffer = ''; // Accumulate reasoning_content for DeepSeek thinking mode
+        let thinkingStartedForRound = false;
         const tStreamStart = Date.now();
 
         for await (const chunk of stream) {
@@ -5626,12 +5644,22 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 }
             } else if (chunk.startsWith('\x00THOUGHT\x00')) {
                 streamThoughtCount++;
-                thoughtBuffer += chunk.slice('\x00THOUGHT\x00'.length);
-                try { await send({ thinking_delta: chunk.slice('\x00THOUGHT\x00'.length) }); } catch { /* ignore */ }
+                const thoughtChunk = chunk.slice('\x00THOUGHT\x00'.length);
+                thoughtBuffer += thoughtChunk;
+                try {
+                    if (!thinkingStartedForRound) {
+                        thinkingStartedForRound = true;
+                        await send({ thinking_start: true });
+                    }
+                    await send({ thinking_delta: thoughtChunk });
+                } catch { /* ignore */ }
             } else if (chunk.startsWith('\x00USAGE\x00')) {
                 streamUsageCount++;
                 try {
-                    const usage = JSON.parse(chunk.slice('\x00USAGE\x00'.length));
+                    const usagePayload = JSON.parse(chunk.slice('\x00USAGE\x00'.length));
+                    const usage = usagePayload.usage ?? usagePayload;
+                    const usageModel = String(usagePayload.model ?? 'unknown');
+                    accumulateUsage(usageModel, usage);
                     info(`[single-loop] Ronda ${loopCount + 1}: usage — input=${usage.input_tokens ?? '?'} output=${usage.output_tokens ?? '?'} maxOutput=${usage.max_output_tokens ?? '?'}`);
                 } catch { /* ignore */ }
             } else {
@@ -5645,6 +5673,10 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         info(`[single-loop] Ronda ${loopCount + 1}: stream terminó — chunks=${streamChunkCount} tools=${streamToolCount} thoughts=${streamThoughtCount} usages=${streamUsageCount} textChars=${streamTextChars} duration=${streamDuration}ms`);
 
         // ── Text mode: scan for tool call markers ──
+        if (thinkingStartedForRound && thoughtBuffer) {
+            try { await send({ thinking_end: thoughtBuffer }); } catch { /* ignore */ }
+        }
+
         if (isTextMode && rawBuffer) {
             const parsed = parseTextToolCalls(rawBuffer);
             if (parsed.calls.length > 0) {
@@ -5838,7 +5870,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             await send({
                 reasoning_step: {
                     phase: 'reflect',
-                    stepIndex: loopCount,
+                    stepIndex: 1000 + loopCount * 100 + 90,
                     label: 'Generando respuesta final',
                     detail: 'El LLM tiene suficiente información. Escribiendo JSON y explicación...',
                     status: 'completed',
@@ -5853,7 +5885,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         await send({
             reasoning_step: {
                 phase: 'plan',
-                stepIndex: loopCount,
+                stepIndex: 1000 + loopCount * 100 + 10,
                 label: `${toolCallsThisTurn.length} herramienta(s) seleccionada(s)`,
                 detail: toolCallsThisTurn.map(tc => tc.name.replace(/_/g, ' ')).join(', '),
                 status: 'completed',
@@ -5898,7 +5930,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const executedTools = await Promise.all(toolCallsThisTurn.map(async (call, callIndex) => {
                 const t0 = Date.now();
                 const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
-                const toolStepIndex = loopCount * 1000 + callIndex + 1;
+                const toolStepIndex = 1000 + loopCount * 100 + 20 + callIndex;
                 await safeSend({
                     reasoning_step: {
                         phase: 'execute',
@@ -6027,7 +6059,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             const executedToolsNative = await Promise.all(toolCallsThisTurn.map(async (call, callIndex) => {
                 const t0 = Date.now();
                 const stepInfo = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
-                const toolStepIndex = loopCount * 1000 + callIndex + 1;
+                const toolStepIndex = 1000 + loopCount * 100 + 20 + callIndex;
                 await safeSendNative({
                     reasoning_step: {
                         phase: 'execute',
@@ -6356,6 +6388,25 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     // Debug: log what the LLM actually generated when the final text is empty
     if (!cleanText && textBuffer) {
         warn(`[single-loop] Final text became empty after stripping. Raw textBuffer (${textBuffer.length} chars): ${JSON.stringify(textBuffer.slice(0, 300))}`);
+    }
+
+    if (capturedUsageInfo) {
+        const costBreakdown = calculateGeminiCost(capturedUsageInfo.model, capturedUsageInfo.usage);
+        if (costBreakdown) {
+            await send({
+                cost_info: {
+                    model: costBreakdown.model,
+                    inputTokens: costBreakdown.inputTokens,
+                    outputTokens: costBreakdown.outputTokens,
+                    cacheHitTokens: costBreakdown.cacheHitTokens,
+                    billableInputTokens: costBreakdown.billableInputTokens,
+                    inputCost: costBreakdown.inputCost,
+                    outputCost: costBreakdown.outputCost,
+                    totalCost: costBreakdown.totalCost,
+                    currency: costBreakdown.currency,
+                },
+            });
+        }
     }
 
     return { text: cleanText, blocks: normalizeBlocksSpacing(blocks), toolCalls: allToolCalls, loopCount, exitReason, blocksModifiedByTools, toolWarnings };
@@ -7284,7 +7335,7 @@ export async function POST(req: Request) {
                                 toolName: aiSkill,
                                 outcome: 'ok',
                             });
-                            await send({ reasoning_step: skillRouteStep });
+                            await send({ reasoning_step: { ...skillRouteStep, stepIndex: 500 } });
                         }
 
                         let finalBlocks: any[] | null = null;
@@ -7314,7 +7365,7 @@ export async function POST(req: Request) {
                             detail: 'Respuesta generada con single-LLM-loop',
                             outcome: loopCompletionWarnings.length > 0 ? 'failed' : 'ok',
                         });
-                        await send({ reasoning_step: doneStep });
+                        await send({ reasoning_step: { ...doneStep, stepIndex: 9000 + loopCount } });
 
                         const warningsSuffix = opsWarnings.length > 0
                             ? '\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words). Si es otro cambio, verifica el texto exacto con read_blocks:\n' + opsWarnings.map((w: string) => `- ${w}`).join('\n')
@@ -8832,6 +8883,10 @@ export async function POST(req: Request) {
                                 model: costBreakdown.model,
                                 inputTokens: costBreakdown.inputTokens,
                                 outputTokens: costBreakdown.outputTokens,
+                                cacheHitTokens: costBreakdown.cacheHitTokens,
+                                billableInputTokens: costBreakdown.billableInputTokens,
+                                inputCost: costBreakdown.inputCost,
+                                outputCost: costBreakdown.outputCost,
                                 totalCost: costBreakdown.totalCost,
                                 currency: costBreakdown.currency,
                             },
@@ -8970,7 +9025,7 @@ export async function POST(req: Request) {
                         toolName: aiSelectedSkill,
                         outcome: 'ok',
                     });
-                    await send({ reasoning_step: skillRouteStep });
+                    await send({ reasoning_step: { ...skillRouteStep, stepIndex: 500 } });
 
                     // Soporte para el nuevo formato de operaciones quirúrgicas (ops)
                     // La IA devuelve ops[] en lugar del documento completo
