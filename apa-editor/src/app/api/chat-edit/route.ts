@@ -5588,11 +5588,12 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
         // ── Emit progress: LLM deciding ──
         info(`[single-loop] Ronda ${loopCount + 1}/${loopLimit}: consultando LLM...`);
+        const roundStepIndex = 1000 + loopCount * 100;
         try {
             await Promise.resolve(send({
                 reasoning_step: {
                     phase: 'plan',
-                    stepIndex: 1000 + loopCount * 100,
+                    stepIndex: roundStepIndex,
                     label: `Ronda ${loopCount + 1}/${loopLimit}`,
                     detail: 'El LLM está decidiendo si necesita herramientas o generar la respuesta final...',
                     status: 'running',
@@ -5673,6 +5674,21 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         info(`[single-loop] Ronda ${loopCount + 1}: stream terminó — chunks=${streamChunkCount} tools=${streamToolCount} thoughts=${streamThoughtCount} usages=${streamUsageCount} textChars=${streamTextChars} duration=${streamDuration}ms`);
 
         // ── Text mode: scan for tool call markers ──
+        try {
+            await send({
+                reasoning_step: {
+                    phase: 'plan',
+                    stepIndex: roundStepIndex,
+                    label: `Ronda ${loopCount + 1}/${loopLimit}`,
+                    detail: toolCallsThisTurn.length > 0
+                        ? `${toolCallsThisTurn.length} herramienta(s) seleccionada(s)`
+                        : 'La ronda terminó sin solicitar herramientas',
+                    status: 'completed',
+                    outcome: 'ok',
+                },
+            });
+        } catch { /* ignore */ }
+
         if (thinkingStartedForRound && thoughtBuffer) {
             try { await send({ thinking_end: thoughtBuffer }); } catch { /* ignore */ }
         }

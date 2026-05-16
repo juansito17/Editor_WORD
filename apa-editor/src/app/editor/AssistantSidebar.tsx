@@ -504,7 +504,11 @@ function MessageProcessCard({
         status: 'running',
       }]
     : [];
-  const steps = [...baseSteps, ...fallbackThoughtSteps, ...liveThinkingStep].sort((a, b) => a.stepIndex - b.stepIndex);
+  const rawSteps = [...baseSteps, ...fallbackThoughtSteps, ...liveThinkingStep].sort((a, b) => a.stepIndex - b.stepIndex);
+  const steps = rawSteps.map((step, stepIdx) => {
+    if (step.status !== 'running' || stepIdx === rawSteps.length - 1) return step;
+    return { ...step, status: 'completed' as const, outcome: step.outcome ?? 'ok' as const };
+  });
   const { counts, activeStep, headerLabel, totalCount } = getProcessSummary(steps, msgFinished, msg.taskPlan);
   const safeHeaderLabel = repairVisibleText(headerLabel);
   const safeActiveDetail = repairVisibleText(activeStep?.detail);
