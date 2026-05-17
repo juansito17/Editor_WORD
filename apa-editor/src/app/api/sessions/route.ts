@@ -33,6 +33,7 @@ type SessionSummary = {
   lastMessageAt?: number;
   favorite?: boolean;
   messageCount: number;
+  totalCost?: number;
   [key: string]: unknown;
 };
 
@@ -51,6 +52,7 @@ function sessionSummary(session: StoredSession): SessionSummary {
     lastMessageAt: session.lastMessageAt,
     favorite: session.favorite,
     messageCount: Array.isArray(session.chatThread) ? session.chatThread.length : 0,
+    totalCost: (session as any).totalCost,
   };
 }
 
@@ -107,6 +109,10 @@ function readSessionMeta(filePath: string): SessionSummary | null {
       const m = chunk.match(new RegExp(`"${key}"\\s*:\\s*(true|false)`));
       return m ? m[1] === 'true' : undefined;
     };
+    const extractFloat = (key: string): number | undefined => {
+      const m = chunk.match(new RegExp(`"${key}"\\s*:\\s*([0-9]+\\.[0-9]+)`));
+      return m ? Number(m[1]) : undefined;
+    };
 
     const id = extractStr('id');
     if (!id) return null;
@@ -120,6 +126,7 @@ function readSessionMeta(filePath: string): SessionSummary | null {
       lastMessageAt: extractNum('lastMessageAt') ?? stat.mtimeMs,
       favorite: extractBool('favorite'),
       messageCount: 0,
+      totalCost: extractFloat('totalCost'),
     };
   } catch {
     return null;

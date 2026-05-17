@@ -171,6 +171,7 @@ interface ChatSession {
   favorite?: boolean;
   claudeCodeSessionId?: string;
   codexSessionId?: string;
+  totalCost?: number;
 }
 
 interface CanvasRevision {
@@ -1222,6 +1223,10 @@ export default function Home() {
         favorite: existing?.favorite,
         claudeCodeSessionId: claudeCodeSessionId,
         codexSessionId: codexSessionId,
+        totalCost: Math.max(
+          existing?.totalCost ?? 0,
+          chatThread.reduce((sum, msg) => sum + (msg.costInfo?.totalCost ?? 0), 0)
+        ),
       };
       const idx = prev.findIndex(s => s.id === currentSessionId);
       const updated = idx >= 0
@@ -2183,7 +2188,7 @@ ${baseMsg}` : ''}`
               });
             }
 
-            // Costo de la solicitud (solo para proveedor gemini-api)
+            // Costo de la solicitud
             if (payload.cost_info) {
               setChatthread(prev => {
                 const next = [...prev];
@@ -2193,6 +2198,11 @@ ${baseMsg}` : ''}`
                 }
                 return next;
               });
+              // Acumular costo total en la sesión para que no se pierda al restaurar checkpoint
+              setSessions(prev => prev.map(s => {
+                if (s.id !== currentSessionId) return s;
+                return { ...s, totalCost: (s.totalCost ?? 0) + payload.cost_info.totalCost };
+              }));
             }
 
             // Guardar preferencias del usuario en memoria persistente (con categoría tipificada)
@@ -2956,6 +2966,15 @@ ${baseMsg}` : ''}`
                                 {' - '}
                                 {new Date(session.lastMessageAt ?? session.createdAt).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
                               </div>
+                              {(() => {
+                                const total = session.totalCost ?? session.chatThread?.reduce((sum, msg) => sum + (msg.costInfo?.totalCost ?? 0), 0) ?? 0;
+                                if (total <= 0) return null;
+                                return (
+                                  <div className="mt-0.5 text-[10px] font-medium text-amber-600">
+                                    ${total.toFixed(6)} USD total
+                                  </div>
+                                );
+                              })()}
                             </button>
 
                             <button
