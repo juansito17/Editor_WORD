@@ -1284,6 +1284,48 @@ describe('chat tool planner', () => {
         expect(result.text).toContain('Cierre final tras envio fallido');
     });
 
+    it('should classify edit_document security rejections as failed tool results', async () => {
+        const { detectRiskyDeleteInsertRewrite, resultLooksLikeToolError, runEditLoop } = await import('../src/app/api/chat-edit/route');
+        const riskyOps = [
+            ...Array.from({ length: 6 }, (_, index) => ({ op: 'delete', index })),
+            ...Array.from({ length: 6 }, (_, index) => ({ op: 'insert', after: index, block: { type: 'Reference', text: `Ref ${index}` } })),
+        ];
+
+        expect(detectRiskyDeleteInsertRewrite(riskyOps)).toContain('Edicion masiva riesgosa');
+        expect(resultLooksLikeToolError('ERROR DE SEGURIDAD: Edicion masiva riesgosa detectada')).toBe(true);
+
+        const llmProvider = {
+            async *stream() {
+                yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                    name: 'edit_document',
+                    args: { ops: [{ op: 'patch_text', search: 'x', replace: 'y' }] },
+                });
+            },
+            complete: vi.fn(),
+        };
+        const send = vi.fn();
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'ordena referencias' }],
+            tools: [{ name: 'edit_document', description: 'edit', parameters: { type: 'object' } }] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [{ type: 'Reference', text: 'B. (2024).' }],
+            maxLoops: 1,
+            send,
+            executeTool: vi.fn(async () => 'ERROR DE SEGURIDAD: Edicion masiva riesgosa detectada'),
+            mode: 'native',
+        });
+
+        expect(result.blocksModifiedByTools).toBe(false);
+        expect(result.toolWarnings.join('\n')).toContain('ERROR DE SEGURIDAD');
+        const editStep = send.mock.calls
+            .map(([payload]) => payload?.reasoning_step)
+            .find(step => step?.toolName === 'edit_document' && step?.status === 'completed');
+        expect(editStep?.outcome).toBe('failed');
+    });
+
     it('should emit distinct progress steps for repeated native tool calls in the same round', async () => {
         const { runEditLoop } = await import('../src/app/api/chat-edit/route');
         let streamCount = 0;

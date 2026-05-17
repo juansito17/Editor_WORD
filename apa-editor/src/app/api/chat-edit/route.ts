@@ -662,7 +662,7 @@ export function formatEditDocumentDetail(args?: Record<string, unknown>): string
     return `${ops.length} op${ops.length > 1 ? 's' : ''} · ${types.join(', ')}${Object.keys(typeCount).length > 2 ? '...' : ''}`;
 }
 
-function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
+export function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
     if (!Array.isArray(ops) || ops.length < 10) return null;
     const deletes = ops.filter(op => op?.op === 'delete');
     const inserts = ops.filter(op => op?.op === 'insert');
@@ -679,9 +679,13 @@ function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
     const mostlyReferences = insertedTypes.size === 1 && insertedTypes.has('Reference');
 
     if (contiguous || mostlyReferences || deletes.length + inserts.length >= Math.max(10, ops.length * 0.8)) {
-        return `Edicion masiva riesgosa detectada: ${deletes.length} delete + ${inserts.length} insert. Para reordenar o corregir secciones existentes usa move/modify/patch_text y conserva los bloques originales; no borres y reconstruyas un rango completo.`;
+        return `Edicion masiva riesgosa detectada: ${deletes.length} delete + ${inserts.length} insert. Para ordenar referencias usa sort_references; para reordenar o corregir otras secciones existentes usa move/modify/patch_text y conserva los bloques originales; no borres y reconstruyas un rango completo.`;
     }
     return null;
+}
+
+export function resultLooksLikeToolError(result: string): boolean {
+    return /^\s*(error|error de seguridad)\b/i.test(result);
 }
 
 export function toolStepInfo(name: string, args?: Record<string, unknown>): { label: string; detail: string } {
@@ -2275,6 +2279,14 @@ function wouldRemoveReferenceLocator(originalBlock: any, nextBlock: any): boolea
         && !referenceBlockHasLocator(nextBlock);
 }
 
+function getReferenceSortKey(block: any): string {
+    const text = extractBlockTextForSearch(block)
+        .replace(/\*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');
+}
+
 export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
@@ -2314,7 +2326,31 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
     }
 
     for (const op of valid) {
-        if (op.op === 'normalize_decimal_commas') {
+        if (op.op === 'sort_references') {
+            const referenceIndices = result
+                .map((block, index) => block?.type === 'Reference' ? index : -1)
+                .filter(index => index >= 0);
+            if (referenceIndices.length < 2) {
+                warnings.push('Op sort_references: no hay suficientes bloques Reference para ordenar. Op omitida.');
+                continue;
+            }
+            const sortedReferences = referenceIndices
+                .map((index, originalOrder) => ({ block: result[index], originalOrder }))
+                .sort((a, b) => {
+                    const cmp = getReferenceSortKey(a.block).localeCompare(getReferenceSortKey(b.block), 'es', { sensitivity: 'base' });
+                    return cmp !== 0 ? cmp : a.originalOrder - b.originalOrder;
+                })
+                .map(item => item.block);
+            const changed = referenceIndices.some((index, position) => result[index] !== sortedReferences[position]);
+            if (!changed) {
+                warnings.push('Op sort_references: las referencias ya estaban en orden alfabetico. Op omitida.');
+                continue;
+            }
+            referenceIndices.forEach((index, position) => {
+                result[index] = sortedReferences[position];
+            });
+            appliedCount++;
+        } else if (op.op === 'normalize_decimal_commas') {
             const targets = Array.isArray(op.indices)
                 ? new Set(op.indices.filter((idx: unknown): idx is number => typeof idx === 'number'))
                 : null;
@@ -5209,6 +5245,7 @@ function buildTextToolDescriptions(tools: ToolDeclaration[]): string {
         '- ¿Necesitas leer el contenido real de un bloque? → read_blocks',
         '- ¿Necesitas encontrar un patrón específico? → grep_search o search_document',
         '- ¿Necesitas aplicar un cambio puntual en texto EXACTO que ya leíste? → edit_document (el oldText debe ser LITERAL del documento)',
+        '- ¿Necesitas ordenar alfabéticamente la bibliografía/referencias? → edit_document con una sola op: {"op":"sort_references"}. No borres ni reconstruyas referencias.',
         '- ¿Necesitas solo eliminar espacios tras coma decimal en cifras? → usa edit_document con op:"normalize_decimal_commas" e indices opcionales; NO uses patch_text literal para ese caso.',
         'No uses herramientas que no sean necesarias para la tarea del usuario.',
         '',
@@ -5535,7 +5572,6 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     const correctionToolNames = new Set(['correct_in_text_citations', 'correct_references', 'fix_merged_words', 'enforce_parenthetical_citations']);
     const auditToolNames = new Set(['audit_in_text_citations', 'find_unused_references']);
     const specializedToolNames = new Set([...correctionToolNames, ...auditToolNames]);
-    const resultLooksLikeError = (result: string) => /^\s*error\b/i.test(result);
     const resultLooksLikeWarning = (callName: string, result: string) => {
         if (callName !== 'edit_document') return false;
         return /EDICI[ÓO]N PARCIAL|Advertencias:|Op .*omitida|rechazada|no se pudo aplicar/i.test(result);
@@ -5553,7 +5589,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         return true;
     });
     const resultLooksModified = (callName: string, result: string) => {
-        if (resultLooksLikeError(result)) return false;
+        if (resultLooksLikeToolError(result)) return false;
         if (callName === 'edit_document') {
             const match = result.match(/(\d+)\s*\/\s*(\d+)\s+operaciones ejecutadas/i);
             return match ? Number(match[1]) > 0 : true;
@@ -5991,7 +6027,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
                 // Reuse per-tool limits from guardToolResult (head+tail, tool-specific)
                 result = guardToolResult(result, call.name);
-                if (resultLooksLikeError(result)) status = 'error';
+                if (resultLooksLikeToolError(result)) status = 'error';
 
                 const elapsed = Date.now() - t0;
                 info(`[single-loop] ${call.name} → ${status === 'ok' ? 'OK' : 'ERROR'} en ${elapsed}ms (${result.length} chars)`);
@@ -6118,7 +6154,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
                 // Reuse per-tool limits from guardToolResult (head+tail, tool-specific)
                 result = guardToolResult(result, call.name);
-                const isError = resultLooksLikeError(result);
+                const isError = resultLooksLikeToolError(result);
 
                 const elapsed = Date.now() - t0;
                 info(`[single-loop] ${call.name} → ${isError ? 'ERROR' : 'OK'} en ${elapsed}ms (${result.length} chars)`);
@@ -6947,7 +6983,7 @@ export async function POST(req: Request) {
                                 const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
                                 if (riskyRewrite) {
                                     warn(`[single-loop edit_document] ${riskyRewrite}`);
-                                    return `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con operaciones move para reordenar bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
+                                    return `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con sort_references si quieres ordenar referencias, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
                                 }
                                 const applyResult = applyOps(blocks!, rawOps);
                                 blocks = applyResult.blocks;
@@ -8135,11 +8171,13 @@ export async function POST(req: Request) {
                             let editResult: string;
                             let appliedCount = 0;
                             let changedUnits = 0;
+                            let editFailed = false;
                             if (opsCount > 0) {
                                 const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
                                 if (riskyRewrite) {
                                     warn(`[edit_document] ${riskyRewrite}`);
-                                    editResult = `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con operaciones move para reordenar bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
+                                    editResult = `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con sort_references si quieres ordenar referencias, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
+                                    editFailed = true;
                                 } else {
                                 const applyResult = applyOps(blocks ?? [], rawOps);
                                 blocks = applyResult.blocks;
@@ -8153,6 +8191,7 @@ export async function POST(req: Request) {
                                 }
                                 info(`[edit_document] ${appliedCount}/${opsCount} ops aplicadas en RAM (${changedUnits} cambio(s) internos) — total acumulado: ${cumulativePlannerOps.length}`);
                                 if (changedUnits === 0 && opsCount > 0) {
+                                    editFailed = true;
                                     editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${cumulativePlannerOps.length}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
                                 } else {
                                     editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos). Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
@@ -8170,6 +8209,7 @@ export async function POST(req: Request) {
                             } else {
                                 warn(`[edit_document] args.ops inválido o vacío. Args recibidos: ${JSON.stringify(call.args).slice(0, 200)}`);
                                 editResult = `Error: el campo 'ops' está vacío o tiene formato incorrecto. Recuerda: ops=[{type:"replace_text", oldText:"...", newText:"..."}]. Args recibidos: ${JSON.stringify(call.args).slice(0, 150)}`;
+                                editFailed = true;
                             }
                             logToolCall(call.name, Date.now() - t0edit, opsCount, call.args, (!call.args || (typeof call.args === 'object' && Object.keys(call.args).length > 0 && !Array.isArray((call.args as any).ops))) ? 'ops inválido' : undefined);
                             executedToolNames.push(call.name);
@@ -8181,10 +8221,10 @@ export async function POST(req: Request) {
                             // Update step detail with applied/total count
                             const opsDesc = formatEditDocumentDetail(call.args as Record<string, unknown> | undefined);
                             const completionDetail = opsCount > 0
-                                ? `${appliedCount}/${opsCount} aplicadas · ${opsDesc}`
+                                ? `${editFailed ? 'Error' : `${appliedCount}/${opsCount} aplicadas`} · ${opsDesc}`
                                 : opsDesc;
                             if (plannedStep) {
-                                await send({ reasoning_step: { ...plannedStep, detail: completionDetail, status: 'completed', outcome: appliedCount > 0 || opsCount === 0 ? 'ok' as const : 'failed' as const } });
+                                await send({ reasoning_step: { ...plannedStep, detail: completionDetail, status: 'completed', outcome: editFailed ? 'failed' as const : (appliedCount > 0 || opsCount === 0 ? 'ok' as const : 'failed' as const) } });
                             } else {
                                 await markStep(call, 'completed');
                             }

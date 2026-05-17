@@ -578,4 +578,25 @@ describe('applyOps - preserva bibliografia final', () => {
         expect(result.blocks[2].text).toBe('Contenido.');
         expect(result.blocks[3].text).toBe('Referencias');
     });
+
+    it('sort_references ordena alfabeticamente la bibliografia conservando los bloques originales', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const zeta = { type: 'Reference', text: 'Zapata, A. (2024). Fuente Z. https://example.com/z' };
+        const camara = { type: 'Reference', text: 'Cámara de Comercio. (2023). Informe. https://example.com/c' };
+        const alvarez = { type: 'Reference', text: 'Álvarez, B. (2022). Fuente A. https://example.com/a' };
+        const original = [
+            { type: 'Heading1', text: 'Referencias' },
+            zeta,
+            camara,
+            alvarez,
+        ];
+
+        const result = applyOps(original, [{ op: 'sort_references' }]);
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.blocks.slice(1)).toEqual([alvarez, camara, zeta]);
+        expect(result.blocks[1]).toBe(alvarez);
+        expect(result.blocks[2]).toBe(camara);
+        expect(result.blocks[3]).toBe(zeta);
+    });
 });
