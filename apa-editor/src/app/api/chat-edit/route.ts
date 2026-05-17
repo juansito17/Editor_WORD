@@ -2327,9 +2327,18 @@ function firstReferenceBoundary(blocks: any[]): number {
     return bibliographyStart === -1 ? blocks.length : bibliographyStart;
 }
 
-export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number } {
+export type ApplyOpStatus = 'applied' | 'skipped' | 'failed';
+export type ApplyOpResult = {
+    op: string;
+    status: ApplyOpStatus;
+    message: string;
+    affectedBlocks: number[];
+};
+
+export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number; results: ApplyOpResult[] } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
+    const opResults: ApplyOpResult[] = [];
     let appliedCount = 0;
     let nonReferenceInsertCursor: number | null = null;
     const rawOps = ops.map(op => {
@@ -2348,6 +2357,19 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
     // Por defecto los LLMs calculan indices contra el snapshot original que vieron.
     // Reindexar evita que deletes/inserts previos desplacen las operaciones siguientes.
     const valid = opsAreSequential === false ? rawOps : reindexOps(rawOps);
+    const record = (op: any, status: ApplyOpStatus, message: string, affectedBlocks: number[] = []) => {
+        opResults.push({
+            op: typeof op?.op === 'string' ? op.op : 'unknown',
+            status,
+            message,
+            affectedBlocks,
+        });
+    };
+    const warnAndRecord = (op: any, message: string, affectedBlocks: number[] = []) => {
+        warnings.push(message);
+        warn('applyOps', message);
+        record(op, 'skipped', message, affectedBlocks);
+    };
 
     // Auto-promote: convierte cada patch_text/patch_text_all que solo corrige espaciado
     // decimal (coma+espacio) a normalize_decimal_commas, que usa regex estructural y no
@@ -2371,6 +2393,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 .map((block, index) => block?.type === 'Reference' ? index : -1)
                 .filter(index => index >= 0);
             if (referenceIndices.length < 2) {
+                record(op, 'skipped', 'No hay suficientes bloques Reference para ordenar.', referenceIndices);
                 warnings.push('Op sort_references: no hay suficientes bloques Reference para ordenar. Op omitida.');
                 continue;
             }
@@ -2383,6 +2406,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 .map(item => item.block);
             const changed = referenceIndices.some((index, position) => result[index] !== sortedReferences[position]);
             if (!changed) {
+                record(op, 'skipped', 'Las referencias ya estaban en orden alfabetico.', referenceIndices);
                 warnings.push('Op sort_references: las referencias ya estaban en orden alfabetico. Op omitida.');
                 continue;
             }
@@ -2390,24 +2414,26 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 result[index] = sortedReferences[position];
             });
             appliedCount++;
+            record(op, 'applied', `Referencias ordenadas alfabeticamente (${referenceIndices.length}).`, referenceIndices);
         } else if (op.op === 'delete_section') {
             const section = findSectionByHeading(result, op.heading);
             if (!section) {
                 const w = `Op delete_section: no se encontró heading "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, w);
                 continue;
             }
+            const affected = Array.from({ length: section.end - section.start + 1 }, (_, idx) => section.start + idx);
             result.splice(section.start, section.end - section.start + 1);
             appliedCount++;
+            record(op, 'applied', `Seccion "${String(op.heading)}" eliminada.`, affected);
         } else if (op.op === 'move_section') {
             const section = findSectionByHeading(result, op.heading);
             if (!section) {
                 const w = `Op move_section: no se encontró heading origen "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, w);
                 continue;
             }
+            const affected = Array.from({ length: section.end - section.start + 1 }, (_, idx) => section.start + idx);
             const moved = result.splice(section.start, section.end - section.start + 1);
             const rawTarget = typeof op.before_heading === 'string'
                 ? findHeadingIndex(result, op.before_heading)
@@ -2418,27 +2444,25 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 result.splice(section.start, 0, ...moved);
                 const target = String(op.before_heading ?? op.after_heading ?? '').slice(0, 80);
                 const w = `Op move_section: no se encontró heading destino "${target}". Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, w, affected);
                 continue;
             }
             let insertAt = typeof op.before_heading === 'string' ? rawTarget : rawTarget + 1;
             insertAt = Math.min(insertAt, firstReferenceBoundary(result));
             result.splice(insertAt, 0, ...moved);
             appliedCount++;
+            record(op, 'applied', `Seccion "${String(op.heading)}" movida.`, affected);
         } else if ((op.op === 'insert_before_section' || op.op === 'insert_after_section') && Array.isArray(op.blocks)) {
             const target = findSectionByHeading(result, op.heading);
             if (!target) {
                 const w = `Op ${op.op}: no se encontró heading "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, w);
                 continue;
             }
             const blocksToInsert = op.blocks.filter((block: any) => block && typeof block.type === 'string');
             if (blocksToInsert.length === 0) {
                 const w = `Op ${op.op}: no se recibieron bloques válidos para insertar. Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, w);
                 continue;
             }
             let insertAt = op.op === 'insert_before_section' ? target.start : target.end + 1;
@@ -2447,6 +2471,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             }
             result.splice(insertAt, 0, ...blocksToInsert);
             appliedCount++;
+            record(op, 'applied', `${blocksToInsert.length} bloque(s) insertado(s) ${op.op === 'insert_before_section' ? 'antes' : 'despues'} de "${String(op.heading)}".`, Array.from({ length: blocksToInsert.length }, (_, idx) => insertAt + idx));
         } else if (op.op === 'normalize_decimal_commas') {
             const targets = Array.isArray(op.indices)
                 ? new Set(op.indices.filter((idx: unknown): idx is number => typeof idx === 'number'))
@@ -2914,14 +2939,18 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             }
         } else if (op.op === 'delete' && typeof op.index === 'number') {
             if (op.index >= 0 && op.index < result.length) {
+                const affected = [op.index];
                 result.splice(op.index, 1);
                 appliedCount++;
+                record(op, 'applied', `Bloque ${op.index} eliminado.`, affected);
+            } else {
+                const w = `Op delete[${op.index}]: índice fuera de rango. Op omitida.`;
+                warnAndRecord(op, w);
             }
         } else if (op.op === 'insert' && op.block) {
             if (op.block.type === 'Reference' && !referenceBlockHasLocator(op.block)) {
                 const w = 'Op insert: bloque Reference rechazado porque no contiene URL http(s) ni DOI verificable.';
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, w);
                 continue;
             }
             // Interceptación estricta: forzar siempre que las Referencias vayan al final del todo,
@@ -2944,6 +2973,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             }
             result.splice(Math.max(insertAt, 0), 0, op.block);
             appliedCount++;
+            record(op, 'applied', `Bloque insertado en índice ${Math.max(insertAt, 0)}.`, [Math.max(insertAt, 0)]);
         } else if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
             if (op.from >= 0 && op.from < result.length) {
                 const [block] = result.splice(op.from, 1);
@@ -2960,11 +2990,18 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 }
                 result.splice(insertIdx, 0, block);
                 appliedCount++;
+                record(op, 'applied', `Bloque movido de ${op.from} a ${insertIdx}.`, [op.from, insertIdx]);
+            } else {
+                const w = `Op move: índice origen ${op.from} fuera de rango. Op omitida.`;
+                warnAndRecord(op, w);
             }
+        } else {
+            const w = `Op ${String(op.op ?? 'desconocida')}: operación no reconocida o argumentos incompletos. Op omitida.`;
+            warnAndRecord(op, w);
         }
     }
 
-    return { blocks: result, warnings, appliedCount };
+    return { blocks: result, warnings, appliedCount, results: opResults };
 }
 
 export function isDangerouslyPartialLegacyBlocks(originalBlocks: unknown, candidateBlocks: unknown, replaceDocument?: unknown): boolean {

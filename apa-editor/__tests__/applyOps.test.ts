@@ -71,10 +71,13 @@ describe('applyOps — operaciones básicas', () => {
         expect(result[4]).toEqual(original[0]);
     });
 
-    it('op desconocida se ignora silenciosamente', () => {
+    it('op desconocida se omite y queda reportada', async () => {
+        const route = await import('../src/app/api/chat-edit/route');
         const original = doc(5);
-        const result = applyOps(original, [{ op: 'explode', index: 0 }]);
-        expect(result).toHaveLength(5);
+        const result = route.applyOps(original, [{ op: 'explode', index: 0 }]);
+        expect(result.blocks).toHaveLength(5);
+        expect(result.appliedCount).toBe(0);
+        expect(result.results[0]).toMatchObject({ op: 'explode', status: 'skipped' });
     });
 
     it('op null/undefined se ignora', () => {
@@ -594,6 +597,7 @@ describe('applyOps - preserva bibliografia final', () => {
         const result = applyOps(original, [{ op: 'sort_references' }]);
 
         expect(result.appliedCount).toBe(1);
+        expect(result.results[0]).toMatchObject({ op: 'sort_references', status: 'applied' });
         expect(result.blocks.slice(1)).toEqual([alvarez, camara, zeta]);
         expect(result.blocks[1]).toBe(alvarez);
         expect(result.blocks[2]).toBe(camara);
@@ -616,6 +620,7 @@ describe('applyOps - preserva bibliografia final', () => {
         const result = applyOps(original, [{ op: 'move_section', heading: 'Metodología', before_heading: 'Resultados' }]);
 
         expect(result.appliedCount).toBe(1);
+        expect(result.results[0]).toMatchObject({ op: 'move_section', status: 'applied' });
         expect(result.blocks.map(block => block.text)).toEqual([
             'Introducción',
             'Intro.',
@@ -643,6 +648,7 @@ describe('applyOps - preserva bibliografia final', () => {
         const result = applyOps(original, [{ op: 'delete_section', heading: 'Anexos' }]);
 
         expect(result.appliedCount).toBe(1);
+        expect(result.results[0]).toMatchObject({ op: 'delete_section', status: 'applied' });
         expect(result.blocks.map(block => block.text)).toEqual([
             'Introducción',
             'Intro.',
@@ -670,6 +676,7 @@ describe('applyOps - preserva bibliografia final', () => {
         }]);
 
         expect(result.appliedCount).toBe(1);
+        expect(result.results[0]).toMatchObject({ op: 'insert_before_section', status: 'applied' });
         expect(result.blocks.map(block => block.text)).toEqual([
             'Introducción',
             'Intro.',
