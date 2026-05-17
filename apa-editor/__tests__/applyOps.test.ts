@@ -500,6 +500,26 @@ describe('applyOps - preserva bibliografia final', () => {
         expect(result.warnings).toHaveLength(0);
     });
 
+    it('rechaza insertar una referencia duplicada por DOI', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const referenceText = 'Valencia Orozco, C. H., Bedoya Bedoya, M. R., & Ocampo Parias, B. S. (2023). Conflictos en plataformas digitales: precariedad laboral y accion colectiva de los trabajadores de Rappi en Colombia. *Estudios Socio-Juridicos, 26*(1), 1-32. https://doi.org/10.12804/revistas.urosario.edu.co/sociojuridicos/a.13427';
+        const original = [
+            { type: 'Paragraph', text: 'Contenido previo.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: referenceText },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'insert',
+            after: 2,
+            block: { type: 'Reference', text: referenceText },
+        }]);
+
+        expect(result.blocks.filter(block => block.type === 'Reference')).toHaveLength(1);
+        expect(result.appliedCount).toBe(0);
+        expect(result.warnings.join(' ')).toContain('duplica una referencia existente');
+    });
+
     it('patch_text_all sin type no modifica bloques Reference', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [

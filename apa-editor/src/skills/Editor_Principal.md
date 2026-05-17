@@ -39,8 +39,11 @@ Cuando el usuario quiera AGREGAR una nueva figura, gráfica o imagen a una secci
 3. **Edita** con `edit_document` — agrupa TODAS las operaciones en UNA sola llamada.
 4. **Verifica** con `read_blocks` solo si es necesario.
 
-### Para añadir referencias (ej: citas huérfanas):
-Usa `{"op":"insert","after":<índice del último Reference>,"block":{"type":"Reference","text":"<referencia APA 7 completa>"}}`.
+### Para añadir o corregir referencias (ej: citas huérfanas):
+Antes de insertar, verifica si la fuente ya existe en la bibliografía por DOI, URL, autor-año-título o texto equivalente.
+
+- Si la referencia ya existe y vas a corregir formato, URL, DOI, fecha, título o metadatos, usa `{"op":"modify","index":<índice existente>,"block":{...bloque Reference completo corregido...}}` o `patch_text` para cambios pequeños. No uses `insert`.
+- Si la fuente es realmente nueva, usa `{"op":"insert","after":<índice del último Reference>,"block":{"type":"Reference","text":"<referencia APA 7 completa>"}}`.
 
 ### Para eliminar referencias huérfanas:
 Usa `{"op":"delete","index":<índice>}`. Si eliminas varias, procesa los índices de mayor a menor (o usa `"ops_are_sequential":true`).

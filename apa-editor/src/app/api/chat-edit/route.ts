@@ -2332,6 +2332,49 @@ function referenceBlockHasLocator(block: any): boolean {
         || /\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i.test(text);
 }
 
+function normalizeReferenceLocator(value: string): string {
+    return value
+        .trim()
+        .replace(/\s+/g, '')
+        .replace(/[).,;:]+$/g, '')
+        .toLowerCase();
+}
+
+function getReferenceDuplicateKeys(block: any): string[] {
+    if (!block || block.type !== 'Reference') return [];
+    const text = extractBlockTextForSearch(block);
+    const keys = new Set<string>();
+
+    for (const match of text.matchAll(/https?:\/\/\S+/gi)) {
+        const url = normalizeReferenceLocator(match[0]);
+        if (!url) continue;
+        keys.add(`url:${url}`);
+        const doiFromUrl = url.match(/doi\.org\/(10\.\d{4,9}\/.+)$/i)?.[1];
+        if (doiFromUrl) keys.add(`doi:${normalizeReferenceLocator(doiFromUrl)}`);
+    }
+
+    for (const match of text.matchAll(/\b(?:doi:\s*)?(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)\b/gi)) {
+        keys.add(`doi:${normalizeReferenceLocator(match[1])}`);
+    }
+
+    const bibliographicKey = getReferenceSortKey(block);
+    if (bibliographicKey.trim()) keys.add(`bib:${bibliographicKey}`);
+
+    return [...keys];
+}
+
+function isDuplicateReferenceInsert(blocks: any[], block: any): boolean {
+    if (!block || block.type !== 'Reference') return false;
+    const nextKeys = getReferenceDuplicateKeys(block);
+    if (nextKeys.length === 0) return false;
+    const existingKeys = new Set(
+        blocks
+            .filter(existing => existing?.type === 'Reference')
+            .flatMap(getReferenceDuplicateKeys),
+    );
+    return nextKeys.some(key => existingKeys.has(key));
+}
+
 function wouldRemoveReferenceLocator(originalBlock: any, nextBlock: any): boolean {
     return originalBlock?.type === 'Reference'
         && referenceBlockHasLocator(originalBlock)
@@ -3034,6 +3077,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
         } else if (op.op === 'insert' && op.block) {
             if (op.block.type === 'Reference' && !referenceBlockHasLocator(op.block)) {
                 const w = 'Op insert: bloque Reference rechazado porque no contiene URL http(s) ni DOI verificable.';
+                warnAndRecord(op, w);
+                continue;
+            }
+            if (op.block.type === 'Reference' && isDuplicateReferenceInsert(result, op.block)) {
+                const w = 'Op insert: bloque Reference rechazado porque duplica una referencia existente.';
                 warnAndRecord(op, w);
                 continue;
             }
@@ -5775,10 +5823,11 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let usedSpecializedCorrection = false;
     let blocksModifiedByTools = false;
     let forceFinalNoTools = false;
-    let loopLimit = maxLoops;
-    const hardLoopLimit = 35;
-    const MAX_LOOP_EXTENSIONS = 3;
-    let extensionCount = 0;
+    const softLoopLimit = maxLoops;
+    const hardLoopLimit = Math.max(maxLoops, 80);
+    let loopLimit = hardLoopLimit;
+    let softLimitNoticeSent = false;
+    let finalizationReserved = false;
     const toolWarnings: string[] = [];
     let warningRepairAttempts = 0;
     const MAX_WARNING_REPAIR_ATTEMPTS = 2;
@@ -5795,18 +5844,6 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         if (callName !== 'edit_document') return false;
         return /EDICI[ÓO]N PARCIAL|Advertencias:|Op .*omitida|rechazada|no se pudo aplicar/i.test(result);
     };
-    const hasMeaningfulToolProgress = (calls: ToolCall[]) => calls.some(call => {
-        // edit_document is handled by blocksModifiedByTools (which checks actual applied count).
-        // Counting it here would extend the loop even when 0 ops were applied.
-        if (call.name === 'edit_document') return false;
-        // Correction/audit tools are covered separately.
-        if (specializedToolNames.has(call.name)) return false;
-        // Inspection tools do not constitute progress.
-        if (inspectionToolNames.has(call.name)) return false;
-        // Any other tool (verify_reference_content_APA7, fetch_batch_references, skills,
-        // plan_long_form_writing, ask_clarification, etc.) counts as meaningful.
-        return true;
-    });
     const resultLooksModified = (callName: string, result: string) => {
         if (resultLooksLikeToolError(result)) return false;
         if (callName === 'edit_document') {
@@ -6577,33 +6614,51 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     break;
                 }
                 if (!reviewOnly && consecutiveInspectionRounds >= 6) {
-                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección sin acción — forzando cierre`);
-                    exitReason = 'excessive_inspection';
-                    const correctionDetails = toolResultLog.length > 0
-                        ? toolResultLog.map(r => `• **${r.name.replace(/_/g, ' ')}**: ${r.summary}`).join('\n')
-                        : 'No se encontraron cambios necesarios.';
-                    textBuffer = `---JSON---\n{"ops": []}\n---EXPLICACIÓN---\n${toolResultLog.length > 0 ? `Se aplicaron las siguientes correcciones al documento:\n\n${correctionDetails}` : 'Se investigó el documento pero no se encontraron cambios necesarios.'}`;
-                    break;
+                    warn(`[single-loop] ${consecutiveInspectionRounds} rondas consecutivas de inspección sin acción — permitiendo continuar por documento grande`);
+                    const coverage = getReadCoverage();
+                    const coverageNote = coverage.total > 0
+                        ? `Cobertura local leida: ${coverage.covered}/${coverage.total} bloques.`
+                        : 'Continua leyendo solo si necesitas mas evidencia local.';
+                    messages.push({
+                        role: 'user',
+                        content: [
+                            'Has acumulado varias rondas de lectura sin editar.',
+                            coverageNote,
+                            'Puedes seguir leyendo si el documento es grande y aun falta contexto necesario.',
+                            'Cuando tengas evidencia suficiente, aplica cambios con edit_document o una herramienta especializada; si determinas que no hay cambios seguros, cierra explicando esa conclusion sin afirmar que editaste.',
+                        ].join('\n'),
+                    });
                 }
             } else {
                 consecutiveInspectionRounds = 0;
             }
         }
 
+        const reachedSoftLimit = loopCount + 1 >= softLoopLimit;
         const nextRoundWouldExhaustLimit = loopCount + 1 >= loopLimit;
+        if (reachedSoftLimit && !softLimitNoticeSent && !reviewOnly && !textBuffer.trim()) {
+            softLimitNoticeSent = true;
+            warn(`[single-loop] Limite suave ${softLoopLimit} alcanzado; continuando hasta ${hardLoopLimit} mientras haya progreso`);
+            messages.push({
+                role: 'user',
+                content: [
+                    `[PRESUPUESTO SUAVE ALCANZADO] Ya llegaste a ${softLoopLimit} rondas, pero puedes continuar si necesitas leer o editar mas partes del documento.`,
+                    'No cierres solo por el contador. Sigue trabajando por pasos si hay progreso real.',
+                    'Cuando termines las ediciones y verificaciones necesarias, genera el cierre final con ---JSON--- {"ops": []} y ---EXPLICACION---.',
+                ].join('\n'),
+            });
+        }
         const canAddFinalizationRoundAfterEdit = !reviewOnly
-            && nextRoundWouldExhaustLimit
+            && (nextRoundWouldExhaustLimit || reachedSoftLimit)
             && toolCallsThisTurn.some(call => call.name === 'edit_document')
             && blocksModifiedByTools
             && toolWarnings.length === 0
             && !textBuffer.trim()
-            && loopLimit < hardLoopLimit
-            && extensionCount < MAX_LOOP_EXTENSIONS;
+            && !finalizationReserved;
         if (canAddFinalizationRoundAfterEdit) {
-            loopLimit++;
-            extensionCount++;
+            finalizationReserved = true;
             forceFinalNoTools = true;
-            warn(`[single-loop] Extendiendo limite a ${loopLimit}/${hardLoopLimit} para cierre textual tras edit_document`);
+            warn(`[single-loop] Reservando cierre textual tras edit_document`);
             messages.push({
                 role: 'user',
                 content: [
@@ -6617,26 +6672,28 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 ].join('\n'),
             });
         }
-        const canExtendLoop = !reviewOnly
-            && nextRoundWouldExhaustLimit
-            && loopLimit < hardLoopLimit
-            && extensionCount < MAX_LOOP_EXTENSIONS
+        const canAddFinalizationRoundAfterVerificationRead = !reviewOnly
+            && (nextRoundWouldExhaustLimit || reachedSoftLimit)
+            && toolCallsThisTurn.every(call => inspectionToolNames.has(call.name))
+            && blocksModifiedByTools
+            && toolWarnings.length === 0
             && !textBuffer.trim()
             && !canAddFinalizationRoundAfterEdit
-            && !researchToolsLocked
-            && (toolWarnings.length > 0 || hasMeaningfulToolProgress(toolCallsThisTurn));
-        if (canExtendLoop) {
-            loopLimit++;
-            extensionCount++;
-            warn(`[single-loop] Extendiendo limite de rondas a ${loopLimit}/${hardLoopLimit} (extension ${extensionCount}/${MAX_LOOP_EXTENSIONS}) por progreso o advertencias pendientes`);
+            && !finalizationReserved;
+        if (canAddFinalizationRoundAfterVerificationRead) {
+            finalizationReserved = true;
+            forceFinalNoTools = true;
+            warn(`[single-loop] Reservando cierre textual tras verificacion local`);
             messages.push({
                 role: 'user',
                 content: [
-                    `[EXTENSION CONTROLADA] Se concedio una ronda extra (${loopLimit}/${hardLoopLimit}) porque hubo progreso, herramientas ejecutadas o advertencias pendientes.`,
-                    'Prioridad ahora:',
-                    '- Si faltan ediciones concretas, aplica solo esas ediciones con edit_document usando texto exacto ya leido.',
-                    '- Si ya no faltan ediciones, genera el cierre final con ---JSON--- {"ops": []} y ---EXPLICACION---.',
-                    '- No reinicies la investigacion ni repitas lecturas salvo que sea imprescindible para corregir una advertencia concreta.',
+                    '[CIERRE REQUERIDO]',
+                    'Ya aplicaste cambios al documento y acabas de verificar bloques locales.',
+                    'No llames mas herramientas. Genera ahora el cierre final con:',
+                    '---JSON---',
+                    '{"ops":[]}',
+                    '---EXPLICACIÓN---',
+                    'Resume las ediciones aplicadas, menciona cualquier operación omitida o pendiente real, y no afirmes verificaciones que no realizaste.',
                 ].join('\n'),
             });
         }
