@@ -1319,6 +1319,7 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
     const elementRows = rows.map((rowCells: string[], rowIndex: number) => {
         const isHeader = rowIndex === 0;
         return new TableRow({
+                tableHeader: isHeader,
                 children: rowCells.map((cell: string, cellIndex: number) => {
                     const alignment = isNumericCol[cellIndex]
                         ? AlignmentType.RIGHT

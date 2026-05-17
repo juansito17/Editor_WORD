@@ -423,6 +423,22 @@ describe('docxGenerator', () => {
             expect(documentXml).toContain('Productos');
             expect(documentXml).toContain('Servicios');
         });
+
+        it('should mark the first table row as repeatable header in Word', async () => {
+            const blocks = [
+                {
+                    type: 'Paragraph',
+                    text: '| Variable | M | DE |\n| --- | --- | --- |\n| Edad | 22.4 | 3.1 |\n| Puntaje | 87.2 | 5.8 |',
+                },
+            ];
+
+            const buffer = await generateApaDocxBuffer(blocks);
+            const zip = await JSZip.loadAsync(buffer);
+            const documentXml = await zip.file('word/document.xml')!.async('string');
+            const firstRowXml = documentXml.match(/<w:tr>[\s\S]*?<\/w:tr>/)?.[0] ?? '';
+
+            expect(firstRowXml).toContain('<w:tblHeader');
+        });
     it('should prefer parsed reference text over conflicting metadata during export', async () => {
         const blocks = [
             {
