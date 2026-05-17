@@ -599,4 +599,84 @@ describe('applyOps - preserva bibliografia final', () => {
         expect(result.blocks[2]).toBe(camara);
         expect(result.blocks[3]).toBe(zeta);
     });
+
+    it('move_section mueve una sección completa antes de otro heading', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Paragraph', text: 'Intro.' },
+            { type: 'Heading1', text: 'Resultados' },
+            { type: 'Paragraph', text: 'Resultados.' },
+            { type: 'Heading1', text: 'Metodología' },
+            { type: 'Paragraph', text: 'Método.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com/a' },
+        ];
+
+        const result = applyOps(original, [{ op: 'move_section', heading: 'Metodología', before_heading: 'Resultados' }]);
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.blocks.map(block => block.text)).toEqual([
+            'Introducción',
+            'Intro.',
+            'Metodología',
+            'Método.',
+            'Resultados',
+            'Resultados.',
+            'Referencias',
+            'Autor, A. (2024). Fuente. https://example.com/a',
+        ]);
+    });
+
+    it('delete_section elimina el rango definido por el nivel del heading', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Paragraph', text: 'Intro.' },
+            { type: 'Heading1', text: 'Anexos' },
+            { type: 'Heading2', text: 'Anexo A' },
+            { type: 'Paragraph', text: 'Detalle.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com/a' },
+        ];
+
+        const result = applyOps(original, [{ op: 'delete_section', heading: 'Anexos' }]);
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.blocks.map(block => block.text)).toEqual([
+            'Introducción',
+            'Intro.',
+            'Referencias',
+            'Autor, A. (2024). Fuente. https://example.com/a',
+        ]);
+    });
+
+    it('insert_before_section inserta cuerpo antes de Referencias aunque el destino sea la bibliografia', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Paragraph', text: 'Intro.' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Reference', text: 'Autor, A. (2024). Fuente. https://example.com/a' },
+        ];
+
+        const result = applyOps(original, [{
+            op: 'insert_before_section',
+            heading: 'Referencias',
+            blocks: [
+                { type: 'Heading1', text: 'Conclusiones' },
+                { type: 'Paragraph', text: 'Cierre.' },
+            ],
+        }]);
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.blocks.map(block => block.text)).toEqual([
+            'Introducción',
+            'Intro.',
+            'Conclusiones',
+            'Cierre.',
+            'Referencias',
+            'Autor, A. (2024). Fuente. https://example.com/a',
+        ]);
+    });
 });

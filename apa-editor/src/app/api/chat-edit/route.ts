@@ -2284,7 +2284,47 @@ function getReferenceSortKey(block: any): string {
         .replace(/\*/g, '')
         .replace(/\s+/g, ' ')
         .trim();
-    return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');
+    const normalized = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');
+    const author = normalized.match(/^(.+?)\s*\(([^)]+)\)/)?.[1]?.trim() ?? normalized;
+    const year = normalized.match(/\(([^)]+)\)/)?.[1]?.trim() ?? '';
+    const title = normalized.replace(/^.+?\([^)]+\)\.?\s*/, '').trim();
+    return `${author}\u0000${year}\u0000${title}`;
+}
+
+function headingLevel(block: any): number | null {
+    const match = String(block?.type ?? '').match(/^Heading([1-6])$/);
+    return match ? Number(match[1]) : null;
+}
+
+function findSectionByHeading(blocks: any[], heading: unknown): { start: number; end: number; level: number } | null {
+    if (typeof heading !== 'string' || !heading.trim()) return null;
+    const wanted = normalizeTextForMatching(heading);
+    const start = blocks.findIndex(block => {
+        const level = headingLevel(block);
+        return level !== null && normalizeTextForMatching(String(block?.text ?? '')) === wanted;
+    });
+    if (start === -1) return null;
+    const level = headingLevel(blocks[start]) ?? 1;
+    let end = blocks.length - 1;
+    for (let i = start + 1; i < blocks.length; i++) {
+        const currentLevel = headingLevel(blocks[i]);
+        if (currentLevel !== null && currentLevel <= level) {
+            end = i - 1;
+            break;
+        }
+    }
+    return { start, end, level };
+}
+
+function findHeadingIndex(blocks: any[], heading: unknown): number {
+    if (typeof heading !== 'string' || !heading.trim()) return -1;
+    const wanted = normalizeTextForMatching(heading);
+    return blocks.findIndex(block => headingLevel(block) !== null && normalizeTextForMatching(String(block?.text ?? '')) === wanted);
+}
+
+function firstReferenceBoundary(blocks: any[]): number {
+    const bibliographyStart = findBibliographyStartIndex(blocks);
+    return bibliographyStart === -1 ? blocks.length : bibliographyStart;
 }
 
 export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number } {
@@ -2349,6 +2389,63 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             referenceIndices.forEach((index, position) => {
                 result[index] = sortedReferences[position];
             });
+            appliedCount++;
+        } else if (op.op === 'delete_section') {
+            const section = findSectionByHeading(result, op.heading);
+            if (!section) {
+                const w = `Op delete_section: no se encontró heading "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
+                warnings.push(w);
+                warn('applyOps', w);
+                continue;
+            }
+            result.splice(section.start, section.end - section.start + 1);
+            appliedCount++;
+        } else if (op.op === 'move_section') {
+            const section = findSectionByHeading(result, op.heading);
+            if (!section) {
+                const w = `Op move_section: no se encontró heading origen "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
+                warnings.push(w);
+                warn('applyOps', w);
+                continue;
+            }
+            const moved = result.splice(section.start, section.end - section.start + 1);
+            const rawTarget = typeof op.before_heading === 'string'
+                ? findHeadingIndex(result, op.before_heading)
+                : typeof op.after_heading === 'string'
+                    ? findSectionByHeading(result, op.after_heading)?.end ?? -1
+                    : -1;
+            if (rawTarget === -1) {
+                result.splice(section.start, 0, ...moved);
+                const target = String(op.before_heading ?? op.after_heading ?? '').slice(0, 80);
+                const w = `Op move_section: no se encontró heading destino "${target}". Op omitida.`;
+                warnings.push(w);
+                warn('applyOps', w);
+                continue;
+            }
+            let insertAt = typeof op.before_heading === 'string' ? rawTarget : rawTarget + 1;
+            insertAt = Math.min(insertAt, firstReferenceBoundary(result));
+            result.splice(insertAt, 0, ...moved);
+            appliedCount++;
+        } else if ((op.op === 'insert_before_section' || op.op === 'insert_after_section') && Array.isArray(op.blocks)) {
+            const target = findSectionByHeading(result, op.heading);
+            if (!target) {
+                const w = `Op ${op.op}: no se encontró heading "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
+                warnings.push(w);
+                warn('applyOps', w);
+                continue;
+            }
+            const blocksToInsert = op.blocks.filter((block: any) => block && typeof block.type === 'string');
+            if (blocksToInsert.length === 0) {
+                const w = `Op ${op.op}: no se recibieron bloques válidos para insertar. Op omitida.`;
+                warnings.push(w);
+                warn('applyOps', w);
+                continue;
+            }
+            let insertAt = op.op === 'insert_before_section' ? target.start : target.end + 1;
+            if (blocksToInsert.some((block: any) => block.type !== 'Reference')) {
+                insertAt = Math.min(insertAt, firstReferenceBoundary(result));
+            }
+            result.splice(insertAt, 0, ...blocksToInsert);
             appliedCount++;
         } else if (op.op === 'normalize_decimal_commas') {
             const targets = Array.isArray(op.indices)
@@ -5246,6 +5343,7 @@ function buildTextToolDescriptions(tools: ToolDeclaration[]): string {
         '- ¿Necesitas encontrar un patrón específico? → grep_search o search_document',
         '- ¿Necesitas aplicar un cambio puntual en texto EXACTO que ya leíste? → edit_document (el oldText debe ser LITERAL del documento)',
         '- ¿Necesitas ordenar alfabéticamente la bibliografía/referencias? → edit_document con una sola op: {"op":"sort_references"}. No borres ni reconstruyas referencias.',
+        '- ¿Necesitas mover, borrar o insertar una sección completa? → edit_document con move_section/delete_section/insert_before_section/insert_after_section usando el texto exacto del heading.',
         '- ¿Necesitas solo eliminar espacios tras coma decimal en cifras? → usa edit_document con op:"normalize_decimal_commas" e indices opcionales; NO uses patch_text literal para ese caso.',
         'No uses herramientas que no sean necesarias para la tarea del usuario.',
         '',
