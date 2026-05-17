@@ -23,9 +23,9 @@ function generateId(): string {
 }
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import 'katex/dist/katex.min.css';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, X, Settings, Undo2, Redo2, SquarePen, Menu, TriangleAlert } from 'lucide-react';
-import { motion } from 'framer-motion';
+import { FileText, CheckCircle, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu, TriangleAlert } from 'lucide-react';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
+import { CanvasChangeBanner, CanvasProcessingOverlay, CanvasToolbar } from './editor/CanvasControls';
 import { DocumentPages } from './editor/DocumentPages';
 import { RestoreCheckpointDialog } from './editor/RestoreCheckpointDialog';
 import { SettingsModal } from './editor/SettingsModal';
@@ -2972,7 +2972,7 @@ ${baseMsg}` : ''}`
             )}
           </div>
 
-          <nav className="flex min-h-0 flex-1 flex-col p-2.5">
+          <nav className={`flex min-h-0 flex-1 flex-col ${isSidebarCollapsed ? 'items-center px-2 py-2.5' : 'p-2.5'}`}>
             <div className="space-y-1.5">
               <SidebarNavButton
                 icon={<FileText className="h-5 w-5" />}
@@ -3089,92 +3089,43 @@ ${baseMsg}` : ''}`
         )}
 
         {/* Main Content: The Canvas */}
-        <section className="flex flex-1 flex-col items-center overflow-y-auto bg-slate-100/60 px-6 py-8" onMouseUp={handleCanvasMouseUp} onClick={() => { if (highlightedBlocks.size > 0) { setHighlightedBlocks(new Set()); setChangedBlockTexts(new Map()); } if (focusedReferenceWarningBlockIndex !== null) setFocusedReferenceWarningBlockIndex(null); }}>
+        <section
+          className="flex flex-1 flex-col items-center overflow-y-auto bg-[linear-gradient(180deg,#eef2f7_0%,#f8fafc_100%)] px-6 py-8"
+          onMouseUp={handleCanvasMouseUp}
+          onClick={() => {
+            if (highlightedBlocks.size > 0) {
+              setHighlightedBlocks(new Set());
+              setChangedBlockTexts(new Map());
+            }
+            if (focusedReferenceWarningBlockIndex !== null) setFocusedReferenceWarningBlockIndex(null);
+          }}
+        >
 
           {/* Barra superior con título y botón de exportar */}
-          <div className="mb-6 flex w-full max-w-204 items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">Vista Estructural APA 7</h2>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => moveCanvasHistory('undo')}
-                disabled={!canUndoCanvas}
-                className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm transition-all hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                title="Deshacer cambio aplicado por el chat"
-              >
-                <Undo2 className="w-4 h-4" />
-                <span>Retroceder</span>
-              </button>
-              <button
-                onClick={() => moveCanvasHistory('redo')}
-                disabled={!canRedoCanvas}
-                className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm transition-all hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-                title="Rehacer cambio aplicado por el chat"
-              >
-                <Redo2 className="w-4 h-4" />
-                <span>Adelantar</span>
-              </button>
-              {result && (
-                <button
-                  onClick={handleDownloadDocx}
-                  className="flex items-center space-x-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-indigo-700"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Exportar a Word</span>
-                </button>
-              )}
-            </div>
-          </div>
+          <CanvasToolbar
+            blockCount={result?.blocks?.length ?? 0}
+            commentCount={comments.length}
+            pendingCommentCount={pendingCommentsCount}
+            referenceWarningCount={referenceWarningCount}
+            canUndo={canUndoCanvas}
+            canRedo={canRedoCanvas}
+            hasResult={Boolean(result)}
+            onUndo={() => moveCanvasHistory('undo')}
+            onRedo={() => moveCanvasHistory('redo')}
+            onDownload={handleDownloadDocx}
+          />
 
           {/* Banner de cambios resaltados */}
-          {highlightedBlocks.size > 0 && (
-            <div className="mb-4 flex w-full max-w-204 items-center justify-between rounded-lg border-2 border-amber-400 bg-amber-50 px-5 py-3 shadow-md animate-in fade-in slide-in-from-top-2">
-              <div className="flex items-center gap-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-400 text-white text-sm font-bold">
-                  {highlightedBlocks.size}
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-amber-900">
-                    {highlightedBlocks.size === 1
-                      ? '1 bloque modificado'
-                      : `${highlightedBlocks.size} bloques modificados`}
-                  </p>
-                  <p className="text-xs text-amber-700">
-                    Los cambios estan resaltados en amarillo. Revisa cada bloque antes de exportar.
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={(e) => { e.stopPropagation(); setHighlightedBlocks(new Set()); setChangedBlockTexts(new Map()); }}
-                className="rounded-lg px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-100 transition-colors"
-              >
-                Entendido
-              </button>
-            </div>
-          )}
+          <CanvasChangeBanner
+            count={highlightedBlocks.size}
+            onDismiss={() => {
+              setHighlightedBlocks(new Set());
+              setChangedBlockTexts(new Map());
+            }}
+          />
 
           {/* Overlay de carga flotante */}
-          {isProcessing && (
-            <div
-              className="fixed top-16 left-0 right-0 bottom-0 z-50 flex items-center justify-center"
-              style={{ backgroundColor: 'rgba(40,40,40,0.6)', backdropFilter: 'blur(3px)' }}
-            >
-              <div className="bg-white p-8 rounded-2xl shadow-2xl border border-neutral-100 flex flex-col items-center">
-                <Loader2 className="w-12 h-12 text-blue-600 animate-spin mb-6" />
-                <p className="text-neutral-700 font-bold text-lg text-center mb-2">IA en Movimiento</p>
-                {progressStatus && (
-                  <motion.div
-                    key={progressStatus}
-                    initial={{ opacity: 0, scale: 0.9 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="text-xs text-blue-600 text-center font-mono bg-blue-50 border border-blue-100 px-4 py-2 rounded-full flex items-center space-x-2"
-                  >
-                    <span className="w-2 h-2 bg-blue-400 rounded-full animate-pulse" />
-                    <span>{progressStatus}</span>
-                  </motion.div>
-                )}
-              </div>
-            </div>
-          )}
+          <CanvasProcessingOverlay visible={isProcessing} progressStatus={progressStatus} />
 
           {/* Error al generar gráfica */}
           {chartGenerationError && !isGeneratingChart && (

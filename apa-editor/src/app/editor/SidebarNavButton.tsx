@@ -25,7 +25,9 @@ export function SidebarNavButton({
     <button
       onClick={onClick}
       disabled={disabled}
-      className={`group relative flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 ${
+      className={`group relative flex min-h-11 w-full items-center rounded-lg py-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 ${
+        collapsed ? 'justify-center px-0 text-center' : 'gap-3 px-3 text-left'
+      } ${
         active
           ? 'bg-indigo-50 text-indigo-700 shadow-sm ring-1 ring-indigo-100'
           : disabled

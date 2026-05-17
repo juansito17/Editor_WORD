@@ -33,6 +33,26 @@ interface DocumentPagesProps {
   onCompleteComment: (comment: Comment) => void;
 }
 
+export function getCommentsForBlock(block: any, globalIndex: number, comments: Comment[]): Comment[] {
+  if (Array.isArray(block?.commentIds)) {
+    return comments.filter(comment => block.commentIds.includes(comment.id));
+  }
+  return comments.filter(comment => comment.blockIndices.includes(globalIndex));
+}
+
+export function getPrimaryCommentsForBlock(block: any, globalIndex: number, comments: Comment[]): Comment[] {
+  return getCommentsForBlock(block, globalIndex, comments).filter(
+    comment => comment.blockIndices[0] === globalIndex || Array.isArray(block?.commentIds),
+  );
+}
+
+export function resolveRenderedBlockIndex(block: any, pageBlock: any[], resultBlocks: any[]): number {
+  if (typeof block?._globalIdx === 'number') return block._globalIdx;
+  const directIndex = resultBlocks.indexOf(block);
+  if (directIndex >= 0) return directIndex;
+  return pageBlock.indexOf(block);
+}
+
 export function DocumentPages({
   result,
   blockHeights,
@@ -50,14 +70,20 @@ export function DocumentPages({
 }: DocumentPagesProps) {
   if (!result?.blocks) {
     return (
-      <div
-        className="w-full max-w-204 min-h-264 bg-white shadow-[0_4px_24px_rgba(0,0,0,0.45)] border border-neutral-300 relative mb-8"
-        style={{ padding: '1in' }}
-      >
-        <div className="flex flex-col items-center justify-center text-neutral-300 border-2 border-dashed border-neutral-100 rounded-xl py-64">
-          <FileText className="w-16 h-16 mb-4 opacity-20" />
-          <p className="text-lg font-medium">El lienzo esta listo</p>
-          <p className="text-sm opacity-60 mt-1">Sube contenido para iniciar la magia APA</p>
+      <div className="w-full max-w-204 pb-12" data-testid="empty-canvas">
+        <div className="relative min-h-264 overflow-hidden border border-slate-200 bg-white shadow-[0_20px_60px_rgba(15,23,42,0.16)]">
+          <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-slate-200 via-indigo-200 to-slate-200" />
+          <div className="flex min-h-264 items-start justify-center p-24">
+            <div className="flex w-full flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/45 px-8 py-20 text-center">
+              <span className="mb-5 flex h-14 w-14 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-300 shadow-sm">
+                <FileText className="h-7 w-7" />
+              </span>
+              <p className="text-base font-semibold text-slate-500">El lienzo esta listo</p>
+              <p className="mt-1 max-w-sm text-sm text-slate-400">
+                Sube contenido o pega texto base para previsualizar el documento con estructura APA 7.
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -126,13 +152,24 @@ export function DocumentPages({
         ))}
       </div>
 
+      <div className="flex w-full flex-col items-center gap-10 pb-16" data-testid="document-pages">
       {pages.map((pageBlocks: any[], pageIndex: number) => (
         <div
           key={pageIndex}
-          className="flex gap-12 mb-12 animate-in fade-in duration-500"
+          className={`grid w-full items-start gap-8 animate-in fade-in duration-500 max-xl:grid-cols-1 ${
+            comments.length > 0
+              ? 'max-w-[1180px] grid-cols-[minmax(0,816px)_minmax(0,320px)]'
+              : 'max-w-204 grid-cols-1 justify-items-center'
+          }`}
+          data-testid={`document-page-${pageIndex + 1}`}
         >
+          <div className="flex flex-col items-center gap-3">
+            <div className="flex w-204 items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+              <span>Pagina {pageIndex + 1}</span>
+              <span>Carta · APA 7</span>
+            </div>
           <div
-            className="w-204 min-h-264 bg-white shadow-[0_4px_32px_rgba(0,0,0,0.15)] border border-neutral-200 relative shrink-0"
+            className="relative min-h-264 w-204 shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)]"
             style={{ padding: '1in' }}
           >
             {headerSrc &&
@@ -172,13 +209,10 @@ export function DocumentPages({
             <div className="w-full text-neutral-800 relative">
               <div className="space-y-0">
                 {pageBlocks.map((block, index) => {
-                  const globalIdx =
-                    typeof block._globalIdx === 'number' ? block._globalIdx : result.blocks.indexOf(block);
+                  const globalIdx = resolveRenderedBlockIndex(block, pageBlocks, result.blocks);
                   const isHighlighted = highlightedBlocks.has(globalIdx);
                   const isReferenceWarningFocused = focusedReferenceWarningBlockIndex === globalIdx;
-                  const commentsInBlock = Array.isArray(block.commentIds)
-                    ? comments.filter(comment => block.commentIds.includes(comment.id))
-                    : comments.filter(comment => comment.blockIndices.includes(globalIdx));
+                  const commentsInBlock = getCommentsForBlock(block, globalIdx, comments);
                   const isCommentSelected = commentsInBlock.some(comment => comment.id === selectedCommentId);
 
                   const blockStyle: React.CSSProperties | undefined = isCommentSelected
@@ -221,6 +255,8 @@ export function DocumentPages({
                           {commentsInBlock.map(comment => (
                             <button
                               key={`mark-${comment.id}`}
+                              type="button"
+                              aria-label={`Abrir comentario ${comment.id}`}
                               onClick={event => {
                                 event.stopPropagation();
                                 onSelectComment(comment);
@@ -240,6 +276,8 @@ export function DocumentPages({
                       <div
                         id={`block-${globalIdx}`}
                         data-block-index={globalIdx}
+                        data-highlighted={isHighlighted ? 'true' : undefined}
+                        data-reference-warning={isReferenceWarningFocused ? 'true' : undefined}
                         style={blockStyle}
                       >
                         {renderBlock(
@@ -257,15 +295,20 @@ export function DocumentPages({
               </div>
             </div>
           </div>
+          </div>
 
           {comments.length > 0 && (
-            <div className="w-80 shrink-0" style={{ paddingTop: '1in' }}>
+          <aside className="min-h-32 w-80 shrink-0 max-xl:w-204 max-md:w-full" style={{ paddingTop: '34px' }}>
+            <div className="rounded-lg border border-slate-200 bg-white/80 p-3 shadow-sm backdrop-blur">
+              <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
+                <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-500">Comentarios</span>
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-500">
+                  {comments.length}
+                </span>
+              </div>
               {pageBlocks.map((block, gutterIndex) => {
-                const globalIdx =
-                  typeof block._globalIdx === 'number' ? block._globalIdx : result.blocks.indexOf(block);
-                const commentsInBlock = Array.isArray(block.commentIds)
-                  ? comments.filter(comment => block.commentIds.includes(comment.id) && comment.blockIndices[0] === globalIdx)
-                  : comments.filter(comment => comment.blockIndices[0] === globalIdx);
+                const globalIdx = resolveRenderedBlockIndex(block, pageBlocks, result.blocks);
+                const commentsInBlock = getPrimaryCommentsForBlock(block, globalIdx, comments);
                 const gutterHeight =
                   typeof block._splitHeight === 'number'
                     ? block._splitHeight
@@ -276,7 +319,7 @@ export function DocumentPages({
                 return (
                   <div
                     key={`gutter-${pageIndex}-${gutterIndex}`}
-                    style={{ minHeight: `${gutterHeight}px` }}
+                    style={{ minHeight: commentsInBlock.length > 0 ? `${Math.max(gutterHeight, 96)}px` : undefined }}
                     className="transition-all duration-300"
                   >
                     {commentsInBlock.map(comment => (
@@ -294,9 +337,11 @@ export function DocumentPages({
                 );
               })}
             </div>
+          </aside>
           )}
         </div>
       ))}
+      </div>
     </>
   );
 }
