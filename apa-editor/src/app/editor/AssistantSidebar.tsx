@@ -20,6 +20,28 @@ import {
   X,
   Check,
 } from 'lucide-react';
+import { type AiProviderId } from '@/lib/llm/registry';
+import {
+  CODEX_MODEL_OPTIONS,
+  DEEPSEEK_MODEL_OPTIONS,
+  GEMINI_CLI_MODEL_OPTIONS,
+  GEMINI_REST_MODEL_OPTIONS,
+  ZAI_MODEL_OPTIONS,
+  type CodexReasoningEffort,
+  type DeepSeekModelId,
+  type GeminiRestModelId,
+  type ZaiModelId,
+} from './pageHelpers';
+import {
+  GITHUB_COPILOT_MODEL_OPTIONS,
+  getGitHubCopilotReasoningEffortOptions,
+  type GitHubCopilotModelId,
+  type GitHubCopilotReasoningEffort,
+} from '@/lib/githubCopilotModels';
+import {
+  CLAUDE_CODE_MODEL_OPTIONS,
+  type ClaudeCodeModelId,
+} from '@/lib/claudeCodeModels';
 import { ChatInputArea, type ChatInputAreaHandle } from './ChatInputArea';
 import {
   getDisplayStepState,
@@ -42,6 +64,8 @@ interface CanvasSelection {
   blockIndices: number[];
   selectedText: string;
 }
+
+type ChatMode = 'plan' | 'edit';
 
 interface AssistantSidebarProps {
   isOpen: boolean;
@@ -86,6 +110,30 @@ interface AssistantSidebarProps {
   resultBlocksExist: boolean;
   onStop: () => void;
   onEnhancePrompt?: (currentValue: string) => Promise<string>;
+  aiProvider: AiProviderId;
+  setAiProvider: React.Dispatch<React.SetStateAction<AiProviderId>>;
+  chatMode: ChatMode;
+  setChatMode: React.Dispatch<React.SetStateAction<ChatMode>>;
+  githubCopilotModel: GitHubCopilotModelId;
+  setGithubCopilotModel: React.Dispatch<React.SetStateAction<GitHubCopilotModelId>>;
+  githubCopilotReasoningEffort: GitHubCopilotReasoningEffort;
+  setGithubCopilotReasoningEffort: React.Dispatch<React.SetStateAction<GitHubCopilotReasoningEffort>>;
+  claudeCodeModel: ClaudeCodeModelId;
+  setClaudeCodeModel: React.Dispatch<React.SetStateAction<ClaudeCodeModelId>>;
+  zaiModel: ZaiModelId;
+  setZaiModel: React.Dispatch<React.SetStateAction<ZaiModelId>>;
+  deepseekModel: DeepSeekModelId;
+  setDeepseekModel: React.Dispatch<React.SetStateAction<DeepSeekModelId>>;
+  ollamaModelInput: string;
+  setOllamaModelInput: React.Dispatch<React.SetStateAction<string>>;
+  codexModelInput: string;
+  setCodexModelInput: React.Dispatch<React.SetStateAction<string>>;
+  codexReasoningEffort: CodexReasoningEffort;
+  setCodexReasoningEffort: React.Dispatch<React.SetStateAction<CodexReasoningEffort>>;
+  getGeminiApiPrimaryModel: () => GeminiRestModelId;
+  setGeminiApiPrimaryModel: (model: GeminiRestModelId) => void;
+  getGeminiCliPrimaryModel: () => GeminiRestModelId;
+  setGeminiCliPrimaryModel: (model: GeminiRestModelId) => void;
 }
 
 export function AssistantSidebar({
@@ -131,8 +179,57 @@ export function AssistantSidebar({
   resultBlocksExist,
   onStop,
   onEnhancePrompt,
+  aiProvider,
+  setAiProvider,
+  chatMode,
+  setChatMode,
+  githubCopilotModel,
+  setGithubCopilotModel,
+  githubCopilotReasoningEffort,
+  setGithubCopilotReasoningEffort,
+  claudeCodeModel,
+  setClaudeCodeModel,
+  zaiModel,
+  setZaiModel,
+  deepseekModel,
+  setDeepseekModel,
+  ollamaModelInput,
+  setOllamaModelInput,
+  codexModelInput,
+  setCodexModelInput,
+  codexReasoningEffort,
+  setCodexReasoningEffort,
+  getGeminiApiPrimaryModel,
+  setGeminiApiPrimaryModel,
+  getGeminiCliPrimaryModel,
+  setGeminiCliPrimaryModel,
 }: AssistantSidebarProps) {
   if (!isOpen) return null;
+
+  const providerOptions: Array<{ value: AiProviderId; label: string }> = [
+    { value: 'openai-codex', label: 'Codex' },
+    { value: 'gemini-api', label: 'Gemini API' },
+    { value: 'gemini-cli', label: 'Gemini CLI' },
+    { value: 'github-copilot', label: 'Copilot' },
+    { value: 'claude-code', label: 'Claude Code' },
+    { value: 'zai', label: 'Z.AI' },
+    { value: 'deepseek', label: 'DeepSeek' },
+    { value: 'ollama', label: 'Ollama' },
+  ];
+  const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
+  const currentModelLabel =
+    aiProvider === 'openai-codex' ? codexModelInput
+      : aiProvider === 'gemini-api' ? getGeminiApiPrimaryModel()
+        : aiProvider === 'gemini-cli' ? getGeminiCliPrimaryModel()
+          : aiProvider === 'github-copilot' ? githubCopilotModel
+            : aiProvider === 'claude-code' ? claudeCodeModel
+              : aiProvider === 'zai' ? zaiModel
+                : aiProvider === 'deepseek' ? deepseekModel
+                  : ollamaModelInput || 'ollama';
+  const updateProvider = (value: AiProviderId) => {
+    setAiProvider(value);
+    if (typeof window !== 'undefined') localStorage.setItem('apa-ai-provider', value);
+  };
 
   return (
     <aside
@@ -384,7 +481,7 @@ export function AssistantSidebar({
               </div>
             )}
 
-            <div className="relative flex items-center gap-1">
+            <div className="relative rounded-lg border border-slate-200 bg-neutral-100 px-3 py-2 shadow-sm transition-all focus-within:border-blue-400 focus-within:ring-1 focus-within:ring-blue-400">
               <input
                 ref={chatPdfRef}
                 type="file"
@@ -401,59 +498,179 @@ export function AssistantSidebar({
                 onChange={handleChatImageChange}
               />
 
-              <div ref={attachMenuRef} className="relative shrink-0">
-                <button
-                  type="button"
-                  title="Adjuntar archivo o imagen"
-                  disabled={isChatting}
-                  onClick={() => setAttachMenuOpen(prev => !prev)}
-                  className="rounded-lg p-2 text-slate-500 transition-all hover:bg-indigo-50 hover:text-indigo-600 disabled:opacity-30"
-                >
-                  {isLoadingAttachment ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                </button>
-                {attachMenuOpen && (
-                  <div
-                    className="absolute bottom-full left-0 mb-1 w-44 bg-white border border-neutral-200 rounded-xl shadow-lg overflow-hidden z-50"
-                    onMouseLeave={() => setAttachMenuOpen(false)}
-                  >
-                    <button
-                      type="button"
-                      disabled={isLoadingAttachment}
-                      onClick={() => {
-                        setAttachMenuOpen(false);
-                        chatPdfRef.current?.click();
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
-                    >
-                      <Paperclip className="w-4 h-4 shrink-0" />
-                      Archivo / PDF
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAttachMenuOpen(false);
-                        chatImageRef.current?.click();
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
-                    >
-                      <ImagePlus className="w-4 h-4 shrink-0" />
-                      Imagen
-                    </button>
-                  </div>
-                )}
+              <div className="relative flex items-center">
+                <ChatInputArea
+                  ref={chatInputAreaRef}
+                  onSubmit={stableOnSubmit}
+                  onPaste={stableOnPaste}
+                  onValueChange={stableOnValueChange}
+                  isChatting={isChatting}
+                  placeholder={resultBlocksExist ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
+                  hasAttachment={Boolean(chatAttachment || chatImageAttachment.length)}
+                  onStop={onStop}
+                  onEnhancePrompt={onEnhancePrompt}
+                  variant="embedded"
+                />
               </div>
 
-              <ChatInputArea
-                ref={chatInputAreaRef}
-                onSubmit={stableOnSubmit}
-                onPaste={stableOnPaste}
-                onValueChange={stableOnValueChange}
-                isChatting={isChatting}
-                placeholder={resultBlocksExist ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
-                hasAttachment={Boolean(chatAttachment || chatImageAttachment.length)}
-                onStop={onStop}
-                onEnhancePrompt={onEnhancePrompt}
-              />
+              <div className="mt-1 flex h-6 items-center gap-2 border-t border-neutral-200/80 pt-1 text-[11px] text-slate-500">
+                <div ref={attachMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    title="Adjuntar archivo o imagen"
+                    disabled={isChatting}
+                    onClick={() => setAttachMenuOpen(prev => !prev)}
+                    className="flex h-5 w-5 items-center justify-center rounded text-slate-500 transition-all hover:bg-white/70 hover:text-indigo-600 disabled:opacity-30"
+                  >
+                    {isLoadingAttachment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  </button>
+                  {attachMenuOpen && (
+                    <div
+                      className="absolute bottom-full left-0 mb-1 w-44 bg-white border border-neutral-200 rounded-xl shadow-lg overflow-hidden z-50"
+                      onMouseLeave={() => setAttachMenuOpen(false)}
+                    >
+                      <button
+                        type="button"
+                        disabled={isLoadingAttachment}
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          chatPdfRef.current?.click();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                      >
+                        <Paperclip className="w-4 h-4 shrink-0" />
+                        Archivo / PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          chatImageRef.current?.click();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                      >
+                        <ImagePlus className="w-4 h-4 shrink-0" />
+                        Imagen
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <label className="flex min-w-0 max-w-[36%] items-center gap-1">
+                  <Bot className="h-3 w-3 shrink-0 text-slate-400" />
+                  <select
+                    value={aiProvider}
+                    disabled={isChatting}
+                    onChange={e => updateProvider(e.target.value as AiProviderId)}
+                    className="min-w-0 bg-transparent font-medium text-slate-600 outline-none disabled:opacity-60"
+                    title="Proveedor"
+                  >
+                    {providerOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                </label>
+
+                <label className="flex min-w-0 flex-1 items-center gap-1">
+                  <Brain className="h-3 w-3 shrink-0 text-slate-400" />
+                  {aiProvider === 'ollama' ? (
+                    <input
+                      value={ollamaModelInput}
+                      disabled={isChatting}
+                      onChange={e => {
+                        setOllamaModelInput(e.target.value);
+                        if (typeof window !== 'undefined') localStorage.setItem('apa-ollama-model', e.target.value.trim());
+                      }}
+                      className="min-w-0 bg-transparent font-medium text-slate-600 outline-none placeholder:text-slate-400 disabled:opacity-60"
+                      placeholder="modelo"
+                      title="Modelo"
+                    />
+                  ) : (
+                    <select
+                      value={currentModelLabel}
+                      disabled={isChatting}
+                      onChange={e => {
+                        const value = e.target.value;
+                        if (aiProvider === 'openai-codex') {
+                          setCodexModelInput(value);
+                          if (typeof window !== 'undefined') localStorage.setItem('apa-codex-model', value);
+                        } else if (aiProvider === 'gemini-api') {
+                          setGeminiApiPrimaryModel(value as GeminiRestModelId);
+                        } else if (aiProvider === 'gemini-cli') {
+                          setGeminiCliPrimaryModel(value as GeminiRestModelId);
+                        } else if (aiProvider === 'github-copilot') {
+                          setGithubCopilotModel(value as GitHubCopilotModelId);
+                          if (typeof window !== 'undefined') localStorage.setItem('apa-github-copilot-model', value);
+                        } else if (aiProvider === 'claude-code') {
+                          setClaudeCodeModel(value as ClaudeCodeModelId);
+                          if (typeof window !== 'undefined') localStorage.setItem('apa-claude-code-model', value);
+                        } else if (aiProvider === 'zai') {
+                          setZaiModel(value as ZaiModelId);
+                          if (typeof window !== 'undefined') localStorage.setItem('apa-zai-model', value);
+                        } else if (aiProvider === 'deepseek') {
+                          setDeepseekModel(value as DeepSeekModelId);
+                          if (typeof window !== 'undefined') localStorage.setItem('apa-deepseek-model', value);
+                        }
+                      }}
+                      className="min-w-0 bg-transparent font-medium text-slate-600 outline-none disabled:opacity-60"
+                      title="Modelo"
+                    >
+                      {(aiProvider === 'openai-codex' ? CODEX_MODEL_OPTIONS
+                        : aiProvider === 'gemini-api' ? GEMINI_REST_MODEL_OPTIONS
+                          : aiProvider === 'gemini-cli' ? GEMINI_CLI_MODEL_OPTIONS
+                            : aiProvider === 'github-copilot' ? GITHUB_COPILOT_MODEL_OPTIONS
+                              : aiProvider === 'claude-code' ? CLAUDE_CODE_MODEL_OPTIONS
+                                : aiProvider === 'zai' ? ZAI_MODEL_OPTIONS
+                                  : DEEPSEEK_MODEL_OPTIONS).map(model => <option key={model} value={model}>{model}</option>)}
+                    </select>
+                  )}
+                </label>
+
+                {(aiProvider === 'openai-codex' || (aiProvider === 'github-copilot' && githubCopilotReasoningEffortOptions.length > 0)) && (
+                  <label className="flex min-w-0 items-center">
+                    <select
+                      value={aiProvider === 'openai-codex' ? codexReasoningEffort : githubCopilotReasoningEffort}
+                      disabled={isChatting}
+                      onChange={e => {
+                        if (aiProvider === 'openai-codex') {
+                          const value = e.target.value as CodexReasoningEffort;
+                          setCodexReasoningEffort(value);
+                          if (typeof window !== 'undefined') localStorage.setItem('apa-codex-reasoning-effort', value);
+                        } else {
+                          const value = e.target.value as GitHubCopilotReasoningEffort;
+                          setGithubCopilotReasoningEffort(value);
+                          if (typeof window !== 'undefined') localStorage.setItem('apa-github-copilot-reasoning-effort', value);
+                        }
+                      }}
+                      className="bg-transparent font-medium text-slate-600 outline-none disabled:opacity-60"
+                      title="Nivel de esfuerzo"
+                    >
+                      {(aiProvider === 'openai-codex' ? ['low', 'medium', 'high', 'xhigh'] : githubCopilotReasoningEffortOptions).map(option => (
+                        <option key={option} value={option}>{option}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <div className="ml-auto flex overflow-hidden rounded border border-slate-200 bg-white">
+                  <button
+                    type="button"
+                    title="Modo plan: responde con estrategia y no modifica el documento"
+                    disabled={isChatting}
+                    onClick={() => setChatMode('plan')}
+                    className={`h-5 px-1.5 font-semibold transition-all disabled:opacity-50 ${chatMode === 'plan' ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}
+                  >
+                    Plan
+                  </button>
+                  <button
+                    type="button"
+                    title="Modo edit: permite aplicar cambios al documento"
+                    disabled={isChatting}
+                    onClick={() => setChatMode('edit')}
+                    className={`h-5 px-1.5 font-semibold transition-all disabled:opacity-50 ${chatMode === 'edit' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}
+                  >
+                    Act
+                  </button>
+                </div>
+              </div>
             </div>
           </form>
         </>

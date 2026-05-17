@@ -1733,6 +1733,28 @@ export async function classifyTaskTypeLLM(
     }
 }
 
+export function resolveChatModeTaskState(params: {
+    chatMode?: unknown;
+    classifiedTaskType: TaskType;
+    intentMessageBase: string;
+}): {
+    requestedChatMode: 'plan' | 'edit';
+    taskType: TaskType;
+    reviewOnly: boolean;
+    intentMessage: string;
+} {
+    const requestedChatMode = params.chatMode === 'plan' ? 'plan' : 'edit';
+    const taskType = requestedChatMode === 'plan' ? 'document_review' : params.classifiedTaskType;
+    return {
+        requestedChatMode,
+        taskType,
+        reviewOnly: requestedChatMode === 'plan' || taskType === 'document_review',
+        intentMessage: requestedChatMode === 'plan'
+            ? `${params.intentMessageBase}\n\n[Modo Plan activo: responde con un plan, diagnostico o propuesta. No modifiques el documento ni emitas operaciones de edicion.]`
+            : params.intentMessageBase,
+    };
+}
+
 export async function reconcileToolPlanWithAi(params: {
     message: string;
     plannedCalls: ToolCall[] | null | undefined;
@@ -6731,6 +6753,7 @@ export async function POST(req: Request) {
         ollamaBaseUrl,
         ollamaModelId,
         deepseekModel,
+        chatMode,
     } = body;
 
     // Resolver token Codex: prioridad request body → variable de entorno
@@ -6823,12 +6846,13 @@ export async function POST(req: Request) {
                 ? `\n\n[CONTEXTO HISTÓRICO DE LA CONVERSACIÓN]:\n${recentHistory.map(m => `${m.role === 'user' ? 'Usuario' : 'IA'}: ${m.content}`).join('\n\n')}`
                 : '';
 
+            const requestedChatMode = chatMode === 'plan' ? 'plan' : 'edit';
             const userMessage = String(message);
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
                 ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las páginas (si el usuario pide logo en encabezado, header, membrete o en todas las páginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automáticamente ese token por el base64 real. NO usa Generador_de_Graficas para insertar imágenes adjuntas. Ejemplos: Figure→{"type":"Figure","metadata":{"title":"Título","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage→{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`
                 : '';
 
-            const intentMessage = userMessage.trim() ? userMessage.trim() + imageNote : imageNote.trim();
+            const intentMessageBase = userMessage.trim() ? userMessage.trim() + imageNote : imageNote.trim();
             const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
 
 
@@ -6868,7 +6892,7 @@ export async function POST(req: Request) {
             // Scope detection: si el edit apunta a una sección específica, mandamos solo esa
             // Usa clasificación LLM minimal (con timeout 2s + fallback a 'full') para docs grandes
             let editScope = hasDocument
-                ? await classifyEditScopeLLM(intentMessage, blocks.length, callModelForSummary)
+                ? await classifyEditScopeLLM(intentMessageBase, blocks.length, callModelForSummary)
                 : 'full';
             let sectionInfo = (editScope !== 'full' && hasDocument) ? extractSection(editScope, blocks) : null;
             // focusedBlocks y blocksJson se calculan después del pre-filtrado semántico
@@ -6886,9 +6910,13 @@ export async function POST(req: Request) {
             const chain = createThinkingChain();
 
             // Paso 1: clasificar la tarea
-            const taskType = await classifyTaskTypeLLM(intentMessage, hasDocument, callModelForSummary);
-            const reviewOnly = taskType === 'document_review';
-            info(`[task] type=${taskType} editScope=${editScope} hasDocument=${hasDocument}`);
+            const classifiedTaskType = await classifyTaskTypeLLM(intentMessageBase, hasDocument, callModelForSummary);
+            const {
+                taskType,
+                reviewOnly,
+                intentMessage,
+            } = resolveChatModeTaskState({ chatMode, classifiedTaskType, intentMessageBase });
+            info(`[task] type=${taskType} requestedMode=${requestedChatMode} editScope=${editScope} hasDocument=${hasDocument}`);
             const planStep = addStep(chain, {
                 phase: 'plan',
                 label: 'Analizando solicitud',

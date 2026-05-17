@@ -377,6 +377,10 @@ export default function Home() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
+  const [chatMode, setChatMode] = useState<'plan' | 'edit'>(() => {
+    if (typeof window === 'undefined') return 'edit';
+    return localStorage.getItem('apa-chat-mode') === 'plan' ? 'plan' : 'edit';
+  });
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[] } | null>(null);
   const [pendingRestoreInput, setPendingRestoreInput] = useState<string | null>(null);
@@ -1587,6 +1591,7 @@ export default function Home() {
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
           deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
+          chatMode,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
           webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek') ? getAuxiliaryApiKey() || undefined : undefined,
@@ -1944,6 +1949,7 @@ ${baseMsg}` : ''}`
           codexSessionId: aiProvider === 'openai-codex' ? codexSessionId : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
           deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
+          chatMode,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
           webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek') ? getAuxiliaryApiKey() || undefined : undefined,
@@ -3196,6 +3202,36 @@ ${baseMsg}` : ''}`
           resultBlocksExist={Boolean(result?.blocks)}
           onStop={() => abortControllerRef.current?.abort()}
           onEnhancePrompt={handleEnhancePrompt}
+          aiProvider={aiProvider}
+          setAiProvider={setAiProvider}
+          chatMode={chatMode}
+          setChatMode={value => {
+            setChatMode(value);
+            if (typeof window !== 'undefined') {
+              const next = typeof value === 'function' ? value(chatMode) : value;
+              localStorage.setItem('apa-chat-mode', next);
+            }
+          }}
+          githubCopilotModel={githubCopilotModel}
+          setGithubCopilotModel={setGithubCopilotModel}
+          githubCopilotReasoningEffort={githubCopilotReasoningEffort}
+          setGithubCopilotReasoningEffort={setGithubCopilotReasoningEffort}
+          claudeCodeModel={claudeCodeModel}
+          setClaudeCodeModel={setClaudeCodeModel}
+          zaiModel={zaiModel}
+          setZaiModel={setZaiModel}
+          deepseekModel={deepseekModel}
+          setDeepseekModel={setDeepseekModel}
+          ollamaModelInput={ollamaModelInput}
+          setOllamaModelInput={setOllamaModelInput}
+          codexModelInput={codexModelInput}
+          setCodexModelInput={setCodexModelInput}
+          codexReasoningEffort={codexReasoningEffort}
+          setCodexReasoningEffort={setCodexReasoningEffort}
+          getGeminiApiPrimaryModel={getGeminiApiPrimaryModel}
+          setGeminiApiPrimaryModel={setGeminiApiPrimaryModel}
+          getGeminiCliPrimaryModel={getGeminiCliPrimaryModel}
+          setGeminiCliPrimaryModel={setGeminiCliPrimaryModel}
         />
       </main>
 
