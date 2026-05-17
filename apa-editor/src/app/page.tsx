@@ -23,13 +23,14 @@ function generateId(): string {
 }
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import 'katex/dist/katex.min.css';
-import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, X, Trash2, Settings, Undo2, Redo2, SquarePen, Menu, MoreVertical, Pin, Pencil, TriangleAlert } from 'lucide-react';
+import { FileText, Download, CheckCircle, Loader2, Upload, MessageSquare, X, Settings, Undo2, Redo2, SquarePen, Menu, TriangleAlert } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
 import { DocumentPages } from './editor/DocumentPages';
 import { RestoreCheckpointDialog } from './editor/RestoreCheckpointDialog';
 import { SettingsModal } from './editor/SettingsModal';
 import { AssistantSidebar } from './editor/AssistantSidebar';
+import { resolveSessionLastMessageAt, SidebarSessionCard, sortSidebarSessions } from './editor/EditorSidebarHistory';
 import { SidebarNavButton } from './editor/SidebarNavButton';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
@@ -375,6 +376,7 @@ export default function Home() {
   const canvasHistoryRef = useRef<CanvasRevision[]>([]);
   const canvasHistoryIndexRef = useRef(-1);
   const commentsRef = useRef<Comment[]>([]);
+  const restoringSessionActivityRef = useRef<{ id: string; lastMessageAt?: number; messageCount: number } | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
@@ -1205,14 +1207,22 @@ export default function Home() {
     if (streamingActiveRef.current) return;
     setSessions(prev => {
       const existing = prev.find(s => s.id === currentSessionId);
+      const restoredActivity = restoringSessionActivityRef.current?.id === currentSessionId
+        ? restoringSessionActivityRef.current
+        : null;
       const session: ChatSession = {
         id: currentSessionId,
         title: smartSessionTitle(chatThread),
         docTitle: getDocTitle(result?.blocks ?? []),
         createdAt: existing?.createdAt ?? Date.now(),
-        lastMessageAt: chatThread.length > (existing?.chatThread?.length ?? existing?.messageCount ?? 0)
-          ? Date.now()
-          : (existing?.lastMessageAt ?? Date.now()),
+        lastMessageAt: resolveSessionLastMessageAt({
+          previousLastMessageAt: existing?.lastMessageAt,
+          previousMessageCount: existing?.chatThread?.length ?? existing?.messageCount ?? 0,
+          nextMessageCount: chatThread.length,
+          preservedLastMessageAt: restoredActivity?.lastMessageAt,
+          preservedMessageCount: restoredActivity?.messageCount,
+          now: Date.now(),
+        }),
         blocks: result?.blocks ?? [],
         chatThread,
         canvasHistory: canvasHistory.slice(-20),
@@ -1235,6 +1245,9 @@ export default function Home() {
       pendingSessionRef.current = session;
       if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
       saveSessionsTimerRef.current = setTimeout(() => persistSession(session), 1500);
+      if (restoredActivity && chatThread.length > restoredActivity.messageCount) {
+        restoringSessionActivityRef.current = null;
+      }
       return updated;
     });
   }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
@@ -1320,6 +1333,11 @@ export default function Home() {
       return obj;
     };
     full = rehydrateImages(full);
+    restoringSessionActivityRef.current = {
+      id: full.id,
+      lastMessageAt: full.lastMessageAt ?? session.lastMessageAt,
+      messageCount: full.chatThread?.length ?? session.chatThread?.length ?? session.messageCount ?? 0,
+    };
 
     const restoredHistory = full.canvasHistory && full.canvasHistory.length > 0
       ? full.canvasHistory
@@ -2864,10 +2882,10 @@ ${baseMsg}` : ''}`
 
       <main className="flex h-[calc(100vh-4rem)] overflow-hidden bg-[#F3F4F6]">
         <aside
-          className={`flex flex-col border-r border-slate-200 bg-white transition-all duration-300 ${isSidebarCollapsed ? 'w-16' : 'w-80'
+          className={`flex flex-col border-r border-slate-200 bg-slate-50 transition-all duration-300 ${isSidebarCollapsed ? 'w-16' : 'w-80'
             }`}
         >
-          <div className="flex items-center gap-3 border-b border-slate-100 p-4">
+          <div className="flex h-16 items-center gap-3 border-b border-slate-200 bg-white px-3">
             <button
               onClick={() => setIsSidebarCollapsed((prev) => !prev)}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 transition-colors hover:bg-slate-100"
@@ -2875,11 +2893,16 @@ ${baseMsg}` : ''}`
             >
               <Menu className="h-5 w-5" />
             </button>
-            {!isSidebarCollapsed && <span className="text-lg font-bold tracking-tight">APA Editor</span>}
+            {!isSidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="truncate text-sm font-bold tracking-tight text-slate-950">APA Editor</div>
+                <div className="text-[11px] font-medium text-slate-400">Asistente académico</div>
+              </div>
+            )}
           </div>
 
-          <nav className="flex min-h-0 flex-1 flex-col p-2">
-            <div className="space-y-1">
+          <nav className="flex min-h-0 flex-1 flex-col p-2.5">
+            <div className="space-y-1.5">
               <SidebarNavButton
                 icon={<FileText className="h-5 w-5" />}
                 label="Texto base"
@@ -2908,119 +2931,56 @@ ${baseMsg}` : ''}`
             </div>
 
             {!isSidebarCollapsed && (
-              <div className="mt-4 min-h-0 flex-1 overflow-hidden border-t border-slate-100 pt-4">
+              <div className="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden border-t border-slate-200 pt-4">
                 <button
                   onClick={() => createNewSession(false)}
-                  className="mb-3 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-slate-700 transition hover:bg-slate-100"
+                  className="mb-4 flex min-h-11 w-full items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-left text-slate-700 shadow-sm transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
                   title="Nuevo chat"
                 >
-                  <SquarePen className="h-4 w-4 shrink-0 text-slate-500" />
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-slate-100 text-slate-600">
+                    <SquarePen className="h-4 w-4" />
+                  </span>
                   <span className="text-sm font-semibold">Nuevo chat</span>
                 </button>
 
-                <div className="mb-3 px-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-500">
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <span className="text-[11px] font-bold uppercase text-slate-500">
                     Historial
+                  </span>
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200">
+                    {sessions.length}
                   </span>
                 </div>
 
-                <div className="space-y-1 overflow-y-auto pr-1 max-h-full">
+                <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pr-1">
                   {sessions.length === 0 ? (
-                    <div className="px-3 py-2 text-xs text-slate-400">
-                      Aun no hay sesiones.
+                    <div className="rounded-lg border border-dashed border-slate-200 bg-white px-3 py-4 text-xs leading-relaxed text-slate-400">
+                      Aún no hay sesiones.
                     </div>
                   ) : (
-                    sessions
-                      .slice()
-                      .sort((a, b) => {
-                        if (a.favorite && !b.favorite) return -1;
-                        if (!a.favorite && b.favorite) return 1;
-                        return (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt);
-                      })
+                    sortSidebarSessions(sessions)
                       .map((session) => (
-                        <div
+                        <SidebarSessionCard
                           key={session.id}
-                          className={`group relative rounded-xl transition ${session.id === currentSessionId
-                            ? 'bg-indigo-50'
-                            : 'hover:bg-slate-50'
-                            }`}
-                        >
-                          <div className="flex items-start gap-2">
-                            <button
-                              onClick={() => {
-                                restoreSession(session);
-                                setIsChatOpen(true);
-                                setChatView('chat');
-                              }}
-                              className="min-w-0 flex-1 rounded-xl px-3 py-2 text-left"
-                            >
-                              <div className="flex items-center gap-1.5">
-                                {session.favorite && <Pin className="h-3 w-3 shrink-0 text-amber-500" />}
-                                <div className={`truncate text-xs font-medium ${session.id === currentSessionId ? 'text-indigo-700' : 'text-slate-700'}`}>{repairVisibleText(session.title)}</div>
-                              </div>
-                              <div className="mt-0.5 truncate text-[10px] text-slate-400">
-                                {repairVisibleText(session.docTitle) || 'Sin documento'}
-                              </div>
-                              <div className="mt-1 text-[10px] text-slate-400">
-                                {new Date(session.lastMessageAt ?? session.createdAt).toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
-                                {' - '}
-                                {new Date(session.lastMessageAt ?? session.createdAt).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
-                              </div>
-                              {(() => {
-                                const total = session.totalCost ?? session.chatThread?.reduce((sum, msg) => sum + (msg.costInfo?.totalCost ?? 0), 0) ?? 0;
-                                if (total <= 0) return null;
-                                return (
-                                  <div className="mt-0.5 text-[10px] font-medium text-amber-600">
-                                    ${total.toFixed(6)} USD total
-                                  </div>
-                                );
-                              })()}
-                            </button>
-
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setHistoryMenuSessionId(prev => prev === session.id ? null : session.id);
-                              }}
-                              className="mt-2 mr-2 rounded-lg p-1.5 text-slate-400 opacity-0 transition hover:bg-slate-200 hover:text-slate-700 group-hover:opacity-100"
-                              title="Opciones"
-                            >
-                              <MoreVertical className="h-4 w-4" />
-                            </button>
-                          </div>
-
-                          {historyMenuSessionId === session.id && (
-                            <div
-                              className="absolute right-2 top-10 z-30 min-w-44 rounded-xl border border-slate-200 bg-white p-1 shadow-xl"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                onClick={(e) => toggleFavorite(session.id, e)}
-                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100"
-                              >
-                                <Pin className="h-4 w-4" />
-                                <span>{session.favorite ? 'Quitar fijado' : 'Fijar'}</span>
-                              </button>
-                              <button
-                                onClick={(e) => renameSession(session.id, e)}
-                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100"
-                              >
-                                <Pencil className="h-4 w-4" />
-                                <span>Cambiar nombre</span>
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  deleteSession(session.id, e);
-                                  setHistoryMenuSessionId(null);
-                                }}
-                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-red-600 transition hover:bg-red-50"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                                <span>Borrar</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                          session={session}
+                          active={session.id === currentSessionId}
+                          menuOpen={historyMenuSessionId === session.id}
+                          onRestore={() => {
+                            restoreSession(session);
+                            setIsChatOpen(true);
+                            setChatView('chat');
+                          }}
+                          onToggleMenu={(e) => {
+                            e.stopPropagation();
+                            setHistoryMenuSessionId(prev => prev === session.id ? null : session.id);
+                          }}
+                          onToggleFavorite={(e) => toggleFavorite(session.id, e)}
+                          onRename={(e) => renameSession(session.id, e)}
+                          onDelete={(e) => {
+                            deleteSession(session.id, e);
+                            setHistoryMenuSessionId(null);
+                          }}
+                        />
                       ))
                   )}
                 </div>
@@ -3028,10 +2988,10 @@ ${baseMsg}` : ''}`
             )}
           </nav>
 
-          <div className="border-t border-slate-100 p-2">
+          <div className="border-t border-slate-200 bg-white p-2.5">
             <SidebarNavButton
               icon={<Settings className="h-5 w-5" />}
-              label="Configuracion"
+              label="Configuración"
               active={isSettingsOpen}
               onClick={() => setIsSettingsOpen(true)}
               collapsed={isSidebarCollapsed}
