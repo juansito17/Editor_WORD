@@ -67,7 +67,7 @@ export const ChatInputArea = React.memo(
           placeholder={placeholder}
           rows={2}
           className={variant === 'embedded'
-            ? 'flex-1 min-h-20 bg-transparent px-0 pb-7 pt-1 text-sm font-medium resize-none outline-none placeholder:text-neutral-500'
+            ? 'flex-1 min-h-20 bg-transparent px-0 py-1 pr-16 text-sm font-medium resize-none outline-none placeholder:text-neutral-500'
             : 'flex-1 pl-4 pr-24 py-3 bg-neutral-100 border-none rounded-xl text-sm focus:ring-2 focus:ring-blue-500 transition-all font-medium resize-none'
           }
         />
@@ -77,7 +77,7 @@ export const ChatInputArea = React.memo(
             title="Detener generación"
             onClick={onStop}
             className={variant === 'embedded'
-              ? 'absolute right-1 bottom-0.5 p-1.5 text-red-500 hover:text-red-600 hover:bg-red-50 rounded-md transition-all'
+              ? 'absolute right-0 top-0 p-1.5 text-red-500 hover:text-red-600 hover:bg-white/70 rounded-md transition-all'
               : 'absolute right-2 top-2 p-2 text-red-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all'
             }
           >
@@ -85,7 +85,7 @@ export const ChatInputArea = React.memo(
           </button>
         ) : (
           <div className={variant === 'embedded'
-            ? 'absolute right-1 bottom-0.5 flex items-center gap-0.5'
+            ? 'absolute right-0 top-0 flex items-center gap-0.5'
             : 'absolute right-2 top-2 flex items-center gap-1'
           }>
             {onEnhancePrompt && (

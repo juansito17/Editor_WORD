@@ -283,6 +283,43 @@ export function trimCoveredReferenceRangeCallsForTest(
     });
 }
 
+function normalizeReferenceToolArgsForKey(call: ToolCall): Record<string, unknown> {
+    const args = call.args && typeof call.args === 'object' ? call.args : {};
+    if (call.name !== 'verify_reference_content_APA7' && call.name !== 'fetch_batch_references') return args;
+
+    const normalized: Record<string, unknown> = { ...args };
+    const startRaw = Number(args.startIndex ?? args.start ?? 0);
+    const limitRaw = Number(args.limit ?? 10);
+    normalized.startIndex = Number.isFinite(startRaw) ? Math.max(0, Math.floor(startRaw)) : 0;
+    normalized.limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(10, Math.floor(limitRaw))) : 10;
+    delete normalized.start;
+    return normalized;
+}
+
+function stableStringifyForToolKey(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(stableStringifyForToolKey).join(',')}]`;
+    if (value && typeof value === 'object') {
+        return `{${Object.entries(value as Record<string, unknown>)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, nested]) => `${JSON.stringify(key)}:${stableStringifyForToolKey(nested)}`)
+            .join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+export function dedupeSameRoundToolCallsForTest(calls: ToolCall[]): ToolCall[] {
+    const seen = new Set<string>();
+    return calls.filter(call => {
+        const key = `${call.name}:${stableStringifyForToolKey(normalizeReferenceToolArgsForKey(call))}`;
+        if (seen.has(key)) {
+            info(`[loop] Descartando llamada duplicada ${call.name}`);
+            return false;
+        }
+        seen.add(key);
+        return true;
+    });
+}
+
 function buildVerificationPendingItems(params: {
     referenceCount: number;
     fetchedReferenceEndIndex: number;
@@ -7790,6 +7827,7 @@ export async function POST(req: Request) {
                 });
                 // Evitar lotes duplicados de fetch/verify de referencias ya cubiertas
                 callsToRun = trimCoveredReferenceRangeCallsForTest(callsToRun, referenceCount, fetchedReferenceEndIndex);
+                callsToRun = dedupeSameRoundToolCallsForTest(callsToRun);
                 // Solo filtrar correct_references/correct_in_text_citations si no hay auditoria
                 // (ni actual ni ya ejecutada) que las respalde
                 const hasAuditThisRound = callsToRun.some(c => c.name === 'audit_in_text_citations')

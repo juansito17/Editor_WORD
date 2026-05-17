@@ -764,6 +764,21 @@ describe('chat tool planner', () => {
         expect(result).toHaveLength(2);
     });
 
+    it('should dedupe identical same-round reference verification calls', async () => {
+        const { dedupeSameRoundToolCallsForTest } = await import('../src/app/api/chat-edit/route');
+
+        const result = dedupeSameRoundToolCallsForTest([
+            { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5 } },
+            { name: 'verify_reference_content_APA7', args: { startIndex: 0, limit: 5 } },
+            { name: 'web_search', args: { query: 'CCCE informe 2025 ventas' } },
+        ]);
+
+        expect(result).toEqual([
+            { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5 } },
+            { name: 'web_search', args: { query: 'CCCE informe 2025 ventas' } },
+        ]);
+    });
+
     it('should normalize Codex function_call item ids while preserving call ids for outputs', async () => {
         const { buildCodexFunctionCallItemIdForTest } = await import('../src/app/api/chat-edit/route');
 

@@ -481,7 +481,7 @@ export function AssistantSidebar({
               </div>
             )}
 
-            <div className="relative rounded-lg border border-slate-200 bg-neutral-100 px-3 py-2 shadow-sm transition-all focus-within:border-blue-400 focus-within:ring-1 focus-within:ring-blue-400">
+            <div className={`relative rounded-lg border border-slate-200 bg-neutral-100 px-3 py-2 shadow-sm transition-all focus-within:border-blue-400 focus-within:ring-1 focus-within:ring-blue-400 ${chatMode === 'plan' ? 'border-l-2 border-l-indigo-500' : 'border-l-2 border-l-blue-500'}`}>
               <input
                 ref={chatPdfRef}
                 type="file"
@@ -513,7 +513,7 @@ export function AssistantSidebar({
                 />
               </div>
 
-              <div className="mt-1 flex h-6 items-center gap-2 border-t border-neutral-200/80 pt-1 text-[11px] text-slate-500">
+              <div className="mt-1 flex h-6 items-center gap-1.5 pt-1 text-[11px] text-slate-500">
                 <div ref={attachMenuRef} className="relative shrink-0">
                   <button
                     type="button"
@@ -556,21 +556,28 @@ export function AssistantSidebar({
                   )}
                 </div>
 
-                <label className="flex min-w-0 max-w-[36%] items-center gap-1">
-                  <Bot className="h-3 w-3 shrink-0 text-slate-400" />
-                  <select
-                    value={aiProvider}
-                    disabled={isChatting}
-                    onChange={e => updateProvider(e.target.value as AiProviderId)}
-                    className="min-w-0 bg-transparent font-medium text-slate-600 outline-none disabled:opacity-60"
-                    title="Proveedor"
-                  >
-                    {providerOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                </label>
+                <button
+                  type="button"
+                  title="Modo plan: responde con estrategia y no modifica el documento"
+                  disabled={isChatting}
+                  onClick={() => setChatMode('plan')}
+                  className={`h-5 rounded px-1 font-semibold transition-all disabled:opacity-50 ${chatMode === 'plan' ? 'text-indigo-700' : 'text-slate-400 hover:text-slate-600'}`}
+                >
+                  Plan
+                </button>
+                <button
+                  type="button"
+                  title="Modo edit: permite aplicar cambios al documento"
+                  disabled={isChatting}
+                  onClick={() => setChatMode('edit')}
+                  className={`h-5 rounded px-1 font-semibold transition-all disabled:opacity-50 ${chatMode === 'edit' ? 'text-blue-700' : 'text-slate-400 hover:text-slate-600'}`}
+                >
+                  Act
+                </button>
+
+                <span className="text-slate-300">·</span>
 
                 <label className="flex min-w-0 flex-1 items-center gap-1">
-                  <Brain className="h-3 w-3 shrink-0 text-slate-400" />
                   {aiProvider === 'ollama' ? (
                     <input
                       value={ollamaModelInput}
@@ -579,7 +586,7 @@ export function AssistantSidebar({
                         setOllamaModelInput(e.target.value);
                         if (typeof window !== 'undefined') localStorage.setItem('apa-ollama-model', e.target.value.trim());
                       }}
-                      className="min-w-0 bg-transparent font-medium text-slate-600 outline-none placeholder:text-slate-400 disabled:opacity-60"
+                      className="min-w-0 bg-transparent font-medium text-slate-700 outline-none placeholder:text-slate-400 disabled:opacity-60"
                       placeholder="modelo"
                       title="Modelo"
                     />
@@ -610,7 +617,7 @@ export function AssistantSidebar({
                           if (typeof window !== 'undefined') localStorage.setItem('apa-deepseek-model', value);
                         }
                       }}
-                      className="min-w-0 bg-transparent font-medium text-slate-600 outline-none disabled:opacity-60"
+                      className="min-w-0 bg-transparent font-medium text-slate-700 outline-none disabled:opacity-60"
                       title="Modelo"
                     >
                       {(aiProvider === 'openai-codex' ? CODEX_MODEL_OPTIONS
@@ -624,8 +631,22 @@ export function AssistantSidebar({
                   )}
                 </label>
 
+                <label className="flex min-w-0 max-w-[34%] items-center">
+                  <select
+                    value={aiProvider}
+                    disabled={isChatting}
+                    onChange={e => updateProvider(e.target.value as AiProviderId)}
+                    className="min-w-0 bg-transparent font-medium text-slate-400 outline-none disabled:opacity-60"
+                    title="Proveedor"
+                  >
+                    {providerOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                </label>
+
                 {(aiProvider === 'openai-codex' || (aiProvider === 'github-copilot' && githubCopilotReasoningEffortOptions.length > 0)) && (
-                  <label className="flex min-w-0 items-center">
+                  <>
+                    <span className="text-slate-300">·</span>
+                    <label className="flex min-w-0 items-center">
                     <select
                       value={aiProvider === 'openai-codex' ? codexReasoningEffort : githubCopilotReasoningEffort}
                       disabled={isChatting}
@@ -647,29 +668,9 @@ export function AssistantSidebar({
                         <option key={option} value={option}>{option}</option>
                       ))}
                     </select>
-                  </label>
+                    </label>
+                  </>
                 )}
-
-                <div className="ml-auto flex overflow-hidden rounded border border-slate-200 bg-white">
-                  <button
-                    type="button"
-                    title="Modo plan: responde con estrategia y no modifica el documento"
-                    disabled={isChatting}
-                    onClick={() => setChatMode('plan')}
-                    className={`h-5 px-1.5 font-semibold transition-all disabled:opacity-50 ${chatMode === 'plan' ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}
-                  >
-                    Plan
-                  </button>
-                  <button
-                    type="button"
-                    title="Modo edit: permite aplicar cambios al documento"
-                    disabled={isChatting}
-                    onClick={() => setChatMode('edit')}
-                    className={`h-5 px-1.5 font-semibold transition-all disabled:opacity-50 ${chatMode === 'edit' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-50'}`}
-                  >
-                    Act
-                  </button>
-                </div>
               </div>
             </div>
           </form>
@@ -733,6 +734,18 @@ function MessageProcessCard({
   const hasPending = counts.pending > 0;
   const hasFailures = counts.failed > 0;
   const planCount = msg.taskPlan?.steps.length ?? 0;
+  const visibleTotal = Math.max(totalCount, planCount, 1);
+  const progressValue = Math.max(8, Math.min(100, Math.round((counts.completed / visibleTotal) * 100)));
+  const activeSummary = activeStep?.phase === 'thought'
+    ? 'Organizando la respuesta y revisando el contexto disponible.'
+    : safeActiveDetail;
+  const statusLabel = hasFailures
+    ? 'Revisar'
+    : hasRunning
+      ? 'En curso'
+      : hasPending
+        ? 'Preparando'
+        : 'Completado';
   const processTone = hasFailures
     ? 'text-amber-700'
     : hasRunning
@@ -742,7 +755,7 @@ function MessageProcessCard({
         : 'text-neutral-600';
 
   return (
-    <div className="mb-2 overflow-hidden border-b border-slate-200 bg-white text-xs">
+    <div className="mb-2 overflow-hidden rounded-xl border border-slate-200 bg-white text-xs shadow-sm">
       <button
         type="button"
         onClick={() => setExpandedThoughts(prev => {
@@ -751,37 +764,59 @@ function MessageProcessCard({
           else next.add(index);
           return next;
         })}
-        className="group flex w-full cursor-pointer select-none items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-slate-50"
+        className="group w-full cursor-pointer select-none px-3 py-2.5 text-left transition-colors hover:bg-slate-50/80"
       >
-        {hasFailures ? (
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-50 text-[11px] font-semibold text-amber-600">!</span>
-        ) : hasRunning ? (
-          <span className="shrink-0 inline-block h-4 w-4 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
-        ) : hasPending ? (
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center text-sky-500">
-            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-          </span>
-        ) : (
-          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-            <Check className="h-3 w-3 stroke-[3]" />
-          </span>
-        )}
-
-        <div className="min-w-0 flex-1">
-          <div className={`truncate font-medium ${processTone}`}>{safeHeaderLabel}</div>
-          {(activeStep?.detail || totalCount > 0 || planCount > 0) && (
-            <div className="truncate text-[10px] text-neutral-400">
-              {activeStep?.detail
-                ? safeActiveDetail
-                : totalCount > 0
-                  ? `${counts.completed} listo${counts.completed !== 1 ? 's' : ''} - ${counts.pending} pendiente${counts.pending !== 1 ? 's' : ''}${counts.failed > 0 ? ` - ${counts.failed} alerta${counts.failed !== 1 ? 's' : ''}` : ''}`
-                  : `${planCount} paso${planCount !== 1 ? 's' : ''} planificado${planCount !== 1 ? 's' : ''}`}
-            </div>
+        <div className="flex items-start gap-2">
+          {hasFailures ? (
+            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-50 text-[11px] font-semibold text-amber-600">!</span>
+          ) : hasRunning ? (
+            <span className="mt-0.5 shrink-0 inline-block h-4 w-4 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
+          ) : hasPending ? (
+            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-sky-500">
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+            </span>
+          ) : (
+            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+              <Check className="h-3 w-3 stroke-[3]" />
+            </span>
           )}
-        </div>
 
-        <span className="shrink-0 text-[10px] tabular-nums text-neutral-400">{totalCount > 0 ? totalCount : planCount}</span>
-        <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-neutral-400 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className={`min-w-0 flex-1 truncate text-[12px] font-semibold ${processTone}`}>{safeHeaderLabel}</div>
+              <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
+                hasFailures ? 'bg-amber-50 text-amber-700'
+                  : hasRunning ? 'bg-blue-50 text-blue-700'
+                    : hasPending ? 'bg-sky-50 text-sky-700'
+                      : 'bg-emerald-50 text-emerald-700'
+              }`}>
+                {statusLabel}
+              </span>
+            </div>
+            {(activeStep?.detail || totalCount > 0 || planCount > 0) && (
+              <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-neutral-500">
+                {activeStep?.detail
+                  ? activeSummary
+                  : totalCount > 0
+                    ? `${counts.completed} listo${counts.completed !== 1 ? 's' : ''} · ${counts.pending} pendiente${counts.pending !== 1 ? 's' : ''}${counts.failed > 0 ? ` · ${counts.failed} alerta${counts.failed !== 1 ? 's' : ''}` : ''}`
+                    : `${planCount} paso${planCount !== 1 ? 's' : ''} planificado${planCount !== 1 ? 's' : ''}`}
+              </div>
+            )}
+            {(totalCount > 0 || planCount > 0) && (
+              <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${hasFailures ? 'bg-amber-400' : hasRunning ? 'bg-blue-500' : 'bg-emerald-500'}`}
+                  style={{ width: `${hasRunning || hasPending ? progressValue : 100}%` }}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1 pt-0.5">
+            <span className="text-[10px] tabular-nums text-neutral-400">{totalCount > 0 ? totalCount : planCount}</span>
+            <ChevronDown className={`h-3.5 w-3.5 text-neutral-400 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+          </div>
+        </div>
       </button>
 
       <AnimatePresence initial={false}>
@@ -793,26 +828,26 @@ function MessageProcessCard({
             transition={{ duration: 0.18, ease: 'easeOut' }}
             className="overflow-hidden"
           >
-            <div className="border-t border-slate-100 px-3 pb-3 pt-2">
+            <div className="border-t border-slate-100 bg-slate-50/40 px-3 pb-3 pt-2">
               {msg.taskPlan && (
-                <div className="mb-3">
-                  <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
+                <div className="mb-3 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
                     <span className="font-semibold uppercase tracking-wide">Plan</span>
                     <span>{msg.taskPlan.steps.length} paso{msg.taskPlan.steps.length !== 1 ? 's' : ''}</span>
-                    <span>-</span>
+                    <span>·</span>
                     <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteración estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
                     {msg.taskPlan.selectedSkills.length > 0 && (
                       <>
-                        <span>-</span>
+                        <span>·</span>
                         <span>{msg.taskPlan.selectedSkills.length} habilidad{msg.taskPlan.selectedSkills.length !== 1 ? 'es' : ''}</span>
                       </>
                     )}
                   </div>
                   {msg.taskPlan.steps.length > 0 && (
-                    <ol className="space-y-1 text-[10px] text-neutral-500">
+                    <ol className="space-y-1 text-[10.5px] text-neutral-600">
                       {msg.taskPlan.steps.slice(0, 6).map((planStep, planIdx) => (
                         <li key={planIdx} className="flex gap-2">
-                          <span className="w-4 shrink-0 tabular-nums text-neutral-300">{planIdx + 1}</span>
+                          <span className="w-4 shrink-0 tabular-nums text-neutral-300">{planIdx + 1}.</span>
                           <span className="min-w-0 flex-1">{repairVisibleText(planStep)}</span>
                         </li>
                       ))}
