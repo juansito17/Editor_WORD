@@ -6944,6 +6944,11 @@ export async function POST(req: Request) {
                         if (call.name === 'edit_document') {
                             const rawOps: any[] = Array.isArray(call.args?.ops) ? call.args.ops : [];
                             if (rawOps.length > 0) {
+                                const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
+                                if (riskyRewrite) {
+                                    warn(`[single-loop edit_document] ${riskyRewrite}`);
+                                    return `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con operaciones move para reordenar bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
+                                }
                                 const applyResult = applyOps(blocks!, rawOps);
                                 blocks = applyResult.blocks;
                                 const changedUnits = applyResult.appliedCount ?? 0;
@@ -7378,8 +7383,13 @@ export async function POST(req: Request) {
 
                         let finalBlocks: any[] | null = null;
                         let opsWarnings: string[] = [];
+                        let appliedOpsCount = 0;
 
                         if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
+                            const riskyRewrite = detectRiskyDeleteInsertRewrite(parsed.ops);
+                            if (riskyRewrite) {
+                                opsWarnings.push(riskyRewrite);
+                            } else {
                             // Snapshot before applying ops
                             if (sessionId && Array.isArray(blocks) && blocks.length > 0) {
                                 snapshotVersion(sessionId, blocks, intentMessage || message || '');
@@ -7387,14 +7397,34 @@ export async function POST(req: Request) {
                             const opsResult = applyOps(blocks, parsed.ops, parsed.ops_are_sequential === true);
                             finalBlocks = opsResult.blocks;
                             opsWarnings = opsResult.warnings;
+                            appliedOpsCount = opsResult.appliedCount ?? 0;
                             if (opsWarnings.length > 0) {
                                 warn(`[single-loop] ops warnings: ${opsWarnings.join('; ')}`);
                             }
+                            }
                         } else if (parsed.blocks !== undefined) {
                             finalBlocks = parsed.blocks;
-                        } else if (hasDocument) {
+                        } else if (hasDocument && (blocksModifiedByTools || reviewOnly)) {
                             // No changes declared (or ops=[], already applied via tool calls) — keep in-RAM blocks
                             finalBlocks = blocks!;
+                        }
+
+                        const noEditsApplied = !reviewOnly
+                            && hasDocument
+                            && taskType !== 'general_query'
+                            && !blocksModifiedByTools
+                            && appliedOpsCount === 0
+                            && !Array.isArray(parsed.blocks);
+                        if (noEditsApplied) {
+                            finalBlocks = null;
+                            explanation = [
+                                '**Ejecucion incompleta.**',
+                                '',
+                                'El modelo no aplico cambios al documento: no llamo una herramienta de edicion ni emitio operaciones ejecutables.',
+                                '',
+                                'No se modifico el documento. Reintenta la solicitud o acota el cambio para que pueda aplicarse con operaciones concretas.',
+                            ].join('\n');
+                            loopCompletionWarnings.push('El cierre afirmaba una edicion sin operaciones aplicadas.');
                         }
 
                         const doneStep = addStep(chain, {
