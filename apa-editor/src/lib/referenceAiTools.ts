@@ -174,6 +174,44 @@ function removesSpecificDate(originalText: string, nextText: string): boolean {
     return nextDate === `(${originalYear})` || /s\.f\.|n\.d\./i.test(nextDate);
 }
 
+function getMetadataString(metadata: Record<string, unknown>, key: string): string {
+    const value = metadata[key];
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function hasSpecificYear(value: string): boolean {
+    return /^\d{4}[a-z]?$/i.test(value.trim());
+}
+
+function degradesReferenceMetadata(originalBlock: any, update: ReferenceAiUpdate): boolean {
+    if (!update.metadata || typeof update.metadata !== 'object') return false;
+
+    const originalMetadata = originalBlock?.metadata && typeof originalBlock.metadata === 'object'
+        ? originalBlock.metadata as Record<string, unknown>
+        : {};
+    const nextMetadata = update.metadata as Record<string, unknown>;
+
+    const originalTitle = getMetadataString(originalMetadata, 'title');
+    const nextTitle = getMetadataString(nextMetadata, 'title');
+    if (originalTitle && nextTitle && !isGenericOnlineTitle(originalTitle) && isGenericOnlineTitle(nextTitle)) {
+        return true;
+    }
+
+    const originalYear = getMetadataString(originalMetadata, 'year');
+    const nextYear = getMetadataString(nextMetadata, 'year');
+    if (hasSpecificYear(originalYear) && /^(s\.f\.|n\.d\.)$/i.test(nextYear)) {
+        return true;
+    }
+
+    const originalAuthor = getMetadataString(originalMetadata, 'author');
+    const nextAuthor = getMetadataString(nextMetadata, 'author');
+    if (originalAuthor && nextAuthor && !normalizeSortKey(nextAuthor)) {
+        return true;
+    }
+
+    return false;
+}
+
 function shouldSkipReferenceUpdate(originalBlock: any, update: ReferenceAiUpdate): boolean {
     const originalText = String(originalBlock?.text ?? '').trim();
     const nextText = String(update.newText ?? '').trim();
@@ -185,6 +223,7 @@ function shouldSkipReferenceUpdate(originalBlock: any, update: ReferenceAiUpdate
 
     const originalUrl = originalText.match(/https?:\/\/\S+/i)?.[0]?.replace(/[).,;]+$/, '');
     if (originalUrl && !nextText.includes(originalUrl)) return true;
+    if (degradesReferenceMetadata(originalBlock, update)) return true;
 
     return false;
 }

@@ -222,6 +222,57 @@ describe('referenceAiTools', () => {
         expect(result.explanation).toContain('rollback conservador');
     });
 
+    it('should reject AI updates that keep visible text but degrade metadata to placeholders', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'La IA solo normalizo metadata.',
+            updates: [
+                {
+                    blockIndex: 1,
+                    newText: 'Bloomberg Linea. (2026, enero 29). *Los paises que tendran mayor crecimiento economico en America Latina*. Bloomberg Linea. https://example.com/bloomberg-growth',
+                    metadata: {
+                        type: 'InternetSite',
+                        author: 'Bloomberg Linea',
+                        year: 's.f.',
+                        title: 'Documento en linea',
+                        url: 'https://example.com/bloomberg-growth',
+                    },
+                },
+            ],
+        })));
+
+        const originalReference = 'Bloomberg Linea. (2026, enero 29). *Los paises que tendran mayor crecimiento economico en America Latina*. Bloomberg Linea. https://example.com/bloomberg-growth';
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto.' },
+                {
+                    type: 'Reference',
+                    text: originalReference,
+                    metadata: {
+                        type: 'InternetSite',
+                        author: 'Bloomberg Linea',
+                        year: '2026',
+                        title: 'Los paises que tendran mayor crecimiento economico en America Latina',
+                        url: 'https://example.com/bloomberg-growth',
+                    },
+                },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige las referencias',
+        });
+
+        expect(result.modifiedBlocks).toBe(0);
+        expect(result.blocks[1].text).toBe(originalReference);
+        expect(result.blocks[1].metadata).toEqual({
+            type: 'InternetSite',
+            author: 'Bloomberg Linea',
+            year: '2026',
+            title: 'Los paises que tendran mayor crecimiento economico en America Latina',
+            url: 'https://example.com/bloomberg-growth',
+        });
+        expect(result.explanation).toContain('rollback conservador');
+    });
+
     it('should sort reference blocks alphabetically after correction review', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'Referencias revisadas sin cambios de texto.',
