@@ -2335,6 +2335,31 @@ export type ApplyOpResult = {
     affectedBlocks: number[];
 };
 
+export function formatApplyOpResults(results?: ApplyOpResult[], max = 8): string {
+    if (!Array.isArray(results) || results.length === 0) return '';
+    const visible = results.slice(0, max).map((result, index) => {
+        const affected = Array.isArray(result.affectedBlocks) && result.affectedBlocks.length > 0
+            ? ` bloques:[${result.affectedBlocks.slice(0, 8).join(',')}${result.affectedBlocks.length > 8 ? ',...' : ''}]`
+            : '';
+        return `${index + 1}. ${result.op}: ${result.status}${affected} - ${result.message}`;
+    });
+    const remaining = results.length > max ? `\n... ${results.length - max} resultado(s) mas.` : '';
+    return `\n\nRESULTADO ESTRUCTURADO DE OPS:\n${visible.join('\n')}${remaining}`;
+}
+
+function summarizeApplyOpResults(results?: ApplyOpResult[]): string {
+    if (!Array.isArray(results) || results.length === 0) return '';
+    const counts = results.reduce<Record<ApplyOpStatus, number>>((acc, result) => {
+        acc[result.status] = (acc[result.status] ?? 0) + 1;
+        return acc;
+    }, { applied: 0, skipped: 0, failed: 0 });
+    return [
+        counts.applied ? `${counts.applied} aplicadas` : '',
+        counts.skipped ? `${counts.skipped} omitidas` : '',
+        counts.failed ? `${counts.failed} fallidas` : '',
+    ].filter(Boolean).join(', ');
+}
+
 export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number; results: ApplyOpResult[] } {
     const result = [...originalBlocks];
     const warnings: string[] = [];
@@ -7124,6 +7149,7 @@ export async function POST(req: Request) {
                                 blocks = applyResult.blocks;
                                 const changedUnits = applyResult.appliedCount ?? 0;
                                 const appliedOps = countAppliedOpsForDisplay(rawOps.length, changedUnits, applyResult.warnings);
+                                const structuredResults = formatApplyOpResults(applyResult.results);
                                 if (changedUnits > 0) {
                                     blocksModifiedByTools = true;
                                     if (sessionId) snapshotVersion(sessionId, blocks, intentMessage || message || '');
@@ -7133,12 +7159,12 @@ export async function POST(req: Request) {
                                 }
                                 info(`[single-loop edit_document] ${appliedOps}/${rawOps.length} ops aplicadas en RAM (${changedUnits} cambio(s) internos)`);
                                 if (changedUnits === 0 && rawOps.length > 0) {
-                                    return `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                    return `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`;
                                 }
                                 if (applyResult.warnings?.length > 0) {
-                                    return `EDICIÓN PARCIAL: ${appliedOps}/${rawOps.length} operaciones se aplicaron (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                    return `EDICIÓN PARCIAL: ${appliedOps}/${rawOps.length} operaciones se aplicaron (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`;
                                 }
-                                return `Operaciones aplicadas con éxito. ${appliedOps}/${rawOps.length} operaciones ejecutadas (${changedUnits} cambio(s) internos).${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
+                                return `Operaciones aplicadas con éxito. ${appliedOps}/${rawOps.length} operaciones ejecutadas (${changedUnits} cambio(s) internos).${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}`;
                             }
                             return 'Error: edit_document requiere un arreglo ops con al menos una operación ejecutable.';
                         }
@@ -8306,6 +8332,7 @@ export async function POST(req: Request) {
                             let editResult: string;
                             let appliedCount = 0;
                             let changedUnits = 0;
+                            let resultStatusSummary = '';
                             let editFailed = false;
                             if (opsCount > 0) {
                                 const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
@@ -8318,6 +8345,8 @@ export async function POST(req: Request) {
                                 blocks = applyResult.blocks;
                                 changedUnits = applyResult.appliedCount ?? 0;
                                 appliedCount = countAppliedOpsForDisplay(opsCount, changedUnits, applyResult.warnings);
+                                const structuredResults = formatApplyOpResults(applyResult.results);
+                                resultStatusSummary = summarizeApplyOpResults(applyResult.results);
                                 if (changedUnits > 0) {
                                     cumulativePlannerOps.push(...rawOps);
                                 }
@@ -8327,12 +8356,12 @@ export async function POST(req: Request) {
                                 info(`[edit_document] ${appliedCount}/${opsCount} ops aplicadas en RAM (${changedUnits} cambio(s) internos) — total acumulado: ${cumulativePlannerOps.length}`);
                                 if (changedUnits === 0 && opsCount > 0) {
                                     editFailed = true;
-                                    editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${cumulativePlannerOps.length}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}`;
+                                    editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${cumulativePlannerOps.length}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}`;
                                 } else {
-                                    editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos). Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.`;
+                                    editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos). Total acumulado: ${cumulativePlannerOps.length}. Puedes usar read_blocks/search_document para verificar el resultado.${structuredResults}`;
                                 }
                                 if (applyResult.warnings?.length > 0 && changedUnits > 0) {
-                                    editResult = `EDICIÓN PARCIAL: se aplicaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                    editResult = `EDICIÓN PARCIAL: se aplicaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`;
                                 }
                                 }
                             } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
@@ -8356,7 +8385,7 @@ export async function POST(req: Request) {
                             // Update step detail with applied/total count
                             const opsDesc = formatEditDocumentDetail(call.args as Record<string, unknown> | undefined);
                             const completionDetail = opsCount > 0
-                                ? `${editFailed ? 'Error' : `${appliedCount}/${opsCount} aplicadas`} · ${opsDesc}`
+                                ? `${editFailed ? 'Error' : `${appliedCount}/${opsCount} aplicadas`}${resultStatusSummary ? ` (${resultStatusSummary})` : ''} · ${opsDesc}`
                                 : opsDesc;
                             if (plannedStep) {
                                 await send({ reasoning_step: { ...plannedStep, detail: completionDetail, status: 'completed', outcome: editFailed ? 'failed' as const : (appliedCount > 0 || opsCount === 0 ? 'ok' as const : 'failed' as const) } });

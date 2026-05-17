@@ -80,6 +80,27 @@ describe('applyOps — operaciones básicas', () => {
         expect(result.results[0]).toMatchObject({ op: 'explode', status: 'skipped' });
     });
 
+    it('formatea resultados estructurados para devolverlos al modelo', async () => {
+        const route = await import('../src/app/api/chat-edit/route');
+        const formatted = route.formatApplyOpResults([
+            {
+                op: 'sort_references',
+                status: 'applied',
+                message: 'Referencias ordenadas alfabeticamente.',
+                affectedBlocks: [3, 4, 5],
+            },
+            {
+                op: 'patch_text',
+                status: 'skipped',
+                message: 'search no encontrado.',
+                affectedBlocks: [],
+            },
+        ]);
+        expect(formatted).toContain('RESULTADO ESTRUCTURADO DE OPS');
+        expect(formatted).toContain('sort_references: applied bloques:[3,4,5]');
+        expect(formatted).toContain('patch_text: skipped');
+    });
+
     it('op null/undefined se ignora', () => {
         const original = doc(3);
         const result = applyOps(original, [null, undefined, { op: 'delete', index: 1 }] as any[]);
