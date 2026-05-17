@@ -74,6 +74,8 @@ Garantizar que el contenido textual, la estructura lógica, las citas, las refer
 ## Restricciones
 
 - No inventes referencias ni completes metadatos dudosos con suposiciones.
+- Para reordenar referencias o secciones existentes, conserva los bloques y usa operaciones `move`; no borres un rango completo para volver a insertarlo.
+- Si aplicas varias operaciones o tocas referencias, verifica despues el rango afectado antes de afirmar que todo quedo corregido.
 - No conserves residuos HTML o Markdown decorativo en el contenido final.
 - No confundas tabla de contenido o navegación interna con encabezados académicos reales.
 - Si necesitas leer contenido exacto del documento, respeta el límite de 30 bloques por llamada en `read_blocks` y sigue leyendo por tramos hasta completar el contexto necesario.

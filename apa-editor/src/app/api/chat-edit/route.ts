@@ -662,6 +662,28 @@ export function formatEditDocumentDetail(args?: Record<string, unknown>): string
     return `${ops.length} op${ops.length > 1 ? 's' : ''} · ${types.join(', ')}${Object.keys(typeCount).length > 2 ? '...' : ''}`;
 }
 
+function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
+    if (!Array.isArray(ops) || ops.length < 10) return null;
+    const deletes = ops.filter(op => op?.op === 'delete');
+    const inserts = ops.filter(op => op?.op === 'insert');
+    if (deletes.length < 5 || inserts.length < 5) return null;
+
+    const deleteIndexes = deletes
+        .map(op => Number(op?.index))
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
+    const contiguous =
+        deleteIndexes.length > 0 &&
+        deleteIndexes.every((value, idx) => idx === 0 || value === deleteIndexes[idx - 1] + 1);
+    const insertedTypes = new Set(inserts.map(op => op?.block?.type).filter(Boolean));
+    const mostlyReferences = insertedTypes.size === 1 && insertedTypes.has('Reference');
+
+    if (contiguous || mostlyReferences || deletes.length + inserts.length >= Math.max(10, ops.length * 0.8)) {
+        return `Edicion masiva riesgosa detectada: ${deletes.length} delete + ${inserts.length} insert. Para reordenar o corregir secciones existentes usa move/modify/patch_text y conserva los bloques originales; no borres y reconstruyas un rango completo.`;
+    }
+    return null;
+}
+
 export function toolStepInfo(name: string, args?: Record<string, unknown>): { label: string; detail: string } {
     const arg = args ?? {};
     if (name === 'web_search') {
@@ -8084,6 +8106,11 @@ export async function POST(req: Request) {
                             let appliedCount = 0;
                             let changedUnits = 0;
                             if (opsCount > 0) {
+                                const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
+                                if (riskyRewrite) {
+                                    warn(`[edit_document] ${riskyRewrite}`);
+                                    editResult = `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con operaciones move para reordenar bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
+                                } else {
                                 const applyResult = applyOps(blocks ?? [], rawOps);
                                 blocks = applyResult.blocks;
                                 changedUnits = applyResult.appliedCount ?? 0;
@@ -8102,6 +8129,7 @@ export async function POST(req: Request) {
                                 }
                                 if (applyResult.warnings?.length > 0 && changedUnits > 0) {
                                     editResult = `EDICIÓN PARCIAL: se aplicaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${cumulativePlannerOps.length}. Advertencias: ${applyResult.warnings.join('; ')}`;
+                                }
                                 }
                             } else if (call.args && Array.isArray((call.args as any).ops) && (call.args as any).ops.length === 0) {
                                 info(`[edit_document] Llamada explícita sin operaciones (ops=[]). No se requiere aplicar cambios.`);
@@ -9048,6 +9076,26 @@ export async function POST(req: Request) {
                     let finalBlocks: any[] | null = null;
                     let opsWarnings: string[] = [];
                     if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !sectionInfo) {
+                        const riskyRewrite = detectRiskyDeleteInsertRewrite(parsed.ops);
+                        if (riskyRewrite && generationAttempt < 2) {
+                            await send({ reasoning_step: { ...generationStep, status: 'completed', outcome: 'failed' } });
+                            retryGenContext = [
+                                '\n\n[CORRECCION AUTOMATICA: edicion masiva riesgosa bloqueada.]',
+                                riskyRewrite,
+                                'En este intento conserva los bloques existentes.',
+                                'Para reordenar referencias o secciones usa operaciones move sobre los indices actuales.',
+                                'Para corregir texto puntual usa patch_text o modify sobre los bloques leidos.',
+                                'Despues de editar, verifica el rango afectado con read_blocks antes de cerrar.',
+                            ].join('\n');
+                            const retryStep = addStep(chain, {
+                                phase: 'reflect',
+                                label: 'Reintentando - edicion masiva bloqueada',
+                                detail: riskyRewrite,
+                                outcome: 'failed',
+                            });
+                            await send({ reasoning_step: retryStep });
+                            continue generationLoop;
+                        }
                         // FN-1: snapshot antes de aplicar ops (historial de versiones)
                         if (sessionId && Array.isArray(blocks) && blocks.length > 0) {
                             snapshotVersion(sessionId, blocks, intentMessage || message || '');
