@@ -562,6 +562,7 @@ export function buildMainEditorPrompt(params: {
     singleLoopMode?: boolean;
     /** Tarea de solo revisión/auditoría: debe responder en chat sin editar bloques. */
     reviewOnly?: boolean;
+    planOnly?: boolean;
 }): string {
     const {
         webContext, verifyContext, doiContext, skillContext,
@@ -572,6 +573,7 @@ export function buildMainEditorPrompt(params: {
         toolContextLength,
         singleLoopMode,
         reviewOnly,
+        planOnly,
     } = params;
 
     const selectionCtx = selectionContext
@@ -587,6 +589,48 @@ export function buildMainEditorPrompt(params: {
     const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget);
 
     const docSection = buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget });
+    const taskModeLabel = planOnly
+        ? 'Planificar una edicion del documento para aprobacion sin modificarlo'
+        : reviewOnly ? 'Revisar el documento y responder sin modificarlo' : 'Editar documento APA 7 usando herramientas disponibles';
+    const readOnlyToolUseLine = planOnly
+        ? 'En modo Plan puedes usar herramientas de lectura e investigacion para preparar una propuesta. NO uses herramientas de edicion ni modifiques bloques.\n'
+        : 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edicion ni modifiques bloques.\n';
+    const workModeLine = planOnly
+        ? '1. Interpreta la intencion del usuario como una edicion pendiente de aprobacion: investiga, lee el documento y disena el plan, pero no apliques cambios.\n'
+        : reviewOnly
+            ? '1. Interpreta la intencion del usuario como revision/auditoria sin edicion.\n'
+            : '1. Interpreta la intencion del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limitate a eso.\n';
+    const finalizationLine = planOnly
+        ? '5. Cuando termines de leer e investigar lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega un plan de edicion pendiente de aprobacion. No uses ops.\n'
+        : reviewOnly
+            ? '5. Cuando termines de leer lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega el informe solicitado. No uses ops.\n'
+            : '5. Solo cuando hayas terminado de aplicar cambios con las herramientas, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---.\n';
+    const reviewOrPlanFormatRules = planOnly
+        ? [
+            '- Formato obligatorio del plan en chat:',
+            '  - Titulo inicial: **Plan de edicion pendiente de aprobacion**.',
+            '  - Incluye secciones breves: **Contexto leido**, **Investigacion externa**, **Insercion propuesta**, **Contenido a redactar**, **Referencias a agregar o citar**, **Operaciones previstas** y **Riesgos o datos pendientes**.',
+            '  - En **Operaciones previstas**, describe los cambios como pasos accionables con indices o encabezados de anclaje cuando los hayas leido. No emitas JSON de ops ni llames edit_document.',
+            '  - Cierra preguntando: "¿Apruebas que pase a modo Edit y ejecute este plan?".',
+        ].join('\n') + '\n'
+        : [
+            '- Formato obligatorio del informe en chat:',
+            '  - Usa Markdown limpio, con una linea en blanco entre titulo, intro, secciones y listas.',
+            '  - Titulo inicial: **Informe de revision**. Despues escribe una intro breve en otro parrafo.',
+            '  - Cada seccion principal debe ser un encabezado Markdown nivel 3: ### 1. DATOS (PORTADA), ### 2. OBJETIVOS, etc.',
+            '  - Cada subseccion numerada debe ser encabezado nivel 4: #### 4.1 Resena historica..., #### 6.3.1 Planeacion..., etc.',
+            '  - Bajo cada encabezado usa etiquetas en negrita en lineas separadas: **Omisiones:**, **Elementos sobrantes:**, **Formato/Jerarquia:**, **Conforme:**.',
+            '  - Cada hallazgo debe ir como vineta "- ..."; no pegues dos hallazgos en el mismo parrafo.',
+            '  - Prohibido pegar encabezados con texto: nunca escribas "PROYECTOSA", "OBJETIVOSOmisiones", "---" ni "**3.". Inserta saltos de linea.',
+            '  - Para informes de referencias citadas, usa los campos literales **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:** en lineas separadas.',
+            '  - En citas localizadas, cada aparicion debe tener indice de bloque y fragmento literal. Si no hay citas, escribe "No localizada en el cuerpo del documento".',
+            '  - No uses separadores horizontales "---" entre secciones; usa encabezados y lineas en blanco.',
+            '  - Para el resumen final, usa una tabla Markdown con pipes y separador: | N. | Tipo | Seccion | Descripcion |.',
+            '  - No uses tablas separadas por tabs ni columnas alineadas con espacios.',
+        ].join('\n') + '\n';
+    const readOnlyBehaviorRule = planOnly
+        ? '- Si el usuario pidio editar, agregar o corregir, debes proponer cambios concretos para aprobacion. No los apliques todavia.\n'
+        : reviewOnly ? '- No propongas cambios; enumera hallazgos y discrepancias segun lo pedido.\n' : '- No describas lo que haras; hazlo llamando a las herramientas.\n';
 
     // Usar buildBudgetedPrompt para garantizar que secciones críticas no sean desplazadas
     // P1: instrucciones estáticas APA — nunca truncar
@@ -597,12 +641,12 @@ export function buildMainEditorPrompt(params: {
     const { prompt: dynamicPart } = buildBudgetedPrompt([
         {
             name: 'intro',
-            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${reviewOnly ? 'Revisar el documento y responder sin modificarlo' : 'Editar documento APA 7 usando herramientas disponibles'}\n</env>\n\nEres un editor experto de documentos APA 7.`
+            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${taskModeLabel}\n</env>\n\nEres un editor experto de documentos APA 7.`
                 + (singleLoopMode
                     ? '\n\n'
                     + '## Herramientas disponibles\n'
                     + (reviewOnly
-                        ? 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edición ni modifiques bloques.\n'
+                        ? readOnlyToolUseLine
                         : 'Para modificar el documento DEBES usar estas herramientas. No puedes editar el texto directamente en tu respuesta:\n')
                     + '- **edit_document**: herramienta PRINCIPAL para INSERTAR, ELIMINAR, MODIFICAR y REEMPLAZAR bloques de cualquier tipo (Paragraph, Heading, Reference, Title, Abstract, Figure, etc.). Agrupa TODAS las operaciones en una sola llamada.\n'
                     + '- **read_blocks**: leer el contenido real de bloques específicos por índice (obligatorio antes de editar con replace_text o patch_text)\n'
@@ -615,9 +659,7 @@ export function buildMainEditorPrompt(params: {
                     + '- **fix_merged_words**: separar palabras pegadas por errores de OCR ("enel estudio" → "en el estudio")\n'
                     + '\n'
                     + '## Cómo trabajar\n'
-                    + (reviewOnly
-                        ? '1. Interpreta la intención del usuario como revisión/auditoría sin edición.\n'
-                        : '1. Interpreta la intención del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limítate a eso.\n')
+                    + workModeLine
                     + '2. Antes de editar un bloque, lee su contenido real con read_blocks.\n'
                     + '3. Busca información actualizada con web_search cuando necesites verificar normas APA.\n'
                     + '4. Aplica las correcciones según el tipo de cambio:\n'
@@ -626,9 +668,7 @@ export function buildMainEditorPrompt(params: {
                     + '   - correct_references → SOLO para corregir FORMATO APA 7 de referencias existentes (no añade referencias nuevas)\n'
                     + '   - fix_merged_words → SOLO para separar palabras pegadas\n'
                     + '   - Ante la duda, USA edit_document. Investigar sin editar no cambia el documento.\n'
-                    + (reviewOnly
-                        ? '5. Cuando termines de leer lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega el informe solicitado. No uses ops.\n'
-                        : '5. Solo cuando hayas terminado de aplicar cambios con las herramientas, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---.\n')
+                    + finalizationLine
                     + '\n'
                     + '## Reglas\n'
                     + '- No uses herramientas que no sean necesarias para la tarea.\n'
@@ -640,9 +680,10 @@ export function buildMainEditorPrompt(params: {
                     + '- COBERTURA TOTAL: si el usuario pide "cada referencia", "todas las referencias" o "busca en internet cada referencia", no afirmes verificacion total salvo que el contexto muestre lectura externa de todas las referencias solicitadas. Si solo hay verificacion parcial, dilo explicitamente y enumera el alcance.\n'
                     + '- INFORMES DE REFERENCIAS Y CITAS: si reportas referencias extranjeras citadas en el cuerpo, cada referencia debe incluir **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:**. Cada cita debe tener "- Bloque [N]: \\"fragmento literal...\\"". No cierres con solo conteos o resumen narrativo.\n'
                     + '- REEMPLAZO DE FUENTES: si el usuario pide cambiar fuentes por otras en español, busca maximo 1-2 candidatas por fuente, elige las mejores con evidencia suficiente y luego usa edit_document para cambiar referencias y citas. Si alguna fuente no tiene reemplazo solido, dejala pendiente; no repitas web_search indefinidamente.\n'
+                    + '- PLAN APROBADO: si la solicitud contiene "EJECUCION DE PLAN APROBADO", ejecuta el plan sin volver a pedir permiso. Antes del cierre lee o busca los bloques afectados y compara contra el plan. En la explicacion final incluye **Cumplimiento del plan aprobado** con aplicados, diferencias y pendientes/no verificables.\n'
                     + '- LIMPIEZA DE SALIDA: no incluyas razonamiento, frases de proceso, promesas de acciones futuras ni menciones de rondas/herramientas. Nunca pegues encabezados y contenido en la misma linea.\n'
                     + (reviewOnly
-                        ? [
+                        ? (planOnly ? reviewOrPlanFormatRules : [
                             '- Formato obligatorio del informe en chat:',
                             '  - Usa Markdown limpio, con una linea en blanco entre titulo, intro, secciones y listas.',
                             '  - Titulo inicial: **Informe de revision**. Despues escribe una intro breve en otro parrafo.',
@@ -656,12 +697,13 @@ export function buildMainEditorPrompt(params: {
                             '  - No uses separadores horizontales "---" entre secciones; usa encabezados y lineas en blanco.',
                             '  - Para el resumen final, usa una tabla Markdown con pipes y separador: | N.º | Tipo | Seccion | Descripcion |.',
                             '  - No uses tablas separadas por tabs ni columnas alineadas con espacios.',
-                        ].join('\n') + '\n'
+                        ].join('\n') + '\n')
                         : '')
                     + (reviewOnly ? '- Prohibido llamar edit_document, correct_references, correct_in_text_citations, fix_merged_words o cualquier herramienta que cambie el documento.\n' : '')
                     + '- Si el documento ya está correcto en algún aspecto, no lo modifiques.\n'
-                    + (reviewOnly ? '- No propongas cambios; enumera hallazgos y discrepancias según lo pedido.\n' : '- No describas lo que harás — hazlo llamando a las herramientas.\n')
+                    + readOnlyBehaviorRule
                     + '- CORRECCIÓN DE FORMATO APA 7 DE CITAS O REFERENCIAS → USA LAS HERRAMIENTAS ESPECIALIZADAS (correct_in_text_citations, correct_references). Para AÑADIR, ELIMINAR o INSERTAR bloques → USA edit_document. Lee el bloque con read_blocks antes de usar replace_text o patch_text.\n'
+                    + (planOnly ? '- OVERRIDE MODO PLAN: aunque las reglas de revision digan no proponer cambios, en modo Plan SI debes proponer cambios concretos para aprobacion; no los apliques.\n' : '')
                     + (reviewOnly
                         ? '- En informes de solo revision, puedes usar una tabla Markdown con pipes SOLO para el resumen final.\n'
                         : '- No uses tablas markdown con pipes (|). Para datos tabulares usa listas con **negritas**.\n')

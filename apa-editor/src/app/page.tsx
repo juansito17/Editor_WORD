@@ -409,7 +409,11 @@ export default function Home() {
 
   // Refs estables para callbacks del ChatInputArea (evitan re-renders al escribir)
   const chatInputAreaRef = useRef<ChatInputAreaHandle>(null);
-  const handleSubmitRef = useRef<(msg: string) => void>(() => { });
+  const handleSubmitRef = useRef<(
+    msg: string,
+    modeOverride?: 'plan' | 'edit',
+    approvedPlan?: { originalRequest: string; planText: string }
+  ) => void>(() => { });
   const handlePasteRef = useRef<(e: React.ClipboardEvent<HTMLTextAreaElement>) => void>(() => { });
   const chatInputValueRef = useRef('');
   const stableOnSubmit = useCallback((msg: string) => handleSubmitRef.current(msg), []);
@@ -1881,7 +1885,11 @@ export default function Home() {
     });
   };
 
-  const handleChatSubmit = async (message: string) => {
+  const handleChatSubmit = async (
+    message: string,
+    modeOverride?: 'plan' | 'edit',
+    approvedPlan?: { originalRequest: string; planText: string }
+  ) => {
     if ((!message.trim() && !chatAttachment && !chatImageAttachment.length) || isChatting) return;
 
     const solvingComment = solvingCommentRef.current;
@@ -1902,6 +1910,7 @@ ${baseMsg}` : ''}`
 
     const capturedSelection = canvasSelection;
     const previousBlocks = result?.blocks ?? [];
+    const effectiveChatMode = modeOverride ?? chatMode;
 
     // Auto-checkpoint antes de cada mensaje del usuario (si hay documento)
     if (result?.blocks?.length) {
@@ -1972,7 +1981,8 @@ ${baseMsg}` : ''}`
           codexSessionId: aiProvider === 'openai-codex' ? codexSessionId : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
           deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
-          chatMode,
+          chatMode: effectiveChatMode,
+          approvedPlan,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
           webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek') ? getAuxiliaryApiKey() || undefined : undefined,
@@ -2436,7 +2446,14 @@ ${baseMsg}` : ''}`
               setChatthread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
-                next[next.length - 1] = { ...last, role: 'assistant', content: payload.explanation };
+                next[next.length - 1] = {
+                  ...last,
+                  role: 'assistant',
+                  content: payload.explanation,
+                  planApproval: effectiveChatMode === 'plan' && last?.taskPlan?.taskType === 'planning_edit'
+                    ? { status: 'pending', originalUserRequest: userMsg }
+                    : last?.planApproval,
+                };
                 return next;
               });
               streamedText = payload.explanation;
@@ -2460,7 +2477,13 @@ ${baseMsg}` : ''}`
           const last = prev[prev.length - 1];
           if (last?.role === 'assistant') {
             const next = [...prev];
-            next[next.length - 1] = { ...last, content: pendingText || last.content };
+            next[next.length - 1] = {
+              ...last,
+              content: pendingText || last.content,
+              planApproval: effectiveChatMode === 'plan' && last.taskPlan?.taskType === 'planning_edit'
+                ? { status: 'pending', originalUserRequest: userMsg }
+                : last.planApproval,
+            };
             return next;
           }
           return prev;
@@ -2487,7 +2510,14 @@ ${baseMsg}` : ''}`
         const last = prev[prev.length - 1];
         if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
           const next = [...prev];
-          next[next.length - 1] = { ...last, role: 'assistant', content: finalExplanation || 'No se aplicaron cambios visibles.' };
+          next[next.length - 1] = {
+            ...last,
+            role: 'assistant',
+            content: finalExplanation || 'No se aplicaron cambios visibles.',
+            planApproval: effectiveChatMode === 'plan' && last.taskPlan?.taskType === 'planning_edit'
+              ? { status: 'pending', originalUserRequest: userMsg }
+              : last.planApproval,
+          };
           return next;
         }
         return prev;
@@ -2528,6 +2558,47 @@ ${baseMsg}` : ''}`
 
   // Actualizar refs en cada render para que los callbacks estables siempre tengan el closure más reciente
   handleSubmitRef.current = handleChatSubmit;
+
+  const switchChatMode = useCallback((nextMode: 'plan' | 'edit') => {
+    setChatMode(nextMode);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('apa-chat-mode', nextMode);
+    }
+  }, []);
+
+  const handleApprovePlan = useCallback((messageIndex: number) => {
+    const approvedMessage = chatThread[messageIndex];
+    const isPendingPlan = approvedMessage?.role === 'assistant'
+      && (
+        approvedMessage.planApproval?.status === 'pending'
+        || (!approvedMessage.planApproval
+          && approvedMessage.taskPlan?.taskType === 'planning_edit'
+          && /Plan de edici[oó]n pendiente de aprobaci[oó]n|Apruebas que pase a modo Edit/i.test(approvedMessage.content))
+      );
+    if (!approvedMessage || approvedMessage.role !== 'assistant' || !isPendingPlan) return;
+    const planText = approvedMessage.content;
+    const previousUserMessage = [...chatThread.slice(0, messageIndex)].reverse().find(msg => msg.role === 'user')?.content ?? '';
+    const originalRequest = approvedMessage.planApproval?.originalUserRequest ?? previousUserMessage;
+
+    setChatthread(prev => prev.map((msg, idx) =>
+      idx === messageIndex
+        ? { ...msg, planApproval: { ...(msg.planApproval ?? { originalUserRequest: originalRequest }), status: 'approved' as const } }
+        : msg
+    ));
+    switchChatMode('edit');
+    handleSubmitRef.current('Ejecutar plan aprobado', 'edit', {
+      originalRequest,
+      planText,
+    });
+  }, [chatThread, switchChatMode]);
+
+  const handleRejectPlan = useCallback((messageIndex: number) => {
+    setChatthread(prev => prev.map((msg, idx) =>
+      idx === messageIndex && msg.role === 'assistant'
+        ? { ...msg, planApproval: { ...(msg.planApproval ?? {}), status: 'rejected' as const } }
+        : msg
+    ));
+  }, []);
   handlePasteRef.current = handleChatPaste;
 
   const handleEnhancePrompt = async (currentValue: string): Promise<string> => {
@@ -3153,6 +3224,8 @@ ${baseMsg}` : ''}`
           emptyChatIntro={emptyChatIntro}
           emptyChatSuggestions={emptyChatSuggestions}
           handleChatSubmit={handleChatSubmit}
+          onApprovePlan={handleApprovePlan}
+          onRejectPlan={handleRejectPlan}
           isChatting={isChatting}
           chatThread={chatThread}
           setRestoreDialog={setRestoreDialog}
@@ -3185,11 +3258,8 @@ ${baseMsg}` : ''}`
           setAiProvider={setAiProvider}
           chatMode={chatMode}
           setChatMode={value => {
-            setChatMode(value);
-            if (typeof window !== 'undefined') {
-              const next = typeof value === 'function' ? value(chatMode) : value;
-              localStorage.setItem('apa-chat-mode', next);
-            }
+            const next = typeof value === 'function' ? value(chatMode) : value;
+            switchChatMode(next);
           }}
           githubCopilotModel={githubCopilotModel}
           setGithubCopilotModel={setGithubCopilotModel}

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveChatModeTaskState } from '@/app/api/chat-edit/route';
 
 describe('chat mode routing', () => {
-    it('forces plan mode into review-only document_review', () => {
+    it('routes plan mode as planning-only edit preparation', () => {
         const state = resolveChatModeTaskState({
             chatMode: 'plan',
             classifiedTaskType: 'simple_edit',
@@ -11,10 +11,12 @@ describe('chat mode routing', () => {
         });
 
         expect(state.requestedChatMode).toBe('plan');
-        expect(state.taskType).toBe('document_review');
+        expect(state.taskType).toBe('planning_edit');
         expect(state.reviewOnly).toBe(true);
+        expect(state.planOnly).toBe(true);
         expect(state.intentMessage).toContain('Modo Plan activo');
         expect(state.intentMessage).toContain('No modifiques el documento');
+        expect(state.intentMessage).toContain('aprueba pasar al modo Edit');
     });
 
     it('keeps edit mode as the classified task and allows edits', () => {
@@ -27,6 +29,7 @@ describe('chat mode routing', () => {
         expect(state.requestedChatMode).toBe('edit');
         expect(state.taskType).toBe('simple_edit');
         expect(state.reviewOnly).toBe(false);
+        expect(state.planOnly).toBe(false);
         expect(state.intentMessage).toBe('Reescribe la introduccion');
     });
 
@@ -40,5 +43,6 @@ describe('chat mode routing', () => {
         expect(state.requestedChatMode).toBe('edit');
         expect(state.taskType).toBe('simple_edit');
         expect(state.reviewOnly).toBe(false);
+        expect(state.planOnly).toBe(false);
     });
 });

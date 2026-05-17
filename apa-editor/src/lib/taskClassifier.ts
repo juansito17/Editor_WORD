@@ -8,6 +8,7 @@ export type TaskComplexity = 'trivial' | 'simple' | 'moderate' | 'complex';
 export type EditScope = 'full' | 'references' | 'abstract' | 'introduction' | 'conclusion';
 export type TaskType =
     | 'simple_edit'
+    | 'planning_edit'
     | 'document_review'
     | 'format_review'
     | 'citation_review'
@@ -130,7 +131,11 @@ export function buildVisibleTaskSteps(
         else if (tool.startsWith('skill_')) steps.push(`Cargar instrucciones especializadas: ${tool.replace('skill_', '')}`);
     }
 
-    if (taskType === 'document_review') {
+    if (taskType === 'planning_edit') {
+        steps.push(`Investigar y leer el contexto necesario`);
+        steps.push(`Elaborar plan de edicion para aprobacion`);
+        steps.push(`Esperar aprobacion antes de modificar el documento`);
+    } else if (taskType === 'document_review') {
         steps.push(`Comparar el documento con los criterios solicitados`);
         steps.push(`Emitir informe sin modificar el documento`);
     } else if (hasDocument) {
@@ -139,7 +144,7 @@ export function buildVisibleTaskSteps(
         steps.push(`Responder a la consulta`);
     }
 
-    steps.push(taskType === 'document_review' ? `Verificar que no se generen cambios` : `Verificar bloques generados`);
+    steps.push(taskType === 'document_review' || taskType === 'planning_edit' ? `Verificar que no se generen cambios` : `Verificar bloques generados`);
 
     return steps;
 }

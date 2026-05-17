@@ -1778,16 +1778,19 @@ export function resolveChatModeTaskState(params: {
     requestedChatMode: 'plan' | 'edit';
     taskType: TaskType;
     reviewOnly: boolean;
+    planOnly: boolean;
     intentMessage: string;
 } {
     const requestedChatMode = params.chatMode === 'plan' ? 'plan' : 'edit';
-    const taskType = requestedChatMode === 'plan' ? 'document_review' : params.classifiedTaskType;
+    const planOnly = requestedChatMode === 'plan';
+    const taskType = planOnly ? 'planning_edit' : params.classifiedTaskType;
     return {
         requestedChatMode,
+        planOnly,
         taskType,
-        reviewOnly: requestedChatMode === 'plan' || taskType === 'document_review',
-        intentMessage: requestedChatMode === 'plan'
-            ? `${params.intentMessageBase}\n\n[Modo Plan activo: responde con un plan, diagnostico o propuesta. No modifiques el documento ni emitas operaciones de edicion.]`
+        reviewOnly: planOnly || taskType === 'document_review',
+        intentMessage: planOnly
+            ? `${params.intentMessageBase}\n\n[Modo Plan activo: investiga, lee el documento y elabora un plan de edicion accionable para aprobacion. No modifiques el documento ni emitas operaciones de edicion todavia. Cierra preguntando si el usuario aprueba pasar al modo Edit para ejecutar el plan.]`
             : params.intentMessageBase,
     };
 }
@@ -5382,6 +5385,8 @@ export interface RunEditLoopParams {
     mode?: 'native' | 'text';
     /** Solo revisión/auditoría: permitir inspección y cerrar con informe, sin exigir edición. */
     reviewOnly?: boolean;
+    /** Modo plan: investigar y proponer una edicion aprobable sin aplicarla. */
+    planOnly?: boolean;
 }
 
 export function shouldRetryPlainTextNoEdit(params: {
@@ -5795,6 +5800,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         executeTool,
         mode = 'native',
         reviewOnly = false,
+        planOnly = false,
     } = params;
 
     const send = async (data: object) => {
@@ -6848,6 +6854,7 @@ export async function POST(req: Request) {
         ollamaModelId,
         deepseekModel,
         chatMode,
+        approvedPlan,
     } = body;
 
     // Resolver token Codex: prioridad request body → variable de entorno
@@ -6942,12 +6949,34 @@ export async function POST(req: Request) {
 
             const requestedChatMode = chatMode === 'plan' ? 'plan' : 'edit';
             const userMessage = String(message);
+            const approvedPlanPayload = approvedPlan && typeof approvedPlan === 'object'
+                ? {
+                    originalRequest: typeof approvedPlan.originalRequest === 'string' ? approvedPlan.originalRequest.trim() : '',
+                    planText: typeof approvedPlan.planText === 'string' ? approvedPlan.planText.trim() : '',
+                }
+                : null;
+            const approvedPlanInstruction = requestedChatMode === 'edit' && approvedPlanPayload?.planText
+                ? [
+                    'EJECUCION DE PLAN APROBADO POR EL USUARIO.',
+                    'No vuelvas a planificar ni pidas aprobacion de nuevo. Ejecuta el plan aprobado usando herramientas de edicion del documento.',
+                    'Antes de cerrar, verifica el resultado contra el plan aprobado. El cierre visible debe incluir una seccion breve titulada "**Cumplimiento del plan aprobado**" con:',
+                    '- Ubicacion final de la insercion o cambios principales.',
+                    '- Elementos del plan que quedaron aplicados.',
+                    '- Referencias/citas agregadas o actualizadas.',
+                    '- Diferencias frente al plan aprobado, si las hubo. Si no hubo diferencias relevantes, dilo explicitamente.',
+                    '- Pendientes o puntos no verificables, si existen. Si todo quedo verificado, dilo explicitamente.',
+                    'No afirmes cumplimiento total si no verificaste los bloques relevantes despues de editar. Usa herramientas de lectura/busqueda del documento para comprobar estructura, tablas, totales, citas y referencias cuando el plan lo requiera.',
+                    approvedPlanPayload.originalRequest ? `\nSolicitud original:\n${approvedPlanPayload.originalRequest}` : '',
+                    `\nPlan aprobado:\n${approvedPlanPayload.planText}`,
+                ].filter(Boolean).join('\n')
+                : '';
             const imageNote = (Array.isArray(chatImages) && chatImages.length)
                 ? `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analízalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las páginas (si el usuario pide logo en encabezado, header, membrete o en todas las páginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automáticamente ese token por el base64 real. NO usa Generador_de_Graficas para insertar imágenes adjuntas. Ejemplos: Figure→{"type":"Figure","metadata":{"title":"Título","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage→{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`
                 : '';
 
-            const intentMessageBase = userMessage.trim() ? userMessage.trim() + imageNote : imageNote.trim();
-            const effectiveMessage = buildEffectiveMessage(userMessage, recentHistory) + imageNote;
+            const currentUserIntent = approvedPlanInstruction || userMessage.trim();
+            const intentMessageBase = currentUserIntent ? currentUserIntent + imageNote : imageNote.trim();
+            const effectiveMessage = buildEffectiveMessage(currentUserIntent || userMessage, recentHistory) + imageNote;
 
 
             const hasDocument = Array.isArray(blocks) && blocks.length > 0;
@@ -7008,6 +7037,7 @@ export async function POST(req: Request) {
             const {
                 taskType,
                 reviewOnly,
+                planOnly,
                 intentMessage,
             } = resolveChatModeTaskState({ chatMode, classifiedTaskType, intentMessageBase });
             info(`[task] type=${taskType} requestedMode=${requestedChatMode} editScope=${editScope} hasDocument=${hasDocument}`);
@@ -7195,6 +7225,7 @@ export async function POST(req: Request) {
                         promptVariant: selectPromptVariant(provider),
                         singleLoopMode: true,
                         reviewOnly,
+                        planOnly,
                     });
 
                     // Prepare messages: history + initial user prompt
@@ -7576,6 +7607,7 @@ export async function POST(req: Request) {
                         executeTool: boundExecuteTool,
                         mode: loopMode,
                         reviewOnly,
+                        planOnly,
                     });
 
                     info(`[single-loop] exit=${loopResult.exitReason} loops=${loopResult.loopCount} toolCalls=${loopResult.toolCalls.map(tc => tc.name).join(',') || 'none'}`);
@@ -7598,6 +7630,7 @@ export async function POST(req: Request) {
                     const finalText = loopResult.text;
                     const SEP = '---JSON---';
                     const EXP_SEP = '---EXPLICACIÓN---';
+                    const EXP_SEP_ASCII = '---EXPLICACION---';
                     const sepSpan = findSeparatorSpan(finalText, SEP);
                     const sepEndIdx = sepSpan?.end ?? -1;
 
@@ -7605,7 +7638,7 @@ export async function POST(req: Request) {
                     let explanationText = '';
                     if (sepEndIdx !== -1) {
                         const afterSep = finalText.slice(sepEndIdx);
-                        const expSepSpan = findSeparatorSpan(afterSep, EXP_SEP);
+                        const expSepSpan = findSeparatorSpan(afterSep, EXP_SEP) ?? findSeparatorSpan(afterSep, EXP_SEP_ASCII);
                         if (expSepSpan) {
                             jsonRaw = afterSep.slice(0, expSepSpan.start).trim();
                             explanationText = afterSep.slice(expSepSpan.end).trim();
@@ -7614,7 +7647,7 @@ export async function POST(req: Request) {
                         }
                     } else {
                         // No ---JSON--- found: check for ---EXPLICACIÓN--- without JSON (verification-only tasks)
-                        const expSepSpan = findSeparatorSpan(finalText, EXP_SEP);
+                        const expSepSpan = findSeparatorSpan(finalText, EXP_SEP) ?? findSeparatorSpan(finalText, EXP_SEP_ASCII);
                         if (expSepSpan) {
                             explanationText = finalText.slice(expSepSpan.end).trim();
                         }
@@ -7631,8 +7664,8 @@ export async function POST(req: Request) {
                     if (jsonRaw.toLowerCase().startsWith('```json')) jsonRaw = jsonRaw.slice(7).trim();
                     else if (jsonRaw.startsWith('```')) jsonRaw = jsonRaw.slice(3).trim();
                     if (jsonRaw.endsWith('```')) jsonRaw = jsonRaw.slice(0, -3).trim();
-                    const jStart = jsonRaw.indexOf('{');
-                    const jEnd = jsonRaw.lastIndexOf('}');
+                    let jStart = jsonRaw.indexOf('{');
+                    let jEnd = jsonRaw.lastIndexOf('}');
 
                     // Fallback: try to find JSON directly in the text
                     if ((sepEndIdx === -1 || jStart === -1 || jEnd === -1) && hasDocument) {
@@ -7644,6 +7677,14 @@ export async function POST(req: Request) {
                                 const fallbackParsed = JSON.parse(jsonrepair(sanitizeJsonControlChars(candidate)));
                                 if (fallbackParsed && (Array.isArray(fallbackParsed.ops) || fallbackParsed.blocks !== undefined)) {
                                     jsonRaw = candidate;
+                                    jStart = jsonRaw.indexOf('{');
+                                    jEnd = jsonRaw.lastIndexOf('}');
+                                    if (!explanationText) {
+                                        explanationText = [
+                                            finalText.slice(0, bufferJsonStart),
+                                            finalText.slice(bufferJsonEnd + 1),
+                                        ].join('\n').replace(/```(?:json)?\s*```/gi, '').trim();
+                                    }
                                 }
                             } catch { /* not valid JSON */ }
                         }
@@ -9109,6 +9150,8 @@ export async function POST(req: Request) {
                     executionEvidenceContext,
                     promptVariant: selectPromptVariant(provider),
                     toolContextLength: (documentToolContext ?? '').length,
+                    reviewOnly,
+                    planOnly,
                 }) + retryGenContext;
 
 

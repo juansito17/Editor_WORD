@@ -73,6 +73,38 @@ describe('reference evidence prompt rules', () => {
         expect(prompt).toContain('no repitas web_search indefinidamente');
     });
 
+    it('single-loop editor prompt requires approved-plan compliance reporting', async () => {
+        const { buildMainEditorPrompt } = await import('../src/lib/prompts');
+
+        const prompt = buildMainEditorPrompt({
+            webContext: '',
+            verifyContext: '',
+            doiContext: '',
+            skillContext: '',
+            longFormContext: '',
+            longFormDraftContext: '',
+            intentMessage: 'EJECUCION DE PLAN APROBADO POR EL USUARIO.\nPlan aprobado:\nInsertar seccion financiera.',
+            effectiveMessage: 'EJECUCION DE PLAN APROBADO POR EL USUARIO.\nPlan aprobado:\nInsertar seccion financiera.',
+            hasDocument: true,
+            sectionInfo: null,
+            editScope: 'full',
+            blocksJson: null,
+            blocks: [{ type: 'Paragraph', text: 'Documento de prueba.' }],
+            agentRole: 'writer',
+            documentToolContext: '',
+            referenceContentContext: '',
+            executionEvidenceContext: '',
+            singleLoopMode: true,
+            reviewOnly: false,
+        } as any);
+
+        expect(prompt).toContain('PLAN APROBADO');
+        expect(prompt).toContain('ejecuta el plan sin volver a pedir permiso');
+        expect(prompt).toContain('compara contra el plan');
+        expect(prompt).toContain('**Cumplimiento del plan aprobado**');
+        expect(prompt).toContain('pendientes/no verificables');
+    });
+
     it('tool metadata distinguishes link connectivity from APA reference validation', async () => {
         const tools = (await import('../src/config/tools.json')).default as Array<{ name: string; description: string }>;
         const auditLinks = tools.find(tool => tool.name === 'audit_all_links')?.description ?? '';

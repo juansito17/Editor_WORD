@@ -59,6 +59,10 @@ export interface ChatMessage {
   verificationResult?: VerificationResult;
   checkpoint?: { id: string; label: string };
   costInfo?: CostInfo;
+  planApproval?: {
+    status: 'pending' | 'approved' | 'rejected';
+    originalUserRequest?: string;
+  };
 }
 
 type DisplayStepState = 'running' | 'pending' | 'completed' | 'failed';

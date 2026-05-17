@@ -82,6 +82,8 @@ interface AssistantSidebarProps {
   emptyChatIntro: string;
   emptyChatSuggestions: Array<{ title: string; description: string; prompt: string }>;
   handleChatSubmit: (message: string) => void | Promise<void>;
+  onApprovePlan: (messageIndex: number) => void | Promise<void>;
+  onRejectPlan: (messageIndex: number) => void;
   isChatting: boolean;
   chatThread: ChatMessage[];
   setRestoreDialog: React.Dispatch<React.SetStateAction<RestoreDialogState | null>>;
@@ -151,6 +153,8 @@ export function AssistantSidebar({
   emptyChatIntro,
   emptyChatSuggestions,
   handleChatSubmit,
+  onApprovePlan,
+  onRejectPlan,
   isChatting,
   chatThread,
   setRestoreDialog,
@@ -345,6 +349,13 @@ export function AssistantSidebar({
 
             {chatThread.map((msg, i) => {
               if (msg.content === '__checkpoint__') return null;
+              const isPendingPlanningMessage = msg.role === 'assistant'
+                && (
+                  msg.planApproval?.status === 'pending'
+                  || (!msg.planApproval
+                    && msg.taskPlan?.taskType === 'planning_edit'
+                    && /Plan de edici[oó]n pendiente de aprobaci[oó]n|Apruebas que pase a modo Edit/i.test(msg.content))
+                );
               const prevCheckpoint = msg.role === 'user'
                 ? (() => {
                   for (let j = i - 1; j >= 0; j -= 1) {
@@ -386,6 +397,38 @@ export function AssistantSidebar({
                       ? <MessageProcessCard index={i} msg={msg} expandedThoughts={expandedThoughts} setExpandedThoughts={setExpandedThoughts} />
                       : null}
                     <MessageBody msg={msg} />
+                    {isPendingPlanningMessage && (
+                      <div className="mt-3 flex flex-wrap gap-2 border-t border-indigo-100 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => onApprovePlan(i)}
+                          disabled={isChatting}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Aprobar y editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRejectPlan(i)}
+                          disabled={isChatting}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Rechazar
+                        </button>
+                      </div>
+                    )}
+                    {msg.role === 'assistant' && msg.planApproval?.status === 'approved' && (
+                      <div className="mt-3 rounded-md border border-emerald-100 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700">
+                        Plan aprobado. Ejecutando en modo Edit.
+                      </div>
+                    )}
+                    {msg.role === 'assistant' && msg.planApproval?.status === 'rejected' && (
+                      <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-500">
+                        Plan rechazado. No se modificó el documento.
+                      </div>
+                    )}
                     {msg.role === 'assistant' && msg.costInfo && (
                       <div className="mt-1.5 border-t border-neutral-100 pt-1.5 text-[10px] text-neutral-400">
                         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
