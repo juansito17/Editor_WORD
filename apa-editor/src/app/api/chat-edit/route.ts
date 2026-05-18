@@ -7600,6 +7600,9 @@ export async function POST(req: Request) {
                             thinkingBudget: thinkingBudgetForLoop,
                             images: chatImages,
                             includeThoughts: provider !== 'openai-codex',
+                            // Ensure the model has enough budget for both reasoning AND response output.
+                            // Without this, chain-of-thought models exhaust the 8K default on thinking alone.
+                            maxOutputTokens: 384_000,
                         },
                         blocks: blocks!,
                         maxLoops: dynamicMaxLoops,
