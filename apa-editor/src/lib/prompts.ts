@@ -604,7 +604,7 @@ export function buildMainEditorPrompt(params: {
         ? '5. Cuando termines de leer e investigar lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega un plan de edicion pendiente de aprobacion. No uses ops.\n'
         : reviewOnly
             ? '5. Cuando termines de leer lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega el informe solicitado. No uses ops.\n'
-            : '5. Solo cuando hayas terminado de aplicar cambios con las herramientas, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---.\n';
+            : '5. Cuando termines de aplicar cambios, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---. IMPORTANTE: Si vas a editar el documento y NO usaste la herramienta edit_document, OBLIGATORIAMENTE debes incluir tus operaciones en el campo "ops" del JSON.\n';
     const reviewOrPlanFormatRules = planOnly
         ? [
             '- Formato obligatorio del plan en chat:',

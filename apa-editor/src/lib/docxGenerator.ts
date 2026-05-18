@@ -2491,7 +2491,8 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
     zip.file('customXml/_rels/item1.xml.rels', itemRelsXml);
 
     // 4b. customXml/item2.xml — canvas block data for lossless round-trip re-import
-    const blocksB64 = Buffer.from(JSON.stringify(blocks)).toString('base64');
+    const exportData = { blocks, comments: docComments || [] };
+    const blocksB64 = Buffer.from(JSON.stringify(exportData)).toString('base64');
     zip.file('customXml/item2.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><apa:blocks xmlns:apa="urn:apa-editor:blocks"><apa:data>${blocksB64}</apa:data></apa:blocks>`);
     const guid2 = crypto.randomUUID().toUpperCase();
     zip.file('customXml/itemProps2.xml', `<?xml version="1.0" encoding="UTF-8" standalone="no"?><ds:datastoreItem ds:itemID="{${guid2}}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="urn:apa-editor:blocks"/></ds:schemaRefs></ds:datastoreItem>`);

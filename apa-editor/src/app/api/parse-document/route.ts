@@ -401,9 +401,17 @@ export async function POST(req: Request) {
                     const canvasXml = await canvasDataFile.async('string');
                     const dataMatch = canvasXml.match(/<apa:data>([^<]+)<\/apa:data>/);
                     if (dataMatch) {
-                        const restoredBlocks = JSON.parse(Buffer.from(dataMatch[1].trim(), 'base64').toString('utf-8'));
+                        const restoredData = JSON.parse(Buffer.from(dataMatch[1].trim(), 'base64').toString('utf-8'));
+                        let restoredBlocks = [];
+                        let restoredComments = [];
+                        if (Array.isArray(restoredData)) {
+                            restoredBlocks = restoredData;
+                        } else {
+                            restoredBlocks = restoredData.blocks || [];
+                            restoredComments = restoredData.comments || [];
+                        }
                         const rawText = (await mammoth.extractRawText({ buffer })).value;
-                        return NextResponse.json({ text: rawText, blocks: restoredBlocks, comments: [] });
+                        return NextResponse.json({ text: rawText, blocks: restoredBlocks, comments: restoredComments });
                     }
                 } catch {
                     // Fall through to normal Mammoth-based parsing

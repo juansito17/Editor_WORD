@@ -32,6 +32,7 @@ type SessionSummary = {
   updatedAt?: number;
   lastMessageAt?: number;
   favorite?: boolean;
+  isRenamed?: boolean;
   messageCount: number;
   totalCost?: number;
   [key: string]: unknown;
@@ -51,6 +52,7 @@ function sessionSummary(session: StoredSession): SessionSummary {
     updatedAt: session.updatedAt,
     lastMessageAt: session.lastMessageAt,
     favorite: session.favorite,
+    isRenamed: session.isRenamed,
     messageCount: Array.isArray(session.chatThread) ? session.chatThread.length : 0,
     totalCost: (session as any).totalCost,
   };
@@ -125,6 +127,7 @@ function readSessionMeta(filePath: string): SessionSummary | null {
       updatedAt: extractNum('updatedAt') ?? extractNum('lastMessageAt') ?? stat.mtimeMs,
       lastMessageAt: extractNum('lastMessageAt') ?? stat.mtimeMs,
       favorite: extractBool('favorite'),
+      isRenamed: extractBool('isRenamed'),
       messageCount: 0,
       totalCost: extractFloat('totalCost'),
     };
@@ -258,9 +261,17 @@ export async function PATCH(req: Request) {
     const session = await req.json() as StoredSession;
     if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
     if (!SESSION_ID_RE.test(session.id)) return Response.json({ error: 'Invalid id' }, { status: 400 });
+    const filePath = sessionPath(session.id);
+    let existingSession = {};
+    try {
+      if (fs.existsSync(filePath)) {
+        existingSession = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      }
+    } catch { /* ignore */ }
+    const mergedSession = { ...existingSession, ...session };
     await Promise.all([
-      writeSession(session),
-      updateIndex(sessionSummary(session)),
+      writeSession(mergedSession),
+      updateIndex(sessionSummary(mergedSession)),
     ]);
     return Response.json({ ok: true });
   } catch (err) {

@@ -170,6 +170,7 @@ interface ChatSession {
   checkpoints?: Checkpoint[];
   rawContent?: string;
   favorite?: boolean;
+  isRenamed?: boolean;
   claudeCodeSessionId?: string;
   codexSessionId?: string;
   totalCost?: number;
@@ -1216,7 +1217,8 @@ export default function Home() {
         : null;
       const session: ChatSession = {
         id: currentSessionId,
-        title: smartSessionTitle(chatThread),
+        title: existing?.isRenamed ? existing.title : smartSessionTitle(chatThread),
+        isRenamed: existing?.isRenamed,
         docTitle: getDocTitle(result?.blocks ?? []),
         createdAt: existing?.createdAt ?? Date.now(),
         lastMessageAt: resolveSessionLastMessageAt({
@@ -1353,7 +1355,13 @@ export default function Home() {
     const currentBlocks = restoredIndex >= 0 ? restoredHistory[restoredIndex].blocks : [];
     const restoredComments = remapCommentBlockIndices(full.comments ?? [], currentBlocks);
 
+    const autoTitle = smartSessionTitle(full.chatThread ?? []);
+    if (full.title && full.title !== autoTitle && full.title !== 'Nueva sesión') {
+      full.isRenamed = true;
+    }
+
     setCurrentSessionId(full.id);
+    setSessions(prev => prev.map(s => s.id === full.id ? { ...s, isRenamed: full.isRenamed } : s));
     setChatthread(full.chatThread ?? []);
     setClaudeCodeSessionId(full.claudeCodeSessionId);
     setCodexSessionId(full.codexSessionId);
@@ -1393,7 +1401,7 @@ export default function Home() {
     if (!nextTitle || nextTitle === currentTitle) return;
 
     setSessions(prev => {
-      const updated = prev.map(s => s.id === id ? { ...s, title: nextTitle } : s);
+      const updated = prev.map(s => s.id === id ? { ...s, title: nextTitle, isRenamed: true } : s);
       const renamed = updated.find(s => s.id === id);
       if (renamed) {
         fetch('/api/sessions', {
@@ -2770,9 +2778,9 @@ ${baseMsg}` : ''}`
         prompt: 'Segun el tema del trabajo, propone que tipos de fuentes necesito reunir, para que serviria cada una y como deberia integrarlas en la introduccion, marco teorico y discusion.',
       },
       {
-        title: 'Disenar metodologia',
+        title: 'Diseñar metodologia',
         description: 'Redacta una metodologia coherente con el tipo de estudio.',
-        prompt: 'Ayudame a disenar una seccion de metodologia coherente con mi tema, incluyendo enfoque, tipo de estudio, muestra, instrumentos, procedimiento y consideraciones eticas.',
+        prompt: 'Ayudame a diseñar una seccion de metodologia coherente con mi tema, incluyendo enfoque, tipo de estudio, muestra, instrumentos, procedimiento y consideraciones eticas.',
       },
     ];
 
@@ -2911,8 +2919,8 @@ ${baseMsg}` : ''}`
                 setChatView('chat');
               }}
               className={`flex items-center space-x-2 rounded-lg border px-4 py-2 text-sm font-medium shadow-sm transition-all ${isChatOpen
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               title="Abrir chat de IA"
             >
