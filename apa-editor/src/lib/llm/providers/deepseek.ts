@@ -256,7 +256,7 @@ export type DeepSeekModelId =
 export const DEEPSEEK_DEFAULT_MODEL: DeepSeekModelId = 'deepseek-v4-flash';
 
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
-const DEEPSEEK_DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+const DEEPSEEK_DEFAULT_MAX_OUTPUT_TOKENS = 384_000;
 
 interface DeepSeekModelInfo {
     name: string;

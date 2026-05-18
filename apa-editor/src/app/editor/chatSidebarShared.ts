@@ -62,6 +62,7 @@ export interface ChatMessage {
   planApproval?: {
     status: 'pending' | 'approved' | 'rejected';
     originalUserRequest?: string;
+    noChangesNeeded?: boolean;
   };
 }
 

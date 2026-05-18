@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { AnimatePresence, motion } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
@@ -399,24 +399,44 @@ export function AssistantSidebar({
                     <MessageBody msg={msg} />
                     {isPendingPlanningMessage && (
                       <div className="mt-3 flex flex-wrap gap-2 border-t border-indigo-100 pt-3">
-                        <button
-                          type="button"
-                          onClick={() => onApprovePlan(i)}
-                          disabled={isChatting}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          Aprobar y editar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRejectPlan(i)}
-                          disabled={isChatting}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                          Rechazar
-                        </button>
+                        {msg.planApproval?.noChangesNeeded ? (
+                          <>
+                            <div className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-700">
+                              <Check className="h-3.5 w-3.5" />
+                              Sin cambios necesarios
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onRejectPlan(i)}
+                              disabled={isChatting}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              Cerrar
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onApprovePlan(i)}
+                              disabled={isChatting}
+                              className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              Aprobar y editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRejectPlan(i)}
+                              disabled={isChatting}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              Rechazar
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                     {msg.role === 'assistant' && msg.planApproval?.status === 'approved' && (

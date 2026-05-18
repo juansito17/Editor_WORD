@@ -2212,6 +2212,24 @@ ${baseMsg}` : ''}`
               });
             }
 
+            // El modelo declaró explícitamente que no hay cambios necesarios
+            if (payload.plan_no_changes === true) {
+              setChatthread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last && last.role === 'assistant') {
+                  next[next.length - 1] = {
+                    ...last,
+                    planApproval: {
+                      ...(last.planApproval ?? { status: 'pending', originalUserRequest: userMsg }),
+                      noChangesNeeded: true,
+                    },
+                  };
+                }
+                return next;
+              });
+            }
+
             // Resultado de verificación
             if (payload.verification_result) {
               setChatthread(prev => {
@@ -2459,7 +2477,7 @@ ${baseMsg}` : ''}`
                   role: 'assistant',
                   content: payload.explanation,
                   planApproval: effectiveChatMode === 'plan' && last?.taskPlan?.taskType === 'planning_edit'
-                    ? { status: 'pending', originalUserRequest: userMsg }
+                    ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last?.planApproval?.noChangesNeeded }
                     : last?.planApproval,
                 };
                 return next;
@@ -2489,7 +2507,7 @@ ${baseMsg}` : ''}`
               ...last,
               content: pendingText || last.content,
               planApproval: effectiveChatMode === 'plan' && last.taskPlan?.taskType === 'planning_edit'
-                ? { status: 'pending', originalUserRequest: userMsg }
+                ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
                 : last.planApproval,
             };
             return next;
@@ -2523,7 +2541,7 @@ ${baseMsg}` : ''}`
             role: 'assistant',
             content: finalExplanation || 'No se aplicaron cambios visibles.',
             planApproval: effectiveChatMode === 'plan' && last.taskPlan?.taskType === 'planning_edit'
-              ? { status: 'pending', originalUserRequest: userMsg }
+              ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
               : last.planApproval,
           };
           return next;

@@ -7803,6 +7803,12 @@ export async function POST(req: Request) {
                             ? '\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words). Si es otro cambio, verifica el texto exacto con read_blocks:\n' + opsWarnings.map((w: string) => `- ${w}`).join('\n')
                             : '';
 
+                        // Propagate the model explicit no_changes_needed declaration so the
+                        // frontend can adapt the plan-approval buttons accordingly.
+                        if (parsed.no_changes_needed === true) {
+                            await send({ plan_no_changes: true });
+                        }
+
                         await send({
                             blocks: finalBlocks ? normalizeBlocksSpacing(finalBlocks) : null,
                             explanation: explanation + warningsSuffix,
