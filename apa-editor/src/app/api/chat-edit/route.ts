@@ -5800,7 +5800,6 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         executeTool,
         mode = 'native',
         reviewOnly = false,
-        planOnly = false,
     } = params;
 
     const send = async (data: object) => {
@@ -7330,6 +7329,7 @@ export async function POST(req: Request) {
                                 blocks: blocks ?? [],
                                 ...llmToolProviderInputForLoop,
                                 userMessage: intentMessage,
+                                signal: AbortSignal.timeout(300_000),
                             }).finally(() => clearInterval(keepAlive));
                             blocks = result.blocks;
                             const modCount = countStructuredReviewChanges(result);

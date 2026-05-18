@@ -295,8 +295,25 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
     const pureResult = correctInTextCitations(input.blocks);
 
     const internalInput: InternalInvokeCitationAiInput = { ...input, blocks: pureResult.blocks, mode: 'correct' };
-    const raw = await invokeCitationAi(internalInput);
-    const parsed = await parseCitationAiResponse<{ explanation?: string; updates?: CitationAiUpdate[] }>(raw, internalInput);
+    let parsed: { explanation?: string; updates?: CitationAiUpdate[] };
+    try {
+        const raw = await invokeCitationAi(internalInput);
+        parsed = await parseCitationAiResponse<{ explanation?: string; updates?: CitationAiUpdate[] }>(raw, internalInput);
+    } catch (err: any) {
+        const netModifiedBlocks = countNetModifiedBlocks(input.blocks, pureResult.blocks);
+        const detail = err?.message ? ` Detalle tecnico: ${String(err.message).slice(0, 240)}` : '';
+        return {
+            blocks: pureResult.blocks,
+            explanation: [
+                netModifiedBlocks > 0
+                    ? `Se aplico la correccion estructural local de citas en ${netModifiedBlocks} bloque${netModifiedBlocks === 1 ? '' : 's'}.`
+                    : 'La correccion estructural local de citas no detecto cambios seguros para aplicar.',
+                `La revision IA complementaria de citas fallo, por lo que queda pendiente una verificacion profunda de citas intratextuales.${detail}`,
+            ].join(' '),
+            modifiedBlocks: netModifiedBlocks,
+            updates: [],
+        };
+    }
     const updates = Array.isArray(parsed.updates)
         ? parsed.updates.filter(update => Number.isInteger(update?.blockIndex) && typeof update?.newText === 'string')
         : [];
