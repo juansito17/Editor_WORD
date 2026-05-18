@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
+import { hasEmbeddedEditorState, readEmbeddedEditorState } from '@/lib/docxEmbeddedState';
 
 type ParsedBlock = {
     type: string;
@@ -382,40 +383,21 @@ export async function POST(req: Request) {
 
         // mode=detect: just check if embedded APA blocks exist, return early without full parse.
         if (mode === 'detect') {
-            const canvasDataFile = zip.file('customXml/item2.xml');
-            let hasEmbeddedBlocks = false;
-            if (canvasDataFile) {
-                const canvasXml = await canvasDataFile.async('string');
-                hasEmbeddedBlocks = canvasXml.includes('<apa:data>');
-            }
-            return NextResponse.json({ hasEmbeddedBlocks });
+            return NextResponse.json({ hasEmbeddedBlocks: await hasEmbeddedEditorState(zip) });
         }
 
         // Fast-path: docx exported by this app contains original canvas blocks in customXml/item2.xml.
         // Restore them directly for a lossless round-trip, skipping heuristic Mammoth parsing.
         // Skipped when mode=plain (user explicitly chose plain text).
         if (mode !== 'plain') {
-            const canvasDataFile = zip.file('customXml/item2.xml');
-            if (canvasDataFile) {
-                try {
-                    const canvasXml = await canvasDataFile.async('string');
-                    const dataMatch = canvasXml.match(/<apa:data>([^<]+)<\/apa:data>/);
-                    if (dataMatch) {
-                        const restoredData = JSON.parse(Buffer.from(dataMatch[1].trim(), 'base64').toString('utf-8'));
-                        let restoredBlocks = [];
-                        let restoredComments = [];
-                        if (Array.isArray(restoredData)) {
-                            restoredBlocks = restoredData;
-                        } else {
-                            restoredBlocks = restoredData.blocks || [];
-                            restoredComments = restoredData.comments || [];
-                        }
-                        const rawText = (await mammoth.extractRawText({ buffer })).value;
-                        return NextResponse.json({ text: rawText, blocks: restoredBlocks, comments: restoredComments });
-                    }
-                } catch {
-                    // Fall through to normal Mammoth-based parsing
-                }
+            const embeddedState = await readEmbeddedEditorState(zip);
+            if (embeddedState) {
+                const rawText = (await mammoth.extractRawText({ buffer })).value;
+                return NextResponse.json({
+                    text: rawText,
+                    blocks: embeddedState.blocks,
+                    comments: embeddedState.comments,
+                });
             }
         }
 

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { generateApaDocxBuffer, parseReferenceText } from '../src/lib/docxGenerator';
 import JSZip from 'jszip';
+import { readEmbeddedEditorState } from '../src/lib/docxEmbeddedState';
 
 describe('docxGenerator', () => {
     it('should successfully generate a docx buffer from blocks', async () => {
@@ -166,6 +167,81 @@ describe('docxGenerator', () => {
         expect(bibliographyXml).toContain('<b:Volume>12</b:Volume>');
         expect(bibliographyXml).toContain('<b:Issue>3</b:Issue>');
         expect(bibliographyXml).toContain('<b:Pages>45-67</b:Pages>');
+    });
+
+    it('should embed the complete editor JSON state for lossless DOCX re-import', async () => {
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const blocks = [
+            {
+                type: 'TitlePage',
+                metadata: {
+                    title: 'Documento de prueba',
+                    author: 'Ana Perez',
+                    affiliation: 'Universidad Test',
+                    course: 'Metodologia',
+                    instructor: 'Dra. Gomez',
+                    date: '18 de mayo de 2026',
+                    lang: 'es',
+                },
+            },
+            { type: 'Heading1', text: 'Resultados' },
+            {
+                type: 'Paragraph',
+                text: 'El modelo conserva citas editables (Smith, 2024).',
+                metadata: { tags: ['roundtrip', 'citation'] },
+            },
+            {
+                type: 'Table',
+                text: '| Variable | Valor |\n| --- | --- |\n| Alfa | 1 |',
+                metadata: { title: 'Tabla 1. Datos', note: 'Nota completa de la tabla.' },
+            },
+            {
+                type: 'Equation',
+                text: 'E = mc^2',
+                metadata: { number: '1' },
+            },
+            {
+                type: 'Figure',
+                text: '',
+                metadata: { title: 'Figura 1. Punto', note: 'Nota de figura.', src: sampleBase64 },
+            },
+            {
+                type: 'Reference',
+                text: 'Smith, J. (2024). Testing APA output. Journal of Formatting, 12(3), 45-67. https://doi.org/10.1234/example',
+                metadata: {
+                    type: 'JournalArticle',
+                    author: 'Smith, J.',
+                    authors: [{ last: 'Smith', first: 'J.' }],
+                    year: '2024',
+                    title: 'Testing APA output',
+                    journal: 'Journal of Formatting',
+                    volume: '12',
+                    issue: '3',
+                    pages: '45-67',
+                    doi: '10.1234/example',
+                    url: 'https://doi.org/10.1234/example',
+                },
+            },
+        ];
+        const comments = [
+            {
+                text: 'Revisar esta afirmacion.',
+                blockIndices: [2],
+                selection: 'modelo conserva citas',
+                author: 'Codex',
+                date: '2026-05-18T00:00:00.000Z',
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks, comments);
+        const zip = await JSZip.loadAsync(buffer);
+        const embeddedState = await readEmbeddedEditorState(zip);
+        const contentTypesXml = await zip.file('[Content_Types].xml')!.async('string');
+        const relsXml = await zip.file('word/_rels/document.xml.rels')!.async('string');
+
+        expect(embeddedState).toEqual({ blocks, comments });
+        expect(contentTypesXml).toContain('/customXml/itemProps2.xml');
+        expect(relsXml).toContain('Target="../customXml/item2.xml"');
     });
 
     it('should render APA 7 reference-list author separators with ampersand regardless of document language', async () => {
