@@ -7769,11 +7769,15 @@ export async function POST(req: Request) {
                             finalBlocks = blocks!;
                         }
 
+                        // noEditsApplied: only fires when the model produced ZERO edit signal.
+                        // If parsed.ops is an array (even empty []) the model explicitly declared
+                        // its intent (e.g. "no changes needed") — that is NOT a failure.
                         const noEditsApplied = !reviewOnly
                             && hasDocument
                             && taskType !== 'general_query'
                             && !blocksModifiedByTools
                             && appliedOpsCount === 0
+                            && !Array.isArray(parsed.ops)      // ops:[] = explicit "no changes"
                             && !Array.isArray(parsed.blocks);
                         if (noEditsApplied) {
                             finalBlocks = null;
