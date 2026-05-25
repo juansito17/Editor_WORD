@@ -1,0 +1,312 @@
+import { warn } from '@/lib/logger';
+import { jsonrepair } from 'jsonrepair';
+import { appendUnusedReferencesDetails } from './reviewReportUtils';
+import { fixMarkdownTablesInText, formatReviewReportForChat } from './responseFormatting';
+import { detectRiskyDeleteInsertRewrite } from './toolStepPresentation';
+import { normalizeBlocksSpacing, normalizeSpacing, applyOps } from '@/lib/document-ops/applyOps';
+import { snapshotVersion } from '@/lib/documentVersionStore';
+import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
+import type { SectionInfo } from '@/lib/prompts';
+import type { TaskType } from '@/lib/taskClassifier';
+import { extractJsonObject, robustJsonParse } from '@/lib/jsonUtils';
+import { recoverJsonFromFinalText, splitFinalResponse } from './finalResponseParsing';
+import { runEditLoop, type RunEditLoopParams, type RunEditLoopResult } from './editLoopRunner';
+
+export function formatSingleLoopExplanationText(explanationText: string, reviewOnly: boolean): string {
+    if (!explanationText) return explanationText;
+    const normalized = normalizeSpacing(fixMarkdownTablesInText(explanationText));
+    return reviewOnly ? formatReviewReportForChat(normalized) : normalized;
+}
+
+export async function runAndFinalizeSingleLoop(params: {
+    runParams: RunEditLoopParams;
+    blocks: any[];
+    getBlocksModifiedByTools: () => boolean;
+    markBlocksModifiedByTools: () => void;
+    reviewOnly: boolean;
+    hasDocument: boolean;
+    taskType: TaskType;
+    sectionInfo?: SectionInfo | null;
+    sessionId?: string;
+    snapshotMessage: string;
+    furSummary: any;
+    chain: ThinkingChain;
+    loopCount: number;
+    send: (data: object) => Promise<void>;
+}): Promise<RunEditLoopResult> {
+    const loopResult = await runEditLoop(params.runParams);
+    if (loopResult.blocksModifiedByTools) {
+        params.markBlocksModifiedByTools();
+    }
+
+    const loopCompletionWarnings = buildSingleLoopCompletionWarnings(loopResult);
+    const loopCompletionWarningSuffix = loopCompletionWarnings.length > 0
+        ? `\n\n⚠️ ${loopCompletionWarnings.join('\n\n')}`
+        : '';
+
+    const finalText = loopResult.text;
+    let { jsonRaw, explanationText, sepEndIdx } = splitFinalResponse(finalText);
+    explanationText = formatSingleLoopExplanationText(explanationText, params.reviewOnly);
+    ({ jsonRaw, explanationText, sepEndIdx } = recoverJsonFromFinalText({
+        finalText,
+        jsonRaw,
+        explanationText,
+        sepEndIdx,
+        hasDocument: params.hasDocument,
+    }));
+
+    const jStart = jsonRaw.indexOf('{');
+    const jEnd = jsonRaw.lastIndexOf('}');
+    if (jStart !== -1 && jEnd !== -1 && jsonRaw) {
+        let parsed: any;
+        try {
+            const jsonToParse = extractJsonObject(jsonRaw);
+            parsed = robustJsonParse(jsonToParse, jsonrepair);
+        } catch (parseErr: any) {
+            warn(`[single-loop] JSON parse error: ${parseErr.message}`);
+            await sendSingleLoopJsonParseFallback({
+                fallbackBlocks: params.getBlocksModifiedByTools() ? params.blocks : null,
+                explanationText,
+                finalText,
+                send: params.send,
+            });
+            return loopResult;
+        }
+
+        await handleSingleLoopParsedFinalResponse({
+            parsed,
+            explanationText,
+            reviewOnly: params.reviewOnly,
+            loopCompletionWarningSuffix,
+            loopCompletionWarnings,
+            furSummary: params.furSummary,
+            chain: params.chain,
+            loopCount: params.loopCount,
+            blocks: params.blocks,
+            blocksModifiedByTools: params.getBlocksModifiedByTools(),
+            hasDocument: params.hasDocument,
+            taskType: params.taskType,
+            sectionInfo: params.sectionInfo,
+            sessionId: params.sessionId,
+            snapshotMessage: params.snapshotMessage,
+            send: params.send,
+        });
+        return loopResult;
+    }
+
+    const plainTextFinal = await sendSingleLoopPlainTextFinal({
+        reviewOnly: params.reviewOnly,
+        blocks: params.blocks,
+        blocksModifiedByTools: params.getBlocksModifiedByTools(),
+        explanationText,
+        finalText,
+        loopCompletionWarningSuffix,
+        furSummary: params.furSummary,
+        chain: params.chain,
+        send: params.send,
+    });
+    if (!plainTextFinal.plainExplanation) {
+        warn('[single-loop] Final text is empty - LLM may have hit token limit or generated an empty response');
+    }
+
+    return loopResult;
+}
+
+function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult): string[] {
+    const warnings: string[] = [];
+    if (loopResult.exitReason === 'max_loops') {
+        warnings.push('Se alcanzo el limite de iteraciones antes de una finalizacion normal; trata la ejecucion como incompleta hasta verificar los puntos pendientes.');
+    }
+    if (loopResult.toolWarnings.length > 0) {
+        warnings.push(`Advertencias de herramientas:\n${loopResult.toolWarnings.map(warning => `- ${warning}`).join('\n')}`);
+    }
+    return warnings;
+}
+
+export async function handleSingleLoopParsedFinalResponse(params: {
+    parsed: any;
+    explanationText: string;
+    reviewOnly: boolean;
+    loopCompletionWarningSuffix: string;
+    loopCompletionWarnings: string[];
+    furSummary: any;
+    chain: ThinkingChain;
+    loopCount: number;
+    blocks: any[];
+    blocksModifiedByTools: boolean;
+    hasDocument: boolean;
+    taskType: TaskType;
+    sectionInfo?: SectionInfo | null;
+    sessionId?: string;
+    snapshotMessage: string;
+    send: (data: object) => Promise<void>;
+}): Promise<void> {
+    const parsed = params.parsed;
+    let explanation = (params.reviewOnly
+        ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText((params.explanationText || parsed.explanation || 'Hecho.').trim())))
+        : normalizeSpacing(fixMarkdownTablesInText((params.explanationText || parsed.explanation || 'Hecho.').trim())))
+        + params.loopCompletionWarningSuffix;
+    explanation = appendUnusedReferencesDetails(explanation, params.furSummary);
+    if (params.loopCompletionWarnings.length > 0) {
+        explanation = [
+            '**Ejecucion parcial con advertencias.**',
+            '',
+            'No todos los cambios solicitados quedaron verificados o aplicados. Revisa los pendientes antes de considerar la tarea completada.',
+            '',
+            explanation,
+        ].join('\n');
+    }
+
+    if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
+        await params.send({ memory_set: parsed.memory_set });
+    }
+
+    const aiSkill: string | undefined = typeof parsed.selected_skill === 'string' && parsed.selected_skill.trim()
+        ? parsed.selected_skill.trim()
+        : undefined;
+    if (aiSkill) {
+        const skillRouteStep = addStep(params.chain, {
+            phase: 'skill_route',
+            label: aiSkill.replace(/_/g, ' '),
+            detail: '',
+            toolName: aiSkill,
+            outcome: 'ok',
+        });
+        await params.send({ reasoning_step: { ...skillRouteStep, stepIndex: 500 } });
+    }
+
+    let finalBlocks: any[] | null = null;
+    let opsWarnings: string[] = [];
+    let appliedOpsCount = 0;
+
+    if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !params.sectionInfo) {
+        const riskyRewrite = detectRiskyDeleteInsertRewrite(parsed.ops);
+        if (riskyRewrite) {
+            opsWarnings.push(riskyRewrite);
+        } else {
+            if (params.sessionId && Array.isArray(params.blocks) && params.blocks.length > 0) {
+                snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
+            }
+            const opsResult = applyOps(params.blocks, parsed.ops, parsed.ops_are_sequential === true);
+            finalBlocks = opsResult.blocks;
+            opsWarnings = opsResult.warnings;
+            appliedOpsCount = opsResult.appliedCount ?? 0;
+            if (opsWarnings.length > 0) {
+                warn(`[single-loop] ops warnings: ${opsWarnings.join('; ')}`);
+            }
+        }
+    } else if (parsed.blocks !== undefined) {
+        finalBlocks = parsed.blocks;
+    } else if (params.hasDocument && (params.blocksModifiedByTools || params.reviewOnly)) {
+        finalBlocks = params.blocks;
+    }
+
+    const noEditsApplied = !params.reviewOnly
+        && params.hasDocument
+        && params.taskType !== 'general_query'
+        && !params.blocksModifiedByTools
+        && appliedOpsCount === 0
+        && !Array.isArray(parsed.ops)
+        && !Array.isArray(parsed.blocks);
+    if (noEditsApplied) {
+        finalBlocks = null;
+        explanation = [
+            '**Ejecucion incompleta.**',
+            '',
+            'El modelo no aplico cambios al documento: no llamo una herramienta de edicion ni emitio operaciones ejecutables.',
+            '',
+            'No se modifico el documento. Reintenta la solicitud o acota el cambio para que pueda aplicarse con operaciones concretas.',
+        ].join('\n');
+        params.loopCompletionWarnings.push('El cierre afirmaba una edicion sin operaciones aplicadas.');
+    }
+
+    const doneStep = addStep(params.chain, {
+        phase: 'reflect',
+        label: params.loopCompletionWarnings.length > 0 ? 'Completado con advertencias' : 'Completado',
+        detail: 'Respuesta generada con single-LLM-loop',
+        outcome: params.loopCompletionWarnings.length > 0 ? 'failed' : 'ok',
+    });
+    await params.send({ reasoning_step: { ...doneStep, stepIndex: 9000 + params.loopCount } });
+
+    const warningsSuffix = opsWarnings.length > 0
+        ? '\n\n⚠️ Ops no aplicadas. Si son correcciones de citas, referencias o palabras pegadas, usa las herramientas especializadas (correct_in_text_citations, correct_references, fix_merged_words). Si es otro cambio, verifica el texto exacto con read_blocks:\n' + opsWarnings.map((warning: string) => `- ${warning}`).join('\n')
+        : '';
+
+    if (parsed.no_changes_needed === true) {
+        await params.send({ plan_no_changes: true });
+    }
+
+    await params.send({
+        blocks: finalBlocks ? normalizeBlocksSpacing(finalBlocks) : null,
+        explanation: explanation + warningsSuffix,
+        ...(Array.isArray(parsed.resolved_comment_ids) && parsed.resolved_comment_ids.length > 0
+            ? { resolvedCommentIds: parsed.resolved_comment_ids } : {}),
+        ...(Array.isArray(parsed.new_comments) && parsed.new_comments.length > 0
+            ? { newComments: parsed.new_comments } : {}),
+        ...(Array.isArray(parsed.edited_comments) && parsed.edited_comments.length > 0
+            ? { editedComments: parsed.edited_comments } : {}),
+    });
+}
+
+export async function sendSingleLoopJsonParseFallback(params: {
+    fallbackBlocks: any[] | null;
+    explanationText: string;
+    finalText: string;
+    send: (data: object) => Promise<void>;
+}): Promise<void> {
+    await params.send({
+        blocks: params.fallbackBlocks ? normalizeBlocksSpacing(params.fallbackBlocks) : null,
+        explanation: (params.explanationText || params.finalText.trim() || 'El modelo genero una respuesta que no se pudo interpretar. Revisa los logs para mas detalles.')
+            + (params.fallbackBlocks ? '\n\n⚠️ Se devolvieron los bloques modificados por las herramientas; la respuesta textual del modelo fallo.' : ''),
+    });
+}
+
+export async function sendSingleLoopPlainTextFinal(params: {
+    reviewOnly: boolean;
+    blocks: any[] | null | undefined;
+    blocksModifiedByTools: boolean;
+    explanationText: string;
+    finalText: string;
+    loopCompletionWarningSuffix: string;
+    furSummary: any;
+    chain: ThinkingChain;
+    send: (data: object) => Promise<void>;
+}): Promise<{ plainExplanation: string }> {
+    const plainTextWithoutEditsInDocumentTask = !params.reviewOnly
+        && Array.isArray(params.blocks)
+        && params.blocks.length > 0
+        && !params.blocksModifiedByTools;
+    const doneStep = addStep(params.chain, {
+        phase: 'reflect',
+        label: plainTextWithoutEditsInDocumentTask ? 'Incompleto' : 'Completado',
+        detail: plainTextWithoutEditsInDocumentTask
+            ? 'Respuesta en texto plano sin cambios aplicados'
+            : 'Respuesta en texto plano',
+        outcome: plainTextWithoutEditsInDocumentTask ? 'failed' : 'ok',
+    });
+    await params.send({ reasoning_step: doneStep });
+
+    const plainExplanation = (params.reviewOnly
+        ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText(params.explanationText || params.finalText.trim())))
+        : normalizeSpacing(fixMarkdownTablesInText(params.explanationText || params.finalText.trim())))
+        + params.loopCompletionWarningSuffix;
+    const plainExplanationWithUnusedReferences = appendUnusedReferencesDetails(plainExplanation, params.furSummary);
+    const fallbackBlocks = params.blocksModifiedByTools && Array.isArray(params.blocks) ? params.blocks : null;
+    const noJsonExplanation = plainTextWithoutEditsInDocumentTask
+        ? [
+            '**Ejecucion incompleta.**',
+            '',
+            'El modelo termino en texto plano sin emitir operaciones ni aplicar cambios al documento.',
+            '',
+            plainExplanationWithUnusedReferences || 'No se aplicaron cambios.',
+        ].join('\n')
+        : plainExplanationWithUnusedReferences || 'El modelo investigo pero no genero una respuesta textual. Revisa los logs para mas detalles.'
+        + (fallbackBlocks && !plainExplanationWithUnusedReferences ? '\n\nSe devolvieron los bloques modificados por las herramientas; el texto del modelo llego vacio.' : '');
+
+    await params.send({
+        blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks) : null,
+        explanation: noJsonExplanation,
+    });
+
+    return { plainExplanation };
+}

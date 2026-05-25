@@ -1,0 +1,102 @@
+export function formatReadBlocksRange(args?: Record<string, unknown>): string {
+    const arg = args ?? {};
+    const fromRaw = arg.from ?? arg.start; const from = typeof fromRaw === 'number' ? fromRaw : Number(fromRaw);
+    const toRawArg = arg.to ?? arg.end; const toRaw = typeof toRawArg === 'number' ? toRawArg : Number(toRawArg);
+    const hasFrom = Number.isFinite(from);
+    const hasTo = Number.isFinite(toRaw);
+    if (hasFrom) {
+        const to = hasTo ? toRaw : from;
+        return `[${from}–${to}]`;
+    }
+    if (Array.isArray(arg.block_indices) && arg.block_indices.length > 0) {
+        const values = (arg.block_indices as number[]).slice(0, 4).join(', ');
+        return `[${values}${(arg.block_indices as number[]).length > 4 ? '...' : ''}]`;
+    }
+    return '';
+}
+
+export function formatEditDocumentDetail(args?: Record<string, unknown>): string {
+    const ops: any[] = Array.isArray(args?.ops) ? args.ops : [];
+    if (ops.length === 0) return 'sin operaciones';
+    const typeCount: Record<string, number> = {};
+    for (const op of ops) {
+        const t = typeof op?.op === 'string' ? op.op : 'modify';
+        typeCount[t] = (typeCount[t] ?? 0) + 1;
+    }
+    const types = Object.keys(typeCount).slice(0, 2);
+    return `${ops.length} op${ops.length > 1 ? 's' : ''} · ${types.join(', ')}${Object.keys(typeCount).length > 2 ? '...' : ''}`;
+}
+
+export function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
+    if (!Array.isArray(ops) || ops.length < 10) return null;
+    const deletes = ops.filter(op => op?.op === 'delete');
+    const inserts = ops.filter(op => op?.op === 'insert');
+    if (deletes.length < 5 || inserts.length < 5) return null;
+
+    const deleteIndexes = deletes
+        .map(op => Number(op?.index))
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
+    const contiguous =
+        deleteIndexes.length > 0 &&
+        deleteIndexes.every((value, idx) => idx === 0 || value === deleteIndexes[idx - 1] + 1);
+    const insertedTypes = new Set(inserts.map(op => op?.block?.type).filter(Boolean));
+    const mostlyReferences = insertedTypes.size === 1 && insertedTypes.has('Reference');
+
+    if (contiguous || mostlyReferences || deletes.length + inserts.length >= Math.max(10, ops.length * 0.8)) {
+        return `Edicion masiva riesgosa detectada: ${deletes.length} delete + ${inserts.length} insert. Para ordenar referencias usa sort_references; para reordenar o corregir otras secciones existentes usa move/modify/patch_text y conserva los bloques originales; no borres y reconstruyas un rango completo.`;
+    }
+    return null;
+}
+
+export function resultLooksLikeToolError(result: string): boolean {
+    return /^\s*(error|error de seguridad)\b/i.test(result);
+}
+
+export function toolStepInfo(name: string, args?: Record<string, unknown>): { label: string; detail: string } {
+    const arg = args ?? {};
+    if (name === 'web_search') {
+        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 60)}"` : '';
+        return { label: 'Búsqueda web', detail: q };
+    }
+    if (name === 'check_link_connectivity') return { label: 'Verificar enlaces', detail: '' };
+    if (name === 'audit_all_links') return { label: 'Auditar enlaces', detail: 'Todas las referencias' };
+    if (name === 'verify_reference_content_APA7' || name === 'fetch_batch_references') {
+        const start = Number(arg.startIndex ?? 0);
+        const limit = Number(arg.limit ?? 5);
+        return { label: 'Leer referencias', detail: `índices [${start} a ${start + limit - 1}]` };
+    }
+    if (name === 'resolve_doi') {
+        const d = typeof arg.doi === 'string' ? arg.doi.slice(0, 40) : '';
+        return { label: 'Resolver DOI', detail: d };
+    }
+    if (name === 'correct_in_text_citations') return { label: 'Corregir citas en el texto', detail: 'Aplicando formato APA 7' };
+    if (name === 'enforce_parenthetical_citations') return { label: 'Ajustar citas parentéticas', detail: 'Convirtiendo al formato (Autor, Año)' };
+    if (name === 'audit_in_text_citations') return { label: 'Revisar citas en el texto', detail: 'Detectando citas huérfanas o inconsistentes' };
+    if (name === 'find_unused_references') return { label: 'Buscar referencias no citadas', detail: 'Detectando referencias sin uso en el texto' };
+    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'Ajustando la bibliografía a APA 7' };
+    if (name === 'plan_long_form_writing') return { label: 'Planificar escritura', detail: 'estructura por secciones' };
+    if (name === 'list_document_versions') return { label: 'Consultar historial', detail: 'Versiones recientes' };
+    if (name === 'read_version_blocks') return { label: 'Leer historial', detail: 'Contenido anterior del documento' };
+    if (name === 'search_document' || name === 'grep_search') {
+        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
+        return { label: 'Buscar en documento', detail: q };
+    }
+    if (name === 'read_blocks') {
+        const range = formatReadBlocksRange(arg);
+        return { label: 'Leer bloques', detail: range };
+    }
+    if (name === 'edit_document') {
+        return { label: 'Editar documento', detail: formatEditDocumentDetail(arg) };
+    }
+    if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
+    if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
+    if (name === 'edit_comments') return { label: 'Editar comentarios', detail: '' };
+    if (name === 'ask_clarification') return { label: 'Pedir aclaración', detail: '' };
+    if (name === 'edit_chart') return { label: 'Editar gráfica', detail: '' };
+    if (name.startsWith('skill_')) {
+        const skillName = name.replace('skill_', '').replace(/_/g, ' ');
+        return { label: 'Activar habilidad', detail: skillName };
+    }
+    return { label: name.replace(/_/g, ' '), detail: '' };
+}

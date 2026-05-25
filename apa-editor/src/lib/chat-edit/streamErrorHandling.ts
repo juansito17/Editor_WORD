@@ -1,0 +1,45 @@
+import { warn } from '@/lib/logger';
+import { classifyError, isStreamAbortError } from './routeHttpUtils';
+
+export async function sendChatEditStreamError(params: {
+    error: any;
+    send: (data: object) => Promise<void>;
+}): Promise<{ streamAborted: boolean }> {
+    const err = params.error;
+    const kind = classifyError(err);
+    if (kind === 'timeout') {
+        warn('Timeout in chat-edit:', err);
+    } else {
+        console.error('Error in chat-edit:', err);
+    }
+
+    const safeSend = async (payload: object): Promise<boolean> => {
+        try {
+            await params.send(payload);
+            return false;
+        } catch (sendError) {
+            if (!isStreamAbortError(sendError)) throw sendError;
+            return true;
+        }
+    };
+
+    if (kind === 'rate_limit') {
+        let waitSec = typeof err?.retryAfter === 'number'
+            ? Math.max(1, Math.ceil(err.retryAfter))
+            : 15;
+        return { streamAborted: await safeSend({ error: 'rate_limit', waitSeconds: waitSec }) };
+    }
+
+    if (kind === 'timeout') {
+        return {
+            streamAborted: await safeSend({
+                error: 'timeout',
+                message: 'La solicitud tardo demasiado. Intenta de nuevo o reduce el alcance del pedido.',
+            }),
+        };
+    }
+
+    return {
+        streamAborted: await safeSend({ error: err?.message ?? 'Error interno del servidor.' }),
+    };
+}

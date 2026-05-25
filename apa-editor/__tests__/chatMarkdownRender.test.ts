@@ -59,7 +59,7 @@ describe('normalizeChatMarkdown', () => {
       'Lo que NO cumple APA 7',
       '|',
       '',
-      '| Problema | UbicaciÃ³n |',
+      '| Problema | Ubicación |',
       '|',
       '',
       '--- | --- | --- |',
@@ -70,21 +70,21 @@ describe('normalizeChatMarkdown', () => {
       '',
       '| --- |',
       '',
-      'Lo que SÃ cumple',
+      'Lo que SÍ cumple',
     ].join('\n');
 
     expect(normalizeChatMarkdown(input)).toBe([
       'Lo que NO cumple APA 7',
-      '| N.º | Problema | UbicaciÃ³n |',
+      '| N.º | Problema | Ubicación |',
       '| --- | --- | --- |',
       '| 1 | Horas con espacio extra tras los dos puntos | Encabezados 2 y 3 |',
-      'Lo que SÃ cumple',
+      'Lo que SÍ cumple',
     ].join('\n'));
   });
 
   it('separates known summary section titles glued to the next sentence', () => {
-    expect(normalizeChatMarkdown('CorrecciÃ³n de formato en citaEn el bloque')).toBe(
-      'CorrecciÃ³n de formato en cita\n\nEn el bloque',
+    expect(normalizeChatMarkdown('Corrección de formato en citaEn el bloque')).toBe(
+      'Corrección de formato en cita\n\nEn el bloque',
     );
   });
 
@@ -163,4 +163,35 @@ describe('normalizeChatMarkdown', () => {
       'Fuente: [www.example.com](https://www.example.com) y [https://example.org/path](https://example.org/path)',
     );
   });
+
+  it('separates glued bold texts and inline bold headers from trailing text', () => {
+    expect(normalizeChatMarkdown('**Resumen del documento**El documento corresponde al plan...')).toBe(
+      '**Resumen del documento** El documento corresponde al plan...',
+    );
+    expect(normalizeChatMarkdown('**Resumen del documento**\nEl documento corresponde al plan...')).toBe(
+      '**Resumen del documento** El documento corresponde al plan...',
+    );
+    expect(normalizeChatMarkdown('**Resumen del documento**\r\nEl documento corresponde al plan...')).toBe(
+      '**Resumen del documento** El documento corresponde al plan...',
+    );
+    expect(normalizeChatMarkdown('**1. Objetivos**Se plantea un objetivo general...')).toBe(
+      '**1. Objetivos** Se plantea un objetivo general...',
+    );
+    expect(normalizeChatMarkdown('**1. Objetivos**\nSe plantea un objetivo general...')).toBe(
+      '**1. Objetivos** Se plantea un objetivo general...',
+    );
+    expect(normalizeChatMarkdown('**1. Objetivos**\r\nSe plantea un objetivo general...')).toBe(
+      '**1. Objetivos** Se plantea un objetivo general...',
+    );
+    expect(normalizeChatMarkdown('**2. Justificación**Expone la necesidad...')).toBe(
+      '**2. Justificación** Expone la necesidad...',
+    );
+    expect(normalizeChatMarkdown('**2. Justificación**\nExpone la necesidad...')).toBe(
+      '**2. Justificación** Expone la necesidad...',
+    );
+    expect(normalizeChatMarkdown('**2. Justificación**\r\nExpone la necesidad...')).toBe(
+      '**2. Justificación** Expone la necesidad...',
+    );
+  });
 });
+

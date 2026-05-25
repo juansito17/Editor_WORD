@@ -1,0 +1,198 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/logger', () => ({
+    warn: vi.fn(),
+    info: vi.fn(),
+}));
+
+describe('chat-edit refactor modules', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+    });
+
+    it('parses chat-edit request defaults and resolved tokens', async () => {
+        vi.stubEnv('OPENAI_CODEX_TOKEN', 'codex-env-token');
+        vi.stubEnv('GITHUB_TOKEN', 'github-env-token');
+        const { parseChatEditRequest } = await import('../src/lib/chat-edit/chatEditRequest');
+
+        const request = new Request('http://localhost/api/chat-edit', {
+            method: 'POST',
+            body: JSON.stringify({
+                message: 'Edita el resumen',
+                blocks: [{ type: 'Paragraph', content: [{ text: 'Hola' }] }],
+                provider: 'gemini-api',
+                apiKey: 'body-key',
+                chatImage: [{ mimeType: 'image/png', data: 'abc' }],
+            }),
+        });
+
+        const parsed = await parseChatEditRequest(request);
+
+        expect(parsed.message).toBe('Edita el resumen');
+        expect(parsed.blocks).toHaveLength(1);
+        expect(parsed.bodyApiKey).toBe('body-key');
+        expect(parsed.githubToken).toBe('github-env-token');
+        expect(parsed.codexToken).toBe('codex-env-token');
+        expect(parsed.cliFallbackToApiEnabled).toBe(false);
+        expect(parsed.streaming).toBe(true);
+        expect(parsed.disableEnrichment).toBe(false);
+        expect(parsed.codexManagedWebSearchEnabled).toBe(true);
+        expect(parsed.codexNativeWebSearchEnabled).toBe(false);
+        expect(parsed.codexNativeWebSearchMode).toBe('cached');
+        expect(parsed.chatImages).toEqual([{ mimeType: 'image/png', data: 'abc' }]);
+    });
+
+    it('formats rate-limit stream errors and honors retryAfter', async () => {
+        const { sendChatEditStreamError } = await import('../src/lib/chat-edit/streamErrorHandling');
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const send = vi.fn().mockResolvedValue(undefined);
+
+        const result = await sendChatEditStreamError({
+            error: Object.assign(new Error('quota exceeded'), { status: 429, retryAfter: 4.2 }),
+            send,
+        });
+
+        expect(result).toEqual({ streamAborted: false });
+        expect(send).toHaveBeenCalledWith({ error: 'rate_limit', waitSeconds: 5 });
+    });
+
+    it('reports aborted stream when sending an error fails due to abort', async () => {
+        const { sendChatEditStreamError } = await import('../src/lib/chat-edit/streamErrorHandling');
+        const abortError = Object.assign(new Error('aborted'), { name: 'AbortError' });
+        const send = vi.fn().mockRejectedValue(abortError);
+
+        const result = await sendChatEditStreamError({
+            error: Object.assign(new Error('upstream timeout'), { code: 'ETIMEDOUT' }),
+            send,
+        });
+
+        expect(result).toEqual({ streamAborted: true });
+    });
+});
+
+describe('legacy after-loop response', () => {
+    afterEach(() => {
+        vi.resetModules();
+        vi.restoreAllMocks();
+    });
+
+    it('returns early when the review shortcut sends a response', async () => {
+        vi.doMock('../src/lib/chat-edit/legacyPostLoopPreparation', () => ({
+            prepareLegacyPostLoopState: vi.fn().mockResolvedValue({
+                shouldReturn: true,
+                webContext: '',
+                toolContextStr: '',
+                longFormDraftContext: '',
+                editScope: 'full',
+                sectionInfo: null,
+                getCurrentPendingItems: vi.fn(),
+            }),
+        }));
+        const finalGeneration = vi.fn();
+        vi.doMock('../src/lib/chat-edit/legacyFinalGeneration', () => ({
+            runLegacyFinalGeneration: finalGeneration,
+        }));
+
+        const { runLegacyAfterLoopResponse } = await import('../src/lib/chat-edit/legacyAfterLoopResponse');
+        const result = await runLegacyAfterLoopResponse(makeAfterLoopParams());
+
+        expect(result).toBe('returned');
+        expect(finalGeneration).not.toHaveBeenCalled();
+    });
+
+    it('sends cumulative planner ops without invoking final generation', async () => {
+        vi.doMock('../src/lib/chat-edit/legacyPostLoopPreparation', () => ({
+            prepareLegacyPostLoopState: vi.fn().mockResolvedValue({
+                shouldReturn: false,
+                webContext: 'web',
+                toolContextStr: 'tools',
+                longFormDraftContext: '',
+                editScope: 'full',
+                sectionInfo: null,
+                getCurrentPendingItems: vi.fn(),
+            }),
+        }));
+        const finalGeneration = vi.fn();
+        vi.doMock('../src/lib/chat-edit/legacyFinalGeneration', () => ({
+            runLegacyFinalGeneration: finalGeneration,
+        }));
+
+        const send = vi.fn().mockResolvedValue(undefined);
+        const params = makeAfterLoopParams({
+            send,
+            cumulativePlannerOps: [{ op: 'modify', index: 0, block: { type: 'Paragraph', content: [] } }],
+        });
+        const { runLegacyAfterLoopResponse } = await import('../src/lib/chat-edit/legacyAfterLoopResponse');
+        const result = await runLegacyAfterLoopResponse(params);
+
+        expect(result).toBe('returned');
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({
+            ops: params.cumulativePlannerOps,
+            selected_skill: 'Planificador_Incremental',
+        }));
+        expect(finalGeneration).not.toHaveBeenCalled();
+    });
+});
+
+function makeAfterLoopParams(overrides: Record<string, unknown> = {}) {
+    return {
+        disableEnrichment: false,
+        webContext: '',
+        hasDocument: true,
+        toolContextStr: '',
+        intentMessage: 'Edita',
+        blocks: [{ type: 'Paragraph', content: [{ text: 'Texto' }] }],
+        aiLongFormPlan: null,
+        docTitle: 'Doc',
+        send: vi.fn().mockResolvedValue(undefined),
+        providerGenerationConfig: {},
+        longFormDraftContext: '',
+        toolExecutionRecords: [],
+        referenceCount: 0,
+        fetchedReferenceEndIndex: 0,
+        referenceCorrectionRequested: false,
+        referenceCorrectionResult: null,
+        correctInTextCitationRequested: false,
+        citationCorrectionResult: null,
+        auditInTextCitationRequested: false,
+        citationAuditResult: null,
+        chain: { steps: [] },
+        sectionInfo: null,
+        editScope: 'full',
+        parentheticalCitationResult: null,
+        furSummary: null,
+        info: vi.fn(),
+        warn: vi.fn(),
+        cumulativePlannerOps: [],
+        skillContext: '',
+        message: 'Edita',
+        solvingComment: null,
+        relatedComments: [],
+        provider: 'gemini-api',
+        complexity: 'simple',
+        verifyContext: '',
+        doiContext: '',
+        longFormContext: '',
+        effectiveMessage: 'Edita',
+        selectionContext: undefined,
+        focalIndices: new Set<number>(),
+        documentToolContext: '',
+        referenceContentContext: '',
+        reviewOnly: false,
+        planOnly: false,
+        loopExitReason: null,
+        executedToolNames: [],
+        recentHistory: [],
+        chatImages: [],
+        claudeCodeSessionId: undefined,
+        codexSessionId: undefined,
+        codexTextVerbosity: undefined,
+        taskType: 'edit',
+        sessionId: undefined,
+        callModelForSummary: vi.fn(),
+        streaming: true,
+        jsonrepair: vi.fn((input: string) => input),
+        ...overrides,
+    } as any;
+}

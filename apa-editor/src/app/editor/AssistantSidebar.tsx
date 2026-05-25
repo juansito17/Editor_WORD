@@ -1501,13 +1501,13 @@ function normalizeBrokenTableRows(rows: string[]): string[] {
     return withLeadingPipe.endsWith('|') ? withLeadingPipe : `${withLeadingPipe} |`;
   });
 
-  if (
-    separatorCells === headerCells + 1 &&
-    firstDataCell &&
-    /^\d+\.?$/.test(firstDataCell)
-  ) {
-    normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.Âº |');
-  }
+    if (
+      separatorCells === headerCells + 1 &&
+      firstDataCell &&
+      /^\d+\.?$/.test(firstDataCell)
+    ) {
+      normalizedRows[separatorIndex - 1] = normalizedRows[separatorIndex - 1].replace(/^\|/, '| N.º |');
+    }
 
   return normalizedRows;
 }
@@ -1576,13 +1576,13 @@ function separateKnownSummaryTitles(text: string): string {
   return titles.reduce((current, title) => {
     const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return current
-      .replace(new RegExp(`([^\\n])(${escaped})(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜])`, 'g'), '$1\n\n$2')
-      .replace(new RegExp(`(${escaped})(?=[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜])`, 'g'), '$1\n\n');
+      .replace(new RegExp(`([^\\n])(${escaped})(?=[A-ZÁÉÍÓÚÑ])`, 'g'), '$1\n\n$2')
+      .replace(new RegExp(`(${escaped})(?=[A-ZÁÉÍÓÚÑ])`, 'g'), '$1\n\n');
   }, text);
 }
 
 function separateClosingSummary(text: string): string {
-  return text.replace(/([a-zÃƒÂ¡ÃƒÂ©ÃƒÂ­ÃƒÂ³ÃƒÂºÃƒÂ±])Todo en regla\./gi, '$1\n\nTodo en regla.');
+  return text.replace(/([a-záéíóúñ])Todo en regla\./gi, '$1\n\nTodo en regla.');
 }
 
 function convertTabbedBlocksToMarkdownTables(text: string): string {
@@ -1641,7 +1641,7 @@ function autolinkBareUrls(text: string): string {
 
 function normalizeBoldQuestionBlocks(text: string): string {
   return text
-    .replace(/([^\n])(\*\*Â¿)/g, '$1\n\n$2')
+    .replace(/([^\n])(\*\*¿)/g, '$1\n\n$2')
     .replace(/(\*\*[^*\n]+[?:]\*\*)(?=\S)/g, '$1\n\n')
     .split('\n')
     .map(line => {
@@ -1651,8 +1651,16 @@ function normalizeBoldQuestionBlocks(text: string): string {
     .join('\n');
 }
 
+function separateGluedBoldText(text: string): string {
+  let result = text.replace(/(\*\*|__)([^\*\n_]+?)\1([\p{L}\d])/gu, '$1$2$1 $3');
+  result = result.replace(/(\*\*|__)([^\*\n_]+?)\1\r?\n([\p{L}\d])/gu, '$1$2$1 $3');
+  return result;
+}
+
+
+
 export function normalizeChatMarkdown(text: string): string {
-  return autolinkBareUrls(convertTabbedBlocksToMarkdownTables(normalizeGluedNumberedLists(normalizeGluedLists(normalizeBoldQuestionBlocks(separateClosingSummary(separateKnownSummaryTitles(cleanupOrphanPipeRows(compactBrokenMarkdownTableBlocks(separateGluedMarkdownTables(text))))))))))
+  const normalized = autolinkBareUrls(convertTabbedBlocksToMarkdownTables(normalizeGluedNumberedLists(normalizeGluedLists(normalizeBoldQuestionBlocks(separateClosingSummary(separateKnownSummaryTitles(cleanupOrphanPipeRows(compactBrokenMarkdownTableBlocks(separateGluedMarkdownTables(text))))))))))
     .replace(/([^\n#])(\s*#{1,6}\s+)/g, '$1\n\n$2')
     .replace(/([^\n#])(\s*#{1,6})(?=[^#\s])/g, '$1\n\n$2')
     .replace(/(^|\n)(#{1,6})(?=[^#\s])/g, '$1$2 ')
@@ -1665,6 +1673,8 @@ export function normalizeChatMarkdown(text: string): string {
     .replace(/([.!?])(\s*#{1,6}\s+\d)/g, '$1\n\n$2')
     .replace(/([.!?])((?:Omisiones?|Elementos?\s+sobrantes?|Formato\/Jerarquía|Formato\/Jerarquia|Jerarquía|Jerarquia|Conforme):)/g, '$1\n\n$2')
     .replace(/\n{3,}/g, '\n\n');
+
+  return separateGluedBoldText(normalized);
 }
 
 type ChatContentPart =
@@ -1705,7 +1715,7 @@ function splitChatTables(text: string): ChatContentPart[] {
 
     let end = fixed.length;
     const afterStart = fixed.slice(start);
-    const nextSection = afterStart.search(/\n\s*(?:#{1,6}\s|\d+\.\s|[A-ZÃƒÂÃƒâ€°ÃƒÂÃƒâ€œÃƒÅ¡Ãƒâ€˜][^\n]{0,80}:)/);
+    const nextSection = afterStart.search(/\n\s*(?:#{1,6}\s|\d+\.\s|[A-ZÁÉÍÓÚÑ][^\n]{0,80}:)/);
     if (nextSection > 0) end = start + nextSection;
 
     const candidate = fixed.slice(start, end).trim();

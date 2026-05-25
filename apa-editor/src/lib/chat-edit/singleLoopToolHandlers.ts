@@ -1,0 +1,546 @@
+import { snapshotVersion } from '@/lib/documentVersionStore';
+import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
+import { runCitationAuditWithAi } from '@/lib/citationAiTools';
+import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+import {
+    applyOps,
+    formatApplyOpResults,
+    normalizeSpacing,
+} from '@/lib/document-ops/applyOps';
+import { countAppliedOpsForDisplay } from '@/lib/chat-edit/responseFormatting';
+import {
+    buildCitationAuditIssuePreview,
+    countStructuredReviewChanges,
+    getCitationAuditCounts,
+} from '@/lib/chat-edit/reviewReportUtils';
+import { detectRiskyDeleteInsertRewrite } from '@/lib/chat-edit/toolStepPresentation';
+import { enforceParentheticalInTextCitations, findUnusedReferences } from '@/lib/citationCorrection';
+import { fixMergedWordsWithCopilot, type MergedWordsFixResult } from '@/lib/mergedWordsFixer';
+import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupContext';
+import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
+import type { WebSearchModelId } from '@/lib/referenceTools';
+
+export type SingleLoopEditDocumentResult = {
+    blocks: any[];
+    modified: boolean;
+    message: string;
+};
+
+export function handleSingleLoopEditDocument(params: {
+    callArgs: Record<string, any> | undefined;
+    blocks: any[];
+    sessionId: unknown;
+    snapshotMessage: string;
+    warn: (message: string) => void;
+    info: (message: string) => void;
+}): SingleLoopEditDocumentResult {
+    const rawOps: any[] = Array.isArray(params.callArgs?.ops) ? params.callArgs.ops : [];
+    if (rawOps.length === 0) {
+        return {
+            blocks: params.blocks,
+            modified: false,
+            message: 'Error: edit_document requiere un arreglo ops con al menos una operacion ejecutable.',
+        };
+    }
+
+    const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
+    if (riskyRewrite) {
+        params.warn(`[single-loop edit_document] ${riskyRewrite}`);
+        return {
+            blocks: params.blocks,
+            modified: false,
+            message: `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con sort_references si quieres ordenar referencias, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`,
+        };
+    }
+
+    const applyResult = applyOps(params.blocks, rawOps);
+    const changedUnits = applyResult.appliedCount ?? 0;
+    const appliedOps = countAppliedOpsForDisplay(rawOps.length, changedUnits, applyResult.warnings);
+    const structuredResults = formatApplyOpResults(applyResult.results);
+    const modified = changedUnits > 0;
+
+    if (modified && typeof params.sessionId === 'string') {
+        snapshotVersion(params.sessionId, applyResult.blocks, params.snapshotMessage);
+    }
+    if (applyResult.warnings?.length > 0) {
+        params.warn(`[single-loop edit_document] warnings: ${applyResult.warnings.join('; ')}`);
+    }
+    params.info(`[single-loop edit_document] ${appliedOps}/${rawOps.length} ops aplicadas en RAM (${changedUnits} cambio(s) internos)`);
+
+    if (changedUnits === 0) {
+        return {
+            blocks: applyResult.blocks,
+            modified,
+            message: `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de busqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuacion, acentos, mayusculas) y usarlo como oldText/search. No fabriques el texto de busqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`,
+        };
+    }
+    if (applyResult.warnings?.length > 0) {
+        return {
+            blocks: applyResult.blocks,
+            modified,
+            message: `EDICION PARCIAL: ${appliedOps}/${rawOps.length} operaciones se aplicaron (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`,
+        };
+    }
+
+    return {
+        blocks: applyResult.blocks,
+        modified,
+        message: `Operaciones aplicadas con exito. ${appliedOps}/${rawOps.length} operaciones ejecutadas (${changedUnits} cambio(s) internos).${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}`,
+    };
+}
+
+export async function handleSingleLoopCorrectInTextCitations(params: {
+    blocks: any[];
+    providerInput: Record<string, unknown>;
+    userMessage: string;
+    send: (data: object) => Promise<void>;
+    sessionId: unknown;
+    snapshotMessage: string;
+    info: (message: string) => void;
+}): Promise<SingleLoopEditDocumentResult> {
+    const t0 = Date.now();
+    const keepAlive = setInterval(() => {
+        params.send({ status: 'thinking' }).catch(() => {});
+    }, 15000);
+
+    const result = await runCitationCorrectionWithAi({
+        blocks: params.blocks,
+        ...params.providerInput,
+        userMessage: params.userMessage,
+        signal: AbortSignal.timeout(300_000),
+    } as any).finally(() => clearInterval(keepAlive));
+
+    const modCount = countStructuredReviewChanges(result);
+    if (modCount > 0 && typeof params.sessionId === 'string') {
+        snapshotVersion(params.sessionId, result.blocks, params.snapshotMessage);
+    }
+    params.info(`[single-loop correct_in_text_citations] ${modCount} bloques ajustados (${Date.now() - t0}ms)`);
+
+    return {
+        blocks: result.blocks,
+        modified: modCount > 0,
+        message: [
+            `━━━ HERRAMIENTA: correct_in_text_citations ━━━`,
+            `Resultado: ${modCount > 0 ? `${modCount} bloques con citas ajustados` : 'Sin cambios pendientes en citas intratextuales'}.`,
+            `Explicacion: ${normalizeSpacing(result.explanation ?? 'Revision completada.')}`,
+            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        ].join('\n'),
+    };
+}
+
+export async function handleSingleLoopCorrectReferences(params: {
+    blocks: any[];
+    providerInput: Record<string, unknown>;
+    userMessage: string;
+    lookupContext: string;
+    disableEnrichment: boolean;
+    sessionId: unknown;
+    snapshotMessage: string;
+    info: (message: string) => void;
+}): Promise<SingleLoopEditDocumentResult> {
+    const t0 = Date.now();
+    const result = await runReferenceCorrectionWithAi({
+        blocks: params.blocks,
+        ...params.providerInput,
+        userMessage: params.userMessage,
+        lookupContext: params.lookupContext,
+        disableEnrichment: params.disableEnrichment,
+        signal: AbortSignal.timeout(300_000),
+    } as any);
+
+    const modCount = countStructuredReviewChanges(result);
+    if (modCount > 0 && typeof params.sessionId === 'string') {
+        snapshotVersion(params.sessionId, result.blocks, params.snapshotMessage);
+    }
+    params.info(`[single-loop correct_references] ${modCount} referencias ajustadas (${Date.now() - t0}ms)`);
+
+    return {
+        blocks: result.blocks,
+        modified: modCount > 0,
+        message: [
+            `━━━ HERRAMIENTA: correct_references ━━━`,
+            `Resultado: ${modCount > 0 ? `${modCount} referencias ajustadas` : 'Sin cambios pendientes en referencias'}.`,
+            `Explicacion: ${normalizeSpacing(result.explanation ?? 'Revision completada.')}`,
+            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        ].join('\n'),
+    };
+}
+
+export function handleSingleLoopEnforceParentheticalCitations(params: {
+    blocks: any[];
+    info: (message: string) => void;
+}): SingleLoopEditDocumentResult {
+    const t0 = Date.now();
+    const result = enforceParentheticalInTextCitations(params.blocks);
+    const modCount = result.modifiedBlocks ?? 0;
+    const citCount = result.modifiedCitations ?? 0;
+    params.info(`[loop enforce_parenthetical_citations] ${modCount} bloques ajustados, ${citCount} citas normalizadas (${Date.now() - t0}ms)`);
+
+    return {
+        blocks: result.blocks,
+        modified: modCount > 0,
+        message: [
+            `━━━ HERRAMIENTA: enforce_parenthetical_citations ━━━`,
+            `Resultado: ${modCount > 0 ? `${modCount} bloques ajustados a formato parentetico` : 'Citas ya estaban en formato parentetico APA 7'}.`,
+            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        ].join('\n'),
+    };
+}
+
+export type SingleLoopUnusedReferencesResult = SingleLoopEditDocumentResult & {
+    furSummary: { deletedCount: number; total: number; details: string[] };
+};
+
+export function handleSingleLoopFindUnusedReferences(params: {
+    callArgs: Record<string, any> | undefined;
+    blocks: any[];
+}): SingleLoopUnusedReferencesResult {
+    const result = findUnusedReferences(params.blocks);
+    const shouldDelete = params.callArgs?.delete_unused === true;
+    let blocks = params.blocks;
+    let deletedCount = 0;
+
+    if (shouldDelete && result.unusedReferences.length > 0) {
+        blocks = [...params.blocks];
+        const sortedDesc = [...result.unusedReferences].sort((a, b) => b.blockIndex - a.blockIndex);
+        for (const ref of sortedDesc) {
+            if (ref.blockIndex >= 0 && ref.blockIndex < blocks.length && blocks[ref.blockIndex]?.type === 'Reference') {
+                blocks.splice(ref.blockIndex, 1);
+                deletedCount++;
+            }
+        }
+    }
+
+    let lastRefIdxAfter = -1;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+        if (blocks[i]?.type === 'Reference') {
+            lastRefIdxAfter = i;
+            break;
+        }
+    }
+
+    const unusedLines = result.unusedReferences.length > 0
+        ? deletedCount > 0
+            ? `Referencias eliminadas:\n${result.unusedReferences.map(r => `  - Bloque ${r.blockIndex}: ${r.author} (${r.year}) - "${r.referenceText}"`).join('\n')}`
+            : `Referencias sin uso (no eliminadas):\n${result.unusedReferences.map(r => `  - Bloque ${r.blockIndex}: ${r.author} (${r.year}) - "${r.referenceText}"`).join('\n')}`
+        : 'Todas las referencias estan citadas en el texto.';
+
+    const furSummary = {
+        deletedCount,
+        total: result.totalReferences,
+        details: result.unusedReferences.map(r => `Bloque ${r.blockIndex}: ${r.author} (${r.year}) - "${r.referenceText}"`),
+    };
+
+    return {
+        blocks,
+        modified: deletedCount > 0,
+        furSummary,
+        message: [
+            `━━━ HERRAMIENTA: find_unused_references ━━━`,
+            `Resultado: ${result.totalReferences} referencias totales, ${result.unusedReferences.length} sin citas en el texto.`,
+            deletedCount > 0 ? `Accion: ${deletedCount} referencia(s) eliminada(s) automaticamente.` : '',
+            unusedLines,
+            `Ultimo indice Reference tras limpieza: ${lastRefIdxAfter >= 0 ? lastRefIdxAfter : 'sin referencias'}.`,
+            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        ].filter(Boolean).join('\n'),
+    };
+}
+
+export async function handleSingleLoopFixMergedWords(params: {
+    callArgs: Record<string, any> | undefined;
+    blocks: any[];
+    providerInput: Record<string, unknown>;
+    sessionId: unknown;
+    snapshotMessage: string;
+    warn: (message: string) => void;
+    info: (message: string) => void;
+}): Promise<SingleLoopEditDocumentResult> {
+    const t0 = Date.now();
+    const from = typeof params.callArgs?.from === 'number' ? params.callArgs.from : -1;
+    const to = typeof params.callArgs?.to === 'number' ? params.callArgs.to : from;
+    if (from < 0 || from >= params.blocks.length) {
+        return {
+            blocks: params.blocks,
+            modified: false,
+            message: `Error: Indice de bloque invalido: ${from}. El documento tiene ${params.blocks.length} bloques.`,
+        };
+    }
+
+    const endIdx = Math.min(to, params.blocks.length - 1);
+    const targetBlocks: Array<{ index: number; type: string; text: string }> = [];
+    for (let i = from; i <= endIdx; i++) {
+        const block = params.blocks[i];
+        if (block && typeof block.text === 'string') {
+            targetBlocks.push({ index: i, type: block.type ?? 'unknown', text: block.text });
+        }
+    }
+    if (targetBlocks.length === 0) {
+        return {
+            blocks: params.blocks,
+            modified: false,
+            message: `Error: No se encontraron bloques con texto entre los indices ${from} y ${endIdx}.`,
+        };
+    }
+
+    let fixResult: MergedWordsFixResult;
+    try {
+        fixResult = await fixMergedWordsWithCopilot({
+            blocks: targetBlocks,
+            providerConfig: params.providerInput as any,
+            signal: AbortSignal.timeout(60_000),
+        });
+    } catch (err: any) {
+        params.warn(`[single-loop fix_merged_words] Error: ${err?.message ?? String(err)}`);
+        return {
+            blocks: params.blocks,
+            modified: false,
+            message: `Error al corregir palabras pegadas: ${err?.message ?? String(err)}`,
+        };
+    }
+
+    const blocks = [...params.blocks];
+    let appliedCount = 0;
+    const changesSummary: string[] = [];
+    for (const fix of fixResult.blocks) {
+        const block = blocks[fix.blockIndex];
+        if (block && typeof block.text === 'string' && fix.correctedText !== block.text) {
+            block.text = fix.correctedText;
+            appliedCount++;
+            for (const change of fix.changes) {
+                changesSummary.push(`"${change.before}" -> "${change.after}"`);
+            }
+        }
+    }
+
+    if (appliedCount > 0 && typeof params.sessionId === 'string') {
+        snapshotVersion(params.sessionId, blocks, params.snapshotMessage);
+    }
+    params.info(`[single-loop fix_merged_words] ${appliedCount} bloques corregidos, ${changesSummary.length} palabras separadas (${Date.now() - t0}ms)`);
+
+    return {
+        blocks,
+        modified: appliedCount > 0,
+        message: [
+            `━━━ HERRAMIENTA: fix_merged_words ━━━`,
+            `Resultado: ${appliedCount > 0 ? `${appliedCount} bloque(s) corregido(s) con ${changesSummary.length} palabra(s) separada(s)` : 'No se detectaron palabras pegadas en los bloques indicados.'}`,
+            changesSummary.length > 0 ? `Cambios:\n${changesSummary.map(change => `  - ${change}`).join('\n')}` : '',
+            fixResult.explanation ? `Explicacion: ${fixResult.explanation}` : '',
+            `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+        ].filter(Boolean).join('\n'),
+    };
+}
+
+export async function handleSingleLoopAuditInTextCitations(params: {
+    blocks: any[];
+    providerInput: Record<string, unknown>;
+    userMessage: string;
+    info: (message: string) => void;
+}): Promise<string> {
+    const t0 = Date.now();
+    const result = await runCitationAuditWithAi({
+        blocks: params.blocks,
+        ...params.providerInput,
+        userMessage: params.userMessage,
+    } as any);
+    const auditCounts = getCitationAuditCounts(result);
+    const auditLines = buildCitationAuditIssuePreview(result);
+    params.info(`[single-loop audit_in_text_citations] ${auditCounts.total} revisadas, ${auditCounts.unmatched} sin correspondencia (${Date.now() - t0}ms)`);
+
+    let lastRefIdx = -1;
+    for (let i = params.blocks.length - 1; i >= 0; i--) {
+        if (params.blocks[i]?.type === 'Reference') {
+            lastRefIdx = i;
+            break;
+        }
+    }
+
+    const issueDetails: string[] = [];
+    if (result?.issues && Array.isArray(result.issues)) {
+        for (const issue of result.issues.slice(0, 10)) {
+            const item = issue && typeof issue === 'object' ? issue as Record<string, unknown> : {};
+            const citationText = typeof item.citationText === 'string' ? item.citationText : '';
+            const blockIndex = typeof item.blockIndex === 'number' ? item.blockIndex : -1;
+            const reason = typeof item.reason === 'string' ? item.reason : '';
+            if (!citationText && blockIndex < 0) continue;
+
+            let blockText = '';
+            if (blockIndex >= 0 && blockIndex < params.blocks.length) {
+                const block = params.blocks[blockIndex];
+                blockText = typeof block?.text === 'string' ? block.text.slice(0, 300) : '';
+            }
+            issueDetails.push(
+                `[CITA HUERFANA #${issueDetails.length + 1}]`,
+                `  Cita: "${citationText}"`,
+                `  Bloque ${blockIndex}${blockText ? ' - Contexto: "' + blockText + '"' : ''}`,
+                reason ? `  Problema: ${reason}` : '',
+            );
+        }
+    }
+
+    const lines = [
+        `━━━ HERRAMIENTA: audit_in_text_citations ━━━`,
+        `Resultado: ${auditCounts.total} citas revisadas, ${auditCounts.unmatched} sin correspondencia, ${auditCounts.issues} problemas.`,
+        auditLines.length > 0 ? `Pendientes detectados:\n${auditLines.join('\n')}` : '',
+        `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+    ].filter(Boolean);
+
+    if (auditCounts.unmatched > 0 || auditCounts.issues > 0) {
+        lines.push(
+            '',
+            `ACCION REQUERIDA: ${auditCounts.unmatched} citas huerfanas (sin referencia).`,
+            '',
+            'NO uses grep_search ni search_document para buscar estas citas - la auditoria YA las encontro.',
+            'NO uses read_blocks para leer los bloques - el contexto YA esta extraido arriba.',
+            '',
+            'HAZ ESTO AHORA (en este orden, sin rondas intermedias de inspeccion):',
+        );
+        if (issueDetails.length > 0) {
+            lines.push('', 'CITAS HUERFANAS CON CONTEXTO DEL DOCUMENTO:', ...issueDetails);
+        }
+        lines.push(
+            '',
+            `Indice del ultimo bloque Reference en el documento: ${lastRefIdx >= 0 ? lastRefIdx : 'NO ENCONTRADO'}`,
+            '',
+            'PASO 1: Busca CADA fuente huerfana en internet con web_search (una busqueda por fuente, agrupadas si es posible).',
+            'PASO 2: Usa edit_document para anadir las referencias. Formato EXACTO:',
+            '```',
+            '{',
+            '  "ops": [',
+            `    {"op":"insert","after":${lastRefIdx >= 0 ? lastRefIdx : '<ULTIMO_INDICE_REFERENCE>'},"block":{"type":"Reference","text":"<referencia APA 7 completa>"}}`,
+            '  ]',
+            '}',
+            '```',
+            'Si anades varias referencias, cada una after: el indice anterior + 1, y usa "ops_are_sequential":true.',
+            '',
+            'NO investigues mas el documento. La auditoria ya termino. AHORA: web_search -> edit_document -> finalizar.',
+        );
+    }
+
+    return lines.join('\n');
+}
+
+export function createSingleLoopToolDispatcher(params: {
+    getBlocks: () => any[];
+    setBlocks: (blocks: any[]) => void;
+    markModified: () => void;
+    setFurSummary: (summary: { deletedCount: number; total: number; details: string[] }) => void;
+    providerInput: Record<string, unknown>;
+    intentMessage: string;
+    originalMessage: unknown;
+    send: (data: object) => Promise<void>;
+    sessionId: unknown;
+    effectiveApiKey: string | undefined;
+    disableEnrichment: boolean;
+    referenceContentContext: string;
+    webSearchPrimaryModel: WebSearchModelId | undefined;
+    delegate: (call: ToolCall, blocks: any[], webSearchPrimaryModel: WebSearchModelId | undefined) => Promise<string>;
+    warn: (message: string) => void;
+    info: (message: string) => void;
+}): (call: ToolCall) => Promise<string> {
+    const snapshotMessage = params.intentMessage || String(params.originalMessage ?? '') || '';
+
+    return async (call: ToolCall): Promise<string> => {
+        if (call.name === 'edit_document') {
+            const result = handleSingleLoopEditDocument({
+                callArgs: call.args,
+                blocks: params.getBlocks(),
+                sessionId: params.sessionId,
+                snapshotMessage,
+                warn: params.warn,
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'correct_in_text_citations') {
+            const result = await handleSingleLoopCorrectInTextCitations({
+                blocks: params.getBlocks() ?? [],
+                providerInput: params.providerInput,
+                userMessage: params.intentMessage,
+                send: params.send,
+                sessionId: params.sessionId,
+                snapshotMessage,
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'correct_references') {
+            const lookupContext = await buildReferenceLookupContext(
+                params.intentMessage,
+                params.getBlocks() ?? [],
+                params.effectiveApiKey,
+                params.disableEnrichment,
+            );
+            const combinedCtx = [lookupContext, params.referenceContentContext || ''].filter(Boolean).join('\n\n');
+            const result = await handleSingleLoopCorrectReferences({
+                blocks: params.getBlocks() ?? [],
+                providerInput: params.providerInput,
+                userMessage: params.intentMessage,
+                lookupContext: combinedCtx,
+                disableEnrichment: params.disableEnrichment,
+                sessionId: params.sessionId,
+                snapshotMessage,
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'audit_in_text_citations') {
+            return handleSingleLoopAuditInTextCitations({
+                blocks: params.getBlocks() ?? [],
+                providerInput: params.providerInput,
+                userMessage: params.intentMessage,
+                info: params.info,
+            });
+        }
+
+        if (call.name === 'enforce_parenthetical_citations') {
+            const result = handleSingleLoopEnforceParentheticalCitations({
+                blocks: params.getBlocks() ?? [],
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'find_unused_references') {
+            const result = handleSingleLoopFindUnusedReferences({
+                callArgs: call.args,
+                blocks: params.getBlocks() ?? [],
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            params.setFurSummary(result.furSummary);
+            return result.message;
+        }
+
+        if (call.name === 'fix_merged_words') {
+            const result = await handleSingleLoopFixMergedWords({
+                callArgs: call.args,
+                blocks: params.getBlocks() ?? [],
+                providerInput: params.providerInput,
+                sessionId: params.sessionId,
+                snapshotMessage,
+                warn: params.warn,
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        return params.delegate(
+            call,
+            params.getBlocks(),
+            params.webSearchPrimaryModel,
+        );
+    };
+}

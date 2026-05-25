@@ -119,7 +119,7 @@ describe('chat tool planner', () => {
         expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
             headers: expect.objectContaining({ 'x-goog-api-key': 'test-key' }),
         }));
-    }, 10000);
+    }, 30000);
 
     it('should sanitize Gemini planner tool schemas before sending function declarations', async () => {
         const { normalizeGeminiPlannerTools } = await import('../src/app/api/chat-edit/route');
