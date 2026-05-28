@@ -1,19 +1,18 @@
 export type GeminiRestModelId =
-  | 'gemini-3-flash-preview'
+  | 'gemini-3.5-flash'
+  | 'gemini-3.5-pro'
+  | 'gemini-3.1-pro'
+  | 'gemini-3.1-flash-lite'
   | 'gemini-2.5-flash-lite'
   | 'gemini-2.5-pro'
-  | 'gemini-3-pro-preview'
-  | 'gemini-3.1-pro-preview'
-  | 'gemini-3.1-flash-lite-preview'
   | 'gemini-2.5-flash'
   | 'gemma-4-31b-it';
 
 export type WebSearchModelId =
-  | 'gemini-3-flash-preview'
+  | 'gemini-3.5-flash'
+  | 'gemini-3.1-pro'
   | 'gemini-2.5-flash-lite'
-  | 'gemini-3.1-flash-lite-preview'
-  | 'gemini-2.5-flash'
-  | 'gemini-3.1-pro-preview';
+  | 'gemini-2.5-flash';
 
 export type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type CodexTextVerbosity = 'low' | 'medium' | 'high';
@@ -54,13 +53,13 @@ export const DEEPSEEK_MODEL_OPTIONS = [
 export type DeepSeekModelId = typeof DEEPSEEK_MODEL_OPTIONS[number];
 
 export const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-3.5-pro',
+  'gemini-3.1-pro',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
-  'gemini-3-flash-preview',
-  'gemini-3-pro-preview',
-  'gemini-3.1-pro-preview',
-  'gemini-3.1-flash-lite-preview',
   'gemma-4-31b-it',
 ];
 
@@ -68,31 +67,30 @@ export const GEMINI_CLI_MODEL_OPTIONS: GeminiRestModelId[] =
   GEMINI_REST_MODEL_OPTIONS.filter(model => model !== 'gemma-4-31b-it');
 
 export const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-3.5-pro',
+  'gemini-3.1-pro',
   'gemini-2.5-pro',
-  'gemini-3-flash-preview',
-  'gemini-3-pro-preview',
-  'gemini-3.1-pro-preview',
-  'gemini-3.1-flash-lite-preview',
 ];
 
 export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-3.5-pro',
+  'gemini-3.1-pro',
   'gemini-2.5-pro',
-  'gemini-3-flash-preview',
-  'gemini-3-pro-preview',
-  'gemini-3.1-pro-preview',
-  'gemini-3.1-flash-lite-preview',
   'gemma-4-31b-it',
 ];
 
 export const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-pro-preview',
+  'gemini-3.5-flash',
+  'gemini-3.1-pro',
   'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite-preview',
   'gemini-2.5-flash',
 ];
 
@@ -304,11 +302,10 @@ export function parsePipeTableRows(text: string): string[][] | null {
 
 export function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
   return (
-    model === 'gemini-3-flash-preview' ||
+    model === 'gemini-3.5-flash' ||
+    model === 'gemini-3.1-pro' ||
     model === 'gemini-2.5-flash-lite' ||
-    model === 'gemini-3.1-flash-lite-preview' ||
-    model === 'gemini-2.5-flash' ||
-    model === 'gemini-3.1-pro-preview'
+    model === 'gemini-2.5-flash'
   );
 }
 

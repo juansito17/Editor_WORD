@@ -42,6 +42,20 @@ interface PricingTier {
 
 // Ordenados de menor a mayor upTo; el último tramo siempre tiene upTo: null
 const GEMINI_PRICING: Record<string, PricingTier[]> = {
+    'gemini-3.5-flash': [
+        { upTo: null, input: 1.50, output: 9.00 },
+    ],
+    'gemini-3.5-pro': [
+        { upTo: 200_000, input: 2.00, output: 12.00 },
+        { upTo: null, input: 4.00, output: 18.00 },
+    ],
+    'gemini-3.1-pro': [
+        { upTo: 200_000, input: 2.00, output: 12.00 },
+        { upTo: null, input: 4.00, output: 18.00 },
+    ],
+    'gemini-3.1-flash-lite': [
+        { upTo: null, input: 0.25, output: 1.50 },
+    ],
     'gemini-2.5-flash': [
         { upTo: 200_000, input: 0.075, output: 0.30 },
         { upTo: null, input: 0.15, output: 0.60 },
@@ -52,25 +66,6 @@ const GEMINI_PRICING: Record<string, PricingTier[]> = {
     'gemini-2.5-pro': [
         { upTo: 200_000, input: 1.25, output: 10.00 },
         { upTo: null, input: 2.50, output: 15.00 },
-    ],
-    'gemini-3-flash-preview': [
-        { upTo: null, input: 0.50, output: 3.00 },
-    ],
-    'gemini-3-pro-preview': [
-        { upTo: null, input: 1.25, output: 5.00 },
-    ],
-    'gemini-3-pro-image-preview': [
-        { upTo: null, input: 2.00, output: 5.00 },
-    ],
-    'gemini-3.1-pro-preview': [
-        { upTo: 200_000, input: 2.00, output: 12.00 },
-        { upTo: null, input: 4.00, output: 18.00 },
-    ],
-    'gemini-3.1-flash-lite-preview': [
-        { upTo: null, input: 0.25, output: 1.50 },
-    ],
-    'gemini-3.1-flash-image-preview': [
-        { upTo: null, input: 0.25, output: 1.50 },
     ],
     'gemma-4-31b-it': [
         { upTo: null, input: 0.00, output: 0.00 },

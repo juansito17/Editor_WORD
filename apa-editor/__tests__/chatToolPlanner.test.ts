@@ -291,7 +291,6 @@ describe('chat tool planner', () => {
         const cliOptions = buildGeminiCliOptions([
             'gemma-4-31b-it',
             'gemini-2.5-flash-lite',
-            'gemini-3.1-pro-preview',
         ] as any);
 
         expect(cliOptions).toEqual({
@@ -1146,13 +1145,13 @@ describe('chat tool planner', () => {
     it('should rotate fallback models between retries for subagents', async () => {
         const { rotateFallbackModels } = await import('../src/app/api/chat-edit/route');
 
-        const models = ['gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'] as const;
+        const models = ['gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'] as const;
         const rotated = rotateFallbackModels([...models], 1);
 
         expect(rotated).toEqual([
             'gemini-2.5-flash-lite',
             'gemini-2.5-pro',
-            'gemini-3-flash-preview',
+            'gemini-3.5-flash',
         ]);
     });
 

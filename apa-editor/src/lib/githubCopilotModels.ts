@@ -11,10 +11,11 @@ export const GITHUB_COPILOT_MODEL_OPTIONS = [
     'claude-sonnet-4.6',
     'gpt-5.4',
     'claude-haiku-4.5',
+    'gemini-3.5-flash',
+    'gemini-3.5-pro',
+    'gemini-3.1-pro',
+    'gemini-3.1-flash-lite',
     'gemini-2.5-pro',
-    'gemini-3-flash-preview',
-    'gemini-3-pro-preview',
-    'gemini-3.1-pro-preview',
     'gpt-5.1',
     'gpt-5.1-codex',
     'gpt-5.1-codex-max',
@@ -64,9 +65,10 @@ export const COPILOT_XHIGH_MODEL_IDS: ReadonlySet<string> = new Set([
 ]);
 
 const GITHUB_COPILOT_MODEL_ALIASES: Record<string, GitHubCopilotModelId> = {
-    'gemini 3 flash (preview)': 'gemini-3-flash-preview',
-    'gemini 3 pro (preview)': 'gemini-3-pro-preview',
-    'gemini 3.1 pro (preview)': 'gemini-3.1-pro-preview',
+    'gemini 3.5 flash': 'gemini-3.5-flash',
+    'gemini 3.5 pro': 'gemini-3.5-pro',
+    'gemini 3.1 pro': 'gemini-3.1-pro',
+    'gemini 3.1 flash lite': 'gemini-3.1-flash-lite',
     'raptor mini (preview)': 'raptor-mini-preview',
     'gpt-5.1-codex-mini (preview)': 'gpt-5.1-codex-mini-preview',
     'grok code fast 1': 'grok-code-fast-1',

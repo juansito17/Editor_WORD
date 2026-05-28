@@ -46,8 +46,8 @@ import {
 import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 import { repairVisibleText, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
 
-type GeminiRestModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-3-pro-preview' | 'gemini-3.1-pro-preview' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash' | 'gemma-4-31b-it';
-type WebSearchModelId = 'gemini-3-flash-preview' | 'gemini-2.5-flash-lite' | 'gemini-3.1-flash-lite-preview' | 'gemini-2.5-flash' | 'gemini-3.1-pro-preview';
+type GeminiRestModelId = 'gemini-3.5-flash' | 'gemini-3.5-pro' | 'gemini-3.1-pro' | 'gemini-3.1-flash-lite' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemma-4-31b-it';
+type WebSearchModelId = 'gemini-3.5-flash' | 'gemini-3.1-pro' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash';
 type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 type CodexTextVerbosity = 'low' | 'medium' | 'high';
 type CodexNativeWebSearchMode = 'cached' | 'live';
@@ -73,6 +73,10 @@ const _DEEPSEEK_MODEL_OPTIONS: DeepSeekModelId[] = [
 ];
 
 const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-3.5-pro',
+  'gemini-3.1-pro',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
@@ -88,8 +92,12 @@ const GEMINI_CLI_MODEL_OPTIONS: GeminiRestModelId[] = GEMINI_REST_MODEL_OPTIONS.
 );
 
 const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-3.5-pro',
+  'gemini-3.1-pro',
   'gemini-2.5-pro',
   'gemini-3-flash-preview',
   'gemini-3-pro-preview',
@@ -98,8 +106,12 @@ const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
 ];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-3.5-pro',
+  'gemini-3.1-pro',
   'gemini-2.5-pro',
   'gemini-3-flash-preview',
   'gemini-3-pro-preview',
@@ -109,6 +121,8 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
 ];
 
 const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-3.1-pro',
   'gemini-3-flash-preview',
   'gemini-3.1-pro-preview',
   'gemini-2.5-flash-lite',
@@ -133,7 +147,15 @@ interface Comment {
 
 
 function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
-  return model === 'gemini-3-flash-preview' || model === 'gemini-2.5-flash-lite' || model === 'gemini-3.1-flash-lite-preview' || model === 'gemini-2.5-flash' || model === 'gemini-3.1-pro-preview';
+  return (
+    model === 'gemini-3.5-flash' ||
+    model === 'gemini-3.1-pro' ||
+    model === 'gemini-3-flash-preview' ||
+    model === 'gemini-2.5-flash-lite' ||
+    model === 'gemini-3.1-flash-lite-preview' ||
+    model === 'gemini-2.5-flash' ||
+    model === 'gemini-3.1-pro-preview'
+  );
 }
 
 function normalizeChatSession(session: ChatSession): ChatSession {

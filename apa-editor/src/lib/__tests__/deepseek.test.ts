@@ -50,7 +50,7 @@ describe('DeepSeekProvider', () => {
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
         expect(provider.getModel()).toBe(DEEPSEEK_DEFAULT_MODEL);
         expect(payload.model).toBe('deepseek-v4-flash');
-        expect(payload.max_tokens).toBe(8192);
+        expect(payload.max_tokens).toBe(384000);
     });
 
     it('respeta maxOutputTokens explícito con techo del catálogo', async () => {

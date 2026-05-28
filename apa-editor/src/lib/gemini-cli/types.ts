@@ -1,10 +1,11 @@
 export type GeminiCliModelId =
+	| "gemini-3.5-flash"
+	| "gemini-3.5-pro"
+	| "gemini-3.1-pro"
+	| "gemini-3.1-flash-lite"
 	| "gemini-2.5-flash-lite"
 	| "gemini-2.5-flash"
 	| "gemini-2.5-pro"
-	| "gemini-3-flash-preview"
-	| "gemini-3-pro-preview"
-	| "gemini-3.1-pro-preview"
 
 export interface ModelInfo {
 	name?: string
@@ -67,7 +68,8 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		},
 		description: "Gemini 2.5 Pro",
 	},
-	"gemini-3-flash-preview": {
+
+	"gemini-3.5-flash": {
 		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
@@ -79,9 +81,9 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 			thinkingBudget: 8192,
 			supportsThinking: true,
 		},
-		description: "Gemini 3 Flash Preview",
+		description: "Gemini 3.5 Flash",
 	},
-	"gemini-3-pro-preview": {
+	"gemini-3.5-pro": {
 		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
@@ -93,9 +95,9 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 			thinkingBudget: 16384,
 			supportsThinking: true,
 		},
-		description: "Gemini 3 Pro Preview",
+		description: "Gemini 3.5 Pro",
 	},
-	"gemini-3.1-pro-preview": {
+	"gemini-3.1-pro": {
 		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
@@ -107,7 +109,21 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 			thinkingBudget: 16384,
 			supportsThinking: true,
 		},
-		description: "Gemini 3.1 Pro Preview",
+		description: "Gemini 3.1 Pro",
+	},
+	"gemini-3.1-flash-lite": {
+		maxTokens: 8192,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		inputPrice: 0,
+		outputPrice: 0,
+		thinkingConfig: {
+			thinkingBudget: 4096,
+			supportsThinking: true,
+		},
+		description: "Gemini 3.1 Flash Lite",
 	},
 }
 

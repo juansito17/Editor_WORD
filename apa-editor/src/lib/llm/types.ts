@@ -107,13 +107,13 @@ export interface LLMProvider {
 }
 
 export type GeminiRestModelId =
+    | 'gemini-3.5-flash'
+    | 'gemini-3.5-pro'
+    | 'gemini-3.1-pro'
+    | 'gemini-3.1-flash-lite'
     | 'gemini-2.5-flash-lite'
     | 'gemini-2.5-flash'
     | 'gemini-2.5-pro'
-    | 'gemini-3-flash-preview'
-    | 'gemini-3-pro-preview'
-    | 'gemini-3.1-pro-preview'
-    | 'gemini-3.1-flash-lite-preview'
     | 'gemma-4-31b-it';
 
 export type ZaiModelId =
@@ -138,13 +138,13 @@ export type ZaiModelId =
     | 'glm-4-32b-0414-128k';
 
 export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
+    'gemini-3.5-flash',
+    'gemini-3.1-flash-lite',
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
+    'gemini-3.5-pro',
+    'gemini-3.1-pro',
     'gemini-2.5-pro',
-    'gemini-3-flash-preview',
-    'gemini-3-pro-preview',
-    'gemini-3.1-pro-preview',
-    'gemini-3.1-flash-lite-preview',
     'gemma-4-31b-it',
 ];
 

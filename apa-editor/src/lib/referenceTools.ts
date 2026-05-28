@@ -405,8 +405,17 @@ export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<str
 // ── Google Search grounding ──────────────────────────────────────────────────
 
 export interface WebSearchResult { text: string; sources: { title: string; uri: string }[]; }
-export type WebSearchModelId = 'gemini-2.5-flash' | 'gemini-2.5-flash-lite' | 'gemini-3-flash-preview';
-const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = ['gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+export type WebSearchModelId =
+  | 'gemini-3.5-flash'
+  | 'gemini-2.5-flash'
+  | 'gemini-2.5-flash-lite'
+  | 'gemini-3.1-flash-lite';
+const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.1-flash-lite',
+];
 let geminiSearchCooldownUntil = 0;
 
 export async function webSearch(query: string, userApiKey?: string, preferredModel?: WebSearchModelId): Promise<WebSearchResult> {

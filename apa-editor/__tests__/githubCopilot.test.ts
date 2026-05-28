@@ -86,14 +86,14 @@ describe('githubCopilot utils', () => {
         expect(normalizeGitHubCopilotModel('gpt-5-mini')).toBe('gpt-5-mini');
     });
 
-    it('accepts Gemini 3 preview model ids as valid copilot models', () => {
-        expect(normalizeGitHubCopilotModel('gemini-3-flash-preview')).toBe('gemini-3-flash-preview');
-        expect(normalizeGitHubCopilotModel('gemini-3-pro-preview')).toBe('gemini-3-pro-preview');
+    it('accepts Gemini 3.5 model ids as valid copilot models', () => {
+        expect(normalizeGitHubCopilotModel('gemini-3.5-flash')).toBe('gemini-3.5-flash');
+        expect(normalizeGitHubCopilotModel('gemini-3.5-pro')).toBe('gemini-3.5-pro');
     });
 
     it('normalizes friendly Gemini model names from the UI to supported ids', () => {
-        expect(normalizeGitHubCopilotModel('Gemini 3 Flash (Preview)')).toBe('gemini-3-flash-preview');
-        expect(normalizeGitHubCopilotModel('Gemini 3 Pro (Preview)')).toBe('gemini-3-pro-preview');
+        expect(normalizeGitHubCopilotModel('gemini 3.5 flash')).toBe('gemini-3.5-flash');
+        expect(normalizeGitHubCopilotModel('gemini 3.5 pro')).toBe('gemini-3.5-pro');
     });
 
     it('accepts gpt-5.1 and gpt-5.3-codex as valid copilot models', () => {

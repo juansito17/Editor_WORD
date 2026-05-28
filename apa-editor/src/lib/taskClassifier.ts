@@ -93,7 +93,7 @@ export function classifyTaskComplexity(
 
     const baseLoops = skillMaxLoops ?? (hasDocument ? 3 : 2);
 
-    const maxLoops = Math.min(30, Math.max(2,
+    const maxLoops = Math.min(15, Math.max(2,
         baseLoops + extraForLargeDoc + extraForVeryLargeDoc + extraForHugeDoc + extraForReferences,
     ));
 
