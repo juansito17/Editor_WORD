@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+﻿import { NextResponse } from 'next/server';
 import { jsonrepair } from 'jsonrepair';
 import { enrichReference } from '@/lib/crossrefAgent';
 import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
@@ -10,6 +10,8 @@ import type { ZaiModelId, GeminiRestModelId } from '@/lib/llm/types';
 import { normalizeGeminiRestFallbackModels, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '@/lib/llm';
 import type { AiProviderId } from '@/lib/llm';
 import { buildGeminiCliOptions } from '@/lib/llm/providers/gemini-cli';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { applyIeeeReferenceNumbering } from '@/lib/ieeeReferences';
 
 const ALLOWED_BLOCK_TYPES = new Set([
     'TitlePage',
@@ -98,6 +100,7 @@ type FormatApaRequest = {
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
     deepseekModel?: string;
+    citationStyle?: CitationStyle;
 };
 
 function getErrorMessage(error: unknown): string {
@@ -121,7 +124,7 @@ function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T> | T,
     return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => {
             controller.abort();
-            const timeoutError = new Error(`${label} excedió el tiempo límite (${timeoutMs}ms).`);
+            const timeoutError = new Error(`${label} excediÃ³ el tiempo lÃ­mite (${timeoutMs}ms).`);
             reject(withStatus(timeoutError, 408));
         }, timeoutMs);
 
@@ -222,13 +225,13 @@ async function invokeModel(
     return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
 }
 
-// Pre-process text: split inline bullet lists ("• item1 • item2") into separate lines
+// Pre-process text: split inline bullet lists ("â€¢ item1 â€¢ item2") into separate lines
 function normalizeListItems(text: string): string {
     return text.split('\n').map(line => {
         const trimmed = line.trim();
         // If a line has more than one bullet marker, split each into its own line
-        if ((trimmed.match(/•/g) || []).length > 1) {
-            return trimmed.split(/•/).filter(s => s.trim()).map(s => `• ${s.trim()}`).join('\n');
+        if ((trimmed.match(/â€¢/g) || []).length > 1) {
+            return trimmed.split(/â€¢/).filter(s => s.trim()).map(s => `â€¢ ${s.trim()}`).join('\n');
         }
         return line;
     }).join('\n');
@@ -275,7 +278,7 @@ function extractJsonObject(raw: string): string {
 function parseBlocksJson(raw: string): ApaBlock[] {
     const parsed = JSON.parse(jsonrepair(extractJsonObject(raw))) as { blocks?: unknown };
     if (!Array.isArray(parsed.blocks)) {
-        throw new Error('El JSON del modelo no contiene un arreglo blocks válido.');
+        throw new Error('El JSON del modelo no contiene un arreglo blocks vÃ¡lido.');
     }
     return normalizeApaBlocks(parsed.blocks);
 }
@@ -337,7 +340,7 @@ function _actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
     const htmlTagRe = /<\/?(?:div|span|p|br|h[1-6]|ul|ol|li|table|td|tr|th|strong|em|b|i|a)\b[^>]*>/i;
     if (blocks.some((b) => htmlTagRe.test(b.text))) return false;
     if (blocks.some((b) => b.type === 'Paragraph' && /^abstract\s*:/i.test(b.text))) return false;
-    if (blocks.some((b) => b.type === 'Paragraph' && /(?:^|\s)[â€¢•]\s+\S.*(?:\s[â€¢•]\s+\S)/.test(b.text))) return false;
+    if (blocks.some((b) => b.type === 'Paragraph' && /(?:^|\s)[Ã¢â‚¬Â¢â€¢]\s+\S.*(?:\s[Ã¢â‚¬Â¢â€¢]\s+\S)/.test(b.text))) return false;
     if (blocks.some((b) => b.type === 'Paragraph' && /^\s*\|.+\|\s*\n\s*\|[-:\s|]+\|/m.test(b.text))) return false;
     if (blocks.some((b) => b.type === 'Reference' && /^\s*\d+\.\s+/.test(b.text))) return false;
     const refTexts = blocks
@@ -377,7 +380,10 @@ export async function POST(req: Request) {
         ollamaBaseUrl,
         ollamaModelId,
         deepseekModel,
+        citationStyle: rawCitationStyle,
     } = await req.json() as FormatApaRequest;
+    const citationStyle = normalizeCitationStyle(rawCitationStyle);
+    const citationStyleProfile = getCitationStyleProfile(citationStyle);
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     if (provider === 'gemini-cli' && process.env.NODE_ENV === 'test') {
         const { GeminiCliClient } = await import('@/lib/gemini-cli');
@@ -409,11 +415,11 @@ export async function POST(req: Request) {
                     const currentTextChunk = chunks[i];
 
                     // Generate hash for this specific chunk and the APA rules
-                    const chunkHash = generateHash(currentTextChunk, "apa7-actor-evaluator-v2");
+                    const chunkHash = generateHash(currentTextChunk, `${citationStyle}-actor-evaluator-v2`);
                     const cachedResult = getFromCache(chunkHash);
 
                     if (Array.isArray(cachedResult)) {
-                        sendEvent({ status: `Caché hit en parte ${i + 1} de ${chunks.length}. Recuperando...` });
+                        sendEvent({ status: `CachÃ© hit en parte ${i + 1} de ${chunks.length}. Recuperando...` });
                         allBlocks = allBlocks.concat(normalizeApaBlocks(cachedResult));
                         continue;
                     }
@@ -421,10 +427,15 @@ export async function POST(req: Request) {
                     sendEvent({ status: `Analizando (Actor) parte ${i + 1} de ${chunks.length}...` });
 
                     const actorSkill = findSkill('internal_structurer_actor');
-                    const prompt = `${actorSkill?.body ?? 'Actúa como un editor experto en estilo APA 7ª Edición...'}\n\nTEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):\n${currentTextChunk}`;
+                    const prompt = [
+                        `Estilo bibliográfico activo: ${citationStyleProfile.label}`,
+                        citationStyleProfile.promptRules,
+                        actorSkill?.body ?? `Actúa como un editor experto en estilo ${citationStyleProfile.promptLabel}.`,
+                        `TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):` + '\n' + currentTextChunk,
+                    ].join('\n\n');
 
                     const rawActorResult = await invokeModel(
-                        `Eres un editor estructural experto en normas APA 7ª edición. Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura. ${REFERENCE_TYPE_INSTRUCTIONS}`,
+                        `Eres un editor estructural experto en estilo ${citationStyleProfile.promptLabel}. ${citationStyleProfile.promptRules} Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura. ${citationStyle === 'apa7' ? REFERENCE_TYPE_INSTRUCTIONS : 'Para IEEE, usa Heading1 "References" y bloques Reference numerados [n]. Conserva metadata bibliográfica útil cuando exista.'}`,
                         prompt,
                         provider,
                         apiKey,
@@ -470,7 +481,7 @@ export async function POST(req: Request) {
                                 const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
                                 const verificationResult = await invokeModel(
-                                    `Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha; corrige reasignaciones erróneas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type compatible con Word APA 7. ${REFERENCE_TYPE_INSTRUCTIONS}`,
+                                    `Eres un Agente Verificador APA estricto. Elimina ruido estructural, Ã­ndices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya tÃ­tulo, autores, afiliaciÃ³n, asignatura, docente y fecha; corrige reasignaciones errÃ³neas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type compatible con Word APA 7. ${REFERENCE_TYPE_INSTRUCTIONS}`,
                                     verificationPrompt,
                                     provider,
                                     apiKey,
@@ -563,12 +574,13 @@ export async function POST(req: Request) {
                                     ollamaBaseUrl,
                                     ollamaModelId,
                                     deepseekModel,
+                                    citationStyle,
                                     signal,
-                                    userMessage: (disableEnrichment ? 'REGLA CRÍTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
-                                        'Revisa y corrige la lista final de referencias del documento para que quede consistente con APA 7 y con metadatos internos confiables.',
+                                    userMessage: (disableEnrichment ? 'REGLA CRÃTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
+                                        `Revisa y corrige la lista final de referencias del documento para que quede consistente con ${citationStyleProfile.label} y con metadatos internos confiables.`,
                                 }),
                                 aiReviewTimeoutMs,
-                                'Revisión de referencias IA',
+                                'RevisiÃ³n de referencias IA',
                             );
                             const reviewedBlocks = getReviewedBlocks(referenceReview);
                             if (reviewedBlocks) {
@@ -605,11 +617,12 @@ export async function POST(req: Request) {
                                     ollamaBaseUrl,
                                     ollamaModelId,
                                     deepseekModel,
+                                    citationStyle,
                                     signal,
                                     userMessage: 'Revisa y corrige todas las citas intratextuales del documento usando las referencias finales como fuente de verdad.',
                                 }),
                                 aiReviewTimeoutMs,
-                                'Revisión de citas IA',
+                                'RevisiÃ³n de citas IA',
                             );
                             const reviewedBlocks = getReviewedBlocks(citationReview);
                             if (reviewedBlocks) {
@@ -622,21 +635,24 @@ export async function POST(req: Request) {
                 }
 
                 finalBlocks = normalizeApaBlocks(finalBlocks);
+                if (citationStyle === 'ieee') {
+                    finalBlocks = applyIeeeReferenceNumbering(finalBlocks, citationStyle);
+                }
 
                 // Paso opcional: aplicar correcciones de comentarios
                 let resolvedCommentIds: string[] = [];
                 if (applyComments && pendingComments.length > 0) {
-                    sendEvent({ status: `Aplicando ${pendingComments.length} corrección(es) de comentarios...` });
+                    sendEvent({ status: `Aplicando ${pendingComments.length} correcciÃ³n(es) de comentarios...` });
                     try {
                         const commentsContext = pendingComments.map((c, i: number) => {
                             const blockIdx = finalBlocks.findIndex((b) =>
                                 Array.isArray(b.commentIds) && b.commentIds.includes(c.id)
                             );
-                            const blockRef = blockIdx >= 0 ? ` — Bloque índice ${blockIdx}` : '';
-                            return `${i + 1}. [id: "${c.id}"]${blockRef} Comentario: "${c.text}" — Texto original: "${c.selection}"`;
+                            const blockRef = blockIdx >= 0 ? ` â€” Bloque Ã­ndice ${blockIdx}` : '';
+                            return `${i + 1}. [id: "${c.id}"]${blockRef} Comentario: "${c.text}" â€” Texto original: "${c.selection}"`;
                         }).join('\n');
 
-                        const commentPrompt = `Tienes el siguiente documento estructurado en formato JSON APA 7 y una lista de comentarios de corrección que deben aplicarse al texto. Para cada comentario, localiza el fragmento de texto al que se refiere y aplica la corrección indicada. Mantén el formato APA 7 y la estructura de bloques existente. Devuelve el JSON completo con todos los bloques (modificados y no modificados) y la lista de IDs de comentarios que aplicaste.
+                        const commentPrompt = `Tienes el siguiente documento estructurado en formato JSON APA 7 y una lista de comentarios de correcciÃ³n que deben aplicarse al texto. Para cada comentario, localiza el fragmento de texto al que se refiere y aplica la correcciÃ³n indicada. MantÃ©n el formato APA 7 y la estructura de bloques existente. Devuelve el JSON completo con todos los bloques (modificados y no modificados) y la lista de IDs de comentarios que aplicaste.
 
 COMENTARIOS A APLICAR:
 ${commentsContext}
@@ -651,7 +667,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
 }`;
 
                         const rawCommentResult = await invokeModel(
-                            'Eres un editor académico experto en normas APA 7. Tu tarea es aplicar correcciones específicas señaladas por comentarios de revisión. Localiza cada fragmento indicado, aplica la corrección y devuelve el documento JSON completo con todos los bloques y los IDs de comentarios resueltos.',
+                            'Eres un editor acadÃ©mico experto en normas APA 7. Tu tarea es aplicar correcciones especÃ­ficas seÃ±aladas por comentarios de revisiÃ³n. Localiza cada fragmento indicado, aplica la correcciÃ³n y devuelve el documento JSON completo con todos los bloques y los IDs de comentarios resueltos.',
                             commentPrompt,
                             provider,
                             apiKey,
@@ -714,3 +730,5 @@ Responde SOLO con un objeto JSON con esta forma exacta:
         },
     });
 }
+
+

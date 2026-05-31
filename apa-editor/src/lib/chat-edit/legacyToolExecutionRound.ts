@@ -21,6 +21,7 @@ import {
 import { markLegacyPlannedStepRunning } from './legacyPlannedStep';
 import { markLegacyPlannedToolStep } from './legacyPlannedSteps';
 import type { ToolExecutionRecord } from './toolExecutionTracker';
+import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 
 type LegacyToolExecutionRoundState = {
     blocks: any[] | null | undefined;
@@ -75,6 +76,7 @@ export async function runLegacyToolExecutionRound(params: {
     sessionId?: string;
     webSearchBackend: 'zai' | 'auto';
     zaiApiKey?: string;
+    citationStyle: CitationStyle;
     send: (data: object) => Promise<void>;
     executeTool: (
         call: ToolCall,
@@ -113,12 +115,13 @@ export async function runLegacyToolExecutionRound(params: {
             send: params.send,
         });
     };
+    const styleProfile = getCitationStyleProfile(params.citationStyle);
 
     for (const call of params.callsToRun) {
         try {
             if (call.name === 'correct_in_text_citations') {
                 await markStep(call, 'running');
-                const citStep = addStep(params.chain, { phase: 'execute', label: 'Corrigiendo citas en el texto', detail: 'Revisando el formato APA 7 de las citas intratextuales', toolName: call.name });
+                const citStep = addStep(params.chain, { phase: 'execute', label: 'Corrigiendo citas en el texto', detail: `Revisando el formato ${styleProfile.label} de las citas intratextuales`, toolName: call.name });
                 await params.send({ status: 'reviewing_citations', reasoning_step: citStep });
                 const result = await handleLegacyCorrectInTextCitationsTool({
                     call,
@@ -129,6 +132,7 @@ export async function runLegacyToolExecutionRound(params: {
                     executedToolNames: params.executedToolNames,
                     executedToolKeys: params.executedToolKeys,
                     runCitationCorrectionWithAi: params.runCitationCorrectionWithAi,
+                    citationStyle: params.citationStyle,
                 });
                 state.blocks = result.blocks;
                 state.citationCorrectionResult = result.citationCorrectionResult;
@@ -140,14 +144,29 @@ export async function runLegacyToolExecutionRound(params: {
 
             if (call.name === 'enforce_parenthetical_citations') {
                 await markStep(call, 'running');
-                const parStep = addStep(params.chain, { phase: 'execute', label: 'Ajustando citas parenteticas', detail: 'Aplicando el formato (Autor, Ano) segun APA 7', toolName: call.name });
-                await params.send({ status: 'reviewing_citations', thought: 'Ajustando las citas intratextuales al formato parentetico (Autor, Ano)...', reasoning_step: parStep });
+                const isApaStyle = params.citationStyle === 'apa7';
+                const parStep = addStep(params.chain, {
+                    phase: 'execute',
+                    label: isApaStyle ? 'Ajustando citas parenteticas' : 'Omitiendo herramienta APA',
+                    detail: isApaStyle
+                        ? 'Aplicando el formato (Autor, Ano) segun APA 7'
+                        : 'La herramienta de citas parenteticas no aplica al estilo IEEE',
+                    toolName: call.name,
+                });
+                await params.send({
+                    status: 'reviewing_citations',
+                    thought: isApaStyle
+                        ? 'Ajustando las citas intratextuales al formato parentetico (Autor, Ano)...'
+                        : 'Omitiendo herramienta APA-only en documento IEEE.',
+                    reasoning_step: parStep,
+                });
                 const result = handleLegacyParentheticalCitationTool({
                     call,
                     blocks: state.blocks,
                     toolContextStr: state.toolContextStr,
                     executedToolNames: params.executedToolNames,
                     executedToolKeys: params.executedToolKeys,
+                    citationStyle: params.citationStyle,
                 });
                 state.blocks = result.blocks;
                 state.parentheticalCitationResult = result.parentheticalCitationResult;
@@ -170,6 +189,7 @@ export async function runLegacyToolExecutionRound(params: {
                     executedToolNames: params.executedToolNames,
                     executedToolKeys: params.executedToolKeys,
                     runCitationAuditWithAi: params.runCitationAuditWithAi,
+                    citationStyle: params.citationStyle,
                 });
                 state.citationAuditResult = result.citationAuditResult;
                 state.toolContextStr = result.toolContextStr;
@@ -213,6 +233,7 @@ export async function runLegacyToolExecutionRound(params: {
                     executedToolNames: params.executedToolNames,
                     executedToolKeys: params.executedToolKeys,
                     runReferenceCorrectionWithAi: params.runReferenceCorrectionWithAi,
+                    citationStyle: params.citationStyle,
                 });
                 state.blocks = result.blocks;
                 state.referenceCorrectionResult = result.referenceCorrectionResult;

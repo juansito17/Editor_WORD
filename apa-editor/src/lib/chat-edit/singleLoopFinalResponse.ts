@@ -14,8 +14,50 @@ import { runEditLoop, type RunEditLoopParams, type RunEditLoopResult } from './e
 
 export function formatSingleLoopExplanationText(explanationText: string, reviewOnly: boolean): string {
     if (!explanationText) return explanationText;
-    const normalized = normalizeSpacing(fixMarkdownTablesInText(explanationText));
+    const normalized = normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput(explanationText)));
     return reviewOnly ? formatReviewReportForChat(normalized) : normalized;
+}
+
+export function stripInternalToolOutput(text: string): string {
+    const lines = text.split('\n');
+    const kept: string[] = [];
+    let skippingToolBlock = false;
+
+    for (const line of lines) {
+        if (line.includes('HERRAMIENTA:')) {
+            skippingToolBlock = true;
+            continue;
+        }
+        if (skippingToolBlock) {
+            const trimmed = line.trim();
+            const lower = trimmed.toLowerCase();
+            if (lower.startsWith('resultado:') || lower.startsWith('explicacion:')) {
+                kept.push(textAfterFirstColon(trimmed));
+            }
+            if (isToolSeparatorLine(trimmed)) {
+                skippingToolBlock = false;
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+
+    return kept.join('\n').trim();
+}
+
+function textAfterFirstColon(line: string): string {
+    const colonIndex = line.indexOf(':');
+    return colonIndex >= 0 ? line.slice(colonIndex + 1).trim() : line.trim();
+}
+
+function isToolSeparatorLine(line: string): boolean {
+    const compact = line.trim();
+    return compact.length >= 8
+        && !compact.includes(':')
+        && !Array.from(compact).some(char => {
+            const code = char.charCodeAt(0);
+            return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+        });
 }
 
 export async function runAndFinalizeSingleLoop(params: {
@@ -143,8 +185,8 @@ export async function handleSingleLoopParsedFinalResponse(params: {
 }): Promise<void> {
     const parsed = params.parsed;
     let explanation = (params.reviewOnly
-        ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText((params.explanationText || parsed.explanation || 'Hecho.').trim())))
-        : normalizeSpacing(fixMarkdownTablesInText((params.explanationText || parsed.explanation || 'Hecho.').trim())))
+        ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput((params.explanationText || parsed.explanation || 'Hecho.').trim()))))
+        : normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput((params.explanationText || parsed.explanation || 'Hecho.').trim()))))
         + params.loopCompletionWarningSuffix;
     explanation = appendUnusedReferencesDetails(explanation, params.furSummary);
     if (params.loopCompletionWarnings.length > 0) {
@@ -287,8 +329,8 @@ export async function sendSingleLoopPlainTextFinal(params: {
     await params.send({ reasoning_step: doneStep });
 
     const plainExplanation = (params.reviewOnly
-        ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText(params.explanationText || params.finalText.trim())))
-        : normalizeSpacing(fixMarkdownTablesInText(params.explanationText || params.finalText.trim())))
+        ? formatReviewReportForChat(normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput(params.explanationText || params.finalText.trim()))))
+        : normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput(params.explanationText || params.finalText.trim()))))
         + params.loopCompletionWarningSuffix;
     const plainExplanationWithUnusedReferences = appendUnusedReferencesDetails(plainExplanation, params.furSummary);
     const fallbackBlocks = params.blocksModifiedByTools && Array.isArray(params.blocks) ? params.blocks : null;

@@ -40,6 +40,7 @@ export async function classifyEditScopeLLM(
         '"corrige las referencias bibliograficas" → references',
         '"arregla el resumen" → abstract',
         'Si el mensaje menciona "tabla", "nota al pie", "Figura", "Heading" o cualquier bloque que no sea Reference/Abstract/Introduccion/Conclusion: elige full.',
+        'Las solicitudes de conversion global de estilo bibliografico o formato del documento son full: afectan citas, referencias, headings, tablas, figuras, notas y render/export.',
     ].join('\n');
     const prompt = `Mensaje completo del usuario:\n${message}\n\nCual es el alcance principal de edicion? Responde una sola palabra.`;
 

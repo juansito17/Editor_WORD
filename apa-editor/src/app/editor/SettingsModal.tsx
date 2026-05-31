@@ -33,6 +33,7 @@ import {
   type GitHubCopilotModelId,
   type GitHubCopilotReasoningEffort,
 } from '@/lib/githubCopilotModels';
+import { getCitationStyleOptions, type CitationStyle } from '@/lib/citationStyle';
 
 type BoolSetter = React.Dispatch<React.SetStateAction<boolean>>;
 type StringSetter = React.Dispatch<React.SetStateAction<string>>;
@@ -51,6 +52,8 @@ interface SettingsModalProps {
   apiKeySaved: boolean;
   aiProvider: AiProviderId;
   setAiProvider: React.Dispatch<React.SetStateAction<AiProviderId>>;
+  citationStyle: CitationStyle;
+  setCitationStyle: React.Dispatch<React.SetStateAction<CitationStyle>>;
   settingsSectionsOpen: Record<string, boolean>;
   toggleSettingsSection: (section: string) => void;
   githubCopilotTokenInput: string;
@@ -177,6 +180,8 @@ export function SettingsModal(props: SettingsModalProps) {
     apiKeySaved,
     aiProvider,
     setAiProvider,
+    citationStyle,
+    setCitationStyle,
     settingsSectionsOpen,
     toggleSettingsSection,
     githubCopilotTokenInput,
@@ -656,6 +661,36 @@ export function SettingsModal(props: SettingsModalProps) {
                       {aiProvider === 'gemini-cli' && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="gemini-cli-primary-model">Modelo principal de Gemini CLI (global)</label><select id="gemini-cli-primary-model" value={getGeminiCliPrimaryModel()} onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{GEMINI_CLI_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
                     </>
                   )}
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
+              <button
+                onClick={() => toggleSettingsSection('format')}
+                className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"
+              >
+                <div>
+                  <p className="text-sm font-medium">Formato del documento</p>
+                  <p className="text-xs text-neutral-500">{getCitationStyleOptions().find(option => option.value === citationStyle)?.label ?? 'APA 7'}</p>
+                </div>
+                <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.format ? 'rotate-180' : ''}`} />
+              </button>
+              {settingsSectionsOpen.format && (
+                <div className="px-4 pb-4 border-t border-neutral-100">
+                  <div className="flex flex-col gap-1.5 mt-3">
+                    <label className="text-sm font-medium text-neutral-700" htmlFor="citation-style-input">Estilo bibliográfico</label>
+                    <select
+                      id="citation-style-input"
+                      value={citationStyle}
+                      onChange={event => setCitationStyle(event.target.value as CitationStyle)}
+                      className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                    >
+                      {getCitationStyleOptions().map(option => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
             </div>

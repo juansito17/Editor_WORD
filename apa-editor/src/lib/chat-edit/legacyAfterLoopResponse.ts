@@ -1,5 +1,6 @@
 import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
+import type { CitationStyle } from '@/lib/citationStyle';
 import { buildCommentResolutionContext } from './routeHttpUtils';
 import { buildCumulativePlannerOpsExplanation } from './plannerRuntimeUtils';
 import { prepareLegacyPostLoopState } from './legacyPostLoopPreparation';
@@ -64,6 +65,7 @@ export async function runLegacyAfterLoopResponse(params: {
     callModelForSummary: any;
     streaming: boolean;
     jsonrepair: any;
+    citationStyle: CitationStyle;
 }): Promise<'returned' | 'completed'> {
     const postLoopState = await prepareLegacyPostLoopState({
         disableEnrichment: params.disableEnrichment,
@@ -91,6 +93,7 @@ export async function runLegacyAfterLoopResponse(params: {
         editScope: params.editScope,
         parentheticalCitationResult: params.parentheticalCitationResult,
         furSummary: params.furSummary,
+        citationStyle: params.citationStyle,
         info: params.info,
         warn: params.warn,
     });
@@ -177,6 +180,7 @@ export async function runLegacyAfterLoopResponse(params: {
         callModelForSummary: params.callModelForSummary,
         streaming: params.streaming,
         jsonrepair: params.jsonrepair,
+        citationStyle: params.citationStyle,
         chain: params.chain,
         send: params.send,
         info: params.info,

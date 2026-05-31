@@ -2,6 +2,8 @@ import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header,
 import sharp from 'sharp';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from './citationStyle';
+import { applyIeeeReferenceNumbering } from './ieeeReferences';
 
 /** Lee ancho y alto en píxeles de un buffer PNG o JPEG sin dependencias externas. */
 function getImageDimensions(buf: Buffer): { width: number; height: number } | null {
@@ -639,28 +641,28 @@ function buildReferenceRuns(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): (
     return runs;
 }
 
-function buildCenteredTitlePageParagraphs(value: string, opts?: { bold?: boolean; pageBreakAfterLast?: boolean }): Paragraph[] {
+function buildCenteredTitlePageParagraphs(value: string, opts?: { bold?: boolean; pageBreakAfterLast?: boolean; size?: number; spacing?: any }): Paragraph[] {
     const lines = value
         .split(/\n+/)
         .map(line => line.trim())
         .filter(Boolean);
 
     if (lines.length === 0) {
-        const children = [new TextRun({ text: '', font: 'Times New Roman', size: 24 })];
+        const children = [new TextRun({ text: '', font: 'Times New Roman', size: opts?.size ?? 24 })];
         if (opts?.pageBreakAfterLast) {
             children.push(new PageBreak());
         }
-        return [new Paragraph({ children, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.CENTER })];
+        return [new Paragraph({ children, spacing: opts?.spacing ?? { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.CENTER })];
     }
 
     return lines.map((line, index) => {
-        const children = [new TextRun({ text: line, font: 'Times New Roman', size: 24, bold: opts?.bold === true })];
+        const children = [new TextRun({ text: line, font: 'Times New Roman', size: opts?.size ?? 24, bold: opts?.bold === true })];
         if (opts?.pageBreakAfterLast && index === lines.length - 1) {
             children.push(new PageBreak());
         }
         return new Paragraph({
             children,
-            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+            spacing: opts?.spacing ?? { line: 480, lineRule: 'auto', before: 0, after: 0 },
             alignment: AlignmentType.CENTER,
         });
     });
@@ -1237,9 +1239,27 @@ function parseMarkdownAndCitationRuns(
     return result.length > 0 ? result : [new TextRun({ text, ...baseRunProps })];
 }
 
-function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, string>, lang: 'en' | 'es' = 'es'): any[] {
+function toRoman(value: number): string {
+    const numerals: Array<[number, string]> = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+    let remaining = Math.max(1, Math.trunc(value));
+    let result = '';
+    for (const [amount, numeral] of numerals) {
+        while (remaining >= amount) {
+            result += numeral;
+            remaining -= amount;
+        }
+    }
+    return result;
+}
+
+function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, string>, lang: 'en' | 'es' = 'es', citationStyle: CitationStyle = 'apa7'): any[] {
     const text = block.text || '';
     const m = block.metadata || {};
+    const isIeee = citationStyle === 'ieee';
+    const runSize = isIeee ? 16 : 24;
+    const paragraphSpacing = isIeee
+        ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
+        : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
 
     const splitPipeCells = (line: string): string[] => {
         const trimmed = line.trim();
@@ -1328,9 +1348,9 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
                     return new TableCell({
                         children: [
                             new Paragraph({
-                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: 'Times New Roman', size: 24, bold: isHeader }),
+                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: 'Times New Roman', size: runSize, bold: isHeader }),
                                 alignment,
-                                spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, // APA §7.14: double-spaced tables
+                                spacing: paragraphSpacing,
                             })
                         ],
                         margins: { top: 60, bottom: 60, left: 90, right: 90 },
@@ -1360,50 +1380,51 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
 
     const docxContent = [];
     if (m.title) {
-        // Title case APA 7 para el título (palabras menores sin capitalizar salvo al inicio)
-        const titleMinor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
-        const _apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
-            const clean = word.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
-            if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
-            return word.toLowerCase();
-        });
         const cleanTitle = m.title.replace(/^(Tabla|Table)\s+\d+[\.:]?\s*/i, '').trim();
-        // Table Number (Bold) — estilo Caption para que Word lo detecte en tabla de tablas
-        docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `${lang === 'en' ? 'Table' : 'Tabla'} ${tableIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
-        // Table Title (Italicized) below the number
-        docxContent.push(new Paragraph({ children: [new TextRun({ text: cleanTitle, font: 'Times New Roman', size: 24, italics: true })], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        if (isIeee) {
+            docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `TABLE ${toRoman(tableIndex)}`, font: 'Times New Roman', size: runSize, bold: true })], spacing: paragraphSpacing, alignment: AlignmentType.CENTER }));
+            docxContent.push(new Paragraph({ children: [new TextRun({ text: cleanTitle.toUpperCase(), font: 'Times New Roman', size: runSize })], spacing: paragraphSpacing, alignment: AlignmentType.CENTER }));
+        } else {
+            docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `${lang === 'en' ? 'Table' : 'Tabla'} ${tableIndex}`, font: 'Times New Roman', size: 24, bold: true })], spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
+            docxContent.push(new Paragraph({ children: [new TextRun({ text: cleanTitle, font: 'Times New Roman', size: 24, italics: true })], spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
+        }
     }
     docxContent.push(docxTable);
     if (m.note) {
         // Note below table — strip markdown asterisks (present when loaded from .docx without auto-structure)
         const noteText = String(m.note).replace(/\*\*/g, '').replace(/\*/g, '').replace(/^(Nota|Note)\.\s*/i, '');
-        const noteLabel = lang === 'en' ? 'Note. ' : 'Nota. ';
+        const noteLabel = isIeee ? 'Note: ' : (lang === 'en' ? 'Note. ' : 'Nota. ');
         const noteRuns = [
-            new TextRun({ text: noteLabel, font: 'Times New Roman', size: 24, italics: true }),
-            ...parseCitationRuns(noteText, tagMap, { font: 'Times New Roman', size: 24 }),
+            new TextRun({ text: noteLabel, font: 'Times New Roman', size: runSize, italics: !isIeee }),
+            ...parseCitationRuns(noteText, tagMap, { font: 'Times New Roman', size: runSize }),
         ];
-        docxContent.push(new Paragraph({ children: noteRuns, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
     // Notas específicas con superíndice (APA 7 §7.14): metadata.specificNotes = [{sup:'a', text:'...'}]
     if (Array.isArray(m.specificNotes)) {
         for (const sn of m.specificNotes as Array<{ sup: string; text: string }>) {
             const snRuns = [
-                new TextRun({ text: sn.sup, font: 'Times New Roman', size: 24, superScript: true, italics: true }),
-                new TextRun({ text: ' ', font: 'Times New Roman', size: 24 }),
-                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: 'Times New Roman', size: 24 }),
+                new TextRun({ text: sn.sup, font: 'Times New Roman', size: runSize, superScript: true, italics: !isIeee }),
+                new TextRun({ text: ' ', font: 'Times New Roman', size: runSize }),
+                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: 'Times New Roman', size: runSize }),
             ];
-            docxContent.push(new Paragraph({ children: snRuns, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+            docxContent.push(new Paragraph({ children: snRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
         }
     }
 
     return docxContent;
 }
 
-async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, string> = new Map(), lang: 'en' | 'es' = 'es'): Promise<any[]> {
+async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, string> = new Map(), lang: 'en' | 'es' = 'es', citationStyle: CitationStyle = 'apa7'): Promise<any[]> {
     const m = block.metadata || {};
     const docxContent = [];
+    const isIeee = citationStyle === 'ieee';
+    const runSize = isIeee ? 20 : 24;
+    const paragraphSpacing = isIeee
+        ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
+        : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
 
-    if (m.title) {
+    if (m.title && !isIeee) {
         // APA 7: número en negrita en su propio párrafo (Caption), título en itálicas en el siguiente párrafo.
         // Igual que tablas: dos párrafos separados, título en title case.
         const titleMinor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
@@ -1416,12 +1437,12 @@ async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<str
         docxContent.push(new Paragraph({
             style: 'Caption',
             children: [new TextRun({ text: `${lang === 'en' ? 'Figure' : 'Figura'} ${figureIndex}`, font: 'Times New Roman', size: 24, bold: true })],
-            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+            spacing: paragraphSpacing,
             alignment: AlignmentType.LEFT,
         }));
         docxContent.push(new Paragraph({
             children: [new TextRun({ text: cleanTitle, font: 'Times New Roman', size: 24, italics: true })],
-            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+            spacing: paragraphSpacing,
             alignment: AlignmentType.LEFT,
         }));
     }
@@ -1495,7 +1516,7 @@ async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<str
             docxContent.push(new Paragraph({
                 children: [new ImageRun(imageRunOpts)],
                 alignment: floatOpt ? AlignmentType.LEFT : AlignmentType.CENTER,
-                spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+                spacing: paragraphSpacing,
             }));
         } catch (e) {
             console.error('Failed to parse base64 for Figure:', e);
@@ -1504,17 +1525,27 @@ async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<str
         docxContent.push(new Paragraph({
             children: [new TextRun({ text: "[Imagen no extraída]", font: "Times New Roman", size: 24, color: "FF0000" })],
             alignment: AlignmentType.CENTER,
-            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+            spacing: paragraphSpacing,
+        }));
+    }
+
+    if (m.title && isIeee) {
+        const cleanTitle = m.title.replace(/^(Figura|Figure|Fig\.)\s+\d+[\.:]?\s*/i, '').trim();
+        docxContent.push(new Paragraph({
+            style: 'Caption',
+            children: [new TextRun({ text: `Fig. ${figureIndex}. ${cleanTitle}`, font: 'Times New Roman', size: runSize })],
+            spacing: paragraphSpacing,
+            alignment: AlignmentType.CENTER,
         }));
     }
 
     if (m.note) {
         const figNoteText = String(m.note).replace(/\*\*/g, '').replace(/\*/g, '').replace(/^(Nota|Note)\.\s*/i, '');
         const noteRuns = [
-            new TextRun({ text: lang === 'en' ? 'Note. ' : 'Nota. ', font: 'Times New Roman', size: 24, italics: true }),
-            ...parseCitationRuns(figNoteText, tagMap, { font: 'Times New Roman', size: 24 }),
+            new TextRun({ text: isIeee ? 'Note: ' : (lang === 'en' ? 'Note. ' : 'Nota. '), font: 'Times New Roman', size: runSize, italics: !isIeee }),
+            ...parseCitationRuns(figNoteText, tagMap, { font: 'Times New Roman', size: runSize }),
         ];
-        docxContent.push(new Paragraph({ children: noteRuns, spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, alignment: AlignmentType.LEFT }));
+        docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
 
     return docxContent;
@@ -1657,7 +1688,64 @@ function replacePlaceholderParagraph(docXml: string, placeholder: string, replac
     return docXml.slice(0, start) + replacement + docXml.slice(closeIdx + closeTag.length);
 }
 
-export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{ text: string; blockIndices: number[]; selection: string; author?: string; date?: string }>): Promise<Buffer> {
+function injectIeeeTwoColumnSections(docXml: string): string {
+    const headingMatch = docXml.match(/<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Heading1"\s*\/>(?:(?!<\/w:p>)[\s\S])*?<\/w:p>/);
+    let nextXml = docXml;
+    if (headingMatch?.index && headingMatch.index > 0 && !nextXml.includes('<w:cols w:num="1"/>')) {
+        const oneColumnSectionBreak = [
+            '<w:p>',
+            '<w:pPr>',
+            '<w:sectPr>',
+            '<w:type w:val="continuous"/>',
+            '<w:pgSz w:w="11906" w:h="16838" w:orient="portrait"/>',
+            '<w:pgMar w:top="1in" w:right="1in" w:bottom="1in" w:left="1in" w:header="708" w:footer="708" w:gutter="0"/>',
+            '<w:cols w:num="1"/>',
+            '</w:sectPr>',
+            '</w:pPr>',
+            '</w:p>',
+        ].join('');
+        nextXml = nextXml.slice(0, headingMatch.index) + oneColumnSectionBreak + nextXml.slice(headingMatch.index);
+    }
+
+    const finalSectPrStart = nextXml.lastIndexOf('<w:sectPr');
+    if (finalSectPrStart === -1) return nextXml;
+
+    const finalSectPrOpenEnd = nextXml.indexOf('>', finalSectPrStart);
+    const finalSectPrClose = nextXml.indexOf('</w:sectPr>', finalSectPrOpenEnd);
+    if (finalSectPrOpenEnd === -1 || finalSectPrClose === -1) return nextXml;
+
+    const finalSectPr = nextXml.slice(finalSectPrStart, finalSectPrClose);
+    if (finalSectPr.includes('<w:cols')) return nextXml;
+
+    return nextXml.slice(0, finalSectPrOpenEnd + 1)
+        + '<w:cols w:num="2" w:space="360"/>'
+        + nextXml.slice(finalSectPrOpenEnd + 1);
+}
+
+function getIeeeReferenceNumberForExport(block: any): number {
+    const text = typeof block?.text === 'string' ? block.text : '';
+    const textMatch = text.match(/^\s*\[(\d+)\]\s*/);
+    const textNumber = textMatch ? Number(textMatch[1]) : NaN;
+    const metadataNumber = Number(block?.metadata?.ieeeNumber);
+    const value = Number.isFinite(textNumber) && textNumber > 0 ? textNumber : metadataNumber;
+    return Number.isFinite(value) && value > 0 ? Math.trunc(value) : Number.MAX_SAFE_INTEGER;
+}
+
+export async function generateDocxBuffer(
+    blocks: any[],
+    docComments?: Array<{ text: string; blockIndices: number[]; selection: string; author?: string; date?: string }>,
+    options: { citationStyle?: CitationStyle } = {},
+): Promise<Buffer> {
+    const citationStyle = normalizeCitationStyle(options.citationStyle);
+    const citationStyleProfile = getCitationStyleProfile(citationStyle);
+    const isIeee = citationStyle === 'ieee';
+    const bodyRunSize = isIeee ? 20 : 24;
+    const bodySpacing = isIeee
+        ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
+        : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
+    if (citationStyle === 'ieee') {
+        blocks = applyIeeeReferenceNumbering(blocks, citationStyle);
+    }
     const docLang = detectDocLang(blocks);
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
     const runningHead = titlePageBlock?.metadata?.runningHead?.trim().toUpperCase() || '';
@@ -1688,16 +1776,22 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
         log('[docxGenerator] First ref block:', JSON.stringify(referenceBlocks[0]).slice(0, 200));
     }
 
-    const normalizedReferences = referenceBlocks
+    const referenceBlocksForExport = citationStyle === 'ieee'
+        ? [...referenceBlocks].sort((a, b) => getIeeeReferenceNumberForExport(a) - getIeeeReferenceNumberForExport(b))
+        : referenceBlocks;
+
+    const normalizedReferences = referenceBlocksForExport
         .filter((b: any) => b.metadata || b.text)
         .map((b: any) => resolveReferenceMetadata(b))
         .map((ref: ReferenceMetadata) => ({ ...ref, type: normalizeSourceType(ref), year: normalizeYear(ref.year, docLang) }));
 
-    const references = [...normalizedReferences]
-        .sort((a, b) => getReferenceSortKey(a).localeCompare(getReferenceSortKey(b)));
+    const references = citationStyle === 'ieee'
+        ? [...normalizedReferences]
+        : [...normalizedReferences].sort((a, b) => getReferenceSortKey(a).localeCompare(getReferenceSortKey(b)));
 
     // APA 7: mismo autor + mismo año → añadir sufijos (2023a, 2023b, …)
     const refsWithSuffixes = (() => {
+        if (citationStyle !== 'apa7') return references.map(ref => ({ ...ref }));
         const ALPHABET = 'abcdefghijklmnopqrstuvwxyz';
         const groups = new Map<string, number[]>();
         references.forEach((ref, i) => {
@@ -1718,10 +1812,12 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
         return result;
     })();
 
-    const sortedReferenceBlocks = refsWithSuffixes.map((ref) => ({
+    const sortedReferenceBlocks = refsWithSuffixes.map((ref, index) => ({
         type: 'Reference',
         metadata: ref,
-        text: buildReferencePlainText(ref, docLang),
+        text: citationStyle === 'ieee'
+            ? (referenceBlocksForExport[index]?.text || buildReferencePlainText(ref, docLang))
+            : buildReferencePlainText(ref, docLang),
     }));
 
     const hasReferences = sortedReferenceBlocks.length > 0;
@@ -1742,7 +1838,9 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
         : blocks.filter((b: any) => b.type !== 'HeaderImage').map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }));
 
     const originalRefHeading = blocks.find(isReferenceHeadingBlock);
-    const refHeadingText = (typeof originalRefHeading?.text === 'string' && originalRefHeading.text.trim()) || (docLang === 'en' ? 'References' : 'Referencias');
+    const refHeadingText = citationStyle === 'ieee'
+        ? citationStyleProfile.referenceHeading
+        : ((typeof originalRefHeading?.text === 'string' && originalRefHeading.text.trim()) || (docLang === 'en' ? 'References' : 'Referencias'));
 
     const documentBlocks = hasReferences
         ? [
@@ -1829,8 +1927,8 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
         });
     });
 
-    const APA_HEADING_SPACING = { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
-    const APA_HEADING_RUN = { font: 'Times New Roman', size: 24, color: '000000' };
+    const APA_HEADING_SPACING = bodySpacing;
+    const APA_HEADING_RUN = { font: 'Times New Roman', size: bodyRunSize, color: '000000' };
 
     // Pre-resolve figure blocks (async) before building the Document synchronously
     const resolvedFigureBlocks = new Map<number, any[]>();
@@ -1838,7 +1936,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
         const b = documentBlocks[i];
         if (b.type === 'Figure') {
             figureCount++;
-            resolvedFigureBlocks.set(i, await buildFigureBlock(b, figureCount, tagMap, docLang));
+            resolvedFigureBlocks.set(i, await buildFigureBlock(b, figureCount, tagMap, docLang, citationStyle));
         }
     }
     figureCount = 0; // reset for the flatMap pass below
@@ -1859,19 +1957,19 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                 // Estilo Normal del documento: 12pt TNR para todos los runs sin formato explícito,
                 // incluidos los campos CITATION (SimpleField) que no aceptan runProps propios.
                 document: {
-                    run: { font: 'Times New Roman', size: 24, color: '000000' },
-                    paragraph: { spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 } },
+                    run: { font: 'Times New Roman', size: bodyRunSize, color: '000000' },
+                    paragraph: { spacing: bodySpacing },
                 },
                 heading1: {
                     run: { ...APA_HEADING_RUN, bold: true },
-                    paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.CENTER },
+                    paragraph: { spacing: APA_HEADING_SPACING, alignment: isIeee ? AlignmentType.LEFT : AlignmentType.CENTER },
                 },
                 heading2: {
                     run: { ...APA_HEADING_RUN, bold: true },
                     paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 heading3: {
-                    run: { ...APA_HEADING_RUN, bold: true, italics: true },
+                    run: { ...APA_HEADING_RUN, bold: true, italics: !isIeee },
                     paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 heading4: {
@@ -1879,7 +1977,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                     paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 heading5: {
-                    run: { ...APA_HEADING_RUN, bold: true, italics: true },
+                    run: { ...APA_HEADING_RUN, bold: true, italics: !isIeee },
                     paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 hyperlink: {
@@ -1896,7 +1994,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                     quickFormat: true,
                     run: { ...APA_HEADING_RUN },
                     paragraph: {
-                        spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
+                        spacing: bodySpacing,
                         indent: { left: 720, hanging: 720 },
                     },
                 },
@@ -2097,6 +2195,14 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                 // --- Special Handling for Title Page ---
                 if (effectiveBlock.type === 'TitlePage') {
                     const m = effectiveBlock.metadata || {};
+                    if (isIeee) {
+                        return [
+                            ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.title) || 'Untitled', { bold: true, size: 24, spacing: bodySpacing }),
+                            ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.author ?? m.authors) || 'Unknown Author', { size: bodyRunSize, spacing: bodySpacing }),
+                            ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.affiliation ?? m.institution ?? m.university ?? m.organization) || '', { size: bodyRunSize, spacing: bodySpacing }),
+                            new Paragraph({ children: [], spacing: bodySpacing }),
+                        ];
+                    }
                     return [
                         // APA 7 says Title should be 3-4 lines down from the top.
                         // Each empty paragraph is 1 line.
@@ -2117,7 +2223,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
 
                 if (effectiveBlock.type === 'Table') {
                     tableCount++;
-                    return buildTableBlock(effectiveBlock, tableCount, tagMap, docLang);
+                    return buildTableBlock(effectiveBlock, tableCount, tagMap, docLang, citationStyle);
                 }
 
                 if (effectiveBlock.type === 'Figure') {
@@ -2159,7 +2265,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                     ? effectiveBlock.metadata
                     : null;
                 const rawText = effectiveBlock.type === 'Reference' && referenceMeta
-                    ? buildReferencePlainText(referenceMeta, docLang)
+                    ? (citationStyle === 'ieee' ? (effectiveBlock.text || buildReferencePlainText(referenceMeta, docLang)) : buildReferencePlainText(referenceMeta, docLang))
                     : effectiveBlock.text || '';
 
                 // Para referencias: insertar zero-width spaces en URLs largas para que
@@ -2176,30 +2282,30 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
 
                 // Base text format
                 const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(effectiveBlock.type);
-                const isItalic = ['Heading3', 'Heading5'].includes(effectiveBlock.type);
-                const baseRunProps = { font: 'Times New Roman' as const, size: 24, bold: isBold, italics: isItalic, color: '000000' };
+                const isItalic = !isIeee && ['Heading3', 'Heading5'].includes(effectiveBlock.type);
+                const baseRunProps = { font: 'Times New Roman' as const, size: bodyRunSize, bold: isBold, italics: isItalic, color: '000000' };
 
                 // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año).
                 // Usamos lista negra en lugar de lista blanca para cubrir tipos semánticos custom
                 // (Introduction, Methodology, Conclusion, etc.) generados por el LLM.
                 const NO_CITATIONS_TYPES = new Set(['Reference', 'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Figure', 'Table', 'Equation']);
-                const hasCitations = !NO_CITATIONS_TYPES.has(effectiveBlock.type);
+                const hasCitations = citationStyle === 'apa7' && !NO_CITATIONS_TYPES.has(effectiveBlock.type);
                 const textRun = new TextRun({ text, ...baseRunProps });
 
                 const paragraphOptions: any = {
-                    children: effectiveBlock.type === 'Reference' && referenceMeta
+                    children: effectiveBlock.type === 'Reference' && referenceMeta && citationStyle === 'apa7'
                         ? buildReferenceRuns(referenceMeta, docLang)
                         : hasCitations
                             ? parseMarkdownAndCitationRuns(text, tagMap, baseRunProps)
                             : [textRun],
-                    spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 }, // APA double spacing everywhere
+                    spacing: bodySpacing,
                 };
 
                 // Alignment and Indent properties based on block type
                 switch (effectiveBlock.type) {
                     case 'Title':
                     case 'Heading1':
-                        paragraphOptions.alignment = AlignmentType.CENTER;
+                        paragraphOptions.alignment = isIeee ? AlignmentType.LEFT : AlignmentType.CENTER;
                         paragraphOptions.heading = HeadingLevel.HEADING_1;
                         paragraphOptions.keepNext = true;
                         // No indent
@@ -2220,7 +2326,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                     case 'Heading5': {
                         paragraphOptions.heading = block.type === 'Heading4' ? HeadingLevel.HEADING_4 : HeadingLevel.HEADING_5;
                         paragraphOptions.alignment = AlignmentType.LEFT;
-                        paragraphOptions.indent = { firstLine: 720 }; // APA 7: H4/H5 son párrafos con sangría de primera línea (igual que Paragraph)
+                        paragraphOptions.indent = isIeee ? {} : { firstLine: 720 }; // APA 7: H4/H5 son párrafos con sangría de primera línea (igual que Paragraph)
                         // APA 7: inline — la parte del título va bold (+ italic en H5), el resto normal
                         const dotIdx = text.indexOf('. ');
                         if (dotIdx > -1) {
@@ -2229,18 +2335,18 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                                 new TextRun({
                                     text: text.slice(0, dotIdx + 1),
                                     font: 'Times New Roman',
-                                    size: 24,
+                                    size: bodyRunSize,
                                     bold: true,
-                                    italics: block.type === 'Heading5',
+                                    italics: !isIeee && block.type === 'Heading5',
                                     color: '000000'
                                 }),
                                 new TextRun({
                                     text: ' ',
                                     font: 'Times New Roman',
-                                    size: 24,
+                                    size: bodyRunSize,
                                     color: '000000'
                                 }),
-                                ...parseMarkdownAndCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: 24, color: '000000' }),
+                                ...parseMarkdownAndCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
                             ];
                         } else {
                             // APA 7 §2.27: heading must end with period even when there is no inline paragraph
@@ -2249,9 +2355,9 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                                 new TextRun({
                                     text: headingText,
                                     font: 'Times New Roman',
-                                    size: 24,
+                                    size: bodyRunSize,
                                     bold: true,
-                                    italics: block.type === 'Heading5',
+                                    italics: !isIeee && block.type === 'Heading5',
                                     color: '000000'
                                 }),
                             ];
@@ -2266,19 +2372,43 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                         paragraphOptions.indent = {}; // sin sangría primera línea
                         const kw = effectiveBlock.metadata?.keywords;
                         const kwStr = Array.isArray(kw) ? kw.join(', ') : (typeof kw === 'string' ? kw : '');
+                        if (isIeee) {
+                            const abstractLabel = effectiveBlock.metadata?.label || 'Abstract';
+                            const paragraphs = [
+                                new Paragraph({
+                                    children: [
+                                        new TextRun({ text: `${abstractLabel}-`, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' }),
+                                        new TextRun({ text: ` ${text}`, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                    ],
+                                    alignment: AlignmentType.JUSTIFIED,
+                                    spacing: bodySpacing,
+                                }),
+                            ];
+                            if (kwStr) {
+                                paragraphs.push(new Paragraph({
+                                    children: [
+                                        new TextRun({ text: 'Index Terms-', font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' }),
+                                        new TextRun({ text: ` ${kwStr}`, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                    ],
+                                    alignment: AlignmentType.JUSTIFIED,
+                                    spacing: bodySpacing,
+                                }));
+                            }
+                            return paragraphs;
+                        }
                         const keywordsParagraph = kwStr ? new Paragraph({
                             children: [
-                                new TextRun({ text: effectiveBlock.metadata?.keywordsLabel || (docLang === 'en' ? 'Keywords:' : 'Palabras clave:'), font: 'Times New Roman', size: 24, italics: true, color: '000000' }),
-                                new TextRun({ text: ' ' + kwStr, font: 'Times New Roman', size: 24, color: '000000' }),
+                                new TextRun({ text: effectiveBlock.metadata?.keywordsLabel || (docLang === 'en' ? 'Keywords:' : 'Palabras clave:'), font: 'Times New Roman', size: bodyRunSize, italics: true, color: '000000' }),
+                                new TextRun({ text: ' ' + kwStr, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
                             ],
-                            spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+                            spacing: bodySpacing,
                             indent: { firstLine: 720 },
                         }) : null;
                         return [
                             new Paragraph({
-                                children: [new TextRun({ text: effectiveBlock.metadata?.label || (docLang === 'en' ? 'Abstract' : 'Resumen'), font: 'Times New Roman', size: 24, bold: true, color: '000000' })],
+                                children: [new TextRun({ text: effectiveBlock.metadata?.label || (docLang === 'en' ? 'Abstract' : 'Resumen'), font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })],
                                 alignment: AlignmentType.CENTER,
-                                spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
+                                spacing: bodySpacing,
                             }),
                             new Paragraph(paragraphOptions),
                             ...(keywordsParagraph ? [keywordsParagraph] : []),
@@ -2287,7 +2417,9 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                     case 'Reference':
                         // El estilo "Bibliography" ya define la sangría francesa (0.5in).
                         // Word necesita este styleId para detectar la lista con "Actualizar bibliografía".
-                        paragraphOptions.style = 'Bibliography';
+                        if (citationStyle === 'apa7') {
+                            paragraphOptions.style = 'Bibliography';
+                        }
                         // Sangría explícita en el párrafo (además del estilo) para garantizar
                         // que aparezca en document.xml y sea reconocida por Word independientemente.
                         paragraphOptions.indent = { left: 720, hanging: 720 };
@@ -2298,7 +2430,7 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                         paragraphOptions.keepLines = true; // Keep each list item together (multi-line)
                         // Prepend bullet character
                         paragraphOptions.children = [
-                            new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: 24, color: '000000' }),
+                            new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
                             ...parseMarkdownAndCitationRuns(text, tagMap, baseRunProps)
                         ];
                         break;
@@ -2311,12 +2443,13 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
                             number: effectiveBlock.metadata?.number ?? null,
                         });
                         paragraphOptions.alignment = AlignmentType.CENTER;
-                        paragraphOptions.children = [new TextRun({ text: eqPlaceholderText(eqIdx), font: 'Times New Roman', size: 24 })];
+                        paragraphOptions.children = [new TextRun({ text: eqPlaceholderText(eqIdx), font: 'Times New Roman', size: bodyRunSize })];
                         break;
                     }
                     case 'Paragraph':
                     default:
-                        paragraphOptions.indent = { firstLine: 720 }; // 0.5 in first-line indent
+                        paragraphOptions.indent = isIeee ? {} : { firstLine: 720 };
+                        if (isIeee) paragraphOptions.alignment = AlignmentType.JUSTIFIED;
                         break;
                 }
 
@@ -2356,7 +2489,15 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
     const hasToc = blocks.some((b: any) => b.type === 'TableOfContents');
     const hasTof = blocks.some((b: any) => b.type === 'TableOfFigures');
     const hasEquations = equationBlocks.length > 0;
-    if ((!references || references.length === 0) && !hasToc && !hasTof && !hasEquations) {
+    if (citationStyle === 'ieee') {
+        const zip = await JSZip.loadAsync(rawBuffer);
+        const docXmlFile = zip.file('word/document.xml');
+        if (docXmlFile) {
+            zip.file('word/document.xml', injectIeeeTwoColumnSections(await docXmlFile.async('string')));
+        }
+        return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+    }
+    if ((citationStyle !== 'apa7' || !references || references.length === 0) && !hasToc && !hasTof && !hasEquations) {
         return rawBuffer;
     }
 
@@ -2654,3 +2795,11 @@ export async function generateApaDocxBuffer(blocks: any[], docComments?: Array<{
 
     return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
 }
+
+export async function generateApaDocxBuffer(
+    blocks: any[],
+    docComments?: Array<{ text: string; blockIndices: number[]; selection: string; author?: string; date?: string }>,
+): Promise<Buffer> {
+    return generateDocxBuffer(blocks, docComments, { citationStyle: 'apa7' });
+}
+

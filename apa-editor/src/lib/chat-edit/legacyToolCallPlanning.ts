@@ -18,6 +18,7 @@ import { appendLegacySystemContext, buildToolExecutionKey, hasRunnableEditOps } 
 import type { ToolCall } from './plannerToolDeclarations';
 import type { ProviderGenerationConfig } from './providerGeneration';
 import type { EditScope } from '@/lib/prompts';
+import type { CitationStyle } from '@/lib/citationStyle';
 
 export async function planLegacyToolCallsForRound(params: {
     loopCount: number;
@@ -30,6 +31,7 @@ export async function planLegacyToolCallsForRound(params: {
     providerGenerationConfig: ProviderGenerationConfig;
     effectiveApiKey?: string;
     bodyApiKey?: string;
+    citationStyle: CitationStyle;
     memoryContext: string;
     docHeadings: string[];
     blockCount?: number;
@@ -92,6 +94,7 @@ export async function planLegacyToolCallsForRound(params: {
         providerGenerationConfig: params.providerGenerationConfig,
         effectiveApiKey: params.effectiveApiKey,
         bodyApiKey: params.bodyApiKey,
+        citationStyle: params.citationStyle,
         memoryContext: params.memoryContext,
         executedToolNames: params.executedToolNames,
         docHeadings: params.docHeadings,
@@ -116,6 +119,7 @@ export async function planLegacyToolCallsForRound(params: {
         hasReferenceBlocks: params.hasReferenceBlocks,
         hasDocument: params.hasDocument,
         editScope: params.editScope,
+        citationStyle: params.citationStyle,
         availableToolNames: params.availablePlannerToolNames,
         callModel: params.callModelForSummary,
     });

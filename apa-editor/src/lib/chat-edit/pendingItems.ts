@@ -1,4 +1,5 @@
 import { buildVerificationPendingItems } from '@/lib/chat-edit/reviewReportUtils';
+import type { CitationStyle } from '@/lib/citationStyle';
 import {
     buildToolExecutionPendingItems,
     type ToolExecutionRecord,
@@ -14,6 +15,7 @@ export function buildCurrentPendingItems(params: {
     citationCorrectionDone: boolean;
     auditInTextCitationRequested: boolean;
     citationAuditDone: boolean;
+    citationStyle?: CitationStyle;
 }): string[] {
     return [
         ...buildToolExecutionPendingItems(params.toolExecutionRecords),
@@ -26,6 +28,7 @@ export function buildCurrentPendingItems(params: {
             citationCorrectionDone: params.citationCorrectionDone,
             auditInTextCitationRequested: params.auditInTextCitationRequested,
             citationAuditDone: params.citationAuditDone,
+            citationStyle: params.citationStyle,
         }),
     ];
 }

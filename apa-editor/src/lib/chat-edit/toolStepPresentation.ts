@@ -70,11 +70,11 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
         const d = typeof arg.doi === 'string' ? arg.doi.slice(0, 40) : '';
         return { label: 'Resolver DOI', detail: d };
     }
-    if (name === 'correct_in_text_citations') return { label: 'Corregir citas en el texto', detail: 'Aplicando formato APA 7' };
+    if (name === 'correct_in_text_citations') return { label: 'Corregir citas en el texto', detail: 'Aplicando formato bibliografico activo' };
     if (name === 'enforce_parenthetical_citations') return { label: 'Ajustar citas parentéticas', detail: 'Convirtiendo al formato (Autor, Año)' };
     if (name === 'audit_in_text_citations') return { label: 'Revisar citas en el texto', detail: 'Detectando citas huérfanas o inconsistentes' };
     if (name === 'find_unused_references') return { label: 'Buscar referencias no citadas', detail: 'Detectando referencias sin uso en el texto' };
-    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'Ajustando la bibliografía a APA 7' };
+    if (name === 'correct_references') return { label: 'Corregir referencias', detail: 'Ajustando la bibliografia al estilo activo' };
     if (name === 'plan_long_form_writing') return { label: 'Planificar escritura', detail: 'estructura por secciones' };
     if (name === 'list_document_versions') return { label: 'Consultar historial', detail: 'Versiones recientes' };
     if (name === 'read_version_blocks') return { label: 'Leer historial', detail: 'Contenido anterior del documento' };

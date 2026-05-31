@@ -1,6 +1,7 @@
 import { warn } from '@/lib/logger';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { WebSearchBackend } from '@/lib/searchService';
+import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import { runGetDocumentStatsTool, runGrepSearchTool, runReadBlocksTool, runSearchDocumentTool } from '@/lib/chat-edit/localDocumentTools';
 import { runAddCommentsTool, runAskClarificationTool, runEditChartTool, runEditCommentsTool, runEditDocumentConfirmationTool, runFixMergedWordsTool, runListDocumentVersionsTool, runPlanLongFormWritingTool, runReadVersionBlocksTool, runSkillTool } from '@/lib/chat-edit/workflowTools';
@@ -21,7 +22,7 @@ export async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
-    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean },
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean; citationStyle?: CitationStyle },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         return runGrepSearchTool(call, blocks);
@@ -44,15 +45,15 @@ export async function executeTool(
     }
 
     if (call.name === 'check_link_connectivity' || call.name === 'audit_all_links') {
-        return runLinkConnectivityTool(call, blocks, { chain, addStep, send, extractRefUrls, detectClaimMismatch });
+        return runLinkConnectivityTool(call, blocks, { chain, addStep, send, extractRefUrls, detectClaimMismatch, citationStyle: runtimeOptions?.citationStyle });
     }
 
     if (call.name === 'verify_reference_content_APA7' || call.name === 'fetch_batch_references') {
-        return runReferenceContentTool(call, blocks, { chain, addStep, send, extractRefUrls, detectClaimMismatch });
+        return runReferenceContentTool(call, blocks, { chain, addStep, send, extractRefUrls, detectClaimMismatch, citationStyle: runtimeOptions?.citationStyle });
     }
 
     if (call.name === 'resolve_doi') {
-        return runResolveDoiTool(call, disableEnrichment, { chain, addStep, send });
+        return runResolveDoiTool(call, disableEnrichment, { chain, addStep, send, citationStyle: runtimeOptions?.citationStyle });
     }
 
     if (call.name === 'plan_long_form_writing') {
@@ -80,7 +81,7 @@ export async function executeTool(
     }
 
     if (call.name === 'web_fetch') {
-        return runWebFetchTool(call, send);
+        return runWebFetchTool(call, send, runtimeOptions?.citationStyle);
     }
 
     if (call.name === 'ask_clarification') {

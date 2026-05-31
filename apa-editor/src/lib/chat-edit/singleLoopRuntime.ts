@@ -9,6 +9,7 @@ import { getAvailableToolDeclarations, type ToolDeclaration } from './plannerToo
 import { createSingleLoopToolDispatcher } from './singleLoopToolHandlers';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { ThinkingChain } from '@/lib/thinkingChain';
+import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 
 export const SINGLE_LOOP_NATIVE_PROVIDERS = new Set(['gemini-api', 'github-copilot', 'deepseek']);
 export const SINGLE_LOOP_TEXT_PROVIDERS = new Set(['ollama', 'zai', 'claude-code', 'gemini-cli', 'openai-codex']);
@@ -58,6 +59,7 @@ export function buildSingleLoopRuntime(params: {
     recentHistory: Array<{ role: string; content: string }>;
     complexity: string;
     providerGenerationConfig: ProviderGenerationConfig;
+    citationStyle: CitationStyle;
 }): {
     loopMode: 'native' | 'text';
     allToolDeclarations: ToolDeclaration[];
@@ -72,6 +74,7 @@ export function buildSingleLoopRuntime(params: {
         apiKey: params.effectiveApiKey,
         codexManagedWebSearchEnabled: Boolean(params.codexManagedWebSearchEnabled),
         sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
+        citationStyle: params.citationStyle,
     }).filter(tool => {
         if (!params.reviewOnly) return true;
         return !REVIEW_ONLY_BLOCKED_TOOL_NAMES.has(tool.name);
@@ -102,6 +105,7 @@ export function buildSingleLoopRuntime(params: {
         singleLoopMode: true,
         reviewOnly: params.reviewOnly,
         planOnly: params.planOnly,
+        citationStyle: params.citationStyle,
     });
 
     const editorMessages: LLMMessage[] = [
@@ -112,8 +116,11 @@ export function buildSingleLoopRuntime(params: {
         { role: 'user' as const, content: initialPrompt },
     ];
 
-    const systemPrompt = findSkill('main_editor')?.body
-        ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema.';
+    const styleProfile = getCitationStyleProfile(params.citationStyle);
+    const systemPrompt = params.citationStyle === 'ieee'
+        ? `Eres un editor asistente experto en ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. ${styleProfile.promptRules}`
+        : (findSkill('main_editor')?.body
+            ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema.');
     const llmProviderForLoop = createProvider(toCreateProviderConfig(params.providerGenerationConfig));
     const thinkingBudgetForLoop = THINKING_BUDGET_MAP[params.complexity] ?? 4096;
 
@@ -142,6 +149,7 @@ export function buildSingleLoopToolDispatcher(params: {
     effectiveApiKey?: string;
     disableEnrichment: boolean;
     referenceContentContext: string;
+    citationStyle: CitationStyle;
     webSearchPrimaryModel?: WebSearchModelId;
     executeTool: (
         call: any,
@@ -179,6 +187,7 @@ export function buildSingleLoopToolDispatcher(params: {
         effectiveApiKey: params.effectiveApiKey,
         disableEnrichment: params.disableEnrichment,
         referenceContentContext: params.referenceContentContext,
+        citationStyle: params.citationStyle,
         webSearchPrimaryModel: params.webSearchPrimaryModel,
         delegate: (call, currentBlocks, model) => params.executeTool(
             call,
@@ -196,6 +205,7 @@ export function buildSingleLoopToolDispatcher(params: {
                 sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
                 webSearchBackend: params.webSearchBackend === 'zai' ? 'zai' : 'auto',
                 zaiApiKey: typeof params.bodyApiKey === 'string' ? params.bodyApiKey : undefined,
+                citationStyle: params.citationStyle,
             },
         ),
         warn: params.warn,

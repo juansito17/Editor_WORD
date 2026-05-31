@@ -35,6 +35,12 @@ import { SidebarNavButton } from './editor/SidebarNavButton';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import {
+  CITATION_STYLE_STORAGE_KEY,
+  getCitationStyleProfile,
+  normalizeCitationStyle,
+  type CitationStyle,
+} from '@/lib/citationStyle';
+import {
   DEFAULT_GITHUB_COPILOT_MODEL,
   DEFAULT_GITHUB_COPILOT_REASONING_EFFORT,
   GITHUB_COPILOT_MODEL_OPTIONS,
@@ -161,6 +167,11 @@ function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearc
 function normalizeChatSession(session: ChatSession): ChatSession {
   return {
     ...session,
+    citationStyle: normalizeCitationStyle(session.citationStyle),
+    checkpoints: session.checkpoints?.map(checkpoint => ({
+      ...checkpoint,
+      citationStyle: normalizeCitationStyle(checkpoint.citationStyle ?? session.citationStyle),
+    })),
     title: repairVisibleText(session.title),
     docTitle: repairVisibleText(session.docTitle) || session.docTitle || 'Sin documento',
   };
@@ -175,6 +186,7 @@ interface Checkpoint {
   chatThread: ChatMessage[];
   canvasHistory: CanvasRevision[];
   canvasHistoryIndex: number;
+  citationStyle?: CitationStyle;
 }
 
 interface ChatSession {
@@ -190,6 +202,7 @@ interface ChatSession {
   canvasHistoryIndex?: number;
   comments?: Comment[];
   checkpoints?: Checkpoint[];
+  citationStyle?: CitationStyle;
   rawContent?: string;
   favorite?: boolean;
   isRenamed?: boolean;
@@ -403,10 +416,7 @@ export default function Home() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
-  const [chatMode, setChatMode] = useState<'plan' | 'edit'>(() => {
-    if (typeof window === 'undefined') return 'edit';
-    return localStorage.getItem('apa-chat-mode') === 'plan' ? 'plan' : 'edit';
-  });
+  const [chatMode, setChatMode] = useState<'plan' | 'edit'>('edit');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[] } | null>(null);
   const [pendingRestoreInput, setPendingRestoreInput] = useState<string | null>(null);
@@ -592,6 +602,7 @@ export default function Home() {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-streaming') !== 'false';
     return true;
   });
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
   const [autoStructureApplyComments, setAutoStructureApplyComments] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-auto-structure-apply-comments') === 'true';
     return false;
@@ -662,6 +673,7 @@ export default function Home() {
   });
   const [settingsSectionsOpen, setSettingsSectionsOpen] = useState<Record<string, boolean>>({
     provider: true,
+    format: true,
     access: true,
     fallback: false,
     behavior: false,
@@ -671,6 +683,17 @@ export default function Home() {
   const [cacheActionMessage, setCacheActionMessage] = useState<string | null>(null);
   const canUndoCanvas = canvasHistoryIndex > 0;
   const canRedoCanvas = canvasHistoryIndex >= 0 && canvasHistoryIndex < canvasHistory.length - 1;
+
+  useEffect(() => {
+    const storedStyle = localStorage.getItem(CITATION_STYLE_STORAGE_KEY);
+    if (storedStyle) {
+      setCitationStyle(normalizeCitationStyle(storedStyle));
+    }
+    const storedChatMode = localStorage.getItem('apa-chat-mode');
+    if (storedChatMode === 'plan' || storedChatMode === 'edit') {
+      setChatMode(storedChatMode);
+    }
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -756,6 +779,7 @@ export default function Home() {
       chatThread: [...chatThread],
       canvasHistory: [...canvasHistoryRef.current],
       canvasHistoryIndex: canvasHistoryIndexRef.current,
+      citationStyle,
     }]);
     setChatthread(prev => [...prev, { role: 'assistant', content: '__checkpoint__', checkpoint: { id, label } }]);
   };
@@ -770,6 +794,7 @@ export default function Home() {
     if (!withChanges) {
       syncCanvasHistoryState(cp.canvasHistory, cp.canvasHistoryIndex);
       setComments(cp.comments);
+      setCitationStyle(normalizeCitationStyle(cp.citationStyle));
     }
     setRestoreDialog(null);
     if (pendingInput) setPendingRestoreInput(pendingInput);
@@ -793,6 +818,7 @@ export default function Home() {
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
+    localStorage.setItem(CITATION_STYLE_STORAGE_KEY, citationStyle);
     localStorage.setItem('apa-auto-structure-apply-comments', autoStructureApplyComments ? 'true' : 'false');
     localStorage.setItem('apa-use-evaluator', useEvaluator ? 'true' : 'false');
     localStorage.setItem('apa-use-crossref', useCrossRef ? 'true' : 'false');
@@ -1257,6 +1283,7 @@ export default function Home() {
         canvasHistoryIndex: Math.min(canvasHistoryIndex, Math.max(0, Math.min(canvasHistory.length, 20) - 1)),
         comments,
         checkpoints: pruneCheckpoints(checkpoints, chatThread),
+        citationStyle,
         rawContent: content,
         favorite: existing?.favorite,
         claudeCodeSessionId: claudeCodeSessionId,
@@ -1278,7 +1305,7 @@ export default function Home() {
       }
       return updated;
     });
-  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, citationStyle, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
 
   // Ctrl+S / Cmd+S • guardar inmediatamente sin esperar el debounce
   useEffect(() => {
@@ -1387,6 +1414,7 @@ export default function Home() {
     setChatthread(full.chatThread ?? []);
     setClaudeCodeSessionId(full.claudeCodeSessionId);
     setCodexSessionId(full.codexSessionId);
+    setCitationStyle(normalizeCitationStyle(full.citationStyle));
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
     setCheckpoints(full.checkpoints ?? []);
@@ -1626,6 +1654,7 @@ export default function Home() {
         signal: abortController.signal,
         body: JSON.stringify({
           text: textToProcess,
+          citationStyle,
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: githubCopilotTokenInput.trim() || undefined,
@@ -1985,6 +2014,7 @@ ${baseMsg}` : ''}`
         signal: abortController.signal,
         body: JSON.stringify({
           blocks: result?.blocks ?? [],
+          citationStyle,
           message: userMsg,
           history: chatThread.map(m => ({ role: m.role, content: m.content })),
           provider: aiProvider,
@@ -2696,7 +2726,7 @@ ${baseMsg}` : ''}`
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending') }),
+        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle }),
       });
 
       if (!response.ok) throw new Error('Error generating DOCX');
@@ -2705,7 +2735,7 @@ ${baseMsg}` : ''}`
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'Documento_APA7_Estructurado.docx';
+      a.download = `Documento_${getCitationStyleProfile(citationStyle).fileSuffix}_Estructurado.docx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -2730,6 +2760,7 @@ ${baseMsg}` : ''}`
       figureNum,
       autoRefHeading,
       diffPrevText,
+      citationStyle,
       allBlocks: result?.blocks ?? [],
       blockHeights,
     });
@@ -2754,9 +2785,10 @@ ${baseMsg}` : ''}`
     : hasGitHubCopilotSession
       ? 'Ya hay un token de GitHub cargado en la configuración. Puedes usar Copilot sin repetir el login.'
       : 'Obtiene un token OAuth compatible con el exchange de Copilot sin usar un PAT.';
+  const citationStyleProfile = getCitationStyleProfile(citationStyle);
   const referenceWarningBlocks = (result?.blocks ?? []).flatMap((block, index) => {
     if (block.type !== 'Reference' || !block.metadata) return [];
-    const warnings = getReferenceCanvasWarnings(block.metadata);
+    const warnings = getReferenceCanvasWarnings({ ...block.metadata, text: block.text }, citationStyle);
     return warnings.length > 0 ? [{ index, warnings }] : [];
   });
   const referenceWarningCount = referenceWarningBlocks.length;
@@ -2766,14 +2798,26 @@ ${baseMsg}` : ''}`
   const selectedPendingCommentIndex = pendingComments.findIndex(comment => comment.id === selectedCommentId);
   const hasDocumentContext = Boolean(result?.blocks?.length || content.trim());
   const emptyChatIntro = hasDocumentContext
-    ? 'Puedo auditar APA 7, depurar referencias y corregir problemas concretos sin rehacer todo el documento.'
-    : 'Puedo ayudarte a arrancar un trabajo APA 7 desde cero con una estructura mas util que un prompt generico.';
+    ? `Puedo auditar ${citationStyleProfile.label}, depurar referencias y corregir problemas concretos sin rehacer todo el documento.`
+    : `Puedo ayudarte a arrancar un trabajo ${citationStyleProfile.label} desde cero con una estructura mas util que un prompt generico.`;
+  const formatConversionSuggestion = citationStyle === 'apa7'
+    ? {
+      title: 'Convertir a IEEE',
+      description: 'Cambia citas autor-fecha a [n] y numera referencias por primera aparicion.',
+      prompt: 'Convierte el documento actual de APA 7 a IEEE. Cambia las citas intratextuales autor-fecha al formato numerico [n], numera y ordena las referencias por primera aparicion en el cuerpo, cambia el encabezado final a "References", conserva el contenido academico y aplica los cambios directamente sobre el documento.',
+    }
+    : {
+      title: 'Convertir a APA 7',
+      description: 'Vuelve de citas [n] a autor-fecha y normaliza la lista de referencias.',
+      prompt: 'Convierte el documento actual de IEEE a APA 7. Cambia las citas numericas [n] a citas autor-fecha APA 7, normaliza la lista final bajo el encabezado "Referencias", corrige puntuacion/capitalizacion/metadatos de referencias y aplica los cambios directamente sobre el documento.',
+    };
   const emptyChatSuggestions = hasDocumentContext
     ? [
+      formatConversionSuggestion,
       {
-        title: 'Auditar APA 7',
+        title: `Auditar ${citationStyleProfile.label}`,
         description: 'Detecta incumplimientos reales y prioriza que corregir primero.',
-        prompt: 'Audita el documento actual con enfoque APA 7. Senala los incumplimientos mas importantes, explica por que lo son y propone correcciones concretas sin reescribir todo el texto.',
+        prompt: `Audita el documento actual con enfoque ${citationStyleProfile.label}. Senala los incumplimientos mas importantes, explica por que lo son y propone correcciones concretas sin reescribir todo el texto.`,
       },
       {
         title: 'Cruzar citas y referencias',
@@ -2783,7 +2827,7 @@ ${baseMsg}` : ''}`
       {
         title: 'Depurar referencias',
         description: 'Uniforma la bibliografia y marca los datos que faltan.',
-        prompt: 'Depura la lista de referencias actual en formato APA 7. Unifica estilo, detecta campos faltantes, corrige capitalizacion, cursivas y puntuacion, y deja observaciones cuando falten datos.',
+        prompt: `Depura la lista de referencias actual en formato ${citationStyleProfile.label}. Unifica estilo, detecta campos faltantes, corrige capitalizacion, cursivas y puntuacion, y deja observaciones cuando falten datos.`,
       },
       {
         title: 'Resolver comentarios',
@@ -2792,15 +2836,15 @@ ${baseMsg}` : ''}`
       },
       {
         title: 'Revisar tablas y figuras',
-        description: 'Ajusta titulos, notas y llamadas segun APA 7.',
-        prompt: 'Analiza el documento para detectar problemas APA 7 en tablas y figuras: numeracion, titulos, notas, referencias cruzadas y consistencia con el texto.',
+        description: `Ajusta titulos, notas y llamadas segun ${citationStyleProfile.label}.`,
+        prompt: `Analiza el documento para detectar problemas ${citationStyleProfile.label} en tablas y figuras: numeracion, titulos, notas, referencias cruzadas y consistencia con el texto.`,
       },
     ]
     : [
       {
         title: 'Crear estructura base',
-        description: 'Arma un esqueleto completo en formato APA 7 para empezar rapido.',
-        prompt: 'Crea la estructura base de un trabajo academico en APA 7 con portada, resumen, introduccion, metodologia, resultados, discusion y referencias, dejando marcadores claros donde falte informacion.',
+        description: `Arma un esqueleto completo en formato ${citationStyleProfile.label} para empezar rapido.`,
+        prompt: `Crea la estructura base de un trabajo academico en ${citationStyleProfile.label} con portada, resumen, introduccion, metodologia, resultados, discusion y referencias, dejando marcadores claros donde falte informacion.`,
       },
       {
         title: 'Definir problema y objetivos',
@@ -2810,7 +2854,7 @@ ${baseMsg}` : ''}`
       {
         title: 'Convertir apuntes a borrador',
         description: 'Transforma ideas sueltas en un primer texto academico ordenado.',
-        prompt: 'Voy a darte apuntes o ideas sueltas. Conviertelos en un borrador academico con secciones, transiciones claras y tono formal, listo para seguir ajustando a APA 7.',
+        prompt: `Voy a darte apuntes o ideas sueltas. Conviertelos en un borrador academico con secciones, transiciones claras y tono formal, listo para seguir ajustando a ${citationStyleProfile.label}.`,
       },
       {
         title: 'Planear referencias necesarias',
@@ -2842,6 +2886,8 @@ ${baseMsg}` : ''}`
         apiKeySaved={apiKeySaved}
         aiProvider={aiProvider}
         setAiProvider={setAiProvider}
+        citationStyle={citationStyle}
+        setCitationStyle={setCitationStyle}
         settingsSectionsOpen={settingsSectionsOpen}
         toggleSettingsSection={toggleSettingsSection}
         githubCopilotTokenInput={githubCopilotTokenInput}
@@ -3031,7 +3077,7 @@ ${baseMsg}` : ''}`
               />
               <SidebarNavButton
                 icon={<TriangleAlert className="h-5 w-5" />}
-                label="Alertas APA"
+                label={`Alertas ${citationStyleProfile.shortLabel}`}
                 active={selectedReferenceWarningIndex >= 0}
                 onClick={focusNextReferenceWarning}
                 badge={referenceWarningCount}
@@ -3151,6 +3197,8 @@ ${baseMsg}` : ''}`
 
           {/* Barra superior con título y botón de exportar */}
           <CanvasToolbar
+            citationStyleLabel={citationStyleProfile.label}
+            citationStyleShortLabel={citationStyleProfile.shortLabel}
             blockCount={result?.blocks?.length ?? 0}
             commentCount={comments.length}
             pendingCommentCount={pendingCommentsCount}
@@ -3200,6 +3248,7 @@ ${baseMsg}` : ''}`
             focusedReferenceWarningBlockIndex={focusedReferenceWarningBlockIndex}
             changedBlockTexts={changedBlockTexts}
             autoResolvedIds={autoResolvedIds}
+            citationStyleLabel={citationStyleProfile.label}
             renderBlock={renderBlock}
             onSelectComment={handleSelectComment}
             onSolveComment={handleSolveComment}

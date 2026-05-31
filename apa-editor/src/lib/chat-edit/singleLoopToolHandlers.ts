@@ -2,6 +2,7 @@ import { snapshotVersion } from '@/lib/documentVersionStore';
 import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runCitationAuditWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
+import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 import {
     applyOps,
     formatApplyOpResults,
@@ -97,6 +98,7 @@ export async function handleSingleLoopCorrectInTextCitations(params: {
     sessionId: unknown;
     snapshotMessage: string;
     info: (message: string) => void;
+    citationStyle: CitationStyle;
 }): Promise<SingleLoopEditDocumentResult> {
     const t0 = Date.now();
     const keepAlive = setInterval(() => {
@@ -107,6 +109,7 @@ export async function handleSingleLoopCorrectInTextCitations(params: {
         blocks: params.blocks,
         ...params.providerInput,
         userMessage: params.userMessage,
+        citationStyle: params.citationStyle,
         signal: AbortSignal.timeout(300_000),
     } as any).finally(() => clearInterval(keepAlive));
 
@@ -137,6 +140,7 @@ export async function handleSingleLoopCorrectReferences(params: {
     sessionId: unknown;
     snapshotMessage: string;
     info: (message: string) => void;
+    citationStyle: CitationStyle;
 }): Promise<SingleLoopEditDocumentResult> {
     const t0 = Date.now();
     const result = await runReferenceCorrectionWithAi({
@@ -145,6 +149,7 @@ export async function handleSingleLoopCorrectReferences(params: {
         userMessage: params.userMessage,
         lookupContext: params.lookupContext,
         disableEnrichment: params.disableEnrichment,
+        citationStyle: params.citationStyle,
         signal: AbortSignal.timeout(300_000),
     } as any);
 
@@ -169,7 +174,15 @@ export async function handleSingleLoopCorrectReferences(params: {
 export function handleSingleLoopEnforceParentheticalCitations(params: {
     blocks: any[];
     info: (message: string) => void;
+    citationStyle: CitationStyle;
 }): SingleLoopEditDocumentResult {
+    if (params.citationStyle !== 'apa7') {
+        return {
+            blocks: params.blocks,
+            modified: false,
+            message: 'Herramienta omitida: enforce_parenthetical_citations es exclusiva de APA 7. En IEEE usa correct_in_text_citations para producir citas numericas [n].',
+        };
+    }
     const t0 = Date.now();
     const result = enforceParentheticalInTextCitations(params.blocks);
     const modCount = result.modifiedBlocks ?? 0;
@@ -334,13 +347,16 @@ export async function handleSingleLoopAuditInTextCitations(params: {
     blocks: any[];
     providerInput: Record<string, unknown>;
     userMessage: string;
+    citationStyle: CitationStyle;
     info: (message: string) => void;
 }): Promise<string> {
+    const styleProfile = getCitationStyleProfile(params.citationStyle);
     const t0 = Date.now();
     const result = await runCitationAuditWithAi({
         blocks: params.blocks,
         ...params.providerInput,
         userMessage: params.userMessage,
+        citationStyle: params.citationStyle,
     } as any);
     const auditCounts = getCitationAuditCounts(result);
     const auditLines = buildCitationAuditIssuePreview(result);
@@ -402,11 +418,11 @@ export async function handleSingleLoopAuditInTextCitations(params: {
             `Indice del ultimo bloque Reference en el documento: ${lastRefIdx >= 0 ? lastRefIdx : 'NO ENCONTRADO'}`,
             '',
             'PASO 1: Busca CADA fuente huerfana en internet con web_search (una busqueda por fuente, agrupadas si es posible).',
-            'PASO 2: Usa edit_document para anadir las referencias. Formato EXACTO:',
+            `PASO 2: Usa edit_document para anadir las referencias en formato ${styleProfile.label}. Formato EXACTO:`,
             '```',
             '{',
             '  "ops": [',
-            `    {"op":"insert","after":${lastRefIdx >= 0 ? lastRefIdx : '<ULTIMO_INDICE_REFERENCE>'},"block":{"type":"Reference","text":"<referencia APA 7 completa>"}}`,
+            `    {"op":"insert","after":${lastRefIdx >= 0 ? lastRefIdx : '<ULTIMO_INDICE_REFERENCE>'},"block":{"type":"Reference","text":"<referencia ${styleProfile.label} completa>"}}`,
             '  ]',
             '}',
             '```',
@@ -432,6 +448,7 @@ export function createSingleLoopToolDispatcher(params: {
     effectiveApiKey: string | undefined;
     disableEnrichment: boolean;
     referenceContentContext: string;
+    citationStyle: CitationStyle;
     webSearchPrimaryModel: WebSearchModelId | undefined;
     delegate: (call: ToolCall, blocks: any[], webSearchPrimaryModel: WebSearchModelId | undefined) => Promise<string>;
     warn: (message: string) => void;
@@ -461,9 +478,10 @@ export function createSingleLoopToolDispatcher(params: {
                 userMessage: params.intentMessage,
                 send: params.send,
                 sessionId: params.sessionId,
-                snapshotMessage,
-                info: params.info,
-            });
+                    snapshotMessage,
+                    info: params.info,
+                    citationStyle: params.citationStyle,
+                });
             params.setBlocks(result.blocks);
             if (result.modified) params.markModified();
             return result.message;
@@ -485,8 +503,9 @@ export function createSingleLoopToolDispatcher(params: {
                 disableEnrichment: params.disableEnrichment,
                 sessionId: params.sessionId,
                 snapshotMessage,
-                info: params.info,
-            });
+                    info: params.info,
+                    citationStyle: params.citationStyle,
+                });
             params.setBlocks(result.blocks);
             if (result.modified) params.markModified();
             return result.message;
@@ -497,6 +516,7 @@ export function createSingleLoopToolDispatcher(params: {
                 blocks: params.getBlocks() ?? [],
                 providerInput: params.providerInput,
                 userMessage: params.intentMessage,
+                citationStyle: params.citationStyle,
                 info: params.info,
             });
         }
@@ -505,6 +525,7 @@ export function createSingleLoopToolDispatcher(params: {
             const result = handleSingleLoopEnforceParentheticalCitations({
                 blocks: params.getBlocks() ?? [],
                 info: params.info,
+                citationStyle: params.citationStyle,
             });
             params.setBlocks(result.blocks);
             if (result.modified) params.markModified();

@@ -1,5 +1,6 @@
 import { guardAggregateToolContext } from './toolResultGuards';
 import type { ToolCall } from './plannerToolDeclarations';
+import type { CitationStyle } from '@/lib/citationStyle';
 
 export type LegacyNoToolsExitReason = 'no_tools_after_retry' | 'no_tools_after_hint' | 'no_tools_planned';
 
@@ -40,6 +41,7 @@ export async function resolveLegacyNoToolsRetry(params: {
         hasReferenceBlocks: boolean;
         hasDocument: boolean;
         editScope: any;
+        citationStyle?: CitationStyle;
         availableToolNames: Set<string>;
         callModel: any;
     }) => Promise<ToolCall[] | null | undefined>;
@@ -86,6 +88,7 @@ export async function resolveLegacyNoToolsRetry(params: {
         hasReferenceBlocks: params.hasReferenceBlocks,
         hasDocument: params.hasDocument,
         editScope: params.editScope,
+        citationStyle: params.plannerOptions?.citationStyle as CitationStyle | undefined,
         availableToolNames: params.availablePlannerToolNames,
         callModel: params.callModelForSummary,
     });

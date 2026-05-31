@@ -36,11 +36,12 @@ export async function planToolCallsWithRest(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
     const contents = buildGeminiContents([
         ...history,
-        { role: 'user', content: buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills) }
+        { role: 'user', content: buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle) }
     ]);
 
     const modelSequence = buildPlannerModelSequence(fallbackModels);
@@ -118,6 +119,7 @@ export async function planToolCallsWithCli(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
     const cliModels = buildGeminiCliOptions(fallbackModels);
@@ -130,7 +132,7 @@ export async function planToolCallsWithCli(
         enableGoogleSearch: false,
         failFastOnRateLimit: cliFallbackToApiEnabled,
     });
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle);
 
     try {
         const toolCalls: ToolCall[] = [];
@@ -194,9 +196,10 @@ export async function planToolCallsWithCopilot(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
-    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills);
+    const planningPrompt = buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle);
 
     try {
         const payload = await createCopilotChatCompletion({
@@ -248,10 +251,11 @@ export async function planToolCallsWithClaudeCode(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
     const planningPrompt = buildStaticJsonPlannerPrompt(
-        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills),
+        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle),
         availableTools,
     ) + '\nSin bloques de codigo, sin comillas envolventes, sin comentarios.';
     const systemPrompt = CLAUDE_CODE_STATIC_JSON_TOOL_PLANNER_SYSTEM_PROMPT;
@@ -290,10 +294,11 @@ export async function planToolCallsWithZai(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
     const planningPrompt = buildStaticJsonPlannerPrompt(
-        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills),
+        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle),
         availableTools,
     );
     const systemPrompt = STATIC_JSON_TOOL_PLANNER_SYSTEM_PROMPT;
@@ -367,10 +372,11 @@ export async function planToolCallsWithCodex(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
     const planningPrompt = buildStaticJsonPlannerPrompt(
-        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills),
+        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle),
         availableTools,
     );
     const systemPrompt = STATIC_JSON_TOOL_PLANNER_SYSTEM_PROMPT;
@@ -441,10 +447,11 @@ export async function planToolCallsWithOllama(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
     const planningPrompt = buildStaticJsonPlannerPrompt(
-        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills),
+        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle),
         availableTools,
     );
     const systemPrompt = STATIC_JSON_TOOL_PLANNER_SYSTEM_PROMPT;
@@ -481,10 +488,11 @@ export async function planToolCallsWithDeepSeek(
     disableEnrichment: boolean = false,
     skills?: import('@/lib/skills').Skill[],
     history: import('@/lib/llm').LLMMessage[] = [],
+    citationStyle: import('@/lib/citationStyle').CitationStyle = 'apa7',
 ): Promise<ToolCall[] | null> {
 
     const planningPrompt = buildStaticJsonPlannerPrompt(
-        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills),
+        buildPlanningPrompt(message, docTitle, toolContext, memoryContext, executedTools, docHeadings, blockCount, selectedText, disableEnrichment, skills, citationStyle),
         availableTools,
     );
     const systemPrompt = STATIC_JSON_TOOL_PLANNER_SYSTEM_PROMPT;
@@ -503,3 +511,4 @@ export async function planToolCallsWithDeepSeek(
         return null;
     }
 }
+

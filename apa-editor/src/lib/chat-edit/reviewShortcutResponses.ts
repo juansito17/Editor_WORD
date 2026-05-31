@@ -6,6 +6,7 @@ import {
 } from '@/lib/chat-edit/reviewReportUtils';
 import { addStep } from '@/lib/thinkingChain';
 import type { ThinkingChain } from '@/lib/thinkingChain';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
 export async function sendReviewShortcutResponse(params: {
     parentheticalCitationResult: any;
@@ -18,6 +19,7 @@ export async function sendReviewShortcutResponse(params: {
     chain: ThinkingChain;
     send: (data: object) => Promise<void>;
     getCurrentPendingItems: () => string[];
+    citationStyle?: CitationStyle;
 }): Promise<boolean> {
     const {
         parentheticalCitationResult,
@@ -31,8 +33,10 @@ export async function sendReviewShortcutResponse(params: {
         send,
         getCurrentPendingItems,
     } = params;
+    const style = normalizeCitationStyle(params.citationStyle);
+    const styleProfile = getCitationStyleProfile(style);
 
-    if (parentheticalCitationResult && !hasUnresolvedCitationAudit) {
+    if (style === 'apa7' && parentheticalCitationResult && !hasUnresolvedCitationAudit) {
         const modCount = parentheticalCitationResult.modifiedBlocks ?? 0;
         const explanation = modCount > 0
             ? `Converti las citas intratextuales al formato parentetico APA 7 (Autor, Año). Bloques modificados: ${modCount}.`
@@ -70,6 +74,7 @@ export async function sendReviewShortcutResponse(params: {
             citationCorrection: citationCorrectionResult,
             citationAudit: citationAuditResult,
             unusedReferences: furSummary,
+            citationStyle: style,
         });
         await send({
             reasoning_step: citReflect,
@@ -95,6 +100,7 @@ export async function sendReviewShortcutResponse(params: {
             referenceCorrection: referenceCorrectionResult,
             citationAudit: citationAuditResult,
             unusedReferences: furSummary,
+            citationStyle: style,
         });
         const auditFinalBlocks = (citationCorrectionResult as any)?.blocks ?? (referenceCorrectionResult as any)?.blocks ?? blocks;
         await send({
@@ -122,7 +128,10 @@ export async function sendReviewShortcutResponse(params: {
         await send({
             reasoning_step: refReflect,
             blocks: referenceCorrectionResult.blocks,
-            explanation: appendVerificationLimitations(referenceCorrectionResult.explanation, getCurrentPendingItems()),
+            explanation: appendVerificationLimitations(
+                referenceCorrectionResult.explanation || `Referencias revisadas en formato ${styleProfile.label}.`,
+                getCurrentPendingItems(),
+            ),
             referenceReview: referenceCorrectionResult,
         });
         return true;

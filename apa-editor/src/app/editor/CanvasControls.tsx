@@ -2,6 +2,8 @@ import React from 'react';
 import { Download, Loader2, Redo2, Undo2 } from 'lucide-react';
 
 interface CanvasToolbarProps {
+  citationStyleLabel?: string;
+  citationStyleShortLabel?: string;
   blockCount: number;
   commentCount: number;
   pendingCommentCount: number;
@@ -15,6 +17,8 @@ interface CanvasToolbarProps {
 }
 
 export function CanvasToolbar({
+  citationStyleLabel = 'APA 7',
+  citationStyleShortLabel = 'APA',
   blockCount,
   commentCount,
   pendingCommentCount,
@@ -29,7 +33,7 @@ export function CanvasToolbar({
   return (
     <div className="mb-5 flex w-full max-w-204 flex-col gap-3">
       <div className="flex items-center justify-between gap-4 max-md:flex-col max-md:items-start">
-        <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-indigo-400">Vista estructural APA 7</p>
+        <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-indigo-400">Vista estructural {citationStyleLabel}</p>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-xs text-slate-500 max-md:justify-start">
           <span>{blockCount} bloques</span>
           <span className="h-1 w-1 rounded-full bg-slate-300" />
@@ -37,7 +41,7 @@ export function CanvasToolbar({
           <span className="h-1 w-1 rounded-full bg-slate-300" />
           <span>{pendingCommentCount} pendientes</span>
           <span className="h-1 w-1 rounded-full bg-slate-300" />
-          <span>{referenceWarningCount} alertas APA</span>
+          <span>{referenceWarningCount} alertas {citationStyleShortLabel}</span>
         </div>
       </div>
 

@@ -3,6 +3,7 @@ import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
 import { createProvider } from '@/lib/llm/factory';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3.5-flash',
@@ -87,6 +88,7 @@ type InvokeCitationAiInput = {
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
     deepseekModel?: string;
+    citationStyle?: CitationStyle;
     signal?: AbortSignal;
 };
 
@@ -212,11 +214,18 @@ function buildJsonRepairPrompt(mode: CitationToolMode, rawResponse: string): str
     ].join('\n\n');
 }
 
-function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
+function buildCorrectionPrompt(blocks: any[], userMessage?: string, citationStyle: CitationStyle = 'apa7'): string {
     const context = buildCitationContext(blocks);
     const skill = findSkill('internal_citation_corrector');
+    const styleProfile = getCitationStyleProfile(citationStyle);
 
-    const instructions = skill?.body ?? [
+    const instructions = citationStyle === 'ieee' ? [
+        'Eres un revisor experto en citacion IEEE.',
+        'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la lista final de referencias.',
+        'Usa citas numericas entre corchetes: [1], [2], [3].',
+        'No uses ni generes citas APA autor-fecha como (Autor, año).',
+        'No modifiques la bibliografia final. Solo puedes sugerir cambios en bloques de texto.',
+    ].join('\n') : (skill?.body ?? [
         'Eres un revisor experto en citación APA 7.',
         'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
         'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
@@ -227,9 +236,10 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
         'No modifiques la bibliografía final. Solo puedes sugerir cambios en bloques de texto.',
         'Si una cita es ambigua y no puedes corregirla con suficiente confianza a partir de las referencias finales, déjala intacta y explícalo.',
         'No inventes referencias ni autores.',
-    ].join('\n');
+    ].join('\n'));
 
     return [
+        `Estilo activo: ${styleProfile.label}\n${styleProfile.promptRules}`,
         instructions,
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
         'Contexto del documento para revisar:',
@@ -237,11 +247,17 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string): string {
     ].filter(Boolean).join('\n\n');
 }
 
-function buildAuditPrompt(blocks: any[], userMessage?: string): string {
+function buildAuditPrompt(blocks: any[], userMessage?: string, citationStyle: CitationStyle = 'apa7'): string {
     const context = buildCitationContext(blocks);
     const skill = findSkill('internal_citation_auditor');
+    const styleProfile = getCitationStyleProfile(citationStyle);
 
-    const instructions = skill?.body ?? [
+    const instructions = citationStyle === 'ieee' ? [
+        'Eres un auditor experto en citacion IEEE.',
+        'Debes inspeccionar todas las citas numericas [n] del documento y compararlas contra la lista final de referencias.',
+        'Reporta citas sin referencia numerada y referencias numeradas no citadas.',
+        'No inventes referencias.',
+    ].join('\n') : (skill?.body ?? [
         'Eres un auditor experto en citación APA 7.',
         'Debes inspeccionar todas las citas intratextuales del documento y compararlas contra la bibliografía final.',
         'Debes contemplar casos complejos: autores corporativos, siglas, nombres institucionales largos, autores múltiples, et al., conectores en español e inglés y pequeñas variaciones de puntuación.',
@@ -253,9 +269,10 @@ function buildAuditPrompt(blocks: any[], userMessage?: string): string {
         'REGLA CRÍTICA — DOS DIRECCIONES:',
         '1. CITAS SIN REFERENCIA (huérfanas): busca cada cita parentética del texto (Autor, Año) y verifica que exista la referencia correspondiente en la bibliografía final. Si no existe, repórtala como issue.',
         '2. REFERENCIAS SIN CITA (referencias fantasma): verifica que cada referencia de la bibliografía final aparezca citada al menos una vez en el texto. Si no aparece, repórtala como issue.',
-    ].join('\n');
+    ].join('\n'));
 
     return [
+        `Estilo activo: ${styleProfile.label}\n${styleProfile.promptRules}`,
         instructions,
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
         'Contexto del documento para auditar:',
@@ -263,15 +280,23 @@ function buildAuditPrompt(blocks: any[], userMessage?: string): string {
     ].filter(Boolean).join('\n\n');
 }
 
-const CITATION_SYSTEM_PROMPT = 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido. Aplica política de CITAS INTRATEXTUALES: parentético por defecto (Autor, Año), usa "&" para dos autores y "et al." para tres o más autores. NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.';
+function getCitationSystemPrompt(citationStyle: CitationStyle): string {
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    return [
+        `Eres un asistente experto en ${styleProfile.promptLabel}. Debes devolver exclusivamente JSON valido.`,
+        styleProfile.promptRules,
+        'NOTA: Para portadas (TitlePage), usa siempre nombres en orden natural.',
+    ].join('\n');
+}
 
-async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexTextVerbosity, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId, deepseekModel, signal }: InternalInvokeCitationAiInput): Promise<string> {
+async function invokeCitationAi({ mode, blocks, provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, userMessage, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexTextVerbosity, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId, deepseekModel, citationStyle: rawCitationStyle, signal }: InternalInvokeCitationAiInput): Promise<string> {
+    const citationStyle = normalizeCitationStyle(rawCitationStyle);
     const prompt = mode === 'correct'
-        ? buildCorrectionPrompt(blocks, userMessage)
-        : buildAuditPrompt(blocks, userMessage);
+        ? buildCorrectionPrompt(blocks, userMessage, citationStyle)
+        : buildAuditPrompt(blocks, userMessage, citationStyle);
 
     const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexTextVerbosity, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId, deepseekModel });
-    return llm.complete(CITATION_SYSTEM_PROMPT, [{ role: 'user', content: prompt }], { signal });
+    return llm.complete(getCitationSystemPrompt(citationStyle), [{ role: 'user', content: prompt }], { signal });
 }
 
 async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCitationAiInput): Promise<T> {
@@ -281,7 +306,7 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
         const repairPrompt = buildJsonRepairPrompt(input.mode, raw);
         try {
             const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId, deepseekModel: input.deepseekModel });
-            const repairedRaw = await llm.complete(CITATION_SYSTEM_PROMPT, [{ role: 'user', content: repairPrompt }], { signal: input.signal });
+            const repairedRaw = await llm.complete(getCitationSystemPrompt(normalizeCitationStyle(input.citationStyle)), [{ role: 'user', content: repairPrompt }], { signal: input.signal });
             return parseAiJson<T>(repairedRaw);
         } catch {
             throw parseError;
@@ -292,7 +317,10 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
 export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput): Promise<CitationAiCorrectionResult> {
     // Always run the pure structural pass (first-mention rule, whitespace normalisation, etc.)
     // regardless of whether the AI model needs to run.
-    const pureResult = correctInTextCitations(input.blocks);
+    const citationStyle = normalizeCitationStyle(input.citationStyle);
+    const pureResult = citationStyle === 'apa7'
+        ? correctInTextCitations(input.blocks)
+        : { blocks: input.blocks };
 
     const internalInput: InternalInvokeCitationAiInput = { ...input, blocks: pureResult.blocks, mode: 'correct' };
     let parsed: { explanation?: string; updates?: CitationAiUpdate[] };
@@ -327,7 +355,9 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
     });
 
     // Run the pure pass on top of AI changes to normalise first-mention rule
-    const normalized = correctInTextCitations(updatedBlocks);
+    const normalized = citationStyle === 'apa7'
+        ? correctInTextCitations(updatedBlocks)
+        : { blocks: updatedBlocks };
 
     const netModifiedBlocks = countNetModifiedBlocks(input.blocks, normalized.blocks);
 
@@ -363,3 +393,4 @@ export const citationAiPromptBuilders = {
     buildCorrectionPrompt,
     buildAuditPrompt,
 };
+

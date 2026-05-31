@@ -1,6 +1,7 @@
 import React from 'react';
 import Image from 'next/image';
 import katex from 'katex';
+import type { CitationStyle } from '@/lib/citationStyle';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import {
   PAGE_CONTENT_WIDTH,
@@ -18,6 +19,7 @@ interface RenderDocumentBlockArgs {
   figureNum?: number;
   autoRefHeading?: boolean;
   diffPrevText?: string;
+  citationStyle?: CitationStyle;
 }
 
 function renderInline(text: string): React.ReactNode {
@@ -148,6 +150,19 @@ function renderInlineWithDiff(newText: string, oldText: string): React.ReactNode
   );
 }
 
+function toRoman(value: number): string {
+  const numerals: Array<[number, string]> = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+  let remaining = Math.max(1, Math.trunc(value));
+  let result = '';
+  for (const [amount, numeral] of numerals) {
+    while (remaining >= amount) {
+      result += numeral;
+      remaining -= amount;
+    }
+  }
+  return result;
+}
+
 export function renderDocumentBlock({
   block,
   index,
@@ -157,14 +172,16 @@ export function renderDocumentBlock({
   figureNum,
   autoRefHeading,
   diffPrevText,
+  citationStyle = 'apa7',
 }: RenderDocumentBlockArgs): React.ReactNode {
+  const isIeee = citationStyle === 'ieee';
   const ri = (text: string) =>
     diffPrevText !== undefined ? renderInlineWithDiff(text, diffPrevText) : renderInline(text);
 
   const base: React.CSSProperties = {
     fontFamily: "'Times New Roman', 'Times', serif",
-    fontSize: '12pt',
-    lineHeight: '2',
+    fontSize: isIeee ? '10pt' : '12pt',
+    lineHeight: isIeee ? '1.2' : '2',
     marginTop: 0,
     marginRight: 0,
     marginBottom: 0,
@@ -183,6 +200,21 @@ export function renderDocumentBlock({
       return <div key={index} style={{ height: '0px' }} />;
     case 'TitlePage': {
       const metadata = block.metadata || {};
+      if (isIeee) {
+        return (
+          <div key={index} style={{ ...base, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0 }}>
+            <p style={{ ...base, fontSize: '12pt', fontWeight: 'bold', textAlign: 'center', whiteSpace: 'pre-line' }}>
+              {renderTitlePageValue(metadata.title) || 'Untitled'}
+            </p>
+            <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
+              {renderTitlePageValue(metadata.author ?? metadata.authors) || ''}
+            </p>
+            <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
+              {renderTitlePageValue(metadata.affiliation ?? metadata.institution ?? metadata.university ?? metadata.organization) || ''}
+            </p>
+          </div>
+        );
+      }
       return (
         <div
           key={index}
@@ -230,7 +262,7 @@ export function renderDocumentBlock({
     case 'Title':
     case 'Heading1':
       return (
-        <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>
+        <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: isIeee ? 'left' : 'center' }}>
           {ri(block.text)}
         </p>
       );
@@ -244,7 +276,7 @@ export function renderDocumentBlock({
       return (
         <p
           key={index}
-          style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}
+          style={{ ...base, fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic', textAlign: 'left' }}
         >
           {ri(block.text)}
         </p>
@@ -253,14 +285,14 @@ export function renderDocumentBlock({
       const dot = block.text?.indexOf('. ');
       if (dot > -1) {
         return (
-          <p key={index} style={{ ...base, textIndent: '0.5in' }}>
+          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
             <span style={{ fontWeight: 'bold' }}>{ri(block.text.slice(0, dot + 1))}</span>
             {ri(block.text.slice(dot + 1))}
           </p>
         );
       }
       return (
-        <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: '0.5in' }}>
+        <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: isIeee ? 0 : '0.5in' }}>
           {ri(block.text)}
         </p>
       );
@@ -269,8 +301,8 @@ export function renderDocumentBlock({
       const dot = block.text?.indexOf('. ');
       if (dot > -1) {
         return (
-          <p key={index} style={{ ...base, textIndent: '0.5in' }}>
-            <span style={{ fontWeight: 'bold', fontStyle: 'italic' }}>
+          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
+            <span style={{ fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic' }}>
               {ri(block.text.slice(0, dot + 1))}
             </span>
             {ri(block.text.slice(dot + 1))}
@@ -280,7 +312,7 @@ export function renderDocumentBlock({
       return (
         <p
           key={index}
-          style={{ ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}
+          style={{ ...base, fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic', textIndent: isIeee ? 0 : '0.5in' }}
         >
           {ri(block.text)}
         </p>
@@ -295,6 +327,19 @@ export function renderDocumentBlock({
           : '';
       return (
         <div key={index}>
+          {isIeee ? (
+            <>
+              <p style={{ ...base, textAlign: 'justify' }}>
+                <strong>{block.metadata?.label || 'Abstract'}-</strong> {ri(block.text)}
+              </p>
+              {!block._isContinuation && keywordString && (
+                <p style={{ ...base, textAlign: 'justify' }}>
+                  <strong>Index Terms-</strong> {keywordString}
+                </p>
+              )}
+            </>
+          ) : (
+            <>
           {!block._isContinuation && (
             <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>
               {block.metadata?.label || 'Resumen'}
@@ -308,6 +353,8 @@ export function renderDocumentBlock({
               </em>{' '}
               {keywordString}
             </p>
+          )}
+            </>
           )}
         </div>
       );
@@ -516,7 +563,7 @@ export function renderDocumentBlock({
         </p>
       );
     case 'Reference': {
-      const referenceWarnings = block.metadata ? getReferenceCanvasWarnings(block.metadata) : [];
+      const referenceWarnings = getReferenceCanvasWarnings({ ...(block.metadata ?? {}), text: block.text }, citationStyle);
       let displayText = block.text ?? '';
 
       const urlToAppend =
@@ -540,7 +587,7 @@ export function renderDocumentBlock({
         <div key={index}>
           {autoRefHeading && (
             <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', marginBottom: 0 }}>
-              Referencias
+              {isIeee ? 'References' : 'Referencias'}
             </p>
           )}
           <p
@@ -591,9 +638,9 @@ export function renderDocumentBlock({
 
       const cellStyle: React.CSSProperties = {
         fontFamily: "'Times New Roman', Times, serif",
-        fontSize: '12pt',
-        lineHeight: '2',
-        padding: '3px 8px',
+        fontSize: isIeee ? '8pt' : '12pt',
+        lineHeight: isIeee ? '1.2' : '2',
+        padding: isIeee ? '2px 5px' : '3px 8px',
         verticalAlign: 'top',
         color: '#000',
         wordBreak: 'break-word',
@@ -657,7 +704,7 @@ export function renderDocumentBlock({
         .replace(/\*\*/g, '')
         .replace(/\*/g, '')
         .trim();
-      const displayTitle = rawTitle ? titleCaseAPA(rawTitle) : '';
+      const displayTitle = rawTitle ? (isIeee ? rawTitle.toUpperCase() : titleCaseAPA(rawTitle)) : '';
       const specificNotes: Array<{ sup: string; text: string }> = Array.isArray(
         block?.metadata?.specificNotes,
       )
@@ -667,10 +714,12 @@ export function renderDocumentBlock({
       return (
         <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
           {tableNum != null && !block._isContinuation && (
-            <p style={{ ...base, fontWeight: 'bold', marginBottom: 0 }}>Tabla {tableNum}</p>
+            <p style={{ ...base, fontWeight: 'bold', marginBottom: 0, textAlign: isIeee ? 'center' : 'left' }}>
+              {isIeee ? `TABLE ${toRoman(tableNum)}` : `Tabla ${tableNum}`}
+            </p>
           )}
           {displayTitle && (
-            <p style={{ ...base, fontStyle: 'italic', marginBottom: '4pt' }}>
+            <p style={{ ...base, fontStyle: isIeee ? 'normal' : 'italic', marginBottom: '4pt', textAlign: isIeee ? 'center' : 'left' }}>
               {renderInline(displayTitle)}
             </p>
           )}
@@ -729,7 +778,7 @@ export function renderDocumentBlock({
           </table>
           {block?.metadata?.note && (
             <p style={{ ...base, marginTop: '4pt' }}>
-              <em>Nota.</em>{' '}
+              {isIeee ? 'Note: ' : <><em>Nota.</em>{' '}</>}
               {renderInline(
                 String(block.metadata.note)
                   .replace(/^(Nota|Note)\.?\s*/i, '')
@@ -748,7 +797,7 @@ export function renderDocumentBlock({
               }}
             >
               <sup>
-                <em>{specificNote.sup}</em>
+                {isIeee ? specificNote.sup : <em>{specificNote.sup}</em>}
               </sup>{' '}
               {renderInline(specificNote.text)}
             </p>
@@ -781,8 +830,8 @@ export function renderDocumentBlock({
         metadata.note.startsWith('Error al generar');
       return (
         <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
-          {figureNum != null && <p style={{ ...base, fontWeight: 'bold' }}>Figura {figureNum}</p>}
-          {metadata.title && (
+          {!isIeee && figureNum != null && <p style={{ ...base, fontWeight: 'bold' }}>Figura {figureNum}</p>}
+          {!isIeee && metadata.title && (
             <p style={{ ...base, fontStyle: 'italic' }}>
               {String(metadata.title).replace(/^Figura\s+\d+[\.:]?\s*/i, '').trim()}
             </p>
@@ -813,7 +862,13 @@ export function renderDocumentBlock({
           )}
           {metadata.note && !isErrorFigure && (
             <p style={{ ...base }}>
-              <em>Nota.</em> {renderInline(String(metadata.note).replace(/^(Nota|Note)\.?\s*/i, ''))}
+              {isIeee ? 'Note: ' : <><em>Nota.</em> </>}
+              {renderInline(String(metadata.note).replace(/^(Nota|Note)\.?\s*/i, ''))}
+            </p>
+          )}
+          {isIeee && metadata.title && figureNum != null && (
+            <p style={{ ...base, textAlign: 'center' }}>
+              Fig. {figureNum}. {String(metadata.title).replace(/^(Figura|Figure|Fig\.)\s+\d+[\.:]?\s*/i, '').trim()}
             </p>
           )}
         </div>
@@ -873,6 +928,7 @@ export function renderDocumentBlock({
           allBlocks,
           blockHeights,
           tableNum,
+          citationStyle,
         });
       }
 
@@ -893,7 +949,7 @@ export function renderDocumentBlock({
       }
 
       return (
-        <p key={index} style={{ ...base, textIndent: block._isContinuation ? 0 : '0.5in' }}>
+        <p key={index} style={{ ...base, textAlign: isIeee ? 'justify' : undefined, textIndent: isIeee || block._isContinuation ? 0 : '0.5in' }}>
           {ri(block.text)}
         </p>
       );

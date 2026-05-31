@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { generateApaDocxBuffer } from '@/lib/docxGenerator';
+import { generateDocxBuffer } from '@/lib/docxGenerator';
+import { getCitationStyleProfile, normalizeCitationStyle } from '@/lib/citationStyle';
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -7,20 +8,22 @@ function getErrorMessage(error: unknown): string {
 
 export async function POST(req: Request) {
     try {
-        const { blocks = [], comments } = await req.json();
+        const { blocks = [], comments, citationStyle: rawCitationStyle } = await req.json();
+        const citationStyle = normalizeCitationStyle(rawCitationStyle);
+        const citationStyleProfile = getCitationStyleProfile(citationStyle);
 
         if (!blocks || blocks.length === 0) {
             return NextResponse.json({ error: 'Blocks array is required' }, { status: 400 });
         }
 
         const buffer = Array.isArray(comments)
-            ? await generateApaDocxBuffer(blocks, comments)
-            : await generateApaDocxBuffer(blocks);
+            ? await generateDocxBuffer(blocks, comments, { citationStyle })
+            : await generateDocxBuffer(blocks, undefined, { citationStyle });
 
         return new Response(new Uint8Array(buffer), {
             headers: {
                 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                'Content-Disposition': 'attachment; filename="Documento_APA7.docx"',
+                'Content-Disposition': `attachment; filename="Documento_${citationStyleProfile.fileSuffix}.docx"`,
             },
             status: 200,
         });

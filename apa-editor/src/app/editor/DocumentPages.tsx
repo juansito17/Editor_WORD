@@ -20,6 +20,7 @@ interface DocumentPagesProps {
   focusedReferenceWarningBlockIndex: number | null;
   changedBlockTexts: Map<number, string>;
   autoResolvedIds: Set<string>;
+  citationStyleLabel?: string;
   renderBlock: (
     block: any,
     index: number,
@@ -63,11 +64,13 @@ export function DocumentPages({
   focusedReferenceWarningBlockIndex,
   changedBlockTexts,
   autoResolvedIds,
+  citationStyleLabel = 'APA 7',
   renderBlock,
   onSelectComment,
   onSolveComment,
   onCompleteComment,
 }: DocumentPagesProps) {
+  const isIeee = citationStyleLabel.toLowerCase() === 'ieee';
   if (!result?.blocks) {
     return (
       <div className="w-full max-w-204 pb-12" data-testid="empty-canvas">
@@ -80,7 +83,7 @@ export function DocumentPages({
               </span>
               <p className="text-base font-semibold text-slate-500">El lienzo esta listo</p>
               <p className="mt-1 max-w-sm text-sm text-slate-400">
-                Sube contenido o pega texto base para previsualizar el documento con estructura APA 7.
+                Sube contenido o pega texto base para previsualizar el documento con estructura {citationStyleLabel}.
               </p>
             </div>
           </div>
@@ -166,7 +169,7 @@ export function DocumentPages({
           <div className="flex flex-col items-center gap-3">
             <div className="flex w-204 items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
               <span>Pagina {pageIndex + 1}</span>
-              <span>Carta · APA 7</span>
+              <span>Carta - {citationStyleLabel}</span>
             </div>
           <div
             className="relative min-h-264 w-204 shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)]"
@@ -207,7 +210,11 @@ export function DocumentPages({
             </div>
 
             <div className="w-full text-neutral-800 relative">
-              <div className="space-y-0">
+              <div
+                className="space-y-0"
+                data-layout={isIeee ? 'ieee-two-column' : 'single-column'}
+                style={isIeee ? { columnCount: 2, columnGap: '0.24in' } : undefined}
+              >
                 {pageBlocks.map((block, index) => {
                   const globalIdx = resolveRenderedBlockIndex(block, pageBlocks, result.blocks);
                   const isHighlighted = highlightedBlocks.has(globalIdx);
@@ -249,7 +256,11 @@ export function DocumentPages({
                         : undefined;
 
                   return (
-                    <div key={`blk-container-${pageIndex}-${index}`} className="relative group">
+                    <div
+                      key={`blk-container-${pageIndex}-${index}`}
+                      className="relative group"
+                      style={isIeee && ['TitlePage', 'Abstract'].includes(block.type) ? { breakAfter: 'avoid', breakInside: 'avoid', columnSpan: 'all' as any } : undefined}
+                    >
                       {commentsInBlock.length > 0 && (
                         <div className="absolute -left-12 top-2 flex flex-col gap-1 z-20">
                           {commentsInBlock.map(comment => (

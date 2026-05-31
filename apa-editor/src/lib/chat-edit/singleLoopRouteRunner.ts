@@ -1,6 +1,7 @@
 import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { EditScope, SectionInfo } from '@/lib/prompts';
+import type { CitationStyle } from '@/lib/citationStyle';
 import { runAndFinalizeSingleLoop } from './singleLoopFinalResponse';
 import { buildSingleLoopRuntime, buildSingleLoopToolDispatcher } from './singleLoopRuntime';
 import type { TaskType } from '@/lib/taskClassifier';
@@ -24,6 +25,7 @@ export async function runSingleLoopRoutePath(params: {
     recentHistory: Array<{ role: string; content: string }>;
     complexity: string;
     providerGenerationConfig: any;
+    citationStyle: CitationStyle;
     bodyApiKey?: string;
     send: (data: object) => Promise<void>;
     disableEnrichment: boolean;
@@ -64,6 +66,7 @@ export async function runSingleLoopRoutePath(params: {
         recentHistory: params.recentHistory,
         complexity: params.complexity,
         providerGenerationConfig: params.providerGenerationConfig,
+        citationStyle: params.citationStyle,
     });
 
     const boundExecuteTool = buildSingleLoopToolDispatcher({
@@ -83,6 +86,7 @@ export async function runSingleLoopRoutePath(params: {
         effectiveApiKey: params.effectiveApiKey,
         disableEnrichment: params.disableEnrichment,
         referenceContentContext: params.referenceContentContext,
+        citationStyle: params.citationStyle,
         webSearchPrimaryModel: params.webSearchPrimaryModel,
         executeTool: params.executeTool,
         docTitle: params.docTitle,
@@ -112,6 +116,7 @@ export async function runSingleLoopRoutePath(params: {
             mode: singleLoopRuntime.loopMode,
             reviewOnly: params.reviewOnly,
             planOnly: params.planOnly,
+            citationStyle: params.citationStyle,
         },
         blocks: params.blocks!,
         getBlocksModifiedByTools: () => blocksModifiedByTools,

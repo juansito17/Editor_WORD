@@ -1,3 +1,5 @@
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+
 export function resolveCodexToken(bodyCodexToken: unknown): string | undefined {
     return typeof bodyCodexToken === 'string'
         ? bodyCodexToken.trim() || process.env.OPENAI_CODEX_TOKEN?.trim() || undefined
@@ -45,9 +47,11 @@ export function buildApprovedPlanInstruction(params: {
     ].filter(Boolean).join('\n');
 }
 
-export function buildChatImageNote(chatImages: unknown): string {
+export function buildChatImageNote(chatImages: unknown, citationStyle?: CitationStyle): string {
     if (!Array.isArray(chatImages) || chatImages.length === 0) return '';
-    return `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analizalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las paginas (si el usuario pide logo en encabezado, header, membrete o en todas las paginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automaticamente ese token por el base64 real. NO usa Generador_de_Graficas para insertar imagenes adjuntas. Ejemplos: Figure->{"type":"Figure","metadata":{"title":"Titulo","src":"__ATTACHED_IMAGE_0__","note":"Nota APA 7."}} | HeaderImage->{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`;
+    const styleProfile = getCitationStyleProfile(normalizeCitationStyle(citationStyle));
+    const figureNote = styleProfile.value === 'ieee' ? 'Note.' : 'Nota.';
+    return `\n[El usuario ha adjuntado ${chatImages.length} imagen${chatImages.length > 1 ? 'es' : ''}. Analizalas visualmente y responde en base a su contenido. Para insertar la imagen en el CUERPO del documento, crea un bloque Figure con src: "__ATTACHED_IMAGE_0__". Para insertar la imagen en el ENCABEZADO de todas las paginas (si el usuario pide logo en encabezado, header, membrete o en todas las paginas), crea un bloque HeaderImage con src: "__ATTACHED_IMAGE_0__". El servidor reemplaza automaticamente ese token por el base64 real. NO usa Generador_de_Graficas para insertar imagenes adjuntas. Ejemplo ${styleProfile.label}: Figure->{"type":"Figure","metadata":{"title":"Titulo","src":"__ATTACHED_IMAGE_0__","note":"${figureNote}"}} | HeaderImage->{"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","width":90}}]`;
 }
 
 export function normalizeCodexNativeWebSearchOptions(params: {

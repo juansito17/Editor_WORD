@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateApaDocxBuffer, parseReferenceText } from '../src/lib/docxGenerator';
+import { generateApaDocxBuffer, generateDocxBuffer, parseReferenceText } from '../src/lib/docxGenerator';
 import JSZip from 'jszip';
 import { readEmbeddedEditorState } from '../src/lib/docxEmbeddedState';
 
@@ -167,6 +167,95 @@ describe('docxGenerator', () => {
         expect(bibliographyXml).toContain('<b:Volume>12</b:Volume>');
         expect(bibliographyXml).toContain('<b:Issue>3</b:Issue>');
         expect(bibliographyXml).toContain('<b:Pages>45-67</b:Pages>');
+    });
+
+    it('should export IEEE references as numbered plain paragraphs without APA bibliography fields', async () => {
+        const blocks = [
+            { type: 'Paragraph', text: 'Evidence appears in prior work [1].' },
+            {
+                type: 'Reference',
+                text: 'A. Smith, "Paper title," Journal, 2020.',
+                metadata: { type: 'JournalArticle', author: 'Smith, A.', year: '2020', title: 'Paper title', journal: 'Journal' },
+            },
+        ];
+
+        const buffer = await generateDocxBuffer(blocks, undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('References');
+        expect(documentXml).toContain('[1] A. Smith');
+        expect(documentXml).not.toContain('APASeventhEdition.xsl');
+    });
+
+    it('should export IEEE references in citation order and append uncited references last', async () => {
+        const blocks = [
+            { type: 'Paragraph', text: 'Second source is cited first [2], then the first source [1].' },
+            {
+                type: 'Reference',
+                text: '[1] A. Alpha, "Alphabetic first," Journal, 2020.',
+                metadata: { title: 'Alphabetic first' },
+            },
+            {
+                type: 'Reference',
+                text: '[2] Z. Zulu, "Cited first," Conference, 2021.',
+                metadata: { title: 'Cited first' },
+            },
+            {
+                type: 'Reference',
+                text: 'M. Middle, "Uncited," Report, 2022.',
+                metadata: { title: 'Uncited' },
+            },
+        ];
+
+        const buffer = await generateDocxBuffer(blocks, undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const contentTypesXml = await zip.file('[Content_Types].xml')!.async('string');
+
+        expect(documentXml).toContain('References');
+        expect(documentXml.indexOf('[1] Z. Zulu')).toBeLessThan(documentXml.indexOf('[2] A. Alpha'));
+        expect(documentXml.indexOf('[2] A. Alpha')).toBeLessThan(documentXml.indexOf('[3] M. Middle'));
+        expect(documentXml).not.toContain('Bibliography');
+        expect(contentTypesXml).not.toContain('bibliography');
+        expect(await zip.file('customXml/item1.xml')?.async('string')).toBeUndefined();
+    });
+
+    it('should render IEEE body formatting without APA paragraph rules', async () => {
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const blocks = [
+            { type: 'TitlePage', metadata: { title: 'IEEE Paper Title', author: 'A. Author', affiliation: 'IEEE University', lang: 'en' } },
+            { type: 'Abstract', text: 'This paper summarizes the contribution [1].', metadata: { keywords: ['formatting', 'IEEE'] } },
+            { type: 'Heading1', text: 'Introduction' },
+            { type: 'Paragraph', text: 'Body text keeps numeric citations as plain IEEE citations [1].' },
+            { type: 'Table', text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |', metadata: { title: 'Table 1. Results' } },
+            { type: 'Figure', text: '', metadata: { title: 'Figure 1. Architecture', src: sampleBase64 } },
+            { type: 'Reference', text: '[1] A. Author, "Paper title," Journal, 2024.' },
+        ];
+
+        const buffer = await generateDocxBuffer(blocks, undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Abstract-');
+        expect(documentXml).toContain('Index Terms-');
+        expect(documentXml).toContain('TABLE I');
+        expect(documentXml).toContain('RESULTS');
+        expect(documentXml).toContain('Fig. 1. Architecture');
+        expect(documentXml).toContain('Body text keeps numeric citations as plain IEEE citations [1].');
+        expect(documentXml).not.toContain('CITATION Ref');
+        expect(documentXml).toContain('<w:sz w:val="20"/>');
+        expect(documentXml).toContain('<w:spacing w:after="0" w:before="0" w:line="240"');
+        expect(documentXml).toContain('<w:jc w:val="both"/>');
+        expect(documentXml).toContain('<w:type w:val="continuous"/>');
+        expect(documentXml).toContain('<w:cols w:num="1"/>');
+        expect(documentXml).toContain('<w:cols w:num="2" w:space="360"/>');
+        expect(documentXml.indexOf('<w:cols w:num="1"/>')).toBeLessThan(documentXml.lastIndexOf('<w:cols w:num="2" w:space="360"/>'));
+        expect(documentXml).not.toContain('<w:cols w:num="2" w:space="360"/><w:type w:val="continuous"/>');
+        expect(documentXml).toMatch(/TABLE I[\s\S]{0,500}<w:sz w:val="16"/);
+        expect(documentXml).toMatch(/<w:sz w:val="16"[\s\S]{0,500}Metric/);
+        expect(documentXml).toMatch(/<w:tblBorders>[\s\S]*<w:top w:val="none"[\s\S]*<w:insideH w:val="none"[\s\S]*<w:insideV w:val="none"/);
+        expect(documentXml).not.toMatch(/Body text keeps numeric citations[\s\S]{0,900}<w:ind[^>]*w:firstLine="720"/);
     });
 
     it('should embed the complete editor JSON state for lossless DOCX re-import', async () => {

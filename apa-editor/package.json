@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "dev:verbose": "cross-env VERBOSE=true next dev",
+    "benchmark:deepseek-ast": "node scripts/benchmark-deepseek-ast.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",

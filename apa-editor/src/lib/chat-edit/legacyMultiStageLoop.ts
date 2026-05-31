@@ -23,6 +23,7 @@ import { checkNoProgressWarning, recordToolCallResults } from '@/lib/loopDetecti
 import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { getSkillComplexity } from '@/lib/taskClassifier';
+import type { CitationStyle } from '@/lib/citationStyle';
 
 export async function runLegacyMultiStageLoop(params: {
     loopCount: number;
@@ -35,6 +36,7 @@ export async function runLegacyMultiStageLoop(params: {
     providerGenerationConfig: any;
     effectiveApiKey?: string;
     bodyApiKey?: string;
+    citationStyle: CitationStyle;
     memoryContext: string;
     docHeadings: string[];
     blocks: any[] | null | undefined;
@@ -169,6 +171,7 @@ export async function runLegacyMultiStageLoop(params: {
             providerGenerationConfig: params.providerGenerationConfig,
             effectiveApiKey: params.effectiveApiKey,
             bodyApiKey: params.bodyApiKey,
+            citationStyle: params.citationStyle,
             memoryContext: params.memoryContext,
             docHeadings: params.docHeadings,
             blockCount: blocks?.length,
@@ -331,6 +334,7 @@ export async function runLegacyMultiStageLoop(params: {
             sessionId: params.sessionId,
             webSearchBackend: params.webSearchBackend,
             zaiApiKey: params.bodyApiKey,
+            citationStyle: params.citationStyle,
             send: params.send,
             executeTool,
             runCitationCorrectionWithAi,
@@ -389,6 +393,7 @@ export async function runLegacyMultiStageLoop(params: {
                     sessionId: params.sessionId,
                     webSearchBackend: params.webSearchBackend,
                     zaiApiKey: params.bodyApiKey,
+                    citationStyle: params.citationStyle,
                 },
             ),
         });

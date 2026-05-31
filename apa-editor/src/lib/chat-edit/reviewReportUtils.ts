@@ -1,4 +1,5 @@
 import { normalizeSpacing } from '@/lib/document-ops/applyOps';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
 export function buildVerificationPendingItems(params: {
     referenceCount: number;
@@ -9,8 +10,10 @@ export function buildVerificationPendingItems(params: {
     citationCorrectionDone: boolean;
     auditInTextCitationRequested: boolean;
     citationAuditDone: boolean;
+    citationStyle?: CitationStyle;
 }): string[] {
     const pending: string[] = [];
+    const styleProfile = getCitationStyleProfile(normalizeCitationStyle(params.citationStyle));
     if (
         params.referenceCount > 0
         && params.fetchedReferenceEndIndex > 0
@@ -19,7 +22,7 @@ export function buildVerificationPendingItems(params: {
         pending.push(`Solo se leyeron ${params.fetchedReferenceEndIndex}/${params.referenceCount} referencias; no afirmes auditoria completa de fuentes.`);
     }
     if (params.referenceCorrectionRequested && !params.referenceCorrectionDone) {
-        pending.push('La correccion final de referencias APA 7 quedo pendiente.');
+        pending.push(`La correccion final de referencias ${styleProfile.label} quedo pendiente.`);
     }
     if (params.correctInTextCitationRequested && !params.citationCorrectionDone) {
         pending.push('La correccion de citas intratextuales quedo pendiente.');
@@ -136,8 +139,11 @@ export function buildCombinedReviewExplanation(params: {
     citationCorrection?: ReviewChangeSummary | null;
     citationAudit?: CitationAuditSummary | null;
     unusedReferences?: { deletedCount: number; total: number; details: string[] } | null;
+    citationStyle?: CitationStyle;
 }): string {
     const sections: string[] = [];
+    const style = normalizeCitationStyle(params.citationStyle);
+    const styleProfile = getCitationStyleProfile(style);
 
     if (params.unusedReferences && params.unusedReferences.details.length > 0) {
         const { deletedCount, total, details } = params.unusedReferences;
@@ -157,7 +163,7 @@ export function buildCombinedReviewExplanation(params: {
         if (changed > 0) {
             const details = extractChangeDetails(params.referenceCorrection.updates ?? [], 10);
             sections.push([
-                `Referencias: se aplicaron ajustes APA 7 en ${changed} ${pluralizeEs(changed, 'bloque')}.`,
+                `Referencias: se aplicaron ajustes ${styleProfile.label} en ${changed} ${pluralizeEs(changed, 'bloque')}.`,
                 ...details,
                 changed > 10 ? `  ...y ${changed - 10} ${pluralizeEs(changed - 10, 'bloque')} mas.` : '',
             ].filter(Boolean).join('\n'));
@@ -173,18 +179,18 @@ export function buildCombinedReviewExplanation(params: {
             const aiUpdateCount = Array.isArray(params.citationCorrection.updates) ? params.citationCorrection.updates.length : 0;
             const autoCount = changed - aiUpdateCount;
             const note = details.length === 0
-                ? '  (Cambios automaticos: normalizacion de puntuacion, espacios y formato APA basico)'
+                ? `  (Cambios automaticos: normalizacion de puntuacion, espacios y formato ${styleProfile.label} basico)`
                 : autoCount > 0
                     ? `  (+ ${autoCount} ${pluralizeEs(autoCount, 'bloque')} con ajustes automaticos de formato)`
                     : '';
             sections.push([
-                `Citas intratextuales: se normalizo el formato APA 7 en ${changed} ${pluralizeEs(changed, 'bloque')}.`,
+                `Citas intratextuales: se normalizo el formato ${styleProfile.label} en ${changed} ${pluralizeEs(changed, 'bloque')}.`,
                 ...details,
                 note,
                 changed > 10 && details.length > 0 ? `  ...y ${changed - 10} ${pluralizeEs(changed - 10, 'bloque')} mas en total.` : '',
             ].filter(Boolean).join('\n'));
         } else {
-            sections.push('Citas intratextuales: se reviso el formato APA 7 y no se requirieron cambios de texto.');
+            sections.push(`Citas intratextuales: se reviso el formato ${styleProfile.label} y no se requirieron cambios de texto.`);
         }
     }
 

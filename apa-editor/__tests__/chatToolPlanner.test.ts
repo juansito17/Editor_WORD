@@ -863,6 +863,29 @@ describe('chat tool planner', () => {
         )).toBe(false);
     });
 
+    it('should keep whole-document style conversion out of references-only scope', async () => {
+        const { classifyEditScopeLLM } = await import('../src/lib/chat-edit/taskIntentUtils');
+        const callModel = vi.fn().mockResolvedValue('full');
+
+        await expect(classifyEditScopeLLM('pasalo a IEEE', 235, callModel)).resolves.toBe('full');
+        expect(callModel).toHaveBeenCalledOnce();
+        expect(callModel.mock.calls[0][1]).toContain('pasalo a IEEE');
+    });
+
+    it('should not expose internal tool banners in user-facing correction summaries', async () => {
+        const { summarizeToolResultForUser } = await import('../src/lib/chat-edit/editLoopRunner');
+        const { stripInternalToolOutput } = await import('../src/lib/chat-edit/singleLoopFinalResponse');
+        const toolOutput = [
+            '━━━ HERRAMIENTA: correct_references ━━━',
+            'Resultado: 12 referencias ajustadas.',
+            'Explicacion: Se normalizo la bibliografia a IEEE.',
+            '━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
+        ].join('\n');
+
+        expect(summarizeToolResultForUser(toolOutput)).toBe('12 referencias ajustadas.');
+        expect(stripInternalToolOutput(`Se aplicaron cambios:\n\n${toolOutput}`)).not.toContain('HERRAMIENTA');
+    });
+
     it('should flag suspicious reference URL domain swaps when the original active URL is replaced', async () => {
         const {
             analyzeReferenceUrlDomainChanges,

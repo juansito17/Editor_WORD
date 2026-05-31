@@ -1,3 +1,6 @@
+import { normalizeCitationStyle, type CitationStyle } from './citationStyle';
+import { referenceHasIeeeNumber } from './ieeeReferences';
+
 export type ReferenceReviewInput = {
     type?: string;
     title?: string;
@@ -53,7 +56,20 @@ export function requiresReferenceReview(reference: ReferenceReviewInput): boolea
     return Object.values(flags).some(Boolean);
 }
 
-export function getReferenceCanvasWarnings(reference: ReferenceReviewInput): string[] {
+export function getReferenceCanvasWarnings(reference: ReferenceReviewInput, citationStyle: CitationStyle = 'apa7'): string[] {
+    if (normalizeCitationStyle(citationStyle) === 'ieee') {
+        const warnings: string[] = [];
+        if (!referenceHasIeeeNumber(reference as any)) {
+            warnings.push('Revisar referencia IEEE: falta numeración [n].');
+        }
+        if (!reference.text || reference.text.trim().length < 30) {
+            warnings.push('Revisar referencia IEEE: el texto parece incompleto.');
+        }
+        if (getReferenceReviewFlags(reference).missingUrl) {
+            warnings.push('Advertencia: esta referencia no tiene una URL o DOI verificable.');
+        }
+        return warnings;
+    }
     const flags = getReferenceReviewFlags(reference);
     const warnings: string[] = [];
 

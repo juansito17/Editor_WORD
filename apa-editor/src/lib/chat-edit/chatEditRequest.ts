@@ -1,4 +1,5 @@
 import { warn } from '@/lib/logger';
+import { normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 import { resolveCodexToken, resolveGithubToken } from './requestContextUtils';
 
 export async function parseChatEditRequest(req: Request): Promise<{
@@ -44,6 +45,7 @@ export async function parseChatEditRequest(req: Request): Promise<{
     deepseekModel: any;
     chatMode: any;
     approvedPlan: any;
+    citationStyle: CitationStyle;
 }> {
     const body = await req.json();
     const {
@@ -87,7 +89,9 @@ export async function parseChatEditRequest(req: Request): Promise<{
         deepseekModel,
         chatMode,
         approvedPlan,
+        citationStyle: rawCitationStyle,
     } = body;
+    const citationStyle = normalizeCitationStyle(rawCitationStyle);
 
     const codexToken = resolveCodexToken(bodyCodexToken);
     const githubToken = resolveGithubToken(requestGithubToken);
@@ -138,5 +142,6 @@ export async function parseChatEditRequest(req: Request): Promise<{
         deepseekModel,
         chatMode,
         approvedPlan,
+        citationStyle,
     };
 }

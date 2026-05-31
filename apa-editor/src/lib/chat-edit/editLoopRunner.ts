@@ -1,6 +1,7 @@
 import { warn, info } from '@/lib/logger';
 import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '@/lib/llm';
+import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall, ToolDeclaration } from '@/lib/chat-edit/plannerToolDeclarations';
 import { normalizePlannerTextArg } from '@/lib/chat-edit/plannerToolDeclarations';
 import { buildCumulativePlannerOpsExplanation, isTerminalLocalEditRound } from '@/lib/chat-edit/plannerRuntimeUtils';
@@ -40,6 +41,37 @@ export interface RunEditLoopParams {
     reviewOnly?: boolean;
     /** Modo plan: investigar y proponer una edicion aprobable sin aplicarla. */
     planOnly?: boolean;
+    citationStyle?: CitationStyle;
+}
+
+export function summarizeToolResultForUser(result: string): string {
+    const lines = result
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line && !line.includes('HERRAMIENTA:') && !isToolSeparatorLine(line));
+
+    const resultLine = lines.find(line => line.toLowerCase().startsWith('resultado:'));
+    if (resultLine) return textAfterFirstColon(resultLine);
+
+    const explanationLine = lines.find(line => line.toLowerCase().startsWith('explicacion:'));
+    if (explanationLine) return textAfterFirstColon(explanationLine);
+
+    return lines[0] ?? result.slice(0, 120).trim();
+}
+
+function textAfterFirstColon(line: string): string {
+    const colonIndex = line.indexOf(':');
+    return colonIndex >= 0 ? line.slice(colonIndex + 1).trim() : line.trim();
+}
+
+function isToolSeparatorLine(line: string): boolean {
+    const compact = line.trim();
+    return compact.length >= 8
+        && !compact.includes(':')
+        && !Array.from(compact).some(char => {
+            const code = char.charCodeAt(0);
+            return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+        });
 }
 
 export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoopResult> {
@@ -69,7 +101,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
     // In text mode, append tool descriptions to system prompt
     const effectiveSystem = isTextMode
-        ? systemPrompt + buildTextToolDescriptions(tools)
+        ? systemPrompt + buildTextToolDescriptions(tools, params.citationStyle)
         : systemPrompt;
 
     let loopCount = 0;
@@ -576,8 +608,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 // Registrar resultado de herramientas de corrección para el resumen final
                 if (status === 'ok' && specializedToolNames.has(call.name)) {
                     // Extraer primera línea útil del resultado (sin prefijos de error)
-                    const firstLine = result.split('\n').find(l => l.trim().length > 0) ?? result.slice(0, 120);
-                    toolResultLog.push({ name: call.name, summary: firstLine.trim() });
+                    toolResultLog.push({ name: call.name, summary: summarizeToolResultForUser(result) });
                 }
 
                 resultBlocks.push([
@@ -703,8 +734,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 }
                 // Registrar resultado de herramientas de corrección para el resumen final
                 if (correctionToolNames.has(call.name)) {
-                    const firstLine = result.split('\n').find(l => l.trim().length > 0) ?? result.slice(0, 120);
-                    toolResultLog.push({ name: call.name, summary: firstLine.trim() });
+                    toolResultLog.push({ name: call.name, summary: summarizeToolResultForUser(result) });
                 }
 
                 functionResponseParts.push({

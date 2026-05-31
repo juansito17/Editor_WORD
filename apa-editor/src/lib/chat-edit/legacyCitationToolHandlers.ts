@@ -8,6 +8,7 @@ import {
 } from './reviewReportUtils';
 import { normalizeSpacing } from '@/lib/document-ops/applyOps';
 import { logToolCall } from './toolLogger';
+import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall } from './plannerToolDeclarations';
 import {
     appendLegacyToolContext,
@@ -21,11 +22,34 @@ export function handleLegacyParentheticalCitationTool(params: {
     toolContextStr: string;
     executedToolNames: string[];
     executedToolKeys: Set<string>;
+    citationStyle: CitationStyle;
 }): {
     blocks: any[];
     parentheticalCitationResult: ReturnType<typeof enforceParentheticalInTextCitations>;
     toolContextStr: string;
 } {
+    if (params.citationStyle !== 'apa7') {
+        return {
+            blocks: params.blocks ?? [],
+            parentheticalCitationResult: {
+                blocks: params.blocks ?? [],
+                modifiedBlocks: 0,
+                modifiedCitations: 0,
+            } as ReturnType<typeof enforceParentheticalInTextCitations>,
+            toolContextStr: appendLegacyToolContext({
+                toolContextStr: params.toolContextStr,
+                call: params.call,
+                entry: formatLegacyToolContextEntry({
+                    toolName: params.call.name,
+                    lines: [
+                        'Herramienta omitida: enforce_parenthetical_citations es exclusiva de APA 7. En IEEE usa correct_in_text_citations para producir citas numericas [n].',
+                    ],
+                }),
+                executedToolNames: params.executedToolNames,
+                executedToolKeys: params.executedToolKeys,
+            }),
+        };
+    }
     const startedAt = Date.now();
     const parentheticalCitationResult = enforceParentheticalInTextCitations(params.blocks ?? []);
     const blocks = parentheticalCitationResult.blocks;
@@ -63,6 +87,7 @@ export async function handleLegacyAuditInTextCitationsTool<TCitationAuditResult>
     executedToolNames: string[];
     executedToolKeys: Set<string>;
     runCitationAuditWithAi: (params: any) => Promise<TCitationAuditResult>;
+    citationStyle: CitationStyle;
 }): Promise<{
     citationAuditResult: TCitationAuditResult;
     toolContextStr: string;
@@ -72,6 +97,7 @@ export async function handleLegacyAuditInTextCitationsTool<TCitationAuditResult>
         blocks: params.blocks ?? [],
         ...params.llmToolProviderInput,
         userMessage: params.userMessage,
+        citationStyle: params.citationStyle,
     });
     logToolCall(
         params.call.name,
@@ -110,6 +136,7 @@ export async function handleLegacyCorrectInTextCitationsTool<TCitationCorrection
     executedToolNames: string[];
     executedToolKeys: Set<string>;
     runCitationCorrectionWithAi: (params: any) => Promise<TCitationCorrectionResult>;
+    citationStyle: CitationStyle;
 }): Promise<{
     blocks: any[];
     citationCorrectionResult: TCitationCorrectionResult;
@@ -120,6 +147,7 @@ export async function handleLegacyCorrectInTextCitationsTool<TCitationCorrection
         blocks: params.blocks ?? [],
         ...params.llmToolProviderInput,
         userMessage: params.userMessage,
+        citationStyle: params.citationStyle,
     });
     const blocks = citationCorrectionResult.blocks ?? [];
     logToolCall(params.call.name, Date.now() - startedAt, blocks.length, params.call.args);
@@ -224,6 +252,7 @@ export async function handleLegacyCorrectReferencesTool<TReferenceCorrectionResu
     executedToolNames: string[];
     executedToolKeys: Set<string>;
     runReferenceCorrectionWithAi: (params: any) => Promise<TReferenceCorrectionResult>;
+    citationStyle: CitationStyle;
 }): Promise<{
     blocks: any[];
     referenceCorrectionResult: TReferenceCorrectionResult;
@@ -264,6 +293,7 @@ export async function handleLegacyCorrectReferencesTool<TReferenceCorrectionResu
         userMessage: params.userMessage,
         lookupContext: combinedReferenceContext,
         disableEnrichment: params.disableEnrichment,
+        citationStyle: params.citationStyle,
         signal: AbortSignal.timeout(300_000),
     });
     const blocks = referenceCorrectionResult.blocks ?? [];

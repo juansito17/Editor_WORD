@@ -4,6 +4,7 @@ import path from 'path';
 import { info } from '@/lib/logger';
 import { loadSkills } from '@/lib/skills';
 import { hasRunnableEditOps } from '@/lib/chat-edit/toolExecutionTracker';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
 export interface ToolCall {
     name: string;
@@ -37,24 +38,87 @@ function loadBaseTools(): ToolDeclaration[] {
     }
 }
 
+function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: CitationStyle): string {
+    if (citationStyle !== 'ieee') return tool.description;
+
+    const ieeeDescriptions: Record<string, string> = {
+        web_search: [
+            'Busca fuentes reales, datos actualizados o informacion factual para sostener contenido nuevo en IEEE.',
+            'Usala cuando el usuario pida fuentes reales, datos recientes o evidencia externa.',
+            'En IEEE, los resultados deben convertirse en citas numericas [n] y referencias numeradas en References.',
+            'No equivale a validar una referencia existente; para leer contenido real de una fuente concreta usa verify_reference_content_APA7 o fetch_batch_references.',
+        ].join(' '),
+        check_link_connectivity: [
+            'Comprueba si una o varias URLs estan activas.',
+            'No valida autor, titulo, ano, contenido ni formato IEEE.',
+            'Para validacion bibliografica profunda usa verify_reference_content_APA7 o fetch_batch_references.',
+        ].join(' '),
+        audit_all_links: [
+            'Extrae y comprueba URLs/DOIs presentes en las referencias del documento.',
+            'Sirve para detectar links rotos o disponibilidad general.',
+            'No valida formato IEEE ni correspondencia semantica de la fuente.',
+        ].join(' '),
+        correct_in_text_citations: [
+            'Corrige todas las citas intratextuales EXISTENTES al formato IEEE usando como fuente de verdad las referencias finales ya presentes en el documento.',
+            'Usala solo cuando revisar o corregir citas existentes sea la tarea principal.',
+            'Debe producir citas numericas [n], normalizar listas/rangos y evitar cualquier cita autor-fecha.',
+        ].join(' '),
+        correct_references: [
+            'Corrige o actualiza la lista final de referencias EXISTENTES en estilo IEEE sin tocar el resto del documento.',
+            'Debe conservar evidencia disponible, numerar referencias como [n], usar el encabezado References y mantener el orden por primera aparicion de cita.',
+            'No la uses para redactar contenido nuevo; el editor principal insertara parrafos y bloques Reference cuando correspondan.',
+        ].join(' '),
+        verify_reference_content_APA7: [
+            'Lee el contenido real de una fuente web concreta para validacion bibliografica profunda en el estilo activo.',
+            'El nombre interno conserva APA7 por compatibilidad, pero en IEEE valida correspondencia de autor, titulo, ano, tema, DOI/URL y contenido para referencias numeradas.',
+            'No busca fuentes nuevas; para eso usa web_search.',
+        ].join(' '),
+        edit_document: [
+            'Aplica operaciones estructuradas sobre bloques del documento.',
+            'En IEEE, para bloques Reference usa texto numerado [n] y no ordenes alfabeticamente.',
+            'Si debes reordenar referencias, respeta la primera aparicion de citas en el cuerpo.',
+        ].join(' '),
+    };
+
+    return ieeeDescriptions[tool.name] ?? [
+        tool.description,
+        'En IEEE, respeta citas numericas [n], referencias numeradas bajo References y orden por primera aparicion cuando aplique.',
+    ].join(' ');
+}
+
+function isApaOnlySkillName(name: string): boolean {
+    return /APA7|APA_7|Especialista_APA|Gestor_de_Referencias_Especializadas|Motor_de_Citacion|Motor_de_Estructuracion_Actor/i.test(name);
+}
+
 export function getAvailableToolDeclarations(options: {
     provider?: ToolPlannerProvider;
     apiKey?: string;
     codexManagedWebSearchEnabled?: boolean;
     sessionId?: string;
+    citationStyle?: CitationStyle;
 }): ToolDeclaration[] {
+    const style = normalizeCitationStyle(options.citationStyle);
+    const styleProfile = getCitationStyleProfile(style);
     const baseTools = loadBaseTools().filter(tool => {
         if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
             return false;
         }
+        if (style === 'ieee' && tool.name === 'enforce_parenthetical_citations') {
+            return false;
+        }
         return true;
-    });
+    }).map(tool => ({
+        ...tool,
+        description: `${adaptToolDescriptionForStyle(tool, style)}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`,
+    }));
 
     // Inyectar Skills dinámicas como herramientas virtuales (Progressive Disclosure)
     const skills = loadSkills();
-    const skillTools: ToolDeclaration[] = skills.map(skill => ({
+    const skillTools: ToolDeclaration[] = skills.filter(skill => style !== 'ieee' || !isApaOnlySkillName(skill.metadata.name)).map(skill => ({
         name: `skill_${skill.metadata.name}`,
-        description: skill.metadata.description,
+        description: style === 'ieee'
+            ? `${adaptToolDescriptionForStyle({ name: `skill_${skill.metadata.name}`, description: skill.metadata.description, parameters: { type: 'object', properties: {} } }, style)}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`
+            : skill.metadata.description,
         parameters: {
             type: 'object',
             properties: {}

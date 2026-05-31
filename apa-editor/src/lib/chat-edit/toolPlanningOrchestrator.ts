@@ -19,6 +19,7 @@ import {
     planToolCallsWithZai,
 } from '@/lib/chat-edit/plannerProviderAdapters';
 import type { ProviderGenerationConfig } from '@/lib/chat-edit/providerGeneration';
+import type { CitationStyle } from '@/lib/citationStyle';
 export type ToolPlanOptions = {
     provider?: ToolPlannerProvider;
     apiKey?: string;
@@ -49,6 +50,7 @@ export type ToolPlanOptions = {
     deepseekApiKey?: string;
     sessionId?: string;
     history?: import('@/lib/llm').LLMMessage[];
+    citationStyle?: CitationStyle;
 };
 
 export function buildToolPlanOptions(params: {
@@ -64,6 +66,7 @@ export function buildToolPlanOptions(params: {
     skills?: import('@/lib/skills').Skill[];
     sessionId?: string;
     history?: import('@/lib/llm').LLMMessage[];
+    citationStyle?: CitationStyle;
 }): ToolPlanOptions {
     return {
         provider: params.providerGenerationConfig.provider as ToolPlannerProvider | undefined,
@@ -95,6 +98,7 @@ export function buildToolPlanOptions(params: {
         deepseekApiKey: params.providerGenerationConfig.provider === 'deepseek' ? params.bodyApiKey : undefined,
         sessionId: params.sessionId,
         history: params.history,
+        citationStyle: params.citationStyle,
     };
 }
 
@@ -136,7 +140,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithCopilot(
             message, selectedText, docTitle, options.githubToken!, availableTools, options.copilotModel, options.copilotReasoningEffort,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment), skills, options.history,
+            Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
         return normalizeWithHeuristic(plannedCalls);
@@ -147,7 +151,7 @@ export async function planToolCalls(
             message, selectedText, docTitle, availableTools, normalizeGeminiRestFallbackModels(options.fallbackModels),
             options.apiKey, Boolean(options.cliFallbackToApiEnabled),
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment), skills, options.history,
+            Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
         return normalizeWithHeuristic(plannedCalls);
@@ -157,7 +161,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithClaudeCode(
             message, selectedText, docTitle, availableTools, options.claudeCodePath, options.claudeCodeModel,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment), skills, options.history,
+            Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
         return normalizeWithHeuristic(plannedCalls);
     }
@@ -167,7 +171,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithZai(
             message, selectedText, docTitle, (options.zaiApiKey || options.apiKey)!, availableTools, options.zaiModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment), skills, options.history,
+            Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
         return normalizeWithHeuristic(plannedCalls);
@@ -185,7 +189,7 @@ export async function planToolCalls(
             options.codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
             availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
-            Boolean(options.disableEnrichment), skills, options.history,
+            Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
         return normalizeWithHeuristic(plannedCalls);
@@ -208,6 +212,7 @@ export async function planToolCalls(
             Boolean(options.disableEnrichment),
             skills,
             options.history,
+            options.citationStyle,
         );
         return normalizeWithHeuristic(plannedCalls);
     }
@@ -228,6 +233,7 @@ export async function planToolCalls(
             Boolean(options.disableEnrichment),
             skills,
             options.history,
+            options.citationStyle,
         );
         return normalizeWithHeuristic(plannedCalls);
     }
@@ -237,7 +243,7 @@ export async function planToolCalls(
         const plannedCalls = await planToolCallsWithRest(
             message, selectedText, docTitle, options.apiKey!, availableTools, fallbackModels,
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
-            Boolean(options.disableEnrichment), skills, options.history,
+            Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
         return normalizeWithHeuristic(plannedCalls);
     }
@@ -247,3 +253,4 @@ export async function planToolCalls(
         availableToolNames: availableToolNamesSet,
     });
 }
+

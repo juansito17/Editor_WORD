@@ -2,6 +2,7 @@ import { jsonrepair } from 'jsonrepair';
 import { warn } from '@/lib/logger';
 import { extractJsonObject, robustJsonParse, sanitizeJsonControlChars } from '@/lib/jsonUtils';
 import type { EditScope } from '@/lib/prompts';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 import { normalizePlannedCalls, type ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import { buildReferenceReconciliationFallback } from '@/lib/chat-edit/referenceReconciliationFallback';
 import { PLANNER_RECONCILIATION_TIMEOUT_MS } from '@/lib/chat-edit/plannerRuntimeUtils';
@@ -12,9 +13,18 @@ export async function reconcileToolPlanWithAi(params: {
     hasReferenceBlocks: boolean;
     hasDocument: boolean;
     editScope: EditScope;
+    citationStyle?: CitationStyle;
     availableToolNames: Set<string>;
     callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>;
 }): Promise<ToolCall[] | null> {
+    const citationStyle = normalizeCitationStyle(params.citationStyle);
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    const styleReferenceLabel = citationStyle === 'ieee'
+        ? 'IEEE: referencias numeradas [n] bajo el encabezado References, ordenadas por primera cita'
+        : 'APA 7: referencias autor-fecha bajo el encabezado Referencias, ordenadas alfabéticamente';
+    const styleCitationLabel = citationStyle === 'ieee'
+        ? 'IEEE: citas numéricas [n], listas [1], [3] y rangos [1]-[3]'
+        : 'APA 7: citas autor-fecha, parentéticas o narrativas según corresponda';
     const rawPlannedCalls = params.plannedCalls ?? [];
     const structurallyValidCalls = normalizePlannedCalls(rawPlannedCalls) ?? [];
     const droppedInvalidCalls = structurallyValidCalls.length !== rawPlannedCalls.length;
@@ -54,20 +64,21 @@ export async function reconcileToolPlanWithAi(params: {
     const systemPrompt = [
         heavyToolFilterPrompt,
         'Eres un validador de suficiencia para planes de herramientas en un editor académico.',
+        `Estilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`,
         'Tu tarea es decidir si el plan actual es suficiente, si sobran herramientas pesadas y si faltan herramientas para verificar referencias y URLs correctamente.',
-        'correct_references: corrige y normaliza la lista de referencias existentes en APA 7 usando evidencia ya obtenida.',
+        `correct_references: corrige y normaliza la lista de referencias existentes usando el estilo activo (${styleReferenceLabel}) y evidencia ya obtenida.`,
         'edit_document: aplica cambios locales exactos al documento. Para sustituciones textuales simples y seguras en referencias, devuelve localTextPatch con search, replace y blockType.',
-        'correct_in_text_citations: corrige citas intratextuales existentes en APA 7 usando como fuente de verdad la bibliografia final.',
+        `correct_in_text_citations: corrige citas intratextuales existentes usando el estilo activo (${styleCitationLabel}) y como fuente de verdad la bibliografia final.`,
         'audit_in_text_citations: audita citas intratextuales existentes contra la bibliografia final y reporta correspondencias faltantes o ambiguas.',
-        'audit_all_links: extrae automaticamente las URLs/DOIs de las referencias del documento y verifica solo conectividad HTTP. No valida APA 7 ni contenido.',
+        'audit_all_links: extrae automaticamente las URLs/DOIs de las referencias del documento y verifica solo conectividad HTTP. No valida estilo bibliografico ni contenido.',
         'fetch_batch_references: lee por lotes el contenido real de las referencias del documento para barridos generales.',
         'Regla de alcance: para barridos generales usa audit_all_links solo si necesitas links activos/caidos y fetch_batch_references si necesitas contenido/metadatos. Reserva check_link_connectivity y verify_reference_content_APA7 para URLs o blockIndices concretos.',
-        'check_link_connectivity: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos. No valida autor, año, título, formato APA 7 ni correspondencia semántica.',
-        'verify_reference_content_APA7: lee el contenido real de URLs o bloques Reference concretos y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando. No encuentra fuentes nuevas por sí sola.',
+        'check_link_connectivity: verifica si las URLs o DOIs presentes en las referencias existentes responden o están caídos. No valida autor, año, título, estilo bibliografico ni correspondencia semántica.',
+        'verify_reference_content_APA7: nombre legacy compatible; lee el contenido real de URLs o bloques Reference concretos y permite contrastar si la fuente enlazada coincide con el autor, título, año, tema o documento que se está citando. No encuentra fuentes nuevas por sí sola.',
         'web_search: busca fuentes nuevas en internet cuando el usuario pide evidencia externa, fuentes reales, referencias nuevas o contenido nuevo sustentado con citas, especialmente si no hay una URL o bloque Reference concreto.',
-        'Interpretacion obligatoria: si los resultados dicen "BARRIDO COMPLETADO CON LIMITACIONES", "No se encontraron URLs o DOIs", errores, redirects o mismatch, no cierres afirmando que todas las referencias cumplen APA 7; reporta pendientes y cobertura parcial.',
+        `Interpretacion obligatoria: si los resultados dicen "BARRIDO COMPLETADO CON LIMITACIONES", "No se encontraron URLs o DOIs", errores, redirects o mismatch, no cierres afirmando que todas las referencias cumplen ${styleProfile.label}; reporta pendientes y cobertura parcial.`,
         'Si ya estás en una tarea de validación o corrección semántica de referencias con check_link_connectivity, web_search, verify_reference_content_APA7 o correct_references, NO agregues grep_search, search_document ni read_blocks: esas herramientas no aportan a esa fase.',
-        'Si el usuario pide agregar referencias nuevas, buscar fuentes nuevas o redactar contenido nuevo con citas/referencias APA, web_search debe cubrir la búsqueda externa; NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
+        'Si el usuario pide agregar referencias nuevas, buscar fuentes nuevas o redactar contenido nuevo con citas/referencias, web_search debe cubrir la búsqueda externa; NO actives correct_references salvo que también pida revisar o corregir la bibliografía existente.',
         'Decide por intención semántica completa del mensaje, no por palabras sueltas.',
         'Activa correct_references solo cuando el usuario realmente quiera que se apliquen cambios en la bibliografía existente; si solo quiere diagnóstico o auditoría, no la actives.',
         'NUNCA actives correct_references cuando el usuario pida editar notas al pie de tablas, figuras, o cualquier metadata.note/note de un bloque que no sea Reference. Ej: "cambia la nota de la tabla" → no uses correct_references; el editor principal debe usar patch_text o replace_text sobre el metadata.note del bloque Table.',
@@ -76,7 +87,7 @@ export async function reconcileToolPlanWithAi(params: {
         'Si el usuario pide solo comprobar accesibilidad de enlaces, check_link_connectivity puede bastar; si pide validación semántica del destino, check_link_connectivity por sí sola es insuficiente.',
         'Si el plan solo inspecciona el documento pero no verifica externamente URLs o destinos cuando el usuario lo pidió, el plan es insuficiente.',
         'Si el usuario pide validar o corregir la correspondencia entre citas intratextuales y referencias finales, decide si hacen falta correct_in_text_citations y/o audit_in_text_citations.',
-        'Cuando el objetivo combine validacion de fuentes/referencias con cumplimiento APA 7 del contenido citado, el plan debe cubrir ambos niveles: bibliografia final y citas intratextuales. No basta con correct_references.',
+        `Cuando el objetivo combine validacion de fuentes/referencias con cumplimiento ${styleProfile.label} del contenido citado, el plan debe cubrir ambos niveles: bibliografia final y citas intratextuales. No basta con correct_references.`,
         'Devuelve exclusivamente JSON valido con esta forma: {"keepToolNames":["tool_name"],"needWebSearch":true|false,"needVerifyLinks":true|false,"needVerifyReferenceContent":true|false,"needCorrectReferences":true|false,"needCorrectInTextCitations":true|false,"needAuditInTextCitations":true|false,"localTextPatch":{"search":"texto exacto","replace":"texto reemplazo","blockType":"Reference"}|null}.',
     ].join(' ');
     const prompt = [

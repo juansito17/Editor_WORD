@@ -4,6 +4,8 @@ import { findSkill } from './skills';
 import { auditInTextCitations } from './citationCorrection';
 import { requiresReferenceReview } from './referenceReview';
 import { createProvider } from '@/lib/llm/factory';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from './citationStyle';
+import { applyIeeeReferenceNumbering } from './ieeeReferences';
 
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-3.5-flash',
@@ -15,6 +17,12 @@ export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
     'gemini-2.5-pro',
 ];
 
+function countNetModifiedBlocks(previousBlocks: any[], nextBlocks: any[]): number {
+    return nextBlocks.reduce((count, block, index) => {
+        const previous = previousBlocks[index];
+        return JSON.stringify(block ?? null) === JSON.stringify(previous ?? null) ? count : count + 1;
+    }, 0);
+}
 
 type InvokeReferenceAiInput = {
     blocks: any[];
@@ -42,6 +50,7 @@ type InvokeReferenceAiInput = {
     ollamaModelId?: string;
     deepseekModel?: string;
     disableEnrichment?: boolean;
+    citationStyle?: CitationStyle;
     signal?: AbortSignal;
 };
 
@@ -356,9 +365,10 @@ function buildRepairPrompt(rawResponse: string): string {
     ].join('\n\n');
 }
 
-function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, lookupContext?: string, disableEnrichment: boolean = false): string {
+function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, lookupContext?: string, disableEnrichment: boolean = false, citationStyle: CitationStyle = 'apa7'): string {
     const context = buildReferenceContext(blocks);
     const skill = findSkill('internal_reference_corrector');
+    const styleProfile = getCitationStyleProfile(citationStyle);
     const semanticValidationInstructions = [
         'Cuando el contexto externo incluya contenido recuperado de URLs o resultados web, úsalo para validar semánticamente la referencia: comprueba si el enlace realmente corresponde al autor, título, año, tema o documento que se cita.',
         'REGLA CRÍTICA DE VALIDACIÓN SEMÁNTICA: que una URL abra o responda NO significa que la referencia sea correcta. Solo considera validado el destino si el contenido leído coincide con la obra citada.',
@@ -388,18 +398,35 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'Ordena la lista de referencias alfabéticamente por apellido del primer autor. Si coincide autor, ordena por año (más antiguo primero). Si coinciden autor y año, ordena por título.',
     ].join('\n');
 
-    let instructions = [skill?.body ?? fallbackInstructions, semanticValidationInstructions].filter(Boolean).join('\n');
+    const ieeeInstructions = [
+        'Eres un editor experto en referencias IEEE.',
+        'Revisa TODAS las referencias proporcionadas y dales formato IEEE.',
+        'Cada referencia debe empezar con su numero entre corchetes: [1], [2], [3].',
+        'Mantén el orden numerico segun primera aparición de cita en el cuerpo; no conviertas a orden alfabetico.',
+        'Formato base: [n] A. Author, "Title," Venue, vol., no., pp., year, doi/url si aplica.',
+        'No uses formato APA autor-fecha ni años entre parentesis como elemento principal.',
+        'No inventes URLs, DOIs, autores ni años sin evidencia.',
+    ].join('\n');
+
+    let instructions = [
+        `Estilo activo: ${styleProfile.label}\n${styleProfile.promptRules}`,
+        citationStyle === 'ieee' ? ieeeInstructions : (skill?.body ?? fallbackInstructions),
+        semanticValidationInstructions,
+    ].filter(Boolean).join('\n');
 
     if (disableEnrichment) {
+        const offlineExample = citationStyle === 'ieee'
+            ? '"[n] Amazon Web Services, \\"S3,\\" n.d. https://aws.amazon.com/es/s3/"'
+            : '"Amazon Web Services. (s.f.). *S3*. https://aws.amazon.com/es/s3/"';
         instructions = `🚫 AVISO CRÍTICO MODO OFFLINE: El enriquecimiento externo (búsqueda web/DOI) está totalmente DESHABILITADO.
-Tu deber OBLIGATORIO es reconstruir CUALQUIER URL SOLITARIA (bare URLs) al formato APA 7 usando deducción lógica.
+Tu deber OBLIGATORIO es reconstruir CUALQUIER URL SOLITARIA (bare URLs) al formato ${styleProfile.label} usando deducción lógica.
 
 REGLAS DE MODO OFFLINE:
 1. Si el texto del bloque es casi exclusivamente una URL (ej. "https://aws.amazon.com/es/s3/" o "Fuente: https://..."), NO LO IGNORES y NO digas que ya está bien.
 2. Infiere el nombre de la organización (ej. aws.amazon.com -> Amazon Web Services).
 3. Infiere el título de la página (ej. final de la ruta -> S3).
-4. Aplica el año (s.f.) si no es evidente.
-5. DEBES generar una actualización (en 'updates') transformando la URL en algo como: "Amazon Web Services. (s.f.). *S3*. https://aws.amazon.com/es/s3/".
+4. Aplica "s.f." en APA o "n.d." en IEEE si no es evidente.
+5. DEBES generar una actualización (en 'updates') transformando la URL en algo como: ${offlineExample}.
 ¡SI DEJAS LAS URLs CRUDAS INTACTAS O DEVUELVES UPDATES VACÍOS, ESTARÁS FALLANDO TU INSTRUCCIÓN PRINCIPAL!
 
 ${instructions}`;
@@ -414,12 +441,19 @@ ${instructions}`;
     ].filter(Boolean).join('\n\n');
 }
 
-const REFERENCE_SYSTEM_PROMPT = 'Eres un asistente experto en APA 7. Debes devolver exclusivamente JSON válido.';
+function getReferenceSystemPrompt(citationStyle: CitationStyle): string {
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    return [
+        `Eres un asistente experto en ${styleProfile.promptLabel}. Debes devolver exclusivamente JSON valido.`,
+        styleProfile.promptRules,
+    ].join('\n');
+}
 
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
-    const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext, input.disableEnrichment);
+    const citationStyle = normalizeCitationStyle(input.citationStyle);
+    const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext, input.disableEnrichment, citationStyle);
     const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId, deepseekModel: input.deepseekModel });
-    return llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: prompt }], { signal: input.signal });
+    return llm.complete(getReferenceSystemPrompt(citationStyle), [{ role: 'user', content: prompt }], { signal: input.signal });
 }
 
 async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAiInput): Promise<T> {
@@ -429,7 +463,7 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
         const repairPrompt = buildRepairPrompt(raw);
         try {
             const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId, deepseekModel: input.deepseekModel });
-            const repairedRaw = await llm.complete(REFERENCE_SYSTEM_PROMPT, [{ role: 'user', content: repairPrompt }], { signal: input.signal });
+            const repairedRaw = await llm.complete(getReferenceSystemPrompt(normalizeCitationStyle(input.citationStyle)), [{ role: 'user', content: repairPrompt }], { signal: input.signal });
             return parseAiJson<T>(repairedRaw);
         } catch {
             throw parseError;
@@ -494,6 +528,7 @@ function buildCompactReferenceReviewBlocks(blocks: any[]): any[] {
 }
 
 export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput): Promise<ReferenceAiCorrectionResult> {
+    const citationStyle = normalizeCitationStyle(input.citationStyle);
     // Include ALL Reference-type blocks (not just flagged ones) so the AI reviews format APA 7
     // on every reference, plus Paragraph/ListItem blocks that look like bare URL references.
     const referencesNeedingReview = input.blocks.filter(b => {
@@ -561,10 +596,13 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
                             title = title.charAt(0).toUpperCase() + title.slice(1);
                         }
                     } catch { /* ignorar fail de URL nativo */ }
+                    const newText = citationStyle === 'ieee'
+                        ? `[1] ${siteName}, "${title}," n.d. ${url}`
+                        : `${siteName}. (s.f.). *${title}*. ${url}`;
                     updates.push({
                         blockIndex: index,
-                        newText: `${siteName}. (s.f.). *${title}*. ${url}`,
-                        metadata: { type: 'website', author: siteName, year: 's.f.', title, url },
+                        newText,
+                        metadata: { type: 'website', author: siteName, year: citationStyle === 'ieee' ? 'n.d.' : 's.f.', title, url, citationStyle },
                         reason: 'Reconstrucción local automática (fallback) aplicada por el motor interno.'
                     });
                 }
@@ -589,15 +627,23 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
             }
             : block.metadata;
 
-        // Auto-rebuild valid APA 7 text from metadata if missing (e.g. lost in previous session)
+        // Auto-rebuild valid reference text from metadata if missing (e.g. lost in previous session)
         if ((!nextText || nextText.trim().length === 0) && nextMetadata) {
             const m = nextMetadata as any;
             if (m.author || m.title || m.year) {
-                const authorStr = m.author ? `${m.author}. ` : '';
-                const yearStr = m.year ? `(${m.year}). ` : '(s.f.). ';
-                const titleStr = m.title ? `${m.type === 'Book' || m.type === 'book' ? `*${m.title}*` : m.title}. ` : '';
-                const urlStr = m.url ? `${m.url}` : '';
-                nextText = `${authorStr}${yearStr}${titleStr}${urlStr}`.trim();
+                if (citationStyle === 'ieee') {
+                    const authorStr = m.author ? `${m.author}, ` : '';
+                    const titleStr = m.title ? `"${m.title}," ` : '';
+                    const yearStr = m.year ? `${m.year}. ` : 'n.d. ';
+                    const urlStr = m.url ? `${m.url}` : '';
+                    nextText = `${authorStr}${titleStr}${yearStr}${urlStr}`.trim();
+                } else {
+                    const authorStr = m.author ? `${m.author}. ` : '';
+                    const yearStr = m.year ? `(${m.year}). ` : '(s.f.). ';
+                    const titleStr = m.title ? `${m.type === 'Book' || m.type === 'book' ? `*${m.title}*` : m.title}. ` : '';
+                    const urlStr = m.url ? `${m.url}` : '';
+                    nextText = `${authorStr}${yearStr}${titleStr}${urlStr}`.trim();
+                }
             }
         }
 
@@ -610,11 +656,17 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         return { ...block, type: 'Reference', text: nextText, metadata: nextMetadata };
     });
 
-    const sorted = sortReferenceBlocksAlphabetically(updatedBlocks);
-    updatedBlocks = sorted.blocks;
-    modifiedBlocks += sorted.movedCount;
+    if (citationStyle === 'ieee') {
+        const numberedBlocks = applyIeeeReferenceNumbering(updatedBlocks, citationStyle);
+        modifiedBlocks = Math.max(modifiedBlocks, countNetModifiedBlocks(input.blocks, numberedBlocks));
+        updatedBlocks = numberedBlocks;
+    } else {
+        const sorted = sortReferenceBlocksAlphabetically(updatedBlocks);
+        updatedBlocks = sorted.blocks;
+        modifiedBlocks += sorted.movedCount;
+    }
 
-    if (modifiedBlocks > 0) {
+    if (citationStyle === 'apa7' && modifiedBlocks > 0) {
         const beforeAudit = auditInTextCitations(input.blocks);
         const afterAudit = auditInTextCitations(updatedBlocks);
 
@@ -628,7 +680,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
             const baseExplanation = `${parsed.explanation?.trim() || `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`} ${warningNote}`;
             return {
                 blocks: updatedBlocks,
-                explanation: appendReferenceWarnings(baseExplanation, collectReferenceWarnings(updatedBlocks, skippedDestructiveUpdates)),
+                explanation: appendReferenceWarnings(baseExplanation, citationStyle === 'apa7' ? collectReferenceWarnings(updatedBlocks, skippedDestructiveUpdates) : []),
                 modifiedBlocks,
                 updates,
             };
@@ -639,13 +691,14 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     const baseExplanation = skippedDestructiveUpdates > 0 && modifiedBlocks === 0
         ? `rollback conservador: se ignoraron ${skippedDestructiveUpdates} actualizacion${skippedDestructiveUpdates === 1 ? '' : 'es'} de referencias porque habrian dejado bloques vacios o destruido evidencia bibliografica.`
         : parsed.explanation?.trim() || (modifiedBlocks > 0
-            ? `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según APA 7.`
+            ? `La IA corrigió ${modifiedBlocks} referencia${modifiedBlocks === 1 ? '' : 's'} según ${getCitationStyleProfile(citationStyle).label}.`
             : 'La IA revisó las referencias y no detectó cambios seguros para aplicar.');
 
     return {
         blocks: updatedBlocks,
-        explanation: appendReferenceWarnings(baseExplanation, collectReferenceWarnings(updatedBlocks, skippedDestructiveUpdates)),
+        explanation: appendReferenceWarnings(baseExplanation, citationStyle === 'apa7' ? collectReferenceWarnings(updatedBlocks, skippedDestructiveUpdates) : []),
         modifiedBlocks,
         updates,
     };
 }
+

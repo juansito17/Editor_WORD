@@ -3,6 +3,7 @@ import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 import { buildMainEditorPrompt, selectPromptVariant, type AgentRole, type EditScope, type SectionInfo } from '@/lib/prompts';
 import { createProvider } from '@/lib/llm';
 import { findSkill } from '@/lib/skills';
+import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 import type { TaskType } from '@/lib/taskClassifier';
 import { collectLegacyEditorStream } from './legacyEditorStream';
 import { handleLegacyFinalBlocks } from './legacyFinalBlocksHandling';
@@ -71,6 +72,7 @@ export async function runLegacyFinalGeneration(params: {
     send: (data: object) => Promise<void>;
     info: (message: string) => void;
     warn: (...args: unknown[]) => void;
+    citationStyle: CitationStyle;
 }): Promise<'completed' | 'returned'> {
     let retryGenContext = '';
     let generationAttempt = 0;
@@ -128,6 +130,7 @@ export async function runLegacyFinalGeneration(params: {
             toolContextLength: (params.documentToolContext ?? '').length,
             reviewOnly: params.reviewOnly,
             planOnly: params.planOnly,
+            citationStyle: params.citationStyle,
         }) + retryGenContext;
 
         const thinkingBudget = resolveLegacyGenerationThinkingBudget({
@@ -136,7 +139,10 @@ export async function runLegacyFinalGeneration(params: {
         });
         params.info(`[gen] attempt=${generationAttempt} provider=${params.provider} variant=${selectPromptVariant(params.provider)} complexity=${params.complexity} thinkingBudget=${thinkingBudget}`);
 
-        const systemPrompt = findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. Responde siempre con la informacion disponible. Usa citas intratextuales parenteticas (Autor, Ano) salvo instruccion explicita del usuario en contra. Para tres o mas autores usa et al. desde la primera cita.\n\n## Ortografia espanola\nEscribes en espanol. Respeta estrictamente la separacion de palabras:\n- Separa SIEMPRE las palabras de los numeros con un espacio: \"en 2018\", \"de 300\", \"a 5\", \"con 17\", \"recibe 2\", \"obtiene 4\".\n- Separa SIEMPRE las comas de la palabra siguiente con un espacio: \"(Autor, 2020)\", \"et al., 2023\", \"(MinTIC, 2024)\".\n- NUNCA escribas palabras pegadas a digitos ni comas sin espacio posterior. Revisa cada bloque antes de emitirlo.";
+        const styleProfile = getCitationStyleProfile(params.citationStyle);
+        const systemPrompt = params.citationStyle === 'ieee'
+            ? `Eres un editor asistente experto en ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. Responde siempre con la informacion disponible. ${styleProfile.promptRules}\n\n## Ortografia espanola\nEscribes en espanol. Respeta estrictamente la separacion de palabras:\n- Separa SIEMPRE las palabras de los numeros con un espacio: "en 2018", "de 300", "a 5", "con 17", "recibe 2", "obtiene 4".\n- Separa SIEMPRE las comas de la palabra siguiente con un espacio.\n- NUNCA escribas palabras pegadas a digitos ni comas sin espacio posterior. Revisa cada bloque antes de emitirlo.`
+            : findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. Responde siempre con la informacion disponible. Usa citas intratextuales parenteticas (Autor, Ano) salvo instruccion explicita del usuario en contra. Para tres o mas autores usa et al. desde la primera cita.\n\n## Ortografia espanola\nEscribes en espanol. Respeta estrictamente la separacion de palabras:\n- Separa SIEMPRE las palabras de los numeros con un espacio: \"en 2018\", \"de 300\", \"a 5\", \"con 17\", \"recibe 2\", \"obtiene 4\".\n- Separa SIEMPRE las comas de la palabra siguiente con un espacio: \"(Autor, 2020)\", \"et al., 2023\", \"(MinTIC, 2024)\".\n- NUNCA escribas palabras pegadas a digitos ni comas sin espacio posterior. Revisa cada bloque antes de emitirlo.";
         const effectiveSystemPrompt = buildLegacyEffectiveSystemPrompt({
             systemPrompt,
             provider: params.provider,
@@ -270,6 +276,7 @@ export async function runLegacyFinalGeneration(params: {
             originalBlocks: params.blocks,
             send: params.send,
             warn: params.warn,
+            citationStyle: params.citationStyle,
         });
 
         const referenceFinalGuardResult = await runLegacyReferenceFinalGuards({

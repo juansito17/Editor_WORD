@@ -75,7 +75,7 @@ export async function buildChatEditRuntimeBootstrap(params: {
     const requestedChatMode = request.chatMode === 'plan' ? 'plan' : 'edit';
     const userMessage = String(request.message);
     const approvedPlanInstruction = buildApprovedPlanInstruction({ requestedChatMode, approvedPlan: request.approvedPlan });
-    const imageNote = buildChatImageNote(request.chatImages);
+    const imageNote = buildChatImageNote(request.chatImages, request.citationStyle);
     const currentUserIntent = approvedPlanInstruction || userMessage.trim();
     const intentMessageBase = currentUserIntent ? currentUserIntent + imageNote : imageNote.trim();
     const effectiveMessage = buildEffectiveMessage(currentUserIntent || userMessage, recentHistory) + imageNote;
@@ -121,6 +121,7 @@ export async function buildChatEditRuntimeBootstrap(params: {
             apiKey: effectiveApiKey,
             codexManagedWebSearchEnabled: Boolean(request.codexManagedWebSearchEnabled),
             sessionId: typeof request.sessionId === 'string' ? request.sessionId : undefined,
+            citationStyle: request.citationStyle,
         }).map(tool => tool.name),
     );
     const memoryContext = formatMemoryForPrompt(Array.isArray(request.userMemory) ? (request.userMemory as MemoryEntry[]) : []);

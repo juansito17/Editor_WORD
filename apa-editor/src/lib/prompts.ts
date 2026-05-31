@@ -1,6 +1,7 @@
 import { findSkill, buildSkillRoutingGuide, type Skill } from '@/lib/skills';
 import { getStaticPromptBase } from '@/lib/promptCache';
 import { buildBudgetedPrompt } from '@/lib/promptBudget';
+import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -224,6 +225,7 @@ export function buildTaskInstructions(
     agentRoleOrSectionInfo: AgentRole | SectionInfo | null,
     sectionInfoOrEditScope: SectionInfo | EditScope | null,
     maybeEditScope?: EditScope,
+    citationStyle: CitationStyle = 'apa7',
 ): string {
     const usesLegacySignature = typeof sectionInfoOrEditScope === 'string' && maybeEditScope === undefined;
     const agentRole: AgentRole = usesLegacySignature ? 'general' : (agentRoleOrSectionInfo as AgentRole);
@@ -249,7 +251,25 @@ export function buildTaskInstructions(
             : `PERFIL DE AGENTE: ${normalizedAgentRole.toUpperCase()}\nEres un asistente experto en edición académica de alta precisión.`;
     }
 
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    const stylePriorityRules = citationStyle === 'ieee'
+        ? [
+            'REGLA DE PRIORIDAD DEL ESTILO ACTIVO: el documento esta en IEEE.',
+            '- Si cualquier regla legacy de este prompt menciona APA, autor-fecha, orden alfabetico de referencias, "Referencias" o citas parenteticas, no la apliques.',
+            '- Usa citas numericas [n] en el cuerpo.',
+            '- Usa heading final "References".',
+            '- Ordena referencias por primera aparicion de cita; las no citadas van al final.',
+            '- Para tablas y figuras usa numeracion y captions IEEE; no fuerces notas o convenciones APA salvo que el usuario lo pida explicitamente.',
+        ].join('\n')
+        : [
+            'REGLA DE PRIORIDAD DEL ESTILO ACTIVO: el documento esta en APA 7.',
+            '- Usa citas autor-fecha, heading "Referencias" y referencias en orden alfabetico.',
+        ].join('\n');
+
     return `${roleDescription}
+
+ESTILO BIBLIOGRAFICO ACTIVO: ${styleProfile.label}
+${stylePriorityRules}
 
 TAREAS PRINCIPALES:
 1. Clasifica el mensaje en uno de cuatro tipos:
@@ -324,7 +344,11 @@ TAREAS PRINCIPALES:
 5. Si una referencia ya tiene una URL activa y su dominio coincide con la fuente original, CONSÉRVALA por defecto. Solo sustitúyela si la evidencia externa demuestra de forma inequívoca que el recurso correcto está en otra URL. Nunca cambies a un dominio distinto "por cercanía temática".`;
 }
 
-export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, selectedText?: string, disableEnrichment: boolean = false, skills?: Skill[]): string {
+export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, selectedText?: string, disableEnrichment: boolean = false, skills?: Skill[], citationStyle: CitationStyle = 'apa7'): string {
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    const plannerSkills = citationStyle === 'ieee'
+        ? skills?.filter(skill => !/APA7|APA_7|Especialista_APA|Gestor_de_Referencias_Especializadas|Motor_de_Citacion|Motor_de_Estructuracion_Actor/i.test(skill.metadata.name))
+        : skills;
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const headingsCtx = docHeadings.length > 0
         ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
@@ -356,14 +380,14 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         ? `🚨 DOCUMENTO GRANDE (${blockCount} bloques) — MODO LAZY ACTIVADO: el editor principal solo recibe un índice resumido (TOC). NO PUEDE VER el contenido real de los bloques por sí mismo. ESTÁ TERMINANTEMENTE PROHIBIDO devolver una lista de herramientas vacía ([]) si la tarea es de edición, revisión o modificación del documento. DEBES incluir al menos grep_search o read_blocks para localizar y leer los bloques relevantes antes de la generación. Sin herramientas de lectura, el editor adivinará el contenido y fallará.\nread_blocks tiene un LÍMITE ESTRICTO de 30 bloques por llamada, así que divide cualquier lectura amplia en ventanas consecutivas de máximo 30 bloques (por ejemplo read_blocks(0,29), read_blocks(30,59), etc.).\nPara INSERTAR contenido nuevo al final: llama read_blocks(${Math.max(0, blockCount - 5)}, ${blockCount - 1}) para que el editor vea los bloques finales y pueda anclar la inserción correctamente.\n\n⚠️ REGLA POST-SKILL EN MODO LAZY: Si cargaste un skill (skill_*) y sus instrucciones requieren leer el contenido del documento (ej: Motor_de_Citacion_Correct necesita ver las citas intratextuales en el cuerpo), DEBES planificar read_blocks para el CUERPO del documento (índices 5 en adelante, hasta donde empiecen las referencias) en la ronda INMEDIATAMENTE posterior a la carga del skill. NO pases a generación sin haber leído el cuerpo. El editor necesita ver el texto completo de los bloques para aplicar las correcciones que el skill le instruye.\n\n`
         : '';
     return (
-        `${context}${headingsCtx}${selectionCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${batchConstraintNote}${enrichmentNote}${lazyNote}${executedNote}` +
+        `${context}ESTILO BIBLIOGRÁFICO ACTIVO: ${styleProfile.label}\n${styleProfile.promptRules}\n\n${headingsCtx}${selectionCtx}${memoryContext}${memoryContext ? '\n\n' : ''}Mensaje del usuario: "${message}"\n\n${tc}${batchConstraintNote}${enrichmentNote}${lazyNote}${executedNote}` +
         `Regla de prioridad: interpreta y ejecuta SIEMPRE la intención del mensaje actual del usuario. No arrastres tareas previas si no están explícitamente pedidas ahora. Las preferencias/memoria de sesiones anteriores son solo contexto informativo — NUNCA las uses para restringir el alcance de la tarea actual ni para negarte a ayudar al usuario.\n\n` +
         `PRINCIPIO GENERAL DE HERRAMIENTAS:\n` +
         `Antes de elegir herramientas, razoná: ¿esta tarea requiere entender el contenido real del documento? Si vas a editar, ampliar, analizar, revisar o añadir secciones, la respuesta es sí. En ese caso, el documento es tu fuente primaria — leelo PRIMERO. Una búsqueda web solo es útil cuando ya sabés qué dice el documento, porque entonces podés buscar datos complementarios con precisión. Buscar sin haber leído es ruido.\n` +
         `Por el contrario, si el usuario solo pide un dato factual, una definición o información externa que no depende del contenido del documento, podés buscar directamente.\n` +
         `Regla práctica: cuando el documento tenga bloques y la tarea no sea puramente consultiva, anteponé read_blocks y search_document a web_search. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende de lo que vos le prepares.\n` +
                 `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
-        `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias APA y fuentes no especificadas, usa web_search para encontrar evidencia nueva.\n` +
+        `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias ${styleProfile.label} y fuentes no especificadas, usa web_search para encontrar evidencia nueva.\n` +
         `- REEMPLAZO DE FUENTES: Si el usuario pide cambiar fuentes/referencias por otras en español y actualizar donde fueron citadas, el flujo obligatorio es: (1) leer las referencias y citas afectadas, (2) buscar como maximo 1-2 candidatas en español por fuente a reemplazar, (3) seleccionar la mejor candidata disponible aunque no sea perfecta, (4) usar edit_document para reemplazar referencias y citas en los bloques ya leidos. No hagas busquedas indefinidas intentando encontrar equivalentes perfectos; si una fuente no tiene reemplazo suficiente, deja esa fuente como pendiente explicito y edita solo las que si tengan evidencia.\n` +
         `- 🚨 CALIDAD DE QUERIES WEB: Al buscar referencias para una empresa, producto o entidad, NUNCA busques el texto de la cita ("Nota. Información de X (s.f.)"). Busca informacion REAL: nombre de la empresa + sector + palabra clave. Ej: para Mercado Libre busca "Mercado Libre e-commerce marketplace Latinoamérica estadísticas" o "Mercado Libre empresa origen año fundación". Para Wassabi busca "Wassabi plataforma e-learning Colombia". La query debe servir para encontrar una fuente citable, no para encontrar la frase que vas a escribir.\n` +
         `- 🚨 REGLA DE RECICLAJE DE REFERENCIAS: ESTÁ TOTALMENTE PROHIBIDO "alucinar" o reciclar citas existentes basándote solo en lo escrito en el documento. Si decides reutilizar una referencia que YA EXISTE en la bibliografía para sustentar texto nuevo, OBLIGATORIAMENTE debes leer su contenido externo primero (usando verify_reference_content_APA7 con su URL o buscando su contenido real con web_search). NUNCA ejecutes estas búsquedas en el mismo turno en el que estás leyendo el documento por primera vez.\n` +
@@ -374,7 +398,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `  3. HONESTIDAD DE EVIDENCIA: search_document, grep_search y read_blocks SOLO leen el documento cargado; NO leen internet, PDFs externos, metadatos remotos ni el contenido real de las fuentes. Si el usuario pregunta si leiste el contenido de las referencias, idiomas dentro de fuentes externas, o cualquier detalle que dependa de abrir la fuente, DEBES usar verify_reference_content_APA7 o fetch_batch_references antes de afirmarlo. Si no usaste esas herramientas, di explicitamente que solo revisaste las referencias visibles en el documento.\n` +
         `  4. IDIOMAS EN FUENTES EXTERNAS: Para confirmar si una referencia contiene chino, ruso, cirilico, hanzi u otro idioma dentro de la fuente original, NO basta con mirar el titulo en la bibliografia. Lee el contenido externo con verify_reference_content_APA7 si son referencias puntuales, o con fetch_batch_references por lotes si es un barrido global.\n` +
         `  5. COBERTURA TOTAL: Si el usuario dice "cada referencia", "todas las referencias" o "busca en internet cada referencia", NO puedes afirmar verificacion total salvo que hayas cubierto todas las referencias con fetch_batch_references por lotes o verify_reference_content_APA7 sobre todos los blockIndices relevantes. Si solo verificaste candidatas, escribe "verificacion externa parcial de candidatas" y enumera que referencias no fueron verificadas externamente.\n` +
-        `  5b. INTERPRETACION DE RESULTADOS: Si una herramienta reporta "BARRIDO COMPLETADO CON LIMITACIONES", errores, URLs sin leer, "No se encontraron URLs/DOIs" o advertencias de mismatch/redirect, el cierre debe incluir pendientes. No escribas que todas las referencias cumplen APA 7.\n` +
+        `  5b. INTERPRETACION DE RESULTADOS: Si una herramienta reporta "BARRIDO COMPLETADO CON LIMITACIONES", errores, URLs sin leer, "No se encontraron URLs/DOIs" o advertencias de mismatch/redirect, el cierre debe incluir pendientes. No escribas que todas las referencias cumplen ${styleProfile.label}.\n` +
         `  6. CITAS DE REFERENCIAS: Si el usuario pide localizar citas en el cuerpo para referencias concretas, despues de identificar autor/ano debes buscar sus patrones con grep_search o search_document. El informe final DEBE incluir para cada referencia: referencia completa literal, idioma, estado de verificacion externa, y por cada cita encontrada el indice de bloque y fragmento literal. Esta prohibido responder solo con conteos o resumen narrativo.\n` +
         `  7. CAMBIO DE REFERENCIAS CITADAS: Si vas a reemplazar una referencia citada, debes actualizar tambien cada cita intratextual correspondiente. Agrupa en una sola llamada edit_document: modificaciones a bloques Reference y modificaciones a bloques Paragraph/Heading donde aparezcan las citas antiguas. Si no puedes reemplazar todas, aplica las seguras y reporta las pendientes; no agotes el bucle buscando mas.\n` +
         `- MAPEO SEMÁNTICO DE INTENCIÓN (REGLA DE ORO):\n` +
@@ -385,7 +409,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `  - [HISTORIAL/DIÁLOGO PREVIO]: Este bloque es SOLO para resolver pronombres (ej: "eso", "el anterior"). ¡ESTÁ ESTRICTAMENTE PROHIBIDO extraer nuevas entidades, nombres o URLs de aquí para el comando grep_search! Solo busca lo que está en el mensaje actual.\n` +
         `  - Si el usuario pregunta "¿Eso es correcto?" y hay una URL en el historial inmediato, úsala. Pero NO agregues otras URLs de turnos anteriores.\n` +
         `- REGLA DE HERRAMIENTAS: Si no conoces la URL, usa grep_search para localizarla, y luego verify_reference_content_APA7 para LEERLA.\n\n` +
-        (skills && skills.length > 0 ? buildSkillRoutingGuide(skills) + '\n\n' : '') +
+        (plannerSkills && plannerSkills.length > 0 ? buildSkillRoutingGuide(plannerSkills) + '\n\n' : '') +
         `SKILLS DISPONIBLES — Antes de responder, escanea las herramientas con prefijo skill_. La descripción de cada una indica cuándo usarla.\n` +
         `- Si UNA skill claramente corresponde a lo que pide el usuario: llámala para cargar sus instrucciones especializadas.\n` +
         `- Si ninguna aplica claramente (edición genérica, pregunta simple): no llames ninguna skill.\n` +
@@ -395,7 +419,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `MAPEO SEMÁNTICO DE CITAS (REGLA CRÍTICA):
   - Mensajes como "la primera debe ir con el nombre completo", "usa siglas después de la primera mención", "aplica apa 7 en las citas", "corrige las citas del texto", "hazlo con siglas" → llama SIEMPRE correct_in_text_citations. Si necesitas añadir o eliminar referencias, usa edit_document.
   - No llames herramientas de citas/referencias si el mensaje actual no lo solicita de forma explícita ni implícita.\n` +
-        `DISTINCION DE TAREA: si el usuario pide redactar, ampliar o insertar contenido nuevo con citas/referencias APA, NO actives correct_references, correct_in_text_citations ni audit_in_text_citations por ese solo hecho; esas herramientas son para revisar/corregir citas o bibliografia EXISTENTES como tarea principal.\n` +
+        `DISTINCION DE TAREA: si el usuario pide redactar, ampliar o insertar contenido nuevo con citas/referencias ${styleProfile.label}, NO actives correct_references, correct_in_text_citations ni audit_in_text_citations por ese solo hecho; esas herramientas son para revisar/corregir citas o bibliografia EXISTENTES como tarea principal.\n` +
         `REGLA ANTI-DUPLICADOS: Nunca incluyas la misma herramienta con los mismos argumentos más de una vez en tu respuesta.\n\n` +
         `HERRAMIENTAS DE LECTURA DEL DOCUMENTO:\n` +
         `- grep_search(regex, type?, case_insensitive?): busca contenido en los bloques evaluando una Expresión Regular ('regex'). Devuelve los bloques que coinciden. ¡ESTA ES LA MEJOR FORMA DE LOCALIZAR CONTENIDO!\n` +
@@ -423,7 +447,9 @@ export function buildSectionPrompt(
     topic: string,
     userMessage: string,
     toolContextStr?: string,
+    citationStyle: CitationStyle = 'apa7',
 ): string {
+    const styleProfile = getCitationStyleProfile(citationStyle);
     const promptLines = [
         `TAREA DE SUBAGENTE ${section.agentName} (${section.role})`,
         `Tema: ${topic}`,
@@ -433,8 +459,8 @@ export function buildSectionPrompt(
         `Extensión objetivo: ${section.targetWords} palabras (aprox).`,
         'Requisitos:',
         '- Redacta en español académico.',
-        '- DEBES incluir citas intratextuales en formato APA 7 si mencionas datos externos.',
-        '- AL FINAL de tu texto plano, incluye una sección obligatoria de "Referencias:" con la bibliografía APA 7 de las fuentes que usaste (provenientes del contexto web). Esto es vital para que el editor principal cree los bloques.',
+        `- DEBES incluir citas intratextuales en formato ${styleProfile.label} si mencionas datos externos.`,
+        `- AL FINAL de tu texto plano, incluye una sección obligatoria de "${styleProfile.referenceHeading}:" con la bibliografía en ${styleProfile.label} de las fuentes que usaste (provenientes del contexto web). Esto es vital para que el editor principal cree los bloques.`,
         '- No inventes fuentes ni datos verificables no confirmados. Limítate a usar la evidencia real.',
         '- REGLA CRÍTICA: NO agregues ni uses referencias que no tengan una URL válida. Si una fuente externa no tiene URL verificable en tu contexto, no la uses para redactar ni la agregues a las Referencias.',
         '- Incluye subtítulos internos solo si aportan claridad.',
@@ -533,6 +559,19 @@ function getStaticEditorSuffix(): string {
     return getStaticPromptBase(buildStaticEditorSuffix);
 }
 
+function adaptStaticEditorSuffixForStyle(suffix: string, citationStyle: CitationStyle): string {
+    if (citationStyle !== 'ieee') return suffix;
+    return suffix
+        .replace(/\bAPA 7\b/g, 'IEEE')
+        .replace(/\bAPA\b/g, 'IEEE')
+        .replace(/Reference IEEE PARA CADA FUENTE USADA/g, 'Reference IEEE numerado para cada fuente usada')
+        .replace(/autor-año-título/gi, 'numero, autor, titulo, DOI/URL')
+        .replace(/autor-año/gi, 'numero de referencia')
+        .replace(/bibliografía/gi, 'lista de referencias')
+        .replace(/bibliografia/gi, 'lista de referencias')
+        .replace(/Referencias/g, 'References');
+}
+
 export function buildMainEditorPrompt(params: {
     webContext: string;
     verifyContext: string;
@@ -563,6 +602,7 @@ export function buildMainEditorPrompt(params: {
     /** Tarea de solo revisión/auditoría: debe responder en chat sin editar bloques. */
     reviewOnly?: boolean;
     planOnly?: boolean;
+    citationStyle?: CitationStyle;
 }): string {
     const {
         webContext, verifyContext, doiContext, skillContext,
@@ -574,7 +614,18 @@ export function buildMainEditorPrompt(params: {
         singleLoopMode,
         reviewOnly,
         planOnly,
+        citationStyle = 'apa7',
     } = params;
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    const activeCitationToolDescription = citationStyle === 'ieee'
+        ? 'corregir SOLO citas intratextuales existentes al formato IEEE [n]. No añade ni elimina referencias.'
+        : 'corregir SOLO el FORMATO APA 7 de citas intratextuales existentes. No añade ni elimina referencias.';
+    const activeReferenceToolDescription = citationStyle === 'ieee'
+        ? 'corregir SOLO referencias existentes al formato IEEE numerado. No añade ni elimina referencias.'
+        : 'corregir SOLO el FORMATO APA 7 de referencias existentes. No añade ni elimina referencias.';
+    const activeVisualScope = citationStyle === 'ieee'
+        ? 'ALCANCE DEL APLICATIVO: el renderizador controla automáticamente el formato visual general del documento y la exportación IEEE. No marques esos puntos como pendientes salvo que el usuario pida explícitamente revisar el archivo Word/export/render. Enfócate en contenido textual, estructura lógica de bloques, citas [n], referencias numeradas, títulos, notas y metadatos.'
+        : 'ALCANCE DEL APLICATIVO: el renderizador controla automáticamente el formato visual APA (márgenes, fuente, doble espacio/interlineado, sangrías visuales, numeración de página, saltos de página y ubicación visual de encabezados). No marques esos puntos como pendientes ni los menciones en el cierre, salvo que el usuario pida explícitamente revisar el archivo Word/export/render. Enfócate en contenido textual, estructura lógica de bloques, citas, referencias, títulos, notas y metadatos.';
 
     const selectionCtx = selectionContext
         ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
@@ -582,7 +633,7 @@ export function buildMainEditorPrompt(params: {
 
     // Sección estática cacheada (formato de respuesta + reglas APA 7 de bloques)
     // Se construye una sola vez por proceso gracias a promptCache.ts
-    const staticSuffix = getStaticEditorSuffix();
+    const staticSuffix = `${styleProfile.promptRules}\n\n${adaptStaticEditorSuffixForStyle(getStaticEditorSuffix(), citationStyle)}`;
 
     // Presupuesto adaptativo: escala según tamaño del doc y tool context ya cargado
     const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
@@ -591,7 +642,7 @@ export function buildMainEditorPrompt(params: {
     const docSection = buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget });
     const taskModeLabel = planOnly
         ? 'Planificar una edicion del documento para aprobacion sin modificarlo'
-        : reviewOnly ? 'Revisar el documento y responder sin modificarlo' : 'Editar documento APA 7 usando herramientas disponibles';
+        : reviewOnly ? 'Revisar el documento y responder sin modificarlo' : `Editar documento ${styleProfile.label} usando herramientas disponibles`;
     const readOnlyToolUseLine = planOnly
         ? 'En modo Plan puedes usar herramientas de lectura e investigacion para preparar una propuesta. NO uses herramientas de edicion ni modifiques bloques.\n'
         : 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edicion ni modifiques bloques.\n';
@@ -641,7 +692,7 @@ export function buildMainEditorPrompt(params: {
     const { prompt: dynamicPart } = buildBudgetedPrompt([
         {
             name: 'intro',
-            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${taskModeLabel}\n</env>\n\nEres un editor experto de documentos APA 7.`
+            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${taskModeLabel}\nEstilo bibliográfico activo: ${styleProfile.label}\n</env>\n\nEres un editor experto de documentos académicos en estilo ${styleProfile.promptLabel}.`
                 + (singleLoopMode
                     ? '\n\n'
                     + '## Herramientas disponibles\n'
@@ -650,32 +701,32 @@ export function buildMainEditorPrompt(params: {
                         : 'Para modificar el documento DEBES usar estas herramientas. No puedes editar el texto directamente en tu respuesta:\n')
                     + '- **edit_document**: herramienta PRINCIPAL para INSERTAR, ELIMINAR, MODIFICAR y REEMPLAZAR bloques de cualquier tipo (Paragraph, Heading, Reference, Title, Abstract, Figure, etc.). Agrupa TODAS las operaciones en una sola llamada.\n'
                     + '- **read_blocks**: leer el contenido real de bloques específicos por índice (obligatorio antes de editar con replace_text o patch_text)\n'
-                    + '- **web_search**: buscar información actualizada sobre normas APA, autores, fuentes\n'
-                    + '- **verify_reference_content_APA7**: leer el contenido real de una URL o bloque Reference concreto para validar autor, ano, titulo, idioma, tema o correspondencia de la fuente.\n'
+                    + `- **web_search**: buscar información actualizada sobre normas ${styleProfile.label}, autores, fuentes\n`
+                    + '- **verify_reference_content_APA7**: nombre interno legacy; lee el contenido real de una URL o bloque Reference concreto para validar autor, ano, titulo, idioma, tema o correspondencia de la fuente.\n'
                     + '- **fetch_batch_references**: leer por lotes el contenido web real de las referencias del documento para barridos globales.\n'
                     + '- **search_document** / **grep_search**: encontrar bloques por palabra clave o patrón\n'
-                    + '- **correct_in_text_citations**: corregir SOLO el FORMATO APA 7 de citas intratextuales existentes. No añade ni elimina referencias.\n'
-                    + '- **correct_references**: corregir SOLO el FORMATO APA 7 de referencias existentes. No añade ni elimina referencias.\n'
+                    + `- **correct_in_text_citations**: ${activeCitationToolDescription}\n`
+                    + `- **correct_references**: ${activeReferenceToolDescription}\n`
                     + '- **fix_merged_words**: separar palabras pegadas por errores de OCR ("enel estudio" → "en el estudio")\n'
                     + '\n'
                     + '## Cómo trabajar\n'
                     + workModeLine
                     + '2. Antes de editar un bloque, lee su contenido real con read_blocks.\n'
-                    + '3. Busca información actualizada con web_search cuando necesites verificar normas APA.\n'
+                    + `3. Busca información actualizada con web_search cuando necesites verificar normas ${styleProfile.label}.\n`
                     + '4. Aplica las correcciones según el tipo de cambio:\n'
                     + '   - edit_document → INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto). Es la herramienta PRINCIPAL.\n'
-                    + '   - correct_in_text_citations → SOLO para corregir FORMATO APA 7 de citas existentes (no añade referencias nuevas)\n'
-                    + '   - correct_references → SOLO para corregir FORMATO APA 7 de referencias existentes (no añade referencias nuevas)\n'
+                    + `   - correct_in_text_citations -> ${activeCitationToolDescription}\n`
+                    + `   - correct_references -> ${activeReferenceToolDescription}\n`
                     + '   - fix_merged_words → SOLO para separar palabras pegadas\n'
                     + '   - Ante la duda, USA edit_document. Investigar sin editar no cambia el documento.\n'
                     + finalizationLine
                     + '\n'
                     + '## Reglas\n'
                     + '- No uses herramientas que no sean necesarias para la tarea.\n'
-                    + '- ALCANCE DEL APLICATIVO: el renderizador controla automáticamente el formato visual APA (márgenes, fuente, doble espacio/interlineado, sangrías visuales, numeración de página, saltos de página y ubicación visual de encabezados). No marques esos puntos como pendientes ni los menciones en el cierre, salvo que el usuario pida explícitamente revisar el archivo Word/export/render. Enfócate en contenido textual, estructura lógica de bloques, citas, referencias, títulos, notas y metadatos.\n'
+                    + `- ${activeVisualScope}\n`
                     + '- HONESTIDAD DE EVIDENCIA: search_document, grep_search y read_blocks solo leen el documento cargado. No digas que leiste contenido externo, internet, PDFs, metadatos remotos ni fuentes completas salvo que hayas usado verify_reference_content_APA7, fetch_batch_references, web_fetch o web_search con resultados suficientes.\n'
-                    + '- DISTINCION DE HERRAMIENTAS: audit_all_links/check_link_connectivity solo prueban conectividad HTTP de URL/DOI. No validan APA 7, autor, fecha, titulo ni correspondencia semantica. Para eso debes usar verify_reference_content_APA7/fetch_batch_references.\n'
-                    + '- INTERPRETACION DE RESULTADOS: si una herramienta reporta barrido con limitaciones, errores, URLs/DOIs no verificables, redirects o mismatch, conserva esos pendientes en el cierre. No afirmes que todas las referencias son correctas en APA 7.\n'
+                    + `- DISTINCION DE HERRAMIENTAS: audit_all_links/check_link_connectivity solo prueban conectividad HTTP de URL/DOI. No validan ${styleProfile.label}, autor, fecha, titulo ni correspondencia semantica. Para eso debes usar verify_reference_content_APA7/fetch_batch_references.\n`
+                    + `- INTERPRETACION DE RESULTADOS: si una herramienta reporta barrido con limitaciones, errores, URLs/DOIs no verificables, redirects o mismatch, conserva esos pendientes en el cierre. No afirmes que todas las referencias son correctas en ${styleProfile.label}.\n`
                     + '- Si el usuario pregunta si una referencia contiene chino, ruso, cirilico, hanzi u otro idioma dentro de la fuente original, debes leer la fuente externa con verify_reference_content_APA7 o fetch_batch_references. Si solo revisaste la bibliografia visible, responde con esa limitacion.\n'
                     + '- COBERTURA TOTAL: si el usuario pide "cada referencia", "todas las referencias" o "busca en internet cada referencia", no afirmes verificacion total salvo que el contexto muestre lectura externa de todas las referencias solicitadas. Si solo hay verificacion parcial, dilo explicitamente y enumera el alcance.\n'
                     + '- INFORMES DE REFERENCIAS Y CITAS: si reportas referencias extranjeras citadas en el cuerpo, cada referencia debe incluir **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:**. Cada cita debe tener "- Bloque [N]: \\"fragmento literal...\\"". No cierres con solo conteos o resumen narrativo.\n'
@@ -702,7 +753,7 @@ export function buildMainEditorPrompt(params: {
                     + (reviewOnly ? '- Prohibido llamar edit_document, correct_references, correct_in_text_citations, fix_merged_words o cualquier herramienta que cambie el documento.\n' : '')
                     + '- Si el documento ya está correcto en algún aspecto, no lo modifiques.\n'
                     + readOnlyBehaviorRule
-                    + '- CORRECCIÓN DE FORMATO APA 7 DE CITAS O REFERENCIAS → USA LAS HERRAMIENTAS ESPECIALIZADAS (correct_in_text_citations, correct_references). Para AÑADIR, ELIMINAR o INSERTAR bloques → USA edit_document. Lee el bloque con read_blocks antes de usar replace_text o patch_text.\n'
+                    + `- CORRECCION DE FORMATO ${styleProfile.label} DE CITAS O REFERENCIAS -> USA LAS HERRAMIENTAS ESPECIALIZADAS (correct_in_text_citations, correct_references). Para AÑADIR, ELIMINAR o INSERTAR bloques -> USA edit_document. Lee el bloque con read_blocks antes de usar replace_text o patch_text.\n`
                     + (planOnly ? '- OVERRIDE MODO PLAN: aunque las reglas de revision digan no proponer cambios, en modo Plan SI debes proponer cambios concretos para aprobacion; no los apliques.\n' : '')
                     + (reviewOnly
                         ? '- En informes de solo revision, puedes usar una tabla Markdown con pipes SOLO para el resumen final.\n'
@@ -761,7 +812,7 @@ export function buildMainEditorPrompt(params: {
         },
         {
             name: 'taskInstructions',
-            content: '\n\n' + buildTaskInstructions(agentRole, sectionInfo, editScope) + '\n\n',
+            content: '\n\n' + buildTaskInstructions(agentRole, sectionInfo, editScope, citationStyle) + '\n\n',
             priority: 2,
         },
         {
@@ -776,7 +827,7 @@ export function buildMainEditorPrompt(params: {
         },
         {
             name: 'webContext',
-            content: webContext ? `\n\nCONTEXTO DE BÚSQUEDA WEB (EVIDENCIA RECIENTE Y FUENTES):\n${webContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE EVIDENCIA: Debes generar citas intratextuales y asegurar bloques "Reference" APA 7 para la información extraída de este contexto web. Si la fuente ya existe en la bibliografía por DOI, URL o autor-año-título, corrige ese bloque con modify/patch_text; solo inserta un Reference cuando la fuente sea nueva. No ignores estas fuentes.` : '',
+            content: webContext ? `\n\nCONTEXTO DE BÚSQUEDA WEB (EVIDENCIA RECIENTE Y FUENTES):\n${webContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE EVIDENCIA: Debes generar citas intratextuales según ${styleProfile.label} y asegurar bloques "Reference" en el estilo activo para la información extraída de este contexto web. Si la fuente ya existe en la lista final por DOI, URL o identificador bibliográfico equivalente, corrige ese bloque con modify/patch_text; solo inserta un Reference cuando la fuente sea nueva. No ignores estas fuentes.` : '',
             priority: 5,
             maxChars: 40_000,
         },

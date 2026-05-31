@@ -22,6 +22,7 @@ import {
     parseJsonObject,
 } from '@/lib/chat-edit/longFormSubagentUtils';
 import { generateWithProvider, type ProviderGenerationConfig } from '@/lib/chat-edit/providerGeneration';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
 export async function runLongFormSubagents(params: {
     plan: LongFormSubagentPlan;
@@ -51,6 +52,7 @@ export async function runLongFormSubagents(params: {
     deepseekModel?: string;
     signal?: AbortSignal;
     toolContextStr?: string;
+    citationStyle?: CitationStyle;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const send = async (data: object) => {
@@ -61,7 +63,11 @@ export async function runLongFormSubagents(params: {
         }
     };
     const topic = (params.docTitle || params.userMessage).trim();
-    const systemPrompt = findSkill('section_writer')?.body ?? 'Eres un redactor academico experto en APA 7. Escribe texto formal, coherente y sin relleno. Por defecto usa citas parenteticas (Autor, Año); usa narrativa solo si el usuario lo exige. Para tres o mas autores usa et al. desde la primera cita.';
+    const citationStyle = normalizeCitationStyle(params.citationStyle);
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    const systemPrompt = citationStyle === 'ieee'
+        ? `Eres un redactor academico experto en ${styleProfile.promptLabel}. Escribe texto formal, coherente y sin relleno. ${styleProfile.promptRules}`
+        : findSkill('section_writer')?.body ?? 'Eres un redactor academico experto en APA 7. Escribe texto formal, coherente y sin relleno. Por defecto usa citas parenteticas (Autor, Año); usa narrativa solo si el usuario lo exige. Para tres o mas autores usa et al. desde la primera cita.';
     const chunks: string[] = new Array(plan.sections.length).fill('');
     const timeoutMs = parsePositiveIntEnv('SUBAGENT_SECTION_TIMEOUT_MS', DEFAULT_SUBAGENT_SECTION_TIMEOUT_MS);
     const maxRetries = parsePositiveIntEnv('SUBAGENT_SECTION_MAX_RETRIES', DEFAULT_SUBAGENT_SECTION_MAX_RETRIES);
@@ -98,7 +104,7 @@ export async function runLongFormSubagents(params: {
         if (currentIndex >= plan.sections.length) return;
 
         const section = plan.sections[currentIndex];
-        const sectionPrompt = buildSectionPrompt(section, topic, params.userMessage, params.toolContextStr);
+        const sectionPrompt = buildSectionPrompt(section, topic, params.userMessage, params.toolContextStr, citationStyle);
 
         let completed = false;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -229,6 +235,7 @@ export async function runLongFormExpansionPass(params: {
     originalBlocks?: any[] | null;
     send: (data: object) => Promise<void>;
     warn: (...args: unknown[]) => void;
+    citationStyle?: CitationStyle;
 }): Promise<any[] | null> {
     const { finalBlocks, plan, draftContext } = params;
     if (!finalBlocks || !plan || !draftContext) return finalBlocks;
@@ -237,6 +244,8 @@ export async function runLongFormExpansionPass(params: {
     const minAcceptedWords = Math.round(targetWords * 0.8);
     const currentWords = countWordsInBlocks(finalBlocks);
     if (currentWords >= minAcceptedWords) return finalBlocks;
+    const citationStyle = normalizeCitationStyle(params.citationStyle);
+    const styleProfile = getCitationStyleProfile(citationStyle);
 
     await params.send({
         thought: `La salida quedo corta (${currentWords}/${targetWords} palabras). Forzando expansion automatica para cumplir extension.`,
@@ -251,7 +260,7 @@ export async function runLongFormExpansionPass(params: {
         'BLOQUES ACTUALES (JSON):',
         JSON.stringify(finalBlocks),
         'Reglas:',
-        '- Manten APA 7 en tipos de bloque.',
+        `- Manten ${styleProfile.label} en tipos de bloque, citas y referencias.`,
         '- No resumas. No elimines contenido util existente.',
         '- Amplia desarrollo argumental con coherencia y continuidad tematica.',
         '- Devuelve SOLO JSON puro con formato: {"blocks":[...]}.',
@@ -261,7 +270,9 @@ export async function runLongFormExpansionPass(params: {
         const expandedRaw = await generateWithProvider({
             ...params.providerGenerationConfig,
             prompt: expansionPrompt,
-            systemPrompt: findSkill('content_expander')?.body ?? 'Eres un redactor academico APA 7. Responde unicamente JSON valido con bloques completos.',
+            systemPrompt: citationStyle === 'ieee'
+                ? `Eres un redactor academico ${styleProfile.label}. Responde unicamente JSON valido con bloques completos. ${styleProfile.promptRules}`
+                : findSkill('content_expander')?.body ?? 'Eres un redactor academico APA 7. Responde unicamente JSON valido con bloques completos.',
         });
 
         const expandedJson = parseJsonObject(expandedRaw);

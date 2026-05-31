@@ -1,6 +1,7 @@
 import { verifyUrls, resolveDoi, buildApaFromCrossRef } from '@/lib/referenceTools';
 import { extractRelevantPassages } from '@/lib/searchService';
 import { warn, info } from '@/lib/logger';
+import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
 type ToolCallLike = {
     name: string;
@@ -22,6 +23,7 @@ type ReferenceToolDeps = {
         pageSiteName?: string,
         resolvedDomain?: string,
     ) => string;
+    citationStyle?: CitationStyle;
 };
 
 export async function runLinkConnectivityTool(
@@ -30,6 +32,7 @@ export async function runLinkConnectivityTool(
     deps: ReferenceToolDeps,
 ): Promise<string> {
     const { chain, addStep, send, extractRefUrls } = deps;
+    const styleProfile = getCitationStyleProfile(deps.citationStyle);
     await send({ status: 'verifying' });
     try {
         const urlsArg = Array.isArray(call.args.urls)
@@ -74,7 +77,7 @@ export async function runLinkConnectivityTool(
         await send({ status: 'thinking' });
         return [
             'VERIFICACIÓN REAL DE URL/DOI (comprobadas mediante HTTP — distingue activas, inactivas y casos no verificables automáticamente):',
-            'ALCANCE: esta herramienta solo confirma conectividad. No valida formato APA 7, metadatos bibliográficos ni que la página corresponda semánticamente con la referencia.',
+            `ALCANCE: esta herramienta solo confirma conectividad. No valida formato ${styleProfile.label}, metadatos bibliográficos ni que la página corresponda semánticamente con la referencia.`,
             lines.join('\n'),
             '\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina o corrige solo las referencias cuya URL/DOI esté marcada con ❌. Si está marcada con ⚠️, NO la reemplaces automáticamente: requiere validación manual o evidencia web adicional. Si necesitas validar autor, fecha, título o contenido, usa verify_reference_content_APA7/fetch_batch_references.',
         ].join('\n');
@@ -91,8 +94,10 @@ export async function runReferenceContentTool(
     deps: ReferenceToolDeps,
 ): Promise<string> {
     const { chain, addStep, send, extractRefUrls, detectClaimMismatch } = deps;
+    const citationStyle = normalizeCitationStyle(deps.citationStyle);
+    const styleProfile = getCitationStyleProfile(citationStyle);
     await send({ status: 'searching' });
-    const query = String(call.args.query && call.args.query !== 'undefined' ? call.args.query : 'Verificar correspondencia APA 7 y contenido web').trim();
+    const query = String(call.args.query && call.args.query !== 'undefined' ? call.args.query : `Verificar correspondencia ${styleProfile.label} y contenido web`).trim();
 
     const blockIndices = call.name === 'verify_reference_content_APA7' && Array.isArray(call.args.blockIndices)
         ? call.args.blockIndices.map(Number).filter(Number.isFinite)
@@ -147,7 +152,7 @@ export async function runReferenceContentTool(
     if (urlsToFetch.length === 0) {
         await send({ status: 'thinking' });
         if (call.name === 'verify_reference_content_APA7') {
-            return `No se encontraron URLs o DOIs verificables en ${rangeLabel || 'el rango solicitado'}. No se validó contenido externo ni metadatos APA 7.`;
+            return `No se encontraron URLs o DOIs verificables en ${rangeLabel || 'el rango solicitado'}. No se validó contenido externo ni metadatos ${styleProfile.label}.`;
         }
         return `Paginación progresada: procesadas referencias de la ${startIndex} a la ${nextIndex - 1} de un total de ${totalReferences}. Estas referencias particulares no contenían URLs válidas.\n\n-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`;
     }
@@ -240,7 +245,7 @@ export async function runReferenceContentTool(
         `CONTENIDO DE REFERENCIAS — búsqueda: "${query}"`,
         `URLs consultadas: ${urlsToFetch.length}`,
         `Resultado de lectura: ${successfulFetches} leída${successfulFetches === 1 ? '' : 's'}, ${failedFetches} fallida${failedFetches === 1 ? '' : 's'}, ${warningCount} con advertencia${warningCount === 1 ? '' : 's'}.`,
-        'ALCANCE APA 7: esta herramienta aporta evidencia de contenido y metadatos sugeridos. No convierte por sí sola una referencia en correcta; autor, fecha, título y fuente deben coincidir con la referencia antes de corregir.',
+        `ALCANCE ${styleProfile.label}: esta herramienta aporta evidencia de contenido y metadatos sugeridos. No convierte por sí sola una referencia en correcta; autor, fecha, título y fuente deben coincidir con la referencia antes de corregir.`,
         '',
     ];
 
@@ -275,7 +280,7 @@ export async function runReferenceContentTool(
         lines.push(`-> ACUSA ESTA INFORMACIÓN Y CONTINÚA AL SIGUIENTE LOTE EN EL PRÓXIMO TURNO. Nuevo startIndex sugerido para la siguiente iteración: ${nextIndex}.`);
     } else if (!isExplicitUrlOnlyVerification) {
         if (failedFetches > 0 || warningCount > 0) {
-            lines.push(`-> BARRIDO COMPLETADO CON LIMITACIONES: se cubrió el rango disponible, pero ${failedFetches} URL/DOI fallaron y ${warningCount} tuvieron advertencias. No afirmes que todas las referencias son correctas en APA 7; reporta estos pendientes o valida con evidencia adicional.`);
+            lines.push(`-> BARRIDO COMPLETADO CON LIMITACIONES: se cubrió el rango disponible, pero ${failedFetches} URL/DOI fallaron y ${warningCount} tuvieron advertencias. No afirmes que todas las referencias son correctas en ${styleProfile.label}; reporta estos pendientes o valida con evidencia adicional.`);
         } else {
             lines.push('-> BARRIDO COMPLETADO: se leyeron las URLs/DOIs disponibles en todas las referencias del rango solicitado. Si ya aplicaste los últimos cambios, pasa a generación libre.');
         }
@@ -287,9 +292,11 @@ export async function runReferenceContentTool(
 export async function runResolveDoiTool(
     call: ToolCallLike,
     disableEnrichment: boolean,
-    deps: Pick<ReferenceToolDeps, 'chain' | 'addStep' | 'send'>,
+    deps: Pick<ReferenceToolDeps, 'chain' | 'addStep' | 'send' | 'citationStyle'>,
 ): Promise<string> {
     const { chain, addStep, send } = deps;
+    const citationStyle = normalizeCitationStyle(deps.citationStyle);
+    const styleProfile = getCitationStyleProfile(citationStyle);
     if (disableEnrichment) {
         return `No se puede resolver el DOI ${call.args.doi} porque el enriquecimiento bibliográfico externo está deshabilitado por el usuario. El agente debe usar exclusivamente la información presente en el documento o proporcionada en el chat.`;
     }
@@ -315,7 +322,9 @@ export async function runResolveDoiTool(
             `Fuente: ${resolved.source}`,
             `DOI: ${resolved.doi ?? 'N/A'}`,
             `URL: ${resolved.url ?? 'N/A'}`,
-            apa ? `\nReferencia APA 7 generada:\n${apa}` : '',
+            apa ? (citationStyle === 'ieee'
+                ? `\nReferencia base generada desde DOI (convierte a IEEE numerado antes de insertar):\n${apa}`
+                : `\nReferencia APA 7 generada:\n${apa}`) : '',
         ].filter(Boolean).join('\n');
     } catch (e) {
         warn('resolve_doi tool failed:', e);

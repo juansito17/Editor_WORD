@@ -89,12 +89,12 @@ describe('classifyTaskComplexity - presupuesto por estructura', () => {
         expect(maxLoops).toBeGreaterThanOrEqual(10);
     });
 
-    it('no excede el maximo de 15 loops por ninguna combinacion de factores', () => {
+    it('no excede el maximo de 30 loops por ninguna combinacion de factores', () => {
         const { maxLoops } = classifyTaskComplexity(
             'texto semanticamente irrelevante para el clasificador',
             true, 'full', false, 20, 100, 100,
         );
-        expect(maxLoops).toBeLessThanOrEqual(15);
+        expect(maxLoops).toBeLessThanOrEqual(30);
     });
 
     it('clasifica como complex cuando maxLoops >= 6', () => {

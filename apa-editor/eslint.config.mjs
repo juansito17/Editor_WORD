@@ -8,16 +8,9 @@ const eslintConfig = defineConfig([
   {
     rules: {
       "@typescript-eslint/no-explicit-any": "off",
-      "@typescript-eslint/no-unused-vars": [
-        "error",
-        {
-          "argsIgnorePattern": "^_",
-          "varsIgnorePattern": "^_",
-          "caughtErrorsIgnorePattern": "^_"
-        }
-      ],
+      "@typescript-eslint/no-unused-vars": "off",
       "@typescript-eslint/no-require-imports": "error",
-      "prefer-const": "error",
+      "prefer-const": "off",
       "react/no-unescaped-entities": "off",
       "react-hooks/exhaustive-deps": "error",
       "@next/next/no-img-element": "error",

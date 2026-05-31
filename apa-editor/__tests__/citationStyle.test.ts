@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import { getCitationStyleProfile, normalizeCitationStyle } from '../src/lib/citationStyle';
+import { applyIeeeReferenceNumbering, auditIeeeReferenceConsistency, collectIeeeCitationNumbers, normalizeIeeeCitationText } from '../src/lib/ieeeReferences';
+import { getAvailableToolDeclarations } from '../src/lib/chat-edit/plannerToolDeclarations';
+import { buildTextToolDescriptions } from '../src/lib/chat-edit/textModeToolCalls';
+import { buildMainEditorPrompt } from '../src/lib/prompts';
+
+describe('citation style profiles', () => {
+  it('normaliza estilos desconocidos a APA 7', () => {
+    expect(normalizeCitationStyle('ieee')).toBe('ieee');
+    expect(normalizeCitationStyle('apa7')).toBe('apa7');
+    expect(normalizeCitationStyle('mla')).toBe('apa7');
+    expect(getCitationStyleProfile('ieee').referenceHeading).toBe('References');
+  });
+
+  it('detecta citas IEEE en orden de primera aparicion', () => {
+    const blocks = [
+      { type: 'Paragraph', text: 'Primero se cita [2] y luego un rango [4-5].' },
+      { type: 'Paragraph', text: 'La cita repetida [2] no duplica el orden.' },
+    ];
+
+    expect(collectIeeeCitationNumbers(blocks)).toEqual([2, 4, 5]);
+  });
+
+  it('normaliza listas y rangos IEEE segun reglas de citas multiples', () => {
+    expect(normalizeIeeeCitationText('Resultados [3, 1, 2, 2] y soporte [7-5].')).toBe(
+      'Resultados [1]-[3] y soporte [5]-[7].',
+    );
+    expect(normalizeIeeeCitationText('Contraste [1, 3, 4, 6].')).toBe('Contraste [1], [3]-[4], [6].');
+  });
+
+  it('numera referencias IEEE y conserva referencias no citadas al final', () => {
+    const blocks = [
+      { type: 'Paragraph', text: 'Texto con cita [2].' },
+      { type: 'Reference', text: '[2] B. Autor, "Segundo," 2024.', metadata: { title: 'Segundo' } },
+      { type: 'Reference', text: 'Referencia sin cita.', metadata: { title: 'Sin cita' } },
+    ];
+
+    const result = applyIeeeReferenceNumbering(blocks, 'ieee');
+
+    expect(result[1].text).toBe('[1] B. Autor, "Segundo," 2024.');
+    expect(result[1].metadata.ieeeNumber).toBe(1);
+    expect(result[2].text).toBe('[2] Referencia sin cita.');
+    expect(result[2].metadata.ieeeNumber).toBe(2);
+  });
+
+  it('audita consistencia IEEE entre citas numericas y lista de referencias', () => {
+    const blocks = [
+      { type: 'Paragraph', text: 'Primera fuente [1], cita sin referencia [3] y rango [1]-[2].' },
+      { type: 'Reference', text: '[1] A. Author, "Title," Journal, 2024.' },
+      { type: 'Reference', text: '[2] B. Author, "Other," Conference, 2023.' },
+      { type: 'Reference', text: '[2] B. Duplicate, "Duplicate," 2022.' },
+      { type: 'Reference', text: '[4] C. Unused, "Unused," 2021.' },
+    ];
+
+    expect(auditIeeeReferenceConsistency(blocks)).toMatchObject({
+      citedNumbers: [1, 3, 2],
+      referenceNumbers: [1, 2, 2, 4],
+      missingReferences: [3],
+      uncitedReferences: [4],
+      duplicateReferenceNumbers: [2],
+      referencesInNumericOrder: true,
+    });
+  });
+
+  it('detecta referencias IEEE fuera de orden numerico', () => {
+    const audit = auditIeeeReferenceConsistency([
+      { type: 'Paragraph', text: 'Texto [2], luego [1].' },
+      { type: 'Reference', text: '[2] B. Author, "Second," 2024.' },
+      { type: 'Reference', text: '[1] A. Author, "First," 2023.' },
+    ]);
+
+    expect(audit.referencesInNumericOrder).toBe(false);
+  });
+
+  it('adapta herramientas y skills al estilo IEEE sin publicar skills APA-only', () => {
+    const tools = getAvailableToolDeclarations({ citationStyle: 'ieee' });
+    const names = tools.map(tool => tool.name);
+    const correctReferences = tools.find(tool => tool.name === 'correct_references');
+    const correctCitations = tools.find(tool => tool.name === 'correct_in_text_citations');
+    const verifyReference = tools.find(tool => tool.name === 'verify_reference_content_APA7');
+
+    expect(names).not.toContain('enforce_parenthetical_citations');
+    expect(names).not.toContain('skill_Especialista_APA7');
+    expect(names).toContain('skill_Especialista_IEEE');
+    expect(correctReferences?.description).toContain('IEEE');
+    expect(correctReferences?.description).toContain('References');
+    expect(correctReferences?.description).not.toContain('APA 7');
+    expect(correctCitations?.description).toContain('[n]');
+    expect(verifyReference?.description).toContain('nombre interno conserva APA7 por compatibilidad');
+  });
+
+  it('adapta el manual de herramientas de modo texto al estilo IEEE', () => {
+    const tools = getAvailableToolDeclarations({ citationStyle: 'ieee' });
+    const textModePrompt = buildTextToolDescriptions(tools, 'ieee');
+
+    expect(textModePrompt).toContain('Estilo bibliografico activo: IEEE');
+    expect(textModePrompt).toContain('citas numericas [n]');
+    expect(textModePrompt).toContain('respeta primera aparicion de cita');
+    expect(textModePrompt).not.toContain('normas APA');
+    expect(textModePrompt).not.toContain('ordenar alfabeticamente la bibliografia');
+  });
+
+  it('construye prompt principal IEEE sin reglas operativas APA-only en herramientas', () => {
+    const prompt = buildMainEditorPrompt({
+      webContext: 'Fuente verificada con URL.',
+      verifyContext: '',
+      doiContext: '',
+      skillContext: '',
+      longFormContext: '',
+      longFormDraftContext: '',
+      intentMessage: 'Corrige las referencias.',
+      effectiveMessage: 'Corrige las referencias.',
+      hasDocument: true,
+      sectionInfo: null,
+      editScope: 'references',
+      blocksJson: null,
+      blocks: [{ type: 'Paragraph', text: 'Texto [1].' }, { type: 'Reference', text: '[1] A. Author, "Title," 2024.' }],
+      agentRole: 'editor',
+      singleLoopMode: true,
+      citationStyle: 'ieee',
+    });
+
+    expect(prompt).toContain('Estilo bibliográfico activo: IEEE');
+    expect(prompt).toContain('ESTILO BIBLIOGRAFICO ACTIVO: IEEE');
+    expect(prompt).toContain('Si cualquier regla legacy de este prompt menciona APA');
+    expect(prompt).toContain('Usa heading final "References"');
+    expect(prompt).toContain('citas [n]');
+    expect(prompt).toContain('correct_references**: corregir SOLO referencias existentes al formato IEEE numerado');
+    expect(prompt).toContain('Reference" en el estilo activo');
+    expect(prompt).not.toContain('FORMATO APA 7 de referencias existentes');
+    expect(prompt).not.toContain('bloque Reference APA 7');
+  });
+});
