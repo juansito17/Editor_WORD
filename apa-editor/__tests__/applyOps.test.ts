@@ -56,6 +56,24 @@ describe('applyOps — operaciones básicas', () => {
         expect(result[4]).toEqual(newBlock);
     });
 
+    it('inserta un bloque TableOfTables explícito sin convertir texto manual', async () => {
+        const route = await import('../src/app/api/chat-edit/route');
+        const original = doc(2);
+        const result = route.applyOps(original, [{
+            op: 'insert',
+            after: 0,
+            block: {
+                type: 'TableOfTables',
+                text: 'Lista de cuadros',
+            },
+        }]);
+        expect(result.blocks[1]).toMatchObject({
+            type: 'TableOfTables',
+            text: 'Lista de cuadros',
+        });
+        expect(result.appliedCount).toBe(1);
+    });
+
     it('insert with after=-1 coloca el bloque al inicio', () => {
         const original = doc(5);
         const newBlock = blk('primero', 'Heading1');
@@ -200,6 +218,17 @@ describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)'
         expect(result.find(b => b.text === 'F')).toBeUndefined(); // F eliminado
         expect(result.find(b => b.text === 'E')).toBeDefined();   // E conservado
         expect(result.find(b => b.text === 'NUEVO')).toBeDefined(); // NUEVO insertado
+    });
+
+    it('ops_are_sequential=true no reindexa inserciones que ya dependen de ops previas', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [blk('A'), blk('B'), blk('C')];
+        const result = applyOps(original, [
+            { op: 'insert', after: 1, block: blk('X') },
+            { op: 'insert', after: 2, block: blk('Y') },
+        ], true);
+
+        expect(result.blocks.map((block: any) => block.text)).toEqual(['A', 'B', 'X', 'Y', 'C']);
     });
 });
 

@@ -152,7 +152,7 @@ export function getAvailableToolDeclarations(options: {
             type: 'object',
             properties: {
                 query: { type: 'string', description: 'Texto a buscar (case-insensitive). Puede estar vacío si solo filtrás por tipo.' },
-                type: { type: 'string', description: 'Filtrar por tipo de bloque: Paragraph, Reference, Heading1, Heading2, Heading3, Abstract, BlockQuote, Table, Figure, HeaderImage, ListItem, TableOfContents (opcional).' },
+                type: { type: 'string', description: 'Filtrar por tipo de bloque: Paragraph, Reference, Heading1, Heading2, Heading3, Abstract, BlockQuote, Table, Figure, HeaderImage, ListItem, TableOfContents, TableOfFigures, TableOfTables (opcional).' },
                 context_radius: { type: 'number', description: 'Cuántos bloques antes y después de cada coincidencia incluir (por defecto 2, máximo 5).' },
                 full_json: { type: 'boolean', description: 'Si true, devuelve el JSON completo de los bloques coincidentes (necesario antes de editar). Si false, solo preview de texto.' },
             },

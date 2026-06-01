@@ -43,6 +43,20 @@ export function createSseStreamSender(writer: WritableStreamDefaultWriter<Uint8A
     };
 }
 
+export function attachElapsedTimeToCostInfo(data: object, startedAtMs: number, nowMs = Date.now()): object {
+    if (!data || typeof data !== 'object' || !('cost_info' in data)) return data;
+    const costInfo = (data as { cost_info?: unknown }).cost_info;
+    if (!costInfo || typeof costInfo !== 'object') return data;
+
+    return {
+        ...data,
+        cost_info: {
+            ...costInfo,
+            durationMs: Math.max(0, nowMs - startedAtMs),
+        },
+    };
+}
+
 export async function sendGeminiCostInfo(params: {
     capturedUsageInfo: { model: string; usage: GeminiUsageMetadata } | null;
     send: (data: object) => Promise<void>;

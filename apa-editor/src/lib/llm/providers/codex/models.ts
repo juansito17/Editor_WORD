@@ -7,10 +7,14 @@ export type CodexModelInfo = {
     maxOutputTokens?: number;
 };
 
+export const DEFAULT_CODEX_MODEL_ID = 'gpt-5.5';
+const OPENCLAW_CODEX_CONTEXT_WINDOW = 272_000;
+const OPENCLAW_CODEX_MAX_OUTPUT_TOKENS = 128_000;
+
 export const STATIC_CODEX_MODELS: CodexModelInfo[] = [
-    { id: 'gpt-5.5', label: 'gpt-5.5', reasoning: true, input: ['text', 'image'], contextWindow: 400_000, maxOutputTokens: 128_000 },
-    { id: 'gpt-5.5-pro', label: 'gpt-5.5-pro', reasoning: true, input: ['text', 'image'], contextWindow: 400_000, maxOutputTokens: 128_000 },
-    { id: 'gpt-5.4', label: 'gpt-5.4', reasoning: true, input: ['text', 'image'], contextWindow: 400_000, maxOutputTokens: 128_000 },
+    { id: 'gpt-5.5', label: 'gpt-5.5', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
+    { id: 'gpt-5.5-pro', label: 'gpt-5.5-pro', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
+    { id: 'gpt-5.4', label: 'gpt-5.4', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
     { id: 'gpt-5.4-mini', label: 'gpt-5.4-mini', reasoning: true, input: ['text', 'image'] },
     { id: 'gpt-5.3-codex', label: 'gpt-5.3-codex', reasoning: true, input: ['text', 'image'] },
     { id: 'gpt-5.3-codex-spark', label: 'gpt-5.3-codex-spark', reasoning: true, input: ['text', 'image'] },
@@ -59,7 +63,7 @@ function normalizeModelRecord(record: unknown): CodexModelInfo | null {
 }
 
 export function normalizeCodexModelId(model: string | undefined): string {
-    const trimmed = model?.trim() || 'gpt-5.4';
+    const trimmed = model?.trim() || DEFAULT_CODEX_MODEL_ID;
     return LEGACY_MODEL_ALIASES[trimmed.toLowerCase()] ?? trimmed;
 }
 

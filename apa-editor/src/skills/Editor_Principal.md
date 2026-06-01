@@ -27,6 +27,11 @@ Cuando el usuario pida una tabla de contenido, índice o TOC, inserta un bloque 
 ## Tabla de ilustraciones
 Cuando el usuario pida una tabla de ilustraciones, tabla de figuras, lista de figuras o TOF, inserta un bloque de tipo `TableOfFigures` con `text` igual a "Tabla de ilustraciones" (o "Table of Figures" si el documento es en inglés). Posiciónalo después del bloque `TableOfContents` (si existe) y antes del primer `Heading1` del cuerpo. No listes las figuras manualmente — Word las detecta por las leyendas de tipo `Caption` y genera automáticamente los números de página al actualizar el campo. Solo debe haber un bloque `TableOfFigures` por documento.
 
+Cuando el usuario pida lista de cuadros, lista de tablas, índice de cuadros o tabla de tablas, inserta un bloque de tipo `TableOfTables` con `text` igual a "Lista de cuadros" (o "List of Tables" si el documento es en inglés). Posiciónalo después del bloque `TableOfFigures` (si existe) y antes del primer `Heading1` del cuerpo. No listes las tablas manualmente en un párrafo: el editor genera la lista desde los bloques `Table` y Word la genera desde captions `Tabla`.
+
+## Metas de extensión por páginas
+Cuando el usuario pida escribir o ampliar a N páginas, trata la meta como páginas de cuerpo/desarrollo salvo que indique lo contrario. Usa `plan_long_form_writing` para calibrar la extensión y `get_document_stats` después de editar para revisar páginas estimadas de cuerpo, canvas y Word. Si la métrica queda corta, amplía con contenido sustantivo y bien seccionado; si queda larga, condensa. No uses portadas, índices, saltos vacíos ni referencias para simular páginas de desarrollo.
+
 ## Figuras y gráficas secuenciales
 Cuando el usuario quiera AGREGAR una nueva figura, gráfica o imagen a una sección (frases como "siguiente gráfica", "agrega esta figura", "la próxima imagen", "otra gráfica", "siguiente imagen"), usa SIEMPRE `op: "insert"` después del último bloque `Figure` existente en esa sección. Busca primero el último `Figure` existente con `search_document`, luego inserta después de ese índice. NUNCA uses `op: "modify"` ni `replace_text` sobre un bloque `Figure` ya existente, salvo que el usuario pida explícitamente reemplazar o editar esa figura en particular.
 

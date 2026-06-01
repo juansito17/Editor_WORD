@@ -2,6 +2,7 @@ import { findSkill, buildSkillRoutingGuide, type Skill } from '@/lib/skills';
 import { getStaticPromptBase } from '@/lib/promptCache';
 import { buildBudgetedPrompt } from '@/lib/promptBudget';
 import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
+import { APA_WORDS_PER_BODY_PAGE, estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -69,7 +70,7 @@ export function buildLongFormToolContext(params: {
     topic?: string;
 }): string {
     const pages = clampPageCount(params.pages);
-    const wordsPerPage = 450;
+    const wordsPerPage = APA_WORDS_PER_BODY_PAGE;
     const targetWords = pages * wordsPerPage;
     const rawTopic = String(params.topic ?? params.docTitle ?? params.message ?? '');
     const topic = rawTopic
@@ -81,11 +82,13 @@ export function buildLongFormToolContext(params: {
 
     return [
         `MODO REDACCIÓN EXTENSA ACTIVADO: ${pages} página(s) solicitadas.`,
-        `Objetivo de extensión: ~${targetWords} palabras (referencia: ${wordsPerPage} palabras por página).`,
+        `Objetivo de extensión: ~${targetWords} palabras de cuerpo (calibración APA/canvas/Word: ~${wordsPerPage} palabras por página).`,
         `Tema objetivo: ${topic || 'Tema indicado por el usuario'}.`,
         'GUÍA ADAPTATIVA:',
         '- Diseña la estructura y profundidad de forma autónoma según el tema y la instrucción actual.',
         '- Usa subtítulos APA cuando mejoren claridad y cobertura; evita relleno repetitivo.',
+        '- Si el documento ya existe, usa get_document_stats despues de editar para comprobar paginas estimadas de cuerpo y ajustar si falta o sobra extension.',
+        '- Para cumplir N paginas, prioriza contenido de cuerpo suficiente; portada, indices y referencias cuentan en el total del archivo, pero no sustituyen paginas de desarrollo.',
         '- Si el usuario pide referencias, integra citas y referencias finales coherentes con APA 7.',
         '- Prioriza cumplir la extensión pedida sin sacrificar coherencia.',
         '- Si estás editando documento, devuelve bloques válidos para insertar directamente.',
@@ -156,8 +159,11 @@ export function buildDocumentPromptContext(params: {
 }): string {
     const { hasDocument, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget } = params;
     if (hasDocument) {
+        const metricsSection = blocks && blocks.length > 0
+            ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks))}\n`
+            : '';
         if (sectionInfo) {
-            return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):\n${blocksJson}`;
+            return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):${metricsSection}\n${blocksJson}`;
         }
         // Modo lazy: doc grande sin selección del usuario → solo TOC
         // El contenido real llega vía resultados de search_document/read_blocks (CONTEXTO DE LECTURA)
@@ -190,6 +196,7 @@ export function buildDocumentPromptContext(params: {
             const lastIdx = blocks.length - 1;
             return [
                 `DOCUMENTO (${blocks.length} bloques — modo compacto. El editor principal recibe solo el índice.)`,
+                metricsSection.trim(),
                 `Para editar un bloque: usa el CONTEXTO DE LECTURA abajo (bloques ya leídos por el planner).`,
                 ``,
                 `OPERACIONES SEGÚN TAREA:`,
@@ -213,7 +220,7 @@ export function buildDocumentPromptContext(params: {
             const effectiveBudget = (!focalIndices?.size && blocks.length > SEMI_LAZY_DOC_THRESHOLD)
                 ? Math.min(charBudget ?? TOTAL_PROMPT_CHAR_BUDGET, SEMI_LAZY_CHAR_BUDGET)
                 : charBudget;
-            return buildCompressedDocumentContext(blocks, focalIndices ?? new Set(), effectiveBudget);
+            return `${metricsSection}\n${buildCompressedDocumentContext(blocks, focalIndices ?? new Set(), effectiveBudget)}`;
         }
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
@@ -307,6 +314,7 @@ TAREAS PRINCIPALES:
          REGLA CRITICA ANTI-DUPLICADOS DE REFERENCIAS: Si la referencia ya existe por DOI, URL, autor-año-título o texto bibliográfico equivalente, NO uses insert y NO borres para reinsertar. Para corregir, completar, restaurar o actualizar una referencia existente usa "modify" con el índice exacto del bloque Reference, o "patch_text" si solo cambia una frase, URL o DOI. Si no estás seguro de si existe, busca/lee la bibliografía antes de insertar.
          REGLA DE UBICACIÓN FINAL EN DOCUMENTOS APA: Si el documento ya tiene una sección de Referencias/bloques Reference y el usuario pide agregar contenido "al final", inserta los nuevos Heading/Paragraph/Table/Figure JUSTO ANTES del encabezado "Referencias" o del primer bloque Reference. La bibliografía debe seguir siendo la última sección del documento. Solo los bloques type="Reference" van después de las referencias existentes.
          REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
+         REGLA DE EXTENSION POR PAGINAS: Si el usuario pidió N páginas, usa las METRICAS DE EXTENSION ACTUALES y las METRICAS DESPUES DE EDITAR como retroalimentación. La meta principal es páginas de cuerpo/desarrollo; portada, índices y referencias no sustituyen desarrollo. Si tras editar quedas corto, amplía con párrafos sustantivos y secciones coherentes; si quedas largo, condensa sin perder estructura.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.
 
          🚨 USO OBLIGATORIO DE EVIDENCIA WEB Y REFERENCIAS: Si recibes resultados en el contexto web (búsquedas o scrapeos), DEBES utilizarlos para sustentar tu texto y es ESTRICTAMENTE OBLIGATORIO respaldar esas fuentes con bloques tipo "Reference" al final de la bibliografía, además de citarlas en el texto. PROHIBIDO EXCUSARSE DICIENDO "no introduje referencias no verificadas". SI USAS DATOS DEL CONTEXTO WEB, ESTÁS CONTRACTUALMENTE OBLIGADO A QUE EXISTA UN BLOQUE Reference APA 7 PARA CADA FUENTE USADA: usa {"op":"insert",...} solo si la fuente no existe; si ya existe por DOI/URL/autor-año-título, usa {"op":"modify",...} o {"op":"patch_text",...} sobre el bloque existente. NUNCA omitas agregar o corregir las referencias de la información consultada. NUNCA respondas que "no se hicieron búsquedas" si se te entregó contexto web.
@@ -388,6 +396,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `Regla práctica: cuando el documento tenga bloques y la tarea no sea puramente consultiva, anteponé read_blocks y search_document a web_search. El editor principal NO puede buscar en internet ni leer el documento por sí solo — depende de lo que vos le prepares.\n` +
                 `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
         `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias ${styleProfile.label} y fuentes no especificadas, usa web_search para encontrar evidencia nueva.\n` +
+        `- METAS DE EXTENSION: si el usuario pide escribir/ampliar a N paginas, planifica plan_long_form_writing y get_document_stats. Tras editar, el editor recibira metricas de paginas; si las paginas estimadas de cuerpo quedan por debajo del objetivo, debe ampliar con contenido sustantivo, no con relleno ni paginas vacias.\n` +
         `- REEMPLAZO DE FUENTES: Si el usuario pide cambiar fuentes/referencias por otras en español y actualizar donde fueron citadas, el flujo obligatorio es: (1) leer las referencias y citas afectadas, (2) buscar como maximo 1-2 candidatas en español por fuente a reemplazar, (3) seleccionar la mejor candidata disponible aunque no sea perfecta, (4) usar edit_document para reemplazar referencias y citas en los bloques ya leidos. No hagas busquedas indefinidas intentando encontrar equivalentes perfectos; si una fuente no tiene reemplazo suficiente, deja esa fuente como pendiente explicito y edita solo las que si tengan evidencia.\n` +
         `- 🚨 CALIDAD DE QUERIES WEB: Al buscar referencias para una empresa, producto o entidad, NUNCA busques el texto de la cita ("Nota. Información de X (s.f.)"). Busca informacion REAL: nombre de la empresa + sector + palabra clave. Ej: para Mercado Libre busca "Mercado Libre e-commerce marketplace Latinoamérica estadísticas" o "Mercado Libre empresa origen año fundación". Para Wassabi busca "Wassabi plataforma e-learning Colombia". La query debe servir para encontrar una fuente citable, no para encontrar la frase que vas a escribir.\n` +
         `- 🚨 REGLA DE RECICLAJE DE REFERENCIAS: ESTÁ TOTALMENTE PROHIBIDO "alucinar" o reciclar citas existentes basándote solo en lo escrito en el documento. Si decides reutilizar una referencia que YA EXISTE en la bibliografía para sustentar texto nuevo, OBLIGATORIAMENTE debes leer su contenido externo primero (usando verify_reference_content_APA7 con su URL o buscando su contenido real con web_search). NUNCA ejecutes estas búsquedas en el mismo turno en el que estás leyendo el documento por primera vez.\n` +

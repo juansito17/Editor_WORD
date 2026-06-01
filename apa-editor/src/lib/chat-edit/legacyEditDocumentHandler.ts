@@ -8,6 +8,7 @@ import {
 } from './toolExecutionTracker';
 import type { ToolCall } from './plannerToolDeclarations';
 import type { ReasoningStep } from '@/lib/thinkingChain';
+import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
 
 export type LegacyEditDocumentResult = {
     blocks: any[];
@@ -46,11 +47,12 @@ export function handleLegacyEditDocument(params: {
             editResult = `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con sort_references si quieres ordenar referencias, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
             editFailed = true;
         } else {
-            const applyResult = applyOps(params.blocks, rawOps);
+            const applyResult = applyOps(params.blocks, rawOps, params.callArgs?.ops_are_sequential === true);
             nextBlocks = applyResult.blocks;
             changedUnits = applyResult.appliedCount ?? 0;
             appliedCount = countAppliedOpsForDisplay(opsCount, changedUnits, applyResult.warnings);
             const structuredResults = formatApplyOpResults(applyResult.results);
+            const pageMetrics = `\n\nMETRICAS DESPUES DE EDITAR:\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(nextBlocks))}`;
             resultStatusSummary = summarizeApplyOpResults(applyResult.results);
             if (changedUnits > 0) {
                 nextCumulativeOpsCount += rawOps.length;
@@ -61,12 +63,12 @@ export function handleLegacyEditDocument(params: {
             params.info(`[edit_document] ${appliedCount}/${opsCount} ops aplicadas en RAM (${changedUnits} cambio(s) internos) - total acumulado: ${nextCumulativeOpsCount}`);
             if (changedUnits === 0 && opsCount > 0) {
                 editFailed = true;
-                editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${nextCumulativeOpsCount}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}`;
+                editResult = `ERROR: Ninguna de las ${opsCount} operaciones se pudo aplicar. Las frases de búsqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuación, acentos, mayúsculas) y usarlo como oldText/search. No fabriques el texto de búsqueda de memoria. Total acumulado: ${nextCumulativeOpsCount}.${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}${pageMetrics}`;
             } else {
-                editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos). Total acumulado: ${nextCumulativeOpsCount}. Puedes usar read_blocks/search_document para verificar el resultado.${structuredResults}`;
+                editResult = `Operaciones aplicadas con éxito. Se ejecutaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos). Total acumulado: ${nextCumulativeOpsCount}. Puedes usar read_blocks/search_document para verificar el resultado.${structuredResults}${pageMetrics}`;
             }
             if (applyResult.warnings?.length > 0 && changedUnits > 0) {
-                editResult = `EDICIÓN PARCIAL: se aplicaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${nextCumulativeOpsCount}. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`;
+                editResult = `EDICIÓN PARCIAL: se aplicaron ${appliedCount} de ${opsCount} operaciones (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Total acumulado: ${nextCumulativeOpsCount}. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}${pageMetrics}`;
             }
         }
     } else if (params.callArgs && Array.isArray(params.callArgs.ops) && params.callArgs.ops.length === 0) {

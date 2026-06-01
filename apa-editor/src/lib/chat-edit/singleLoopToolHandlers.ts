@@ -20,6 +20,7 @@ import { fixMergedWordsWithCopilot, type MergedWordsFixResult } from '@/lib/merg
 import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupContext';
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { WebSearchModelId } from '@/lib/referenceTools';
+import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
 
 export type SingleLoopEditDocumentResult = {
     blocks: any[];
@@ -54,11 +55,12 @@ export function handleSingleLoopEditDocument(params: {
         };
     }
 
-    const applyResult = applyOps(params.blocks, rawOps);
+    const applyResult = applyOps(params.blocks, rawOps, params.callArgs?.ops_are_sequential === true);
     const changedUnits = applyResult.appliedCount ?? 0;
     const appliedOps = countAppliedOpsForDisplay(rawOps.length, changedUnits, applyResult.warnings);
     const structuredResults = formatApplyOpResults(applyResult.results);
     const modified = changedUnits > 0;
+    const pageMetrics = `\n\nMETRICAS DESPUES DE EDITAR:\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(applyResult.blocks))}`;
 
     if (modified && typeof params.sessionId === 'string') {
         snapshotVersion(params.sessionId, applyResult.blocks, params.snapshotMessage);
@@ -79,14 +81,14 @@ export function handleSingleLoopEditDocument(params: {
         return {
             blocks: applyResult.blocks,
             modified,
-            message: `EDICION PARCIAL: ${appliedOps}/${rawOps.length} operaciones se aplicaron (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`,
+            message: `EDICION PARCIAL: ${appliedOps}/${rawOps.length} operaciones se aplicaron (${changedUnits} cambio(s) internos), pero quedaron operaciones omitidas. NO declares la tarea como completada hasta reparar o verificar estas advertencias. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}${pageMetrics}`,
         };
     }
 
     return {
         blocks: applyResult.blocks,
         modified,
-        message: `Operaciones aplicadas con exito. ${appliedOps}/${rawOps.length} operaciones ejecutadas (${changedUnits} cambio(s) internos).${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}`,
+        message: `Operaciones aplicadas con exito. ${appliedOps}/${rawOps.length} operaciones ejecutadas (${changedUnits} cambio(s) internos).${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}${pageMetrics}`,
     };
 }
 

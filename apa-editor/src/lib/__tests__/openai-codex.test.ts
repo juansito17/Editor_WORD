@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OpenAICodexProvider } from '../llm/providers/openai-codex';
+import { DEFAULT_CODEX_MODEL, OpenAICodexProvider } from '../llm/providers/openai-codex';
+import { normalizeCodexModelId } from '../llm/providers/codex/models';
 
 function sseResponse(events: string[]) {
     const body = new ReadableStream({
@@ -175,6 +176,24 @@ describe('OpenAICodexProvider', () => {
         expect(payload.text).toEqual({ verbosity: 'high' });
     });
 
+    it('usa gpt-5.5 como default alineado con OpenClaw', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_text.delta","delta":"ok"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
+
+        const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(DEFAULT_CODEX_MODEL).toBe('gpt-5.5');
+        expect(normalizeCodexModelId(undefined)).toBe('gpt-5.5');
+        expect(payload.model).toBe('gpt-5.5');
+    });
+
     it('inyecta configuracion ampliada de busqueda web nativa', async () => {
         const fetchMock = global.fetch as any;
         fetchMock.mockResolvedValue(
@@ -210,6 +229,38 @@ describe('OpenAICodexProvider', () => {
                 search_context_size: 'high',
             },
         ]);
+    });
+
+    it('inyecta user_location aproximada en busqueda web nativa cuando existe', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_text.delta","delta":"ok"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider(
+            'token-test',
+            'gpt-5.5',
+            'medium',
+            'medium',
+            true,
+            'cached',
+            undefined,
+            'medium',
+            { country: 'CO', city: 'Bogota', timezone: 'America/Bogota' },
+        );
+
+        await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
+
+        const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(payload.tools[0].user_location).toEqual({
+            type: 'approximate',
+            country: 'CO',
+            city: 'Bogota',
+            timezone: 'America/Bogota',
+        });
     });
 
     it('reintenta con contexto completo si previous_response_id expiro', async () => {

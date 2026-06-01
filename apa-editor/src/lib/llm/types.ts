@@ -68,6 +68,12 @@ export interface LLMStreamOptions {
     codexTextVerbosity?: OpenAICodexTextVerbosity;
     codexServiceTier?: 'auto' | 'default' | 'flex' | 'priority';
     codexInputItems?: unknown[];
+    codexNativeWebSearchUserLocation?: {
+        country?: string;
+        region?: string;
+        city?: string;
+        timezone?: string;
+    };
     onCodexCredentialsRefreshed?: (credentials: CodexOAuthCredentials) => void;
     onToolCall?: (call: CodexAgentToolCall) => void | Promise<void>;
     /** AbortSignal para cancelar la petición en curso */

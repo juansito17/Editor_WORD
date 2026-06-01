@@ -1,4 +1,5 @@
 import { extractBlockTextForSearch } from '@/lib/document-ops/applyOps';
+import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
 
 type ToolCallLike = {
     args: Record<string, unknown>;
@@ -131,7 +132,8 @@ export function runReadBlocksTool(
     const truncationNote = (requestedTo > to && requestedTo <= blocks.length - 1)
         ? ` ⚠️ TRUNCADO: pediste hasta ${requestedTo}, pero el límite es 30 bloques por llamada. Llama read_blocks de nuevo con from=${to + 1} to=${Math.min(requestedTo, to + maxBlocksPerRead)} para continuar.`
         : '';
-    return `BLOQUES [${from}–${to}] (${slice.length} bloques)${truncationNote}:\n${JSON.stringify(slice)}`;
+    const metrics = formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks));
+    return `BLOQUES [${from}–${to}] (${slice.length} bloques)${truncationNote}:\n${JSON.stringify(slice)}\n\nMETRICAS DE EXTENSION DEL DOCUMENTO COMPLETO:\n${metrics}`;
 }
 
 export function runGetDocumentStatsTool(blocks: any[]): string {
@@ -154,7 +156,7 @@ export function runGetDocumentStatsTool(blocks: any[]): string {
 
     const referenceCount = typeCounts.get('Reference') ?? 0;
     const paragraphCount = typeCounts.get('Paragraph') ?? 0;
-    const estimatedPages = Math.max(1, Math.round(estimatedWords / 250));
+    const pageMetrics = estimateDocumentPageMetrics(blocks);
     const typeBreakdown = [...typeCounts.entries()]
         .sort((a, b) => b[1] - a[1])
         .map(([type, count]) => `  ${type}: ${count}`)
@@ -164,7 +166,10 @@ export function runGetDocumentStatsTool(blocks: any[]): string {
         'ESTADÍSTICAS DEL DOCUMENTO:',
         `Total de bloques: ${blocks.length}`,
         `Palabras estimadas: ~${estimatedWords}`,
-        `Páginas estimadas: ~${estimatedPages}`,
+        `Páginas estimadas en canvas: ~${pageMetrics.estimatedTotalPages}`,
+        `Páginas estimadas de cuerpo: ~${pageMetrics.estimatedBodyPages}`,
+        `Páginas estimadas en Word por palabras: ~${pageMetrics.estimatedWordPages}`,
+        `Calibración APA: ~${pageMetrics.bodyTargetWordsPerPage} palabras de cuerpo por página.`,
         `Párrafos: ${paragraphCount}`,
         `Referencias: ${referenceCount}`,
         '',

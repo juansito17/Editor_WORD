@@ -536,8 +536,8 @@ export default function Home() {
     return '';
   });
   const [codexModelInput, setCodexModelInput] = useState(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-model') ?? 'gpt-5.4';
-    return 'gpt-5.4';
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-model') ?? 'gpt-5.5';
+    return 'gpt-5.5';
   });
   const [codexReasoningEffort, setCodexReasoningEffort] = useState<CodexReasoningEffort>(() => {
     if (typeof window === 'undefined') return DEFAULT_CODEX_REASONING_EFFORT;

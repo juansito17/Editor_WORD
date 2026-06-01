@@ -161,8 +161,8 @@ export function normalizeBlocksSpacing(blocks: any[]): any[] {
  * Cuando una op `insert` o `delete` desplaza el array, las ops siguientes
  * que usan índices fijos apuntarán a los bloques equivocados.
  *
- * Solo aplica cuando el AI declara `ops_are_sequential: true` en su JSON,
- * indicando que los índices son del snapshot original y deben corregirse.
+ * No aplica cuando el AI declara `ops_are_sequential: true` en su JSON,
+ * indicando que los indices ya dependen de las operaciones anteriores.
  *
  * Las ops `replace_text` y `patch_text` son content-addressed (no usan índice)
  * y no necesitan reindexación.
@@ -208,7 +208,7 @@ export function reindexOps(ops: any[]): any[] {
             const adjustedFrom = transformIndex(op.from + offset);
             const adjustedTo = transformIndex(op.to + offset);
             appliedMoves.push({ from: adjustedFrom, to: adjustedTo });
-            return { ...op, from: adjustedFrom, to: adjustedTo };
+            return { ...op, from: adjustedFrom, to: adjustedTo, originalFrom: op.from };
         }
         return op;
     });
@@ -388,7 +388,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
     }).filter(op => op && typeof op.op === 'string');
     // Por defecto los LLMs calculan indices contra el snapshot original que vieron.
     // Reindexar evita que deletes/inserts previos desplacen las operaciones siguientes.
-    const valid = opsAreSequential === false ? rawOps : reindexOps(rawOps);
+    const valid = opsAreSequential === true ? rawOps : reindexOps(rawOps);
     const record = (op: any, status: ApplyOpStatus, message: string, affectedBlocks: number[] = []) => {
         opResults.push({
             op: typeof op?.op === 'string' ? op.op : 'unknown',
@@ -991,8 +991,12 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             appliedCount++;
             record(op, 'applied', `Bloque insertado en índice ${Math.max(insertAt, 0)}.`, [Math.max(insertAt, 0)]);
         } else if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
-            if (op.from >= 0 && op.from < result.length) {
-                const [block] = result.splice(op.from, 1);
+            const originalFrom = typeof op.originalFrom === 'number' ? op.originalFrom : op.from;
+            const originalBlock = originalBlocks[originalFrom];
+            const currentSourceIndex = originalBlock ? result.indexOf(originalBlock) : -1;
+            const sourceIndex = currentSourceIndex >= 0 ? currentSourceIndex : op.from;
+            if (sourceIndex >= 0 && sourceIndex < result.length) {
+                const [block] = result.splice(sourceIndex, 1);
                 let insertIdx = Math.min(Math.max(op.to, 0), result.length);
                 const bibliographyStart = findBibliographyStartIndex(result);
                 if (bibliographyStart !== -1) {
@@ -1006,7 +1010,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 }
                 result.splice(insertIdx, 0, block);
                 appliedCount++;
-                record(op, 'applied', `Bloque movido de ${op.from} a ${insertIdx}.`, [op.from, insertIdx]);
+                record(op, 'applied', `Bloque movido de ${sourceIndex} a ${insertIdx}.`, [sourceIndex, insertIdx]);
             } else {
                 const w = `Op move: índice origen ${op.from} fuera de rango. Op omitida.`;
                 warnAndRecord(op, w);

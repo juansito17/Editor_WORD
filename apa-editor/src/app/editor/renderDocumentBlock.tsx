@@ -556,6 +556,104 @@ export function renderDocumentBlock({
         </div>
       );
     }
+    case 'TableOfTables': {
+      const tableListLabel =
+        block.text || (block.metadata?.lang === 'en' ? 'List of Tables' : 'Lista de cuadros');
+      const tableEntries = allBlocks
+        .map((entry, entryIdx) => ({ block: entry, idx: entryIdx }))
+        .filter(({ block: entry }) =>
+          entry?.type === 'Table' ||
+          (entry?.type === 'Paragraph' && parsePipeTableRows(String(entry?.text ?? ''))),
+        );
+
+      const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
+      const blockToPage: Record<number, number> = {};
+      pages.forEach((pageBlocks, pageIndex) => {
+        pageBlocks.forEach(pageBlock => {
+          const globalIdx = allBlocks.indexOf(pageBlock);
+          if (globalIdx >= 0) blockToPage[globalIdx] = pageIndex + 1;
+        });
+      });
+
+      return (
+        <div key={index} style={{ width: '100%' }}>
+          <p
+            style={{
+              ...base,
+              fontWeight: 'bold',
+              textAlign: 'center',
+              textIndent: 0,
+              marginBottom: '4px',
+            }}
+          >
+            {tableListLabel}
+          </p>
+          {tableEntries.length === 0 ? (
+            <p style={{ ...base, textIndent: 0, color: '#6b7280', fontStyle: 'italic' }}>
+              [Agrega cuadros o tablas al documento para generar la lista]
+            </p>
+          ) : (
+            tableEntries.map(({ block: entry, idx: entryIdx }, entryIndex) => {
+              const pageNum = blockToPage[entryIdx];
+              const tableTitle = String(entry.metadata?.title || '').trim();
+              const label = block.metadata?.lang === 'en' ? `Table ${entryIndex + 1}` : `Tabla ${entryIndex + 1}`;
+              return (
+                <div
+                  key={entryIndex}
+                  style={{
+                    paddingRight: '28px',
+                    lineHeight: '2',
+                    fontFamily: "'Times New Roman', 'Times', serif",
+                    fontSize: '12pt',
+                    color: '#000',
+                    position: 'relative',
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'absolute',
+                      bottom: '8px',
+                      left: 0,
+                      right: 0,
+                      borderBottom: '1px dotted #000',
+                      zIndex: 0,
+                    }}
+                  />
+                  <span
+                    style={{
+                      position: 'absolute',
+                      bottom: 0,
+                      right: 0,
+                      zIndex: 2,
+                      background: 'white',
+                      paddingLeft: '4px',
+                      lineHeight: '2',
+                    }}
+                  >
+                    {pageNum ?? ''}
+                  </span>
+                  <span
+                    style={{
+                      position: 'relative',
+                      zIndex: 1,
+                      background: 'white',
+                      paddingRight: '2px',
+                    }}
+                  >
+                    <strong>{label}</strong>
+                    {tableTitle ? (
+                      <>
+                        . <em>{tableTitle}</em>
+                      </>
+                    ) : null}
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      );
+    }
     case 'BlockQuote':
       return (
         <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>

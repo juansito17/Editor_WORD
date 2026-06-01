@@ -6,6 +6,7 @@ import {
     parseJsonObject,
     type LongFormSubagentPlan,
 } from '@/lib/chat-edit/longFormSubagentUtils';
+import { APA_WORDS_PER_BODY_PAGE } from '@/lib/documentPageMetrics';
 import { generateWithProvider } from '@/lib/chat-edit/providerGeneration';
 
 export async function inferLongFormSubagentPlanWithAi(params: {
@@ -45,7 +46,7 @@ export async function inferLongFormSubagentPlanWithAi(params: {
         'Reglas:',
         '- No inventes fuentes ni datos verificables.',
         '- No asumas tareas de referencias/citas salvo que el mensaje actual lo pida explicitamente.',
-        '- targetWords debe sumar una extension coherente con pages.',
+        `- targetWords debe sumar una extension coherente con pages usando ~${APA_WORDS_PER_BODY_PAGE} palabras de cuerpo por pagina APA.`,
         '- Responde SOLO JSON sin markdown.',
         'Formato JSON:',
         '{"enabled":true|false,"pages":5,"rationale":"...","subagents":[{"id":"...","agentName":"...","role":"writer","heading":"...","task":"...","targetWords":500}]}',

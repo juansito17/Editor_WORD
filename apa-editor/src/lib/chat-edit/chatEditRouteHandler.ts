@@ -5,7 +5,7 @@ import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citat
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import type { enforceParentheticalInTextCitations } from '@/lib/citationCorrection';
 import { executeTool } from './toolExecutor';
-import { createSseStreamSender, isStreamAbortError, sse } from './routeHttpUtils';
+import { attachElapsedTimeToCostInfo, createSseStreamSender, isStreamAbortError, sse } from './routeHttpUtils';
 import { shouldUseSingleLoop } from './singleLoopRuntime';
 import { runSingleLoopRoutePath } from './singleLoopRouteRunner';
 import { parseChatEditRequest } from './chatEditRequest';
@@ -18,6 +18,7 @@ import type { ToolExecutionRecord } from './toolExecutionTracker';
 const MAX_HISTORY_TURNS = 20;
 const HISTORY_TOKEN_BUDGET = 64_000;
 export async function createChatEditResponse(req: Request) {
+    const requestStartedAtMs = Date.now();
     const request = await parseChatEditRequest(req);
     let blocks = request.blocks;
     const {
@@ -75,7 +76,8 @@ export async function createChatEditResponse(req: Request) {
 
     const stream = new TransformStream();
     const writer = stream.writable.getWriter();
-    const { send } = createSseStreamSender(writer);
+    const { send: rawSend } = createSseStreamSender(writer);
+    const send = (data: object) => rawSend(attachElapsedTimeToCostInfo(data, requestStartedAtMs));
     let streamAborted = false;
 
     // Ejecutar en background para poder devolver el stream inmediatamente

@@ -15,8 +15,34 @@ export type CodexPayloadPolicyOptions = {
     nativeWebSearchMode?: OpenAICodexNativeSearchMode;
     nativeWebSearchAllowedDomains?: string[];
     nativeWebSearchContextSize?: OpenAICodexNativeSearchContextSize;
+    nativeWebSearchUserLocation?: CodexNativeWebSearchUserLocation;
     requestedTools?: unknown[];
 };
+
+export type CodexNativeWebSearchUserLocation = {
+    country?: string;
+    region?: string;
+    city?: string;
+    timezone?: string;
+};
+
+function normalizeString(value: unknown): string | undefined {
+    return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+export function normalizeCodexNativeWebSearchUserLocation(value: unknown): CodexNativeWebSearchUserLocation | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const record = value as Record<string, unknown>;
+    const location = {
+        country: normalizeString(record.country),
+        region: normalizeString(record.region),
+        city: normalizeString(record.city),
+        timezone: normalizeString(record.timezone),
+    };
+    return location.country || location.region || location.city || location.timezone
+        ? location
+        : undefined;
+}
 
 export function normalizeCodexServiceTier(value: unknown): 'auto' | 'default' | 'flex' | 'priority' | undefined {
     return value === 'auto' || value === 'default' || value === 'flex' || value === 'priority'
@@ -130,6 +156,12 @@ export function applyCodexPayloadPolicy(payload: Record<string, unknown>, option
         }
         if (options.nativeWebSearchContextSize) {
             tool.search_context_size = options.nativeWebSearchContextSize;
+        }
+        if (options.nativeWebSearchUserLocation) {
+            tool.user_location = {
+                type: 'approximate',
+                ...options.nativeWebSearchUserLocation,
+            };
         }
         finalTools.push(tool);
     }

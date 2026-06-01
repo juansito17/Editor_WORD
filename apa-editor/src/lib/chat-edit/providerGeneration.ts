@@ -1,4 +1,3 @@
-import { createProvider } from '@/lib/llm';
 import type { LLMProviderConfig } from '@/lib/llm/factory';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 
@@ -21,6 +20,12 @@ export type ProviderGenerationConfig = {
     codexNativeWebSearchMode?: 'cached' | 'live';
     codexNativeWebSearchAllowedDomains?: string[];
     codexNativeWebSearchContextSize?: 'low' | 'medium' | 'high';
+    codexNativeWebSearchUserLocation?: {
+        country?: string;
+        region?: string;
+        city?: string;
+        timezone?: string;
+    };
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
     deepseekModel?: string;
@@ -31,6 +36,7 @@ export async function generateWithProvider(params: {
     systemPrompt: string;
     signal?: AbortSignal;
 } & ProviderGenerationConfig): Promise<string> {
+    const { createProvider } = await import('@/lib/llm');
     const llm = createProvider({
         type: params.provider,
         apiKey: params.apiKey,
@@ -128,6 +134,12 @@ export function toCreateProviderConfig(config: ProviderGenerationConfig): LLMPro
         codexToken: config.codexToken,
         codexModel: config.codexModel,
         codexReasoningEffort: config.codexReasoningEffort,
+        codexTextVerbosity: config.codexTextVerbosity,
+        codexNativeWebSearchEnabled: config.codexNativeWebSearchEnabled,
+        codexNativeWebSearchMode: config.codexNativeWebSearchMode,
+        codexNativeWebSearchAllowedDomains: config.codexNativeWebSearchAllowedDomains,
+        codexNativeWebSearchContextSize: config.codexNativeWebSearchContextSize,
+        codexNativeWebSearchUserLocation: config.codexNativeWebSearchUserLocation,
         ollamaBaseUrl: config.ollamaBaseUrl,
         ollamaModelId: config.ollamaModelId,
         deepseekModel: config.deepseekModel,

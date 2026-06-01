@@ -23,6 +23,34 @@ describe('docxGenerator', () => {
         expect(buffer).toBeInstanceOf(Buffer);
     });
 
+    it('exports figure and table lists using Word TC fields', async () => {
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const blocks = [
+            { type: 'TableOfFigures', text: 'Tabla de ilustraciones' },
+            { type: 'TableOfTables', text: 'Lista de cuadros' },
+            { type: 'Heading1', text: 'Resultados' },
+            {
+                type: 'Figure',
+                text: '',
+                metadata: { title: 'Figura 1. Punto rojo', src: sampleBase64 },
+            },
+            {
+                type: 'Table',
+                text: '| Variable | Valor |\n| --- | --- |\n| Alfa | 1 |',
+                metadata: { title: 'Tabla 1. Datos de prueba' },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('TOC \\f F \\h \\z');
+        expect(documentXml).toContain('TOC \\f T \\h \\z');
+        expect(documentXml).toContain('TC &quot;Figura 1. Punto rojo&quot; \\f F');
+        expect(documentXml).toContain('TC &quot;Tabla 1. Datos de prueba&quot; \\f T');
+    });
+
     it('should handle references section correctly', async () => {
         const blocks = [
             { type: 'Heading1', text: 'Referencias' },

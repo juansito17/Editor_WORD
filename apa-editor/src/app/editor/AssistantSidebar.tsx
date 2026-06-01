@@ -67,6 +67,17 @@ interface CanvasSelection {
 
 type ChatMode = 'plan' | 'edit';
 
+function formatDurationMs(durationMs?: number): string | null {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return null;
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
 interface AssistantSidebarProps {
   isOpen: boolean;
   chatWidth: number;
@@ -455,6 +466,12 @@ export function AssistantSidebar({
                           <span className="font-medium text-neutral-500">${msg.costInfo.totalCost.toFixed(6)} USD</span>
                           <span className="text-neutral-300">-</span>
                           <span className="truncate max-w-[150px]" title={msg.costInfo.model}>{msg.costInfo.model}</span>
+                          {formatDurationMs(msg.costInfo.durationMs) && (
+                            <>
+                              <span className="text-neutral-300">-</span>
+                              <span>{formatDurationMs(msg.costInfo.durationMs)}</span>
+                            </>
+                          )}
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                           <span>{msg.costInfo.inputTokens.toLocaleString()} entrada</span>

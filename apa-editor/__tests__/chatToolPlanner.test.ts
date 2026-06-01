@@ -1112,8 +1112,27 @@ describe('chat tool planner', () => {
         });
 
         expect(context).toContain('MODO REDACCIÓN EXTENSA ACTIVADO: 5 página(s) solicitadas.');
-        expect(context).toContain('~2250 palabras');
+        expect(context).toContain('~1650 palabras');
         expect(context).toContain('Transformación digital en pymes');
+    });
+
+    it('should include page metrics in document context', async () => {
+        const { buildDocumentPromptContext } = await import('../src/lib/prompts');
+
+        const context = buildDocumentPromptContext({
+            hasDocument: true,
+            sectionInfo: null,
+            editScope: 'full',
+            blocksJson: null,
+            blocks: [
+                { type: 'TitlePage', metadata: { title: 'Trabajo' } },
+                { type: 'Paragraph', text: 'Contenido de prueba para medir extension.' },
+            ],
+        });
+
+        expect(context).toContain('METRICAS DE EXTENSION ACTUALES');
+        expect(context).toContain('Paginas estimadas de cuerpo');
+        expect(context).toContain('Calibracion APA');
     });
 
     it('should normalize an AI-created long-form subagent plan', async () => {

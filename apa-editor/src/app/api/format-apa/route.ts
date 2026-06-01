@@ -29,6 +29,8 @@ const ALLOWED_BLOCK_TYPES = new Set([
     'Table',
     'Figure',
     'TableOfContents',
+    'TableOfFigures',
+    'TableOfTables',
 ]);
 
 const WORD_APA_REFERENCE_TYPES = [

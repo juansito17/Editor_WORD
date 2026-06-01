@@ -46,6 +46,11 @@ export async function runSingleLoopRoutePath(params: {
 }): Promise<void> {
     params.info('[single-loop] Starting single-LLM-loop path');
     let blocksModifiedByTools = false;
+    let currentBlocks = params.blocks;
+    const setCurrentBlocks = (nextBlocks: any[]) => {
+        currentBlocks = nextBlocks;
+        params.setBlocks(nextBlocks);
+    };
     const loopStep = addStep(params.chain, { phase: 'plan', label: 'Iniciando loop unificado', detail: 'El LLM decidira herramientas y generara la respuesta final' });
     await params.send({ reasoning_step: loopStep });
 
@@ -73,10 +78,8 @@ export async function runSingleLoopRoutePath(params: {
         provider: params.provider,
         providerGenerationConfig: params.providerGenerationConfig,
         bodyApiKey: params.bodyApiKey,
-        getBlocks: () => params.blocks!,
-        setBlocks: nextBlocks => {
-            params.setBlocks(nextBlocks);
-        },
+        getBlocks: () => currentBlocks!,
+        setBlocks: setCurrentBlocks,
         markModified: () => { blocksModifiedByTools = true; },
         setFurSummary: params.setFurSummary,
         intentMessage: params.intentMessage,
@@ -118,7 +121,7 @@ export async function runSingleLoopRoutePath(params: {
             planOnly: params.planOnly,
             citationStyle: params.citationStyle,
         },
-        blocks: params.blocks!,
+        getBlocks: () => currentBlocks!,
         getBlocksModifiedByTools: () => blocksModifiedByTools,
         markBlocksModifiedByTools: () => { blocksModifiedByTools = true; },
         reviewOnly: params.reviewOnly,

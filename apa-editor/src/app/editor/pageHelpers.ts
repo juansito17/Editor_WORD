@@ -1,3 +1,5 @@
+import { APA_PAGE_CONTENT_HEIGHT, estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
+
 export type GeminiRestModelId =
   | 'gemini-3.5-flash'
   | 'gemini-3.5-pro'
@@ -207,7 +209,7 @@ export interface CanvasRevision {
   createdAt: number;
 }
 
-export const PAGE_CONTENT_HEIGHT = 864;
+export const PAGE_CONTENT_HEIGHT = APA_PAGE_CONTENT_HEIGHT;
 export const PAGE_CONTENT_WIDTH = 624;
 
 export function inferMemoryCategory(key: string, value: string): string {
@@ -407,40 +409,15 @@ export function normalizeChatSession(session: ChatSession): ChatSession {
 }
 
 export function estimateBlockHeight(block: any): number {
-  const lineH = 32;
-  const cpl = 78;
   switch (block.type) {
     case 'PageBreak':
     case 'TableOfContents':
     case 'TableOfFigures':
+    case 'TableOfTables':
     case 'TitlePage':
       return PAGE_CONTENT_HEIGHT;
-    case 'Title':
-    case 'Heading1':
-    case 'Heading2':
-      return lineH;
-    case 'Abstract':
-    case 'Heading4':
-    case 'Heading5': {
-      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
-      return lines * lineH;
-    }
-    case 'ListItem': {
-      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / (cpl - 4)));
-      return lines * lineH;
-    }
-    case 'Reference': {
-      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
-      return Math.min(lines, 6) * lineH;
-    }
-    case 'Table': {
-      const tableLineH = 19;
-      const rows = parsePipeTableRows(String(block.text ?? '')) || [['', '']];
-      return rows.length * tableLineH + 2 * lineH + 16;
-    }
     default: {
-      const lines = Math.max(1, Math.ceil((block.text?.length || 0) / cpl));
-      return lines * lineH;
+      return estimateBlockPageHeight(block);
     }
   }
 }
@@ -458,6 +435,8 @@ export function paginateBlocksWithHeights(
   const isHeadingBlock = (b: any): boolean =>
     ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(b?.type);
   const isListItemBlock = (b: any): boolean => b?.type === 'ListItem';
+  const isStandaloneIndexBlock = (b: any): boolean =>
+    isStandalonePageBlock(b) && b?.type !== 'PageBreak' && b?.type !== 'TitlePage';
   const isSplittable = (b: any): boolean =>
     ['Paragraph', 'BlockQuote', 'Abstract', 'Reference', 'Table'].includes(b?.type);
 
@@ -482,6 +461,7 @@ export function paginateBlocksWithHeights(
 
   const getH = (block: any, originalIdx: number): number => {
     if (block?.type === 'TitlePage') return PAGE_CONTENT_HEIGHT;
+    if (isStandaloneIndexBlock(block)) return PAGE_CONTENT_HEIGHT;
     if (typeof block?._splitHeight === 'number') return block._splitHeight;
     const measured = measuredHeights[originalIdx];
     return measured && measured > 0 ? measured : estimateBlockHeight(block);
@@ -601,7 +581,7 @@ export function paginateBlocksWithHeights(
       continue;
     }
 
-    if (block?.type === 'TableOfContents') {
+    if (isStandaloneIndexBlock(block)) {
       const currentPage = pages[pages.length - 1];
       const hasMeaningful = currentPage.some(
         b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()),

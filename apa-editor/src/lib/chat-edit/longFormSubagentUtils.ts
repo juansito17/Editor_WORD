@@ -2,6 +2,7 @@ import { jsonrepair } from 'jsonrepair';
 
 import type { GeminiRestModelId } from '@/lib/llm/types';
 import { clampPageCount } from '@/lib/prompts';
+import { APA_WORDS_PER_BODY_PAGE } from '@/lib/documentPageMetrics';
 
 export type LongFormSubagentSection = {
     id: string;
@@ -96,7 +97,7 @@ export function normalizeLongFormSubagentPlan(raw: unknown): LongFormSubagentPla
     const pagesRaw = Number(root.pages);
     if (!Number.isFinite(pagesRaw) || pagesRaw <= 0) return null;
     const pages = clampPageCount(pagesRaw);
-    const totalWords = clampPageCount(pages) * 450;
+    const totalWords = clampPageCount(pages) * APA_WORDS_PER_BODY_PAGE;
 
     const sectionsRaw = Array.isArray(root.subagents) ? root.subagents : [];
     const sections: LongFormSubagentSection[] = sectionsRaw

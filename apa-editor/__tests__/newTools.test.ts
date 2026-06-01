@@ -690,10 +690,9 @@ describe('executeTool — get_document_stats', () => {
         expect(result).toContain('Marco Teórico');
     });
 
-    it('estima páginas basado en conteo de palabras (~250 palabras/página)', async () => {
+    it('estima páginas de canvas, cuerpo y Word para metas de extensión', async () => {
         const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
 
-        // ~500 palabras = ~2 páginas
         const text500palabras = Array(50).fill('palabra texto académico relevante importante').join(' ');
         const blocks = [{ type: 'Paragraph', text: text500palabras }];
 
@@ -702,9 +701,10 @@ describe('executeTool — get_document_stats', () => {
             blocks, undefined, undefined, noopSend,
         );
 
-        expect(result).toContain('Páginas estimadas');
-        // Al menos 1 página
-        expect(result).toMatch(/Páginas estimadas: ~\d+/);
+        expect(result).toContain('Páginas estimadas en canvas');
+        expect(result).toContain('Páginas estimadas de cuerpo');
+        expect(result).toContain('Páginas estimadas en Word por palabras');
+        expect(result).toContain('Calibración APA');
     });
 });
 

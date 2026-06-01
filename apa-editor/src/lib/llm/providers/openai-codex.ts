@@ -15,17 +15,21 @@ import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { info, warn } from '@/lib/logger';
 import { CodexAgentToolAccumulator, encodeCodexToolCallChunk } from './codex/agent-transport';
 import { resolveCodexCredential } from './codex/credentials';
-import { discoverCodexModels, normalizeCodexModelId } from './codex/models';
+import { DEFAULT_CODEX_MODEL_ID, discoverCodexModels, normalizeCodexModelId } from './codex/models';
 import {
     applyCodexPayloadPolicy,
     isInvalidCodexReplayError,
+    normalizeCodexNativeWebSearchUserLocation,
     normalizeCodexServiceTier,
+    type CodexNativeWebSearchUserLocation,
 } from './codex/payload-policy';
 
 export const OPENAI_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex';
 
 /** Modelos soportados actualmente por el backend de ChatGPT (abril 2026). */
 export type OpenAICodexModelId =
+    | 'gpt-5.5'              // Default alineado con OpenClaw
+    | 'gpt-5.5-pro'          // Variante pro si el backend la expone
     | 'gpt-5.4'              // Flagship actual
     | 'gpt-5.4-mini'         // Versión eficiente
     | 'gpt-5.3-codex'        // Especializado en coding
@@ -43,7 +47,7 @@ export type OpenAICodexTextVerbosity = 'low' | 'medium' | 'high';
 export type OpenAICodexNativeSearchMode = 'cached' | 'live';
 export type OpenAICodexNativeSearchContextSize = 'low' | 'medium' | 'high';
 
-export const DEFAULT_CODEX_MODEL: OpenAICodexModelId = 'gpt-5.4';
+export const DEFAULT_CODEX_MODEL: OpenAICodexModelId = DEFAULT_CODEX_MODEL_ID;
 export const DEFAULT_CODEX_REASONING_EFFORT: OpenAICodexReasoningEffort = 'medium';
 export const DEFAULT_CODEX_TEXT_VERBOSITY: OpenAICodexTextVerbosity = 'medium';
 export const DEFAULT_CODEX_NATIVE_SEARCH_MODE: OpenAICodexNativeSearchMode = 'cached';
@@ -365,6 +369,7 @@ export class OpenAICodexProvider implements LLMProvider {
     private readonly nativeWebSearchMode: OpenAICodexNativeSearchMode;
     private readonly nativeWebSearchAllowedDomains?: string[];
     private readonly nativeWebSearchContextSize?: OpenAICodexNativeSearchContextSize;
+    private readonly nativeWebSearchUserLocation?: CodexNativeWebSearchUserLocation;
     private readonly serviceTier?: 'auto' | 'default' | 'flex' | 'priority';
 
     constructor(
@@ -376,6 +381,7 @@ export class OpenAICodexProvider implements LLMProvider {
         nativeWebSearchMode: OpenAICodexNativeSearchMode = DEFAULT_CODEX_NATIVE_SEARCH_MODE,
         nativeWebSearchAllowedDomains?: string[],
         nativeWebSearchContextSize?: OpenAICodexNativeSearchContextSize,
+        nativeWebSearchUserLocation?: CodexNativeWebSearchUserLocation | 'auto' | 'default' | 'flex' | 'priority',
         serviceTier?: 'auto' | 'default' | 'flex' | 'priority',
     ) {
         this.tokenOverride = tokenOverride;
@@ -387,7 +393,12 @@ export class OpenAICodexProvider implements LLMProvider {
         this.nativeWebSearchMode = normalizeCodexNativeSearchMode(nativeWebSearchMode);
         this.nativeWebSearchAllowedDomains = nativeWebSearchAllowedDomains;
         this.nativeWebSearchContextSize = nativeWebSearchContextSize;
-        this.serviceTier = serviceTier;
+        this.nativeWebSearchUserLocation = typeof nativeWebSearchUserLocation === 'string'
+            ? undefined
+            : nativeWebSearchUserLocation;
+        this.serviceTier = typeof nativeWebSearchUserLocation === 'string'
+            ? nativeWebSearchUserLocation
+            : serviceTier;
     }
 
     async *stream(
@@ -445,6 +456,8 @@ export class OpenAICodexProvider implements LLMProvider {
             nativeWebSearchMode: this.nativeWebSearchMode,
             nativeWebSearchAllowedDomains: this.nativeWebSearchAllowedDomains,
             nativeWebSearchContextSize: this.nativeWebSearchContextSize,
+            nativeWebSearchUserLocation: normalizeCodexNativeWebSearchUserLocation((_options as any)?.codexNativeWebSearchUserLocation)
+                ?? this.nativeWebSearchUserLocation,
             requestedTools: Array.isArray((_options as any)?.tools) ? (_options as any).tools : undefined,
         });
         if (usePreviousResponseId && !Array.isArray(_options?.codexInputItems) && Array.isArray(body.input) && body.input.length > 0) {
@@ -712,6 +725,7 @@ export const openaiCodexDefinition = {
         ),
         codexNativeWebSearchAllowedDomains: Array.isArray(body.codexNativeWebSearchAllowedDomains) ? body.codexNativeWebSearchAllowedDomains.filter(i => typeof i === 'string') : undefined,
         codexNativeWebSearchContextSize: (body.codexNativeWebSearchContextSize === 'low' || body.codexNativeWebSearchContextSize === 'medium' || body.codexNativeWebSearchContextSize === 'high') ? body.codexNativeWebSearchContextSize : undefined,
+        codexNativeWebSearchUserLocation: normalizeCodexNativeWebSearchUserLocation(body.codexNativeWebSearchUserLocation),
     }),
     instantiate: (config: Record<string, unknown>): LLMProvider => new OpenAICodexProvider(
         config.codexToken as string | undefined,
@@ -722,6 +736,7 @@ export const openaiCodexDefinition = {
         config.codexNativeWebSearchMode as OpenAICodexNativeSearchMode | undefined,
         config.codexNativeWebSearchAllowedDomains as string[] | undefined,
         config.codexNativeWebSearchContextSize as OpenAICodexNativeSearchContextSize | undefined,
+        config.codexNativeWebSearchUserLocation as CodexNativeWebSearchUserLocation | undefined,
         config.codexServiceTier as 'auto' | 'default' | 'flex' | 'priority' | undefined,
     ),
 };

@@ -10,6 +10,14 @@ vi.mock('katex', () => ({
 }));
 
 describe('renderDocumentBlock', () => {
+  const flattenReactText = (node: any): string => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(flattenReactText).join('');
+    if (React.isValidElement(node)) return flattenReactText((node.props as any).children);
+    return '';
+  };
+
   it('escapes equation fallback HTML before injecting it', async () => {
     const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
 
@@ -26,5 +34,25 @@ describe('renderDocumentBlock', () => {
 
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).not.toContain('<img src=x');
+  });
+
+  it('renders TableOfTables from table blocks with leaders-ready labels', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const blocks = [
+      { type: 'TableOfTables', text: 'Lista de cuadros' },
+      { type: 'Table', text: '| A | B |\n|---|---|\n| 1 | 2 |', metadata: { title: 'Maquinaria y equipo' } },
+    ];
+
+    const rendered = renderDocumentBlock({
+      block: blocks[0],
+      index: 0,
+      allBlocks: blocks,
+      blockHeights: [792, 120],
+    }) as React.ReactElement;
+
+    const text = flattenReactText(rendered);
+    expect(text).toContain('Lista de cuadros');
+    expect(text).toContain('Tabla 1');
+    expect(text).toContain('Maquinaria y equipo');
   });
 });

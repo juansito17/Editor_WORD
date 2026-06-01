@@ -62,7 +62,7 @@ function isToolSeparatorLine(line: string): boolean {
 
 export async function runAndFinalizeSingleLoop(params: {
     runParams: RunEditLoopParams;
-    blocks: any[];
+    getBlocks: () => any[];
     getBlocksModifiedByTools: () => boolean;
     markBlocksModifiedByTools: () => void;
     reviewOnly: boolean;
@@ -80,6 +80,7 @@ export async function runAndFinalizeSingleLoop(params: {
     if (loopResult.blocksModifiedByTools) {
         params.markBlocksModifiedByTools();
     }
+    const currentBlocks = params.getBlocks();
 
     const loopCompletionWarnings = buildSingleLoopCompletionWarnings(loopResult);
     const loopCompletionWarningSuffix = loopCompletionWarnings.length > 0
@@ -107,7 +108,7 @@ export async function runAndFinalizeSingleLoop(params: {
         } catch (parseErr: any) {
             warn(`[single-loop] JSON parse error: ${parseErr.message}`);
             await sendSingleLoopJsonParseFallback({
-                fallbackBlocks: params.getBlocksModifiedByTools() ? params.blocks : null,
+                fallbackBlocks: params.getBlocksModifiedByTools() ? currentBlocks : null,
                 explanationText,
                 finalText,
                 send: params.send,
@@ -124,7 +125,7 @@ export async function runAndFinalizeSingleLoop(params: {
             furSummary: params.furSummary,
             chain: params.chain,
             loopCount: params.loopCount,
-            blocks: params.blocks,
+            blocks: currentBlocks,
             blocksModifiedByTools: params.getBlocksModifiedByTools(),
             hasDocument: params.hasDocument,
             taskType: params.taskType,
@@ -138,7 +139,7 @@ export async function runAndFinalizeSingleLoop(params: {
 
     const plainTextFinal = await sendSingleLoopPlainTextFinal({
         reviewOnly: params.reviewOnly,
-        blocks: params.blocks,
+        blocks: currentBlocks,
         blocksModifiedByTools: params.getBlocksModifiedByTools(),
         explanationText,
         finalText,
@@ -159,10 +160,29 @@ function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult): strin
     if (loopResult.exitReason === 'max_loops') {
         warnings.push('Se alcanzo el limite de iteraciones antes de una finalizacion normal; trata la ejecucion como incompleta hasta verificar los puntos pendientes.');
     }
+    if (loopResult.exitReason === 'excessive_inspection') {
+        warnings.push('El loop se cerro forzosamente por demasiadas rondas de inspeccion despues de editar; verifica el documento antes de considerar la tarea completamente cerrada.');
+    }
+    if (loopResult.blocksModifiedByTools && finalTextReportsPendingWork(loopResult.text)) {
+        warnings.push('El cierre del modelo reporto problemas o cambios pendientes; la ejecucion debe tratarse como parcial.');
+    }
     if (loopResult.toolWarnings.length > 0) {
         warnings.push(`Advertencias de herramientas:\n${loopResult.toolWarnings.map(warning => `- ${warning}`).join('\n')}`);
     }
     return warnings;
+}
+
+function finalTextReportsPendingWork(text: string): boolean {
+    const normalized = normalizeSpacing(stripInternalToolOutput(text)).toLowerCase();
+    return [
+        'problemas encontrados',
+        'cambios pendientes',
+        'quedaron pendientes',
+        'pendiente del plan',
+        'no produjeron la secuencia',
+        'no se pudo',
+        'no fue posible',
+    ].some(marker => normalized.includes(marker));
 }
 
 export async function handleSingleLoopParsedFinalResponse(params: {

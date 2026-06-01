@@ -41,6 +41,7 @@ export interface CostInfo {
   outputTokens: number;
   cacheHitTokens?: number;
   billableInputTokens?: number;
+  durationMs?: number;
   inputCost?: number;
   outputCost?: number;
   totalCost: number;

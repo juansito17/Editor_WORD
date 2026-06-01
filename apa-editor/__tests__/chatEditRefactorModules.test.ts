@@ -43,6 +43,44 @@ describe('chat-edit refactor modules', () => {
         expect(parsed.chatImages).toEqual([{ mimeType: 'image/png', data: 'abc' }]);
     });
 
+    it('preserva la configuracion Codex completa al crear providers del loop', async () => {
+        const { toCreateProviderConfig } = await import('../src/lib/chat-edit/providerGeneration');
+
+        expect(toCreateProviderConfig({
+            provider: 'openai-codex',
+            fallbackModels: [],
+            cliFallbackToApiEnabled: false,
+            codexToken: 'token',
+            codexModel: 'gpt-5.5',
+            codexReasoningEffort: 'xhigh',
+            codexTextVerbosity: 'high',
+            codexNativeWebSearchEnabled: true,
+            codexNativeWebSearchMode: 'live',
+            codexNativeWebSearchAllowedDomains: ['crossref.org'],
+            codexNativeWebSearchContextSize: 'high',
+            codexNativeWebSearchUserLocation: {
+                country: 'CO',
+                city: 'Bogota',
+                timezone: 'America/Bogota',
+            },
+        })).toMatchObject({
+            type: 'openai-codex',
+            codexToken: 'token',
+            codexModel: 'gpt-5.5',
+            codexReasoningEffort: 'xhigh',
+            codexTextVerbosity: 'high',
+            codexNativeWebSearchEnabled: true,
+            codexNativeWebSearchMode: 'live',
+            codexNativeWebSearchAllowedDomains: ['crossref.org'],
+            codexNativeWebSearchContextSize: 'high',
+            codexNativeWebSearchUserLocation: {
+                country: 'CO',
+                city: 'Bogota',
+                timezone: 'America/Bogota',
+            },
+        });
+    });
+
     it('formats rate-limit stream errors and honors retryAfter', async () => {
         const { sendChatEditStreamError } = await import('../src/lib/chat-edit/streamErrorHandling');
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -68,6 +106,206 @@ describe('chat-edit refactor modules', () => {
         });
 
         expect(result).toEqual({ streamAborted: true });
+    });
+
+    it('adds elapsed time to cost info events', async () => {
+        const { attachElapsedTimeToCostInfo } = await import('../src/lib/chat-edit/routeHttpUtils');
+
+        expect(attachElapsedTimeToCostInfo({
+            cost_info: {
+                model: 'deepseek-v4-pro',
+                totalCost: 0.075366,
+            },
+        }, 1_000, 10_250)).toEqual({
+            cost_info: {
+                model: 'deepseek-v4-pro',
+                totalCost: 0.075366,
+                durationMs: 9_250,
+            },
+        });
+    });
+
+    it('passes ops_are_sequential through edit_document tool handling', async () => {
+        const { handleSingleLoopEditDocument } = await import('../src/lib/chat-edit/singleLoopToolHandlers');
+        const result = handleSingleLoopEditDocument({
+            callArgs: {
+                ops_are_sequential: true,
+                ops: [
+                    { op: 'insert', after: 1, block: { type: 'Paragraph', text: 'X' } },
+                    { op: 'insert', after: 2, block: { type: 'Paragraph', text: 'Y' } },
+                ],
+            },
+            blocks: [
+                { type: 'Paragraph', text: 'A' },
+                { type: 'Paragraph', text: 'B' },
+                { type: 'Paragraph', text: 'C' },
+            ],
+            sessionId: undefined,
+            snapshotMessage: '',
+            warn: vi.fn(),
+            info: vi.fn(),
+        });
+
+        expect(result.blocks.map(block => block.text)).toEqual(['A', 'B', 'X', 'Y', 'C']);
+    });
+});
+
+describe('single-loop final response', () => {
+    afterEach(() => {
+        vi.resetModules();
+        vi.restoreAllMocks();
+    });
+
+    it('returns the latest tool-mutated blocks when the loop finalizes with empty ops', async () => {
+        vi.doMock('../src/lib/chat-edit/editLoopRunner', () => ({
+            runEditLoop: vi.fn(async (params: any) => {
+                await params.executeTool({ name: 'edit_document', args: { ops: [] } });
+                return {
+                    text: '---JSON---\n{"ops":[]}\n---EXPLICACION---\nListo.',
+                    blocks: [{ type: 'Paragraph', text: 'original' }],
+                    toolCalls: [{ name: 'edit_document', args: { ops: [] } }],
+                    loopCount: 1,
+                    exitReason: 'llm_finished',
+                    blocksModifiedByTools: true,
+                    toolWarnings: [],
+                };
+            }),
+        }));
+
+        let currentBlocks = [{ type: 'Paragraph', text: 'original' }];
+        const send = vi.fn().mockResolvedValue(undefined);
+        const { runAndFinalizeSingleLoop } = await import('../src/lib/chat-edit/singleLoopFinalResponse');
+
+        await runAndFinalizeSingleLoop({
+            runParams: {
+                systemPrompt: 'system',
+                messages: [{ role: 'user', content: 'edita' }],
+                tools: [],
+                llmProvider: {} as any,
+                llmOptions: {},
+                blocks: currentBlocks,
+                maxLoops: 1,
+                send,
+                executeTool: vi.fn(async () => {
+                    currentBlocks = [{ type: 'Paragraph', text: 'editado' }];
+                    return 'Operaciones aplicadas con exito. 1/1 operaciones ejecutadas.';
+                }),
+                mode: 'native',
+            },
+            getBlocks: () => currentBlocks,
+            getBlocksModifiedByTools: () => true,
+            markBlocksModifiedByTools: vi.fn(),
+            reviewOnly: false,
+            hasDocument: true,
+            taskType: 'simple_edit' as any,
+            sectionInfo: null,
+            snapshotMessage: 'edita',
+            furSummary: null,
+            chain: { steps: [] } as any,
+            loopCount: 0,
+            send,
+        });
+
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({
+            blocks: [{ type: 'Paragraph', text: 'editado' }],
+        }));
+    });
+
+    it('marks excessive inspection as partial while still returning edited blocks', async () => {
+        vi.doMock('../src/lib/chat-edit/editLoopRunner', () => ({
+            runEditLoop: vi.fn(async () => ({
+                text: '---JSON---\n{"ops":[]}\n---EXPLICACION---\nSe aplicaron cambios.',
+                blocks: [{ type: 'Paragraph', text: 'original' }],
+                toolCalls: [],
+                loopCount: 3,
+                exitReason: 'excessive_inspection',
+                blocksModifiedByTools: true,
+                toolWarnings: [],
+            })),
+        }));
+
+        const send = vi.fn().mockResolvedValue(undefined);
+        const { runAndFinalizeSingleLoop } = await import('../src/lib/chat-edit/singleLoopFinalResponse');
+
+        await runAndFinalizeSingleLoop({
+            runParams: {
+                systemPrompt: 'system',
+                messages: [{ role: 'user', content: 'edita' }],
+                tools: [],
+                llmProvider: {} as any,
+                llmOptions: {},
+                blocks: [{ type: 'Paragraph', text: 'original' }],
+                maxLoops: 1,
+                send,
+                executeTool: vi.fn(),
+                mode: 'native',
+            },
+            getBlocks: () => [{ type: 'Paragraph', text: 'editado' }],
+            getBlocksModifiedByTools: () => true,
+            markBlocksModifiedByTools: vi.fn(),
+            reviewOnly: false,
+            hasDocument: true,
+            taskType: 'simple_edit' as any,
+            sectionInfo: null,
+            snapshotMessage: 'edita',
+            furSummary: null,
+            chain: { steps: [] } as any,
+            loopCount: 0,
+            send,
+        });
+
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({
+            blocks: [{ type: 'Paragraph', text: 'editado' }],
+            explanation: expect.stringContaining('Ejecucion parcial con advertencias.'),
+        }));
+    });
+
+    it('marks llm-finished responses as partial when the explanation reports pending changes', async () => {
+        vi.doMock('../src/lib/chat-edit/editLoopRunner', () => ({
+            runEditLoop: vi.fn(async () => ({
+                text: '---JSON---\n{"ops":[]}\n---EXPLICACION---\nCambios pendientes del plan aprobado: reordenar bloques.',
+                blocks: [{ type: 'Paragraph', text: 'original' }],
+                toolCalls: [],
+                loopCount: 1,
+                exitReason: 'llm_finished',
+                blocksModifiedByTools: true,
+                toolWarnings: [],
+            })),
+        }));
+
+        const send = vi.fn().mockResolvedValue(undefined);
+        const { runAndFinalizeSingleLoop } = await import('../src/lib/chat-edit/singleLoopFinalResponse');
+
+        await runAndFinalizeSingleLoop({
+            runParams: {
+                systemPrompt: 'system',
+                messages: [{ role: 'user', content: 'edita' }],
+                tools: [],
+                llmProvider: {} as any,
+                llmOptions: {},
+                blocks: [{ type: 'Paragraph', text: 'original' }],
+                maxLoops: 1,
+                send,
+                executeTool: vi.fn(),
+                mode: 'native',
+            },
+            getBlocks: () => [{ type: 'Paragraph', text: 'editado' }],
+            getBlocksModifiedByTools: () => true,
+            markBlocksModifiedByTools: vi.fn(),
+            reviewOnly: false,
+            hasDocument: true,
+            taskType: 'simple_edit' as any,
+            sectionInfo: null,
+            snapshotMessage: 'edita',
+            furSummary: null,
+            chain: { steps: [] } as any,
+            loopCount: 0,
+            send,
+        });
+
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({
+            explanation: expect.stringContaining('Ejecucion parcial con advertencias.'),
+        }));
     });
 });
 
