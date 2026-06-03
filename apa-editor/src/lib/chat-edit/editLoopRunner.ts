@@ -1,11 +1,12 @@
 import { warn, info } from '@/lib/logger';
+import { jsonrepair } from 'jsonrepair';
 import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '@/lib/llm';
 import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall, ToolDeclaration } from '@/lib/chat-edit/plannerToolDeclarations';
 import { normalizePlannerTextArg } from '@/lib/chat-edit/plannerToolDeclarations';
 import { buildCumulativePlannerOpsExplanation, isTerminalLocalEditRound } from '@/lib/chat-edit/plannerRuntimeUtils';
-import { buildTextToolDescriptions, parseTextToolCalls, stripAllToolMarkers, TOOL_CALL_END, TOOL_CALL_MARKER, TOOL_RESULT_END, TOOL_RESULT_MARKER } from '@/lib/chat-edit/textModeToolCalls';
+import { buildTextToolDescriptions, stripAllToolMarkers, TOOL_CALL_END, TOOL_CALL_MARKER, TOOL_RESULT_END, TOOL_RESULT_MARKER } from '@/lib/chat-edit/textModeToolCalls';
 import { findSeparatorSpan, shouldRetryPlainTextNoEdit } from '@/lib/chat-edit/editLoopUtils';
 import { guardAggregateToolContext, guardToolResult } from '@/lib/chat-edit/toolResultGuards';
 import { logToolCall } from '@/lib/chat-edit/toolLogger';
@@ -15,6 +16,7 @@ import { dedupeSameRoundToolCallsForTest, getFetchBatchEndIndex, trimCoveredRefe
 import { buildToolExecutionEvidence, buildToolExecutionKey, buildToolExecutionPendingItems, hasRunnableEditOps, recordToolExecution, type ToolExecutionRecord } from '@/lib/chat-edit/toolExecutionTracker';
 import { detectRiskyDeleteInsertRewrite, formatEditDocumentDetail, resultLooksLikeToolError, toolStepInfo } from '@/lib/chat-edit/toolStepPresentation';
 import { normalizeBlocksSpacing } from '@/lib/document-ops/applyOps';
+import { promotePlainTextToolCalls } from '@/lib/chat-edit/plainTextToolCallCompat';
 export interface RunEditLoopResult {
     text: string;
     blocks: any[];
@@ -57,6 +59,46 @@ export function summarizeToolResultForUser(result: string): string {
     if (explanationLine) return textAfterFirstColon(explanationLine);
 
     return lines[0] ?? result.slice(0, 120).trim();
+}
+
+function normalizeNativeToolCallPayload(payload: unknown): ToolCall | null {
+    if (!payload || typeof payload !== 'object') return null;
+    const record = payload as Record<string, unknown>;
+    const name = typeof record.name === 'string' ? record.name.trim() : '';
+    if (!name) return null;
+
+    const rawArgs = record.args ?? record.arguments ?? record.argumentsJson ?? {};
+    let args: Record<string, unknown> = {};
+    if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+        args = rawArgs as Record<string, unknown>;
+    } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+        try {
+            const parsed = JSON.parse(rawArgs);
+            args = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                ? parsed as Record<string, unknown>
+                : {};
+        } catch {
+            try {
+                const repaired = JSON.parse(jsonrepair(rawArgs));
+                args = repaired && typeof repaired === 'object' && !Array.isArray(repaired)
+                    ? repaired as Record<string, unknown>
+                    : {};
+            } catch {
+                args = {};
+            }
+        }
+    }
+
+    return { name, args };
+}
+
+export function parseNativeToolCallChunk(chunk: string): ToolCall | null {
+    if (!chunk.startsWith('\x00TOOL_CALL\x00')) return null;
+    try {
+        return normalizeNativeToolCallPayload(JSON.parse(chunk.slice('\x00TOOL_CALL\x00'.length)));
+    } catch {
+        return null;
+    }
 }
 
 function textAfterFirstColon(line: string): string {
@@ -238,15 +280,10 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             streamChunkCount++;
             if (!isTextMode && chunk.startsWith('\x00TOOL_CALL\x00')) {
                 streamToolCount++;
-                try {
-                    const tc = JSON.parse(chunk.slice('\x00TOOL_CALL\x00'.length));
-                    if (tc && typeof tc.name === 'string') {
-                        toolCallsThisTurn.push({
-                            name: tc.name,
-                            args: (tc.args ?? {}) as Record<string, unknown>,
-                        });
-                    }
-                } catch {
+                const call = parseNativeToolCallChunk(chunk);
+                if (call) {
+                    toolCallsThisTurn.push(call);
+                } else {
                     warn(`[single-loop] Ronda ${loopCount + 1}: tool call malformado: ${chunk.slice(0, 200)}`);
                 }
             } else if (chunk.startsWith('\x00THOUGHT\x00')) {
@@ -300,11 +337,17 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         }
 
         if (isTextMode && rawBuffer) {
-            const parsed = parseTextToolCalls(rawBuffer);
-            if (parsed.calls.length > 0) {
+            const parsed = promotePlainTextToolCalls(rawBuffer, toolsForThisRound);
+            if (parsed?.calls.length) {
                 toolCallsThisTurn.push(...parsed.calls);
-                // Keep any text after the last complete tool_call as textBuffer
                 textBuffer = parsed.remaining;
+            }
+        } else if (!forceFinalNoTools && toolCallsThisTurn.length === 0 && textBuffer.trim()) {
+            const promoted = promotePlainTextToolCalls(textBuffer, toolsForThisRound);
+            if (promoted?.calls.length) {
+                info(`[single-loop] Ronda ${loopCount + 1}: promoviendo tool call textual a nativo (${promoted.calls.map(call => call.name).join(', ')})`);
+                toolCallsThisTurn.push(...promoted.calls);
+                textBuffer = promoted.remaining;
             }
         }
 

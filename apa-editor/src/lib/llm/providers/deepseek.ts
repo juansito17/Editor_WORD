@@ -33,6 +33,7 @@ interface RawDeepSeekMessage {
 function buildRawDeepSeekMessages(
     system: string,
     messages: LLMMessage[],
+    preserveReasoningContent: boolean,
 ): RawDeepSeekMessage[] {
     const result: RawDeepSeekMessage[] = [];
     if (system.trim()) result.push({ role: 'system', content: system.trim() });
@@ -67,8 +68,10 @@ function buildRawDeepSeekMessages(
                     content: null,
                     tool_calls: toolCalls,
                 };
-                if (reasoningPart?.reasoningContent) {
-                    assistantMsg.reasoning_content = reasoningPart.reasoningContent;
+                if (preserveReasoningContent) {
+                    assistantMsg.reasoning_content = typeof reasoningPart?.reasoningContent === 'string'
+                        ? reasoningPart.reasoningContent
+                        : '';
                 }
                 result.push(assistantMsg);
                 pendingCallIds.push(...toolCalls.map(tc => tc.id));
@@ -98,7 +101,16 @@ function buildRawDeepSeekMessages(
 
         const content = String(msg.content ?? '');
         if (!content.trim() && msg.role === 'assistant') continue;
-        result.push({ role: msg.role as RawDeepSeekMessage['role'], content });
+        const rawMessage: RawDeepSeekMessage = { role: msg.role as RawDeepSeekMessage['role'], content };
+        if (preserveReasoningContent && msg.role === 'assistant') {
+            const reasoningPart = Array.isArray(msg.parts)
+                ? (msg.parts as any[]).find(p => typeof p.reasoningContent === 'string')
+                : undefined;
+            rawMessage.reasoning_content = typeof reasoningPart?.reasoningContent === 'string'
+                ? reasoningPart.reasoningContent
+                : '';
+        }
+        result.push(rawMessage);
     }
 
     return result;
@@ -125,10 +137,11 @@ async function* streamRawDeepSeek(params: {
     maxTokens: number;
     signal?: AbortSignal;
     includeThoughts: boolean;
+    preserveReasoningContent: boolean;
 }): AsyncGenerator<string> {
-    const { apiKey, apiModel, system, messages, tools, maxTokens, signal, includeThoughts } = params;
+    const { apiKey, apiModel, system, messages, tools, maxTokens, signal, includeThoughts, preserveReasoningContent } = params;
 
-    const rawMessages = buildRawDeepSeekMessages(system, messages);
+    const rawMessages = buildRawDeepSeekMessages(system, messages, preserveReasoningContent);
     const rawTools = rawToolsPayload(tools);
 
     const body: Record<string, unknown> = {
@@ -359,9 +372,23 @@ function normalizeAiSdkUsage(raw: any): Record<string, unknown> {
     };
 }
 
+function hasStoredReasoningContent(message: LLMMessage): boolean {
+    return Array.isArray(message.parts)
+        && (message.parts as any[]).some(p => typeof p.reasoningContent === 'string' && p.reasoningContent);
+}
+
+function shouldPreserveDeepSeekReasoningContent(
+    modelInfo: DeepSeekModelInfo,
+    options?: LLMStreamOptions,
+): boolean {
+    if (typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 0) return false;
+    return modelInfo.reasoning || modelInfo.apiModel.startsWith('deepseek-v4-');
+}
+
 function buildAiSdkMessages(
     messages: LLMMessage[],
     images?: { data: string; mimeType: string }[],
+    preserveReasoningContent: boolean = false,
 ): ModelMessage[] {
     const result: ModelMessage[] = [];
     const lastUserIdx = images?.length
@@ -419,9 +446,13 @@ function buildAiSdkMessages(
                 // We stored it in a { reasoningContent } part in route.ts (thoughtBuffer).
                 const reasoningPart = (msg.parts as any[]).find(p => typeof p.reasoningContent === 'string');
                 const assistantMsg: any = { role: 'assistant', content: assistantContent };
-                if (reasoningPart?.reasoningContent) {
+                if (preserveReasoningContent) {
                     assistantMsg.experimental_providerMetadata = {
-                        openaiCompatible: { reasoning_content: reasoningPart.reasoningContent },
+                        openaiCompatible: {
+                            reasoning_content: typeof reasoningPart?.reasoningContent === 'string'
+                                ? reasoningPart.reasoningContent
+                                : '',
+                        },
                     };
                 }
                 result.push(assistantMsg);
@@ -449,7 +480,13 @@ function buildAiSdkMessages(
         if (!rawContent.trim() && msg.role === 'assistant') continue;
 
         if (msg.role === 'assistant') {
-            result.push({ role: 'assistant', content: rawContent });
+            const assistantMsg: any = { role: 'assistant', content: rawContent };
+            if (preserveReasoningContent) {
+                assistantMsg.experimental_providerMetadata = {
+                    openaiCompatible: { reasoning_content: '' },
+                };
+            }
+            result.push(assistantMsg);
             continue;
         }
 
@@ -568,7 +605,8 @@ export class DeepSeekProvider implements LLMProvider {
             warn(`DeepSeek: ${this.model} es un alias heredado y será deprecado${modelInfo.deprecationDate ? ` el ${modelInfo.deprecationDate}` : ''}. Usa ${modelInfo.replacement ?? DEEPSEEK_DEFAULT_MODEL}.`);
         }
 
-        const requestMessages = buildAiSdkMessages(messages, hasImages ? options!.images : undefined);
+        const preserveReasoningContent = shouldPreserveDeepSeekReasoningContent(modelInfo, options);
+        const requestMessages = buildAiSdkMessages(messages, hasImages ? options!.images : undefined, preserveReasoningContent);
         const aiSdkTools = modelInfo.supportsTools ? convertToolsToAiSdk(options?.tools) : undefined;
         const toolChoice = aiSdkTools ? convertToolChoiceToAiSdk(options?.toolChoice) : undefined;
         const provider = createOpenAICompatible({
@@ -579,16 +617,20 @@ export class DeepSeekProvider implements LLMProvider {
         });
         const providerOptions: Record<string, unknown> = {};
 
-        if (typeof options?.thinkingBudget === 'number' && modelInfo.reasoning) {
+        if (preserveReasoningContent) {
             providerOptions.deepseek = {
+                thinking: { type: 'enabled' },
                 reasoningEffort:
-                    options.thinkingBudget <= 0
-                        ? 'none'
-                        : options.thinkingBudget <= 1024
-                          ? 'low'
-                          : options.thinkingBudget <= 4096
+                    typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 1024
+                        ? 'low'
+                        : typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 4096
                             ? 'medium'
                             : 'high',
+            };
+        } else if (typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 0) {
+            providerOptions.deepseek = {
+                thinking: { type: 'disabled' },
+                reasoningEffort: 'none',
             };
         }
 
@@ -596,10 +638,7 @@ export class DeepSeekProvider implements LLMProvider {
         // { reasoningContent } in parts by route.ts), the @ai-sdk/openai-compatible
         // adapter cannot inject it into the API payload.  We detect this and fall
         // back to a raw fetch so reasoning is preserved across all rounds.
-        const needsRawFetch = messages.some(m =>
-            Array.isArray(m.parts) &&
-            (m.parts as any[]).some(p => typeof p.reasoningContent === 'string' && p.reasoningContent),
-        );
+        const needsRawFetch = preserveReasoningContent && messages.some(hasStoredReasoningContent);
 
         if (needsRawFetch) {
             info(`[deepseek-ai-sdk] stream() using raw fetch (reasoning_content round-trip) model=${this.model}`);
@@ -612,6 +651,7 @@ export class DeepSeekProvider implements LLMProvider {
                 maxTokens: clampMaxOutputTokens(options?.maxOutputTokens, modelInfo),
                 signal: options?.signal,
                 includeThoughts,
+                preserveReasoningContent,
             });
             return;
         }

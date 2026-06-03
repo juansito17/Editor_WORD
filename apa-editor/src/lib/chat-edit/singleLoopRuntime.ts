@@ -10,9 +10,10 @@ import { createSingleLoopToolDispatcher } from './singleLoopToolHandlers';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { ThinkingChain } from '@/lib/thinkingChain';
 import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
+import { getProviderCapabilities } from '@/lib/llm/capabilities';
 
-export const SINGLE_LOOP_NATIVE_PROVIDERS = new Set(['gemini-api', 'github-copilot', 'deepseek']);
-export const SINGLE_LOOP_TEXT_PROVIDERS = new Set(['ollama', 'zai', 'claude-code', 'gemini-cli', 'openai-codex']);
+export const SINGLE_LOOP_NATIVE_PROVIDERS = new Set(['gemini-api', 'github-copilot', 'deepseek', 'openai-codex']);
+export const SINGLE_LOOP_TEXT_PROVIDERS = new Set(['ollama', 'zai', 'claude-code', 'gemini-cli']);
 export const SINGLE_LOOP_ALL_PROVIDERS = new Set([
     ...SINGLE_LOOP_NATIVE_PROVIDERS,
     ...SINGLE_LOOP_TEXT_PROVIDERS,
@@ -42,6 +43,10 @@ export function shouldUseSingleLoop(provider: string): boolean {
     return process.env.SINGLE_LOOP_ENABLED !== 'false' && SINGLE_LOOP_ALL_PROVIDERS.has(provider);
 }
 
+export function resolveSingleLoopMode(provider: string): 'native' | 'text' {
+    return getProviderCapabilities(provider).toolMode === 'text' ? 'text' : 'native';
+}
+
 export function buildSingleLoopRuntime(params: {
     provider: string;
     effectiveApiKey?: string;
@@ -68,7 +73,7 @@ export function buildSingleLoopRuntime(params: {
     llmProviderForLoop: LLMProvider;
     thinkingBudgetForLoop: number;
 } {
-    const loopMode: 'native' | 'text' = SINGLE_LOOP_NATIVE_PROVIDERS.has(params.provider) ? 'native' : 'text';
+    const loopMode: 'native' | 'text' = resolveSingleLoopMode(params.provider);
     const allToolDeclarations = getAvailableToolDeclarations({
         provider: params.provider,
         apiKey: params.effectiveApiKey,

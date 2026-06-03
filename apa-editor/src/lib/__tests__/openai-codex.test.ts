@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CODEX_MODEL, OpenAICodexProvider } from '../llm/providers/openai-codex';
 import { normalizeCodexModelId } from '../llm/providers/codex/models';
+import { parseNativeToolCallChunk } from '../chat-edit/editLoopRunner';
 
 function sseResponse(events: string[]) {
     const body = new ReadableStream({
@@ -318,6 +319,17 @@ describe('OpenAICodexProvider', () => {
         expect(toolCalls).toEqual([{ id: 'call_123', name: 'search_document', argumentsJson: '{"query":"APA"}' }]);
         expect(chunks.some(chunk => chunk.startsWith('\x00TOOL_CALL\x00'))).toBe(true);
         expect(chunks.at(-1)).toBe('listo');
+    });
+
+    it('adapta argumentsJson del transporte Codex a args ejecutables del loop nativo', () => {
+        const call = parseNativeToolCallChunk(
+            '\x00TOOL_CALL\x00{"id":"call_123","name":"read_blocks","argumentsJson":"{\\"from\\":0,\\"to\\":1}"}',
+        );
+
+        expect(call).toEqual({
+            name: 'read_blocks',
+            args: { from: 0, to: 1 },
+        });
     });
 
     it('emite tool calls cuando Codex entrega function_call completo en output_item.done', async () => {

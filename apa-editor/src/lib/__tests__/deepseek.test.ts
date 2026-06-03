@@ -116,6 +116,65 @@ describe('DeepSeekProvider', () => {
         expect(chunks.at(-1)).toMatch(/^\x00USAGE\x00/);
     });
 
+    it('preserva reasoning_content en raw fetch cuando hay replay de thinking', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(sseResponse([
+            '{"choices":[{"delta":{"content":"ok"}}]}',
+            '[DONE]',
+        ]));
+
+        const provider = new DeepSeekProvider('key', 'deepseek-v4-flash');
+        await provider.complete('sys', [
+            {
+                role: 'assistant',
+                content: '',
+                parts: [
+                    { reasoningContent: 'razon previo' },
+                    { functionCall: { name: 'search_document', args: { query: 'APA' } } },
+                ],
+            },
+            {
+                role: 'user',
+                content: 'resultado',
+                parts: [
+                    { functionResponse: { name: 'search_document', response: { result: 'ok' } } },
+                ],
+            },
+            { role: 'user', content: 'continua' },
+        ], {
+            tools: [{ name: 'search_document', description: 'Busca', parameters: { type: 'object', properties: { query: { type: 'string' } } } }],
+        });
+
+        const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        const assistantMessage = payload.messages.find((message: any) => message.role === 'assistant');
+        expect(assistantMessage.reasoning_content).toBe('razon previo');
+        expect(assistantMessage.tool_calls).toHaveLength(1);
+    });
+
+    it('desactiva replay de reasoning_content cuando thinkingBudget es 0', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(sseResponse([
+            '{"choices":[{"delta":{"content":"ok"}}]}',
+            '[DONE]',
+        ]));
+
+        const provider = new DeepSeekProvider('key', 'deepseek-v4-flash');
+        await provider.complete('sys', [
+            {
+                role: 'assistant',
+                content: 'respuesta previa',
+                parts: [{ reasoningContent: 'razon previo' }],
+            },
+            { role: 'user', content: 'continua' },
+        ], {
+            thinkingBudget: 0,
+            tools: [{ name: 'search_document', description: 'Busca', parameters: { type: 'object', properties: { query: { type: 'string' } } } }],
+        });
+
+        const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(JSON.stringify(payload)).not.toContain('reasoning_content');
+    });
+
     it('expone un plan de migración AI SDK basado en el mismo catálogo', () => {
         expect(getDeepSeekAiSdkMigrationPlan()).toMatchObject({
             packageName: '@ai-sdk/openai-compatible',

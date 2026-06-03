@@ -1,5 +1,6 @@
 import type { LLMProviderConfig } from '@/lib/llm/factory';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
+import { getProviderCapabilities, type ProviderCapabilities } from '@/lib/llm/capabilities';
 
 export type ProviderGenerationConfig = {
     provider: string | undefined;
@@ -29,6 +30,7 @@ export type ProviderGenerationConfig = {
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
     deepseekModel?: string;
+    providerCapabilities?: ProviderCapabilities;
 };
 
 export async function generateWithProvider(params: {
@@ -98,6 +100,7 @@ export function buildProviderGenerationConfig(params: {
     ollamaModelId: unknown;
     deepseekModel: unknown;
 }): ProviderGenerationConfig {
+    const providerCapabilities = getProviderCapabilities(params.provider);
     return {
         provider: params.provider,
         apiKey: params.bodyApiKey as string | undefined,
@@ -117,6 +120,7 @@ export function buildProviderGenerationConfig(params: {
         ollamaBaseUrl: typeof params.ollamaBaseUrl === 'string' ? params.ollamaBaseUrl : undefined,
         ollamaModelId: typeof params.ollamaModelId === 'string' ? params.ollamaModelId : undefined,
         deepseekModel: typeof params.deepseekModel === 'string' ? params.deepseekModel : undefined,
+        providerCapabilities,
     };
 }
 
@@ -151,6 +155,7 @@ export function toToolProviderInput(config: ProviderGenerationConfig, params?: {
 }): ProviderGenerationConfig & { deepseekApiKey?: string } {
     return {
         ...config,
+        providerCapabilities: config.providerCapabilities ?? getProviderCapabilities(config.provider),
         deepseekApiKey: params?.deepseekApiKey,
     };
 }

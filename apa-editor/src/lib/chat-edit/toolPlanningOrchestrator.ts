@@ -20,6 +20,7 @@ import {
 } from '@/lib/chat-edit/plannerProviderAdapters';
 import type { ProviderGenerationConfig } from '@/lib/chat-edit/providerGeneration';
 import type { CitationStyle } from '@/lib/citationStyle';
+import { getProviderCapabilities, type ProviderCapabilities } from '@/lib/llm/capabilities';
 export type ToolPlanOptions = {
     provider?: ToolPlannerProvider;
     apiKey?: string;
@@ -51,6 +52,7 @@ export type ToolPlanOptions = {
     sessionId?: string;
     history?: import('@/lib/llm').LLMMessage[];
     citationStyle?: CitationStyle;
+    providerCapabilities?: ProviderCapabilities;
 };
 
 export function buildToolPlanOptions(params: {
@@ -99,6 +101,7 @@ export function buildToolPlanOptions(params: {
         sessionId: params.sessionId,
         history: params.history,
         citationStyle: params.citationStyle,
+        providerCapabilities: params.providerGenerationConfig.providerCapabilities ?? getProviderCapabilities(params.providerGenerationConfig.provider),
     };
 }
 
@@ -135,6 +138,7 @@ export async function planToolCalls(
     const docHeadings = options.docHeadings ?? [];
     const blockCount = options.blockCount;
     const skills = options.skills;
+    const providerCapabilities = options.providerCapabilities ?? getProviderCapabilities(options.provider);
 
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
@@ -185,7 +189,7 @@ export async function planToolCalls(
             options.codexToken!,
             options.codexModel,
             options.codexReasoningEffort,
-            options.codexNativeWebSearchEnabled === true,
+            providerCapabilities.supportsNativeWebSearch && options.codexNativeWebSearchEnabled === true,
             options.codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
             availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
