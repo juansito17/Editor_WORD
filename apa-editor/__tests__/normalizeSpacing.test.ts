@@ -100,6 +100,15 @@ describe('normalizeSpacing', () => {
     expect(normalizeSpacingForTest('U.S.A.')).toBe('U.S.A.');
     expect(normalizeSpacingForTest('La empresa S.A.S. es grande')).toBe('La empresa S.A.S. es grande');
   });
+
+  it('adds sentence spaces after dotted abbreviations without corrupting the abbreviation', () => {
+    expect(normalizeSpacingForTest('La empresa S.A.S.Es grande')).toBe('La empresa S.A.S. Es grande');
+    expect(normalizeSpacingForTest('El informe cita a EE.UU.El dato es relevante')).toBe('El informe cita a EE.UU. El dato es relevante');
+    expect(normalizeSpacingForTest('Bogotá D.C.Colombia')).toBe('Bogotá D.C. Colombia');
+    expect(normalizeSpacingForTest('Cuenta con Ph.D.El perfil aplica')).toBe('Cuenta con Ph.D. El perfil aplica');
+    expect(normalizeSpacingForTest('Comparó Apple Inc. y Google L.L.C.Como muestra principal.')).toBe('Comparó Apple Inc. y Google L.L.C. Como muestra principal.');
+    expect(normalizeSpacingForTest('Incluye ejemplos, p.ej.El comercio digital.')).toBe('Incluye ejemplos, p.ej. El comercio digital.');
+  });
   it('normalizes decimal comma spacing for percentages and money only', () => {
     expect(normalizeDocumentSpacingTextForTest('96, 02% y 13, 5%')).toBe('96,02% y 13,5%');
     expect(normalizeDocumentSpacingTextForTest('$145, 4 billones y 684, 6 millones')).toBe('$145,4 billones y 684,6 millones');
@@ -156,6 +165,54 @@ describe('normalizeSpacing', () => {
     expect(result.changedCount).toBe(1);
     expect(result.blocks[0].text).toBe('PSE concentrÃ³ el 97,2 %.');
     expect(result.blocks[1].metadata.url).toBe('https://example.com/a?x=1, 2');
+  });
+
+  it('preserves HTML tags and their attributes from corruption', () => {
+    const input = 'El valor está en <span id="sec1" class="format2026" style="font-weight:bold;font-size:12px;color:#333;">Sección 1</span> y <sup id="fn1">1</sup>.';
+    expect(normalizeSpacingForTest(input)).toBe(input);
+  });
+
+  it('normalizes spaces around markdown bold, italic, and strikethrough styling tags', () => {
+    expect(normalizeSpacingForTest('**importante.**Este')).toBe('**importante.** Este');
+    expect(normalizeSpacingForTest('digitalización**96,4%**')).toBe('digitalización **96,4%**');
+    expect(normalizeSpacingForTest('*DANE* (2026)')).toBe('*DANE* (2026)');
+    expect(normalizeSpacingForTest('*42,1%***importante.**Este')).toBe('*42,1%* **importante.** Este');
+    expect(normalizeSpacingForTest('(***bold***)')).toBe('(***bold***)');
+  });
+
+  it('handles academic abbreviations and acronyms followed by letters or digits', () => {
+    // Mixed case and lowercase academic abbreviations
+    expect(normalizeSpacingForTest('Ing.Sr.como')).toBe('Ing. Sr. como');
+    expect(normalizeSpacingForTest('Ph.D.en')).toBe('Ph.D. en');
+    expect(normalizeSpacingForTest('etc.y')).toBe('etc. y');
+    expect(normalizeSpacingForTest('p.ej.de')).toBe('p.ej. de');
+    expect(normalizeSpacingForTest('p.15 y pp.20')).toBe('p. 15 y pp. 20');
+    expect(normalizeSpacingForTest('vol.3, ed.4')).toBe('vol. 3, ed. 4');
+
+    // Capitalized acronyms
+    expect(normalizeSpacingForTest('W.C.A.G.para')).toBe('W.C.A.G. para');
+    expect(normalizeSpacingForTest('C.V.S.centralizado')).toBe('C.V.S. centralizado');
+    expect(normalizeSpacingForTest('D.B.A.sénior')).toBe('D.B.A. sénior');
+    expect(normalizeSpacingForTest('P.M.P.certificado')).toBe('P.M.P. certificado');
+    expect(normalizeSpacingForTest('C.I./C.D.El')).toBe('C.I./C.D. El');
+
+    // Make sure domain names and files are preserved
+    expect(normalizeSpacingForTest('visita google.com ahora')).toBe('visita google.com ahora');
+    expect(normalizeSpacingForTest('abre app.js o main.ts')).toBe('abre app.js o main.ts');
+  });
+
+  it('normalizes spaces after percent signs followed by letters', () => {
+    expect(normalizeSpacingForTest('45,2%de')).toBe('45,2% de');
+    expect(normalizeSpacingForTest('96,4%y')).toBe('96,4% y');
+  });
+
+  it('preserves decimal commas of 4-digit numbers while correcting year lists', () => {
+    expect(normalizeSpacingForTest('1250,5')).toBe('1250,5');
+    expect(normalizeSpacingForTest('2024,2025')).toBe('2024, 2025');
+  });
+
+  it('normalizes spacing after markdown link closing parenthesis', () => {
+    expect(normalizeSpacingForTest('[DANE 2025](https://www.dane.gov.co)final')).toBe('[DANE 2025](https://www.dane.gov.co) final');
   });
 
 });
