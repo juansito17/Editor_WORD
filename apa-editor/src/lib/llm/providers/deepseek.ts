@@ -634,11 +634,9 @@ export class DeepSeekProvider implements LLMProvider {
             };
         }
 
-        // If any prior assistant message carries reasoning_content (stored as
-        // { reasoningContent } in parts by route.ts), the @ai-sdk/openai-compatible
-        // adapter cannot inject it into the API payload.  We detect this and fall
-        // back to a raw fetch so reasoning is preserved across all rounds.
-        const needsRawFetch = preserveReasoningContent && messages.some(hasStoredReasoningContent);
+        // We always use raw fetch for reasoning-enabled models to avoid
+        // compatibility issues with OpenAI-compatible adapter when streaming tool calls.
+        const needsRawFetch = preserveReasoningContent || messages.some(hasStoredReasoningContent);
 
         if (needsRawFetch) {
             info(`[deepseek-ai-sdk] stream() using raw fetch (reasoning_content round-trip) model=${this.model}`);

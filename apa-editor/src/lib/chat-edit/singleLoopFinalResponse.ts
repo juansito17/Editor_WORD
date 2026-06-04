@@ -173,16 +173,14 @@ function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult): strin
 }
 
 function finalTextReportsPendingWork(text: string): boolean {
-    const normalized = normalizeSpacing(stripInternalToolOutput(text)).toLowerCase();
-    return [
-        'problemas encontrados',
-        'cambios pendientes',
-        'quedaron pendientes',
-        'pendiente del plan',
-        'no produjeron la secuencia',
-        'no se pudo',
-        'no fue posible',
-    ].some(marker => normalized.includes(marker));
+    try {
+        const jsonRaw = extractJsonObject(text);
+        if (!jsonRaw) return false;
+        const parsed = robustJsonParse(jsonRaw, jsonrepair);
+        return parsed && parsed.pending_work === true;
+    } catch {
+        return false;
+    }
 }
 
 export async function handleSingleLoopParsedFinalResponse(params: {
@@ -259,7 +257,7 @@ export async function handleSingleLoopParsedFinalResponse(params: {
         }
     } else if (parsed.blocks !== undefined) {
         finalBlocks = parsed.blocks;
-    } else if (params.hasDocument && (params.blocksModifiedByTools || params.reviewOnly)) {
+    } else if ((params.hasDocument || params.blocksModifiedByTools) && (params.blocksModifiedByTools || params.reviewOnly)) {
         finalBlocks = params.blocks;
     }
 

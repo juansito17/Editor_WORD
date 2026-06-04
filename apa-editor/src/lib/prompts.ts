@@ -496,10 +496,11 @@ function buildStaticEditorSuffix(): string {
 
 1. Escribe exactamente en su propia línea, sin nada antes: ---JSON---
 2. Escribe el JSON puro sin texto extra ni markdown ni bloques de código.
-   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
-   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[]}
-   - Si revisaste una solicitud editorial y concluiste que NO hay cambios necesarios: {"blocks":null,"no_changes_needed":true,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
-   - Si NO modificaste el documento porque era consulta, diagnóstico o respuesta sin edición: {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[]}
+   - Si modificaste el documento con operaciones quirúrgicas (tipo B, edición completa): {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
+   - Si modificaste una sección aislada (tipo B, sección): {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
+   - Si revisaste una solicitud editorial y concluiste que NO hay cambios necesarios: {"blocks":null,"no_changes_needed":true,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
+   - Si NO modificaste el documento porque era consulta, diagnóstico o respuesta sin edición: {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
+   - "pending_work" (opcional): usa true si la tarea quedó incompleta, no pudiste verificar todo, hubo problemas con las herramientas o quedan cambios pendientes de aplicar que requieran la intervención del usuario. Usa false (u omítelo) si la edición/revisión de esta iteración se completó exitosamente sin pendientes.
    - "no_changes_needed" (opcional): usa true solo cuando el usuario pidió editar/revisar/corregir y tu evaluación determina que el documento ya cumple; explica brevemente por qué no se modificó.
    - "selected_skill" (opcional): nombre exacto de la skill que aplicaste, o "Editor_Principal".
    - "memory_set" (opcional): array de preferencias explícitas que el usuario declaró en este mensaje y que deben recordarse entre sesiones. Formato: [{"key":"nombre corto","value":"descripción concisa"}]. Solo incluye si el usuario expresó una preferencia clara (ej: "prefiero citas narrativas", "mi institución es X"). Deja el array vacío si no hay nada que recordar.

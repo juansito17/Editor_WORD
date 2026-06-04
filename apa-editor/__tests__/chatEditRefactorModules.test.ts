@@ -263,7 +263,7 @@ describe('single-loop final response', () => {
     it('marks llm-finished responses as partial when the explanation reports pending changes', async () => {
         vi.doMock('../src/lib/chat-edit/editLoopRunner', () => ({
             runEditLoop: vi.fn(async () => ({
-                text: '---JSON---\n{"ops":[]}\n---EXPLICACION---\nCambios pendientes del plan aprobado: reordenar bloques.',
+                text: '---JSON---\n{"ops":[],"pending_work":true}\n---EXPLICACION---\nCambios pendientes del plan aprobado: reordenar bloques.',
                 blocks: [{ type: 'Paragraph', text: 'original' }],
                 toolCalls: [],
                 loopCount: 1,
@@ -305,6 +305,109 @@ describe('single-loop final response', () => {
 
         expect(send).toHaveBeenCalledWith(expect.objectContaining({
             explanation: expect.stringContaining('Ejecucion parcial con advertencias.'),
+        }));
+    });
+
+    it('does NOT mark response as partial when the explanation only mentions future/other section placeholders or negates pending work', async () => {
+        vi.doMock('../src/lib/chat-edit/editLoopRunner', () => ({
+            runEditLoop: vi.fn(async () => ({
+                text: '---JSON---\n{"ops":[],"pending_work":false}\n---EXPLICACION---\nLa sección Organización del equipo se completó. La estructura del resto del documento se conserva sin alteraciones para seguir recibiendo el contenido de las demás secciones.',
+                blocks: [{ type: 'Paragraph', text: 'original' }],
+                toolCalls: [],
+                loopCount: 1,
+                exitReason: 'llm_finished',
+                blocksModifiedByTools: true,
+                toolWarnings: [],
+            })),
+        }));
+
+        const send = vi.fn().mockResolvedValue(undefined);
+        const { runAndFinalizeSingleLoop } = await import('../src/lib/chat-edit/singleLoopFinalResponse');
+
+        await runAndFinalizeSingleLoop({
+            runParams: {
+                systemPrompt: 'system',
+                messages: [{ role: 'user', content: 'edita' }],
+                tools: [],
+                llmProvider: {} as any,
+                llmOptions: {},
+                blocks: [{ type: 'Paragraph', text: 'original' }],
+                maxLoops: 1,
+                send,
+                executeTool: vi.fn(),
+                mode: 'native',
+            },
+            getBlocks: () => [{ type: 'Paragraph', text: 'editado' }],
+            getBlocksModifiedByTools: () => true,
+            markBlocksModifiedByTools: vi.fn(),
+            reviewOnly: false,
+            hasDocument: true,
+            taskType: 'simple_edit' as any,
+            sectionInfo: null,
+            snapshotMessage: 'edita',
+            furSummary: null,
+            chain: { steps: [] } as any,
+            loopCount: 0,
+            send,
+        });
+
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({
+            explanation: expect.not.stringContaining('Ejecucion parcial con advertencias.'),
+        }));
+    });
+
+    it('returns the latest tool-mutated blocks when hasDocument is false but blocksModifiedByTools is true', async () => {
+        vi.doMock('../src/lib/chat-edit/editLoopRunner', () => ({
+            runEditLoop: vi.fn(async (params: any) => {
+                await params.executeTool({ name: 'edit_document', args: { ops: [] } });
+                return {
+                    text: '---JSON---\n{"ops":[]}\n---EXPLICACION---\nListo.',
+                    blocks: [{ type: 'Paragraph', text: 'original' }],
+                    toolCalls: [{ name: 'edit_document', args: { ops: [] } }],
+                    loopCount: 1,
+                    exitReason: 'llm_finished',
+                    blocksModifiedByTools: true,
+                    toolWarnings: [],
+                };
+            }),
+        }));
+
+        let currentBlocks: any[] = [];
+        const send = vi.fn().mockResolvedValue(undefined);
+        const { runAndFinalizeSingleLoop } = await import('../src/lib/chat-edit/singleLoopFinalResponse');
+
+        await runAndFinalizeSingleLoop({
+            runParams: {
+                systemPrompt: 'system',
+                messages: [{ role: 'user', content: 'crea un documento' }],
+                tools: [],
+                llmProvider: {} as any,
+                llmOptions: {},
+                blocks: currentBlocks,
+                maxLoops: 1,
+                send,
+                executeTool: vi.fn(async () => {
+                    currentBlocks = [{ type: 'Paragraph', text: 'creado' }];
+                    return 'Operaciones aplicadas con exito. 1/1 operaciones ejecutadas.';
+                }),
+                mode: 'native',
+            },
+            getBlocks: () => currentBlocks,
+            getBlocksModifiedByTools: () => true,
+            markBlocksModifiedByTools: vi.fn(),
+            reviewOnly: false,
+            hasDocument: false,
+            taskType: 'simple_edit' as any,
+            sectionInfo: null,
+            snapshotMessage: 'crea un documento',
+            furSummary: null,
+            chain: { steps: [] } as any,
+            loopCount: 0,
+            send,
+        });
+
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({
+            blocks: [{ type: 'Paragraph', text: 'creado' }],
         }));
     });
 });
