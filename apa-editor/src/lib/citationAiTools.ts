@@ -2,6 +2,7 @@ import { jsonrepair } from 'jsonrepair';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
+import { correctIeeeInTextCitations } from '@/lib/ieeeReferences';
 import { createProvider } from '@/lib/llm/factory';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
@@ -320,7 +321,9 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
     const citationStyle = normalizeCitationStyle(input.citationStyle);
     const pureResult = citationStyle === 'apa7'
         ? correctInTextCitations(input.blocks)
-        : { blocks: input.blocks };
+        : citationStyle === 'ieee'
+            ? correctIeeeInTextCitations(input.blocks)
+            : { blocks: input.blocks };
 
     const internalInput: InternalInvokeCitationAiInput = { ...input, blocks: pureResult.blocks, mode: 'correct' };
     let parsed: { explanation?: string; updates?: CitationAiUpdate[] };
@@ -354,10 +357,12 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
         return { ...block, text: update.newText };
     });
 
-    // Run the pure pass on top of AI changes to normalise first-mention rule
+    // Run the pure pass on top of AI changes to normalise first-mention rule or IEEE brackets
     const normalized = citationStyle === 'apa7'
         ? correctInTextCitations(updatedBlocks)
-        : { blocks: updatedBlocks };
+        : citationStyle === 'ieee'
+            ? correctIeeeInTextCitations(updatedBlocks)
+            : { blocks: updatedBlocks };
 
     const netModifiedBlocks = countNetModifiedBlocks(input.blocks, normalized.blocks);
 

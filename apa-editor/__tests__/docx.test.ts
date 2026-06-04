@@ -892,4 +892,32 @@ describe('docxGenerator', () => {
         const xml = await zip.file('word/document.xml')!.async('string');
         expect(xml).toMatch(/CITATION Ref\d+[\s\S]*?\\m Ref\d+/);
     });
+
+    it('should strip edition parenthetical from title when exporting references to docx', async () => {
+        const blocks = [
+            {
+                type: 'Reference',
+                text: 'Laudon, K. C., & Traver, C. G. (2021). E-commerce (3rd) (3rd). Pearson.',
+                metadata: {
+                    type: 'Book',
+                    author: 'Laudon, K. C., & Traver, C. G.',
+                    year: '2021',
+                    title: 'E-commerce (3rd)',
+                    editionFormatted: '(3rd)',
+                    publisher: 'Pearson',
+                }
+            }
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        // It should strip the edition from the title, so title is "E-commerce"
+        expect(bibliographyXml).toContain('<b:Title>E-commerce</b:Title>');
+        expect(documentXml).toContain('E-commerce');
+        expect(documentXml).toContain('(3rd).');
+        expect(documentXml).not.toContain('(3rd) (3rd)');
+    });
 });

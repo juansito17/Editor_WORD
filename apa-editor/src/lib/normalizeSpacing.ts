@@ -27,6 +27,10 @@ export function normalizeSpacing(text: string): string {
     result = result.replace(/(?<![.\p{L}])(?:\p{Lu}{1,4}\.)+\p{Lu}{1,4}\b(?!\.)/gu, (match) => match.replace(/\./g, dottedAbbreviationDot));
     result = result.replace(/(?<![.\p{L}])(?:\p{Ll}{1,4}\.)+(?:ej|etc)\b(?!\.)/gu, (match) => match.replace(/\./g, dottedAbbreviationDot));
     result = result.replace(/\b(?:\p{L}{1,4}\.){2,}/gu, (match) => {
+        const parts = match.split('.').filter(Boolean);
+        if (parts.every(part => part.length >= 2 && /^\p{Lu}\p{Ll}/u.test(part))) {
+            return match;
+        }
         let seenDots = 0;
         const totalDots = (match.match(/\./g) ?? []).length;
         return match.replace(/\./g, () => {
@@ -44,14 +48,16 @@ export function normalizeSpacing(text: string): string {
     result = result.replace(/([)\]}])(\p{L}|\d)/gu, '$1 $2');
     result = result.replace(/(\p{L}|\d)([\[{(])/gu, '$1 $2');
     result = result.replace(/([;:])(\uE000)/gu, '$1 $2');
-    result = result.replace(new RegExp(dottedAbbreviationDot, 'g'), '.');
 
     // Normalize spacing after acronyms and academic abbreviations followed by a letter or digit
-    const CAPS_ACRONYM_REGEX = /(?<!\p{L})(?:\p{Lu}{1,4}\.)+\p{Lu}{1,4}\.(?=\p{Ll}|\p{Lu}\p{Ll}|\p{Lu}{2,}(?!\.)|\d)/gu;
+    // (run before restoring dottedAbbreviationDot so inner dots are protected)
+    const CAPS_ACRONYM_REGEX = /(?<!\p{L})(?:\p{Lu}{1,4}\uE002)+\p{Lu}{1,4}\.(?=\p{Ll}|\p{Lu}\p{Ll}|\p{Lu}{2,}(?!\.)|\d)/gu;
     result = result.replace(CAPS_ACRONYM_REGEX, '$& ');
 
-    const ACADEMIC_ABBREV_REGEX = /\b(vicepres|investig|estadíst|matemát|empresar|metodol|herram|planif|desarr|tecnol|psicol|sociol|financ|comerc|secret|coords|comps|coord|admin|cient|asoc|dpto|grup|inst|univ|docs|eval|prop|proy|sist|proc|anál|públ|priv|gral|temp|perm|mens|diar|págs|apdo|cols|supl|tóms|figs|tabs|arts|caps|Ph\.D|M\.Sc|dirs|comp|pres|trad|p\.ej|Prof|Ing|Sra|Dra|Lic|B\.S|vol|eds|pág|núm|col|tóm|fig|tab|art|cap|nac|int|gob|min|dir|doc|inf|rep|reg|loc|esp|sem|etc|pp|ed|ej|Sr|Dr|an|p(?!\.ej))\.(?=\p{L}|\d)/gu;
+    const ACADEMIC_ABBREV_REGEX = /(?:\b\p{Lu}\p{Ll}{1,4}|\b(?:p|pp|vol|ed|eds|etc|eg|ie)|(?:\p{L}{1,4}\uE002)+\p{L}{1,4})\.(?=\p{L}|\d)/gu;
     result = result.replace(ACADEMIC_ABBREV_REGEX, '$& ');
+
+    result = result.replace(new RegExp(dottedAbbreviationDot, 'g'), '.');
 
     // Add space after percent signs followed by a letter
     result = result.replace(/%(\p{L})/gu, '% $1');

@@ -93,11 +93,6 @@ function parseNarrativeCandidateInner(inner: string): { year: string; locator: s
 }
 
 function trimNarrativeAuthorCue(rawCue: string): { cue: string; offset: number } {
-    const leadingPhrase = rawCue.match(/^(?:datos\s+adaptados\s+de|adaptado\s+de|tomado\s+de|fuente:?)\s+/i);
-    if (leadingPhrase) {
-        const cue = rawCue.slice(leadingPhrase[0].length).trimStart();
-        return { cue, offset: rawCue.length - rawCue.trimStart().length + leadingPhrase[0].length };
-    }
     return { cue: rawCue, offset: rawCue.length - rawCue.trimStart().length };
 }
 
@@ -362,10 +357,7 @@ function getAuthorCueCandidates(authorCue: string): string[] {
         candidates.add(words.slice(start).join(' '));
     }
 
-    const trimmedLeadIn = normalized
-        .replace(/^(segun|según|de acuerdo con|according to)\s+/i, '')
-        .replace(/^(la|el|los|las)\s+/i, '');
-    if (trimmedLeadIn) candidates.add(trimmedLeadIn);
+
 
     if (words.length > 0) {
         candidates.add(words[0]);
@@ -514,13 +506,53 @@ function getCitationStyleIssueReason(ref: CitationReference, authorCue: string):
     return 'La forma de autores de la cita intratextual no coincide con la regla APA 7 para el número de autores de la referencia.';
 }
 
+function cleanString(str: string): string {
+    return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function extractLeadIn(originalCue: string, ref: CitationReference): { leadIn: string; cleanCue: string } {
+    const cleanCue = cleanString(originalCue);
+    const aliases = getReferenceCitationAliases(ref);
+    const authors = splitAuthors(ref.author);
+    if (authors.length > 0) {
+        const first = authors[0].last || authors[0].corporate;
+        if (first) {
+            aliases.push(first);
+            if (authors[0].corporate) {
+                const firstWord = authors[0].corporate.split(/\s+/)[0];
+                if (firstWord && firstWord.length > 2) {
+                    aliases.push(firstWord);
+                }
+            }
+        }
+    }
+    aliases.push(ref.author);
+
+    const sortedAliases = Array.from(new Set(aliases))
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length);
+
+    for (const alias of sortedAliases) {
+        const cleanAlias = cleanString(alias);
+        const index = cleanCue.indexOf(cleanAlias);
+        if (index !== -1) {
+            return {
+                leadIn: originalCue.slice(0, index),
+                cleanCue: originalCue.slice(index)
+            };
+        }
+    }
+
+    return { leadIn: '', cleanCue: originalCue };
+}
+
 function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, seenCorporate?: Set<string>): string {
     const effectiveAuthor = (ref.fullName && /^[A-ZÁÉÍÓÚÜÑ]{2,15}$/.test(ref.author.trim()))
         ? `${ref.fullName} [${ref.author.trim()}]`
         : ref.author;
     const _refForFormat = effectiveAuthor !== ref.author ? { ...ref, author: effectiveAuthor } : ref;
-    const prefixMatch = originalCue.match(/^(segun|según|de acuerdo con|according to)\s+(?:(la|el|los|las)\s+)?/i);
-    const prefix = prefixMatch?.[0] ?? '';
+    
+    const { leadIn: prefix, cleanCue: cleanAuthorCue } = extractLeadIn(originalCue, ref);
     const authors = splitAuthors(_refForFormat.author);
     if (authors.length === 0) return originalCue.trim();
 
@@ -528,7 +560,7 @@ function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, see
         const corporate = authors[0].corporate.trim().replace(/\.$/, '');
         const acronym = extractCorporateAcronym(corporate);
         const mentionKey = corporateMentionKey(corporate);
-        const cueAcronym = originalCue.trim().split(/\s+/).at(-1) ?? '';
+        const cueAcronym = cleanAuthorCue.trim().split(/\s+/).at(-1) ?? '';
         if (seenCorporate) {
             const isFirst = !seenCorporate.has(mentionKey);
             seenCorporate.add(mentionKey);
@@ -543,7 +575,7 @@ function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, see
             }
             return `${prefix}${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()}`.replace(/\s+/g, ' ').trim();
         }
-        const bracketed = originalCue.match(/\[[^\]]+\]/)?.[0];
+        const bracketed = cleanAuthorCue.match(/\[[^\]]+\]/)?.[0];
         const base = bracketed ? `${corporate} ${bracketed}`.trim() : isUppercaseAcronym(cueAcronym) ? cueAcronym : corporate;
         return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
     }
@@ -599,7 +631,8 @@ function correctParentheticalCitations(text: string, index: Map<string, Citation
             }
 
             const targetYear = ref.year || yearText;
-            const correctedPart = `${formatParentheticalAuthor(ref, authorCue, seenCorporate)}, ${targetYear}${formatLocator(locator)}`;
+            const { leadIn, cleanCue } = extractLeadIn(authorCue, ref);
+            const correctedPart = `${leadIn}${formatParentheticalAuthor(ref, cleanCue, seenCorporate)}, ${targetYear}${formatLocator(locator)}`;
             if (correctedPart !== part) changedInMatch = true;
             sortableParts.push({ part: correctedPart, sortKey: getCitationPartSortKey(correctedPart, ref, authorCue, yearText), originalIndex, resolved: true });
             return correctedPart;
@@ -668,7 +701,7 @@ function normalizeCitationWhitespace(text: string): string {
         .replace(/\s+,/g, ',');
 }
 
-function enforceParentheticalCitations(text: string, index: Map<string, CitationReference>): { text: string; changes: number } {
+function enforceParentheticalCitations(text: string, index: Map<string, CitationReference>, isNoteOrCaption = false): { text: string; changes: number } {
     let changes = 0;
     let converted = text;
     const candidates = findNarrativeCitationCandidates(text);
@@ -678,7 +711,9 @@ function enforceParentheticalCitations(text: string, index: Map<string, Citation
         const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
         if (!ref) continue;
 
-        const convertedMatch = `(${formatParentheticalAuthor(ref, candidate.authorCue)}, ${ref.year || candidate.year}${formatLocator(candidate.locator)})`;
+        const { leadIn, cleanCue } = extractLeadIn(candidate.authorCue, ref);
+        const effectiveLeadIn = isNoteOrCaption ? leadIn : '';
+        const convertedMatch = `${effectiveLeadIn}(${formatParentheticalAuthor(ref, cleanCue)}, ${ref.year || candidate.year}${formatLocator(candidate.locator)})`;
         const original = text.slice(candidate.start, candidate.end);
         if (convertedMatch !== original) {
             changes += 1;
@@ -910,9 +945,9 @@ export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorr
     let modifiedBlocks = 0;
     let modifiedCitations = 0;
 
-    function enforceText(text: string): { text: string; changes: number } {
+    function enforceText(text: string, isNoteOrCaption = false): { text: string; changes: number } {
         const correctedParenthetical = correctParentheticalCitations(text, index);
-        const enforced = enforceParentheticalCitations(correctedParenthetical.text, index);
+        const enforced = enforceParentheticalCitations(correctedParenthetical.text, index, isNoteOrCaption);
         return { text: enforced.text, changes: correctedParenthetical.changes + enforced.changes };
     }
 
@@ -922,7 +957,8 @@ export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorr
         let hasChanges = false;
 
         if (TEXT_BLOCK_TYPES.has(block?.type) && currentText) {
-            const result = enforceText(currentText);
+            const isNoteOrCaption = block.type === 'Table' || block.type === 'Figure' || block.type === 'Caption';
+            const result = enforceText(currentText, isNoteOrCaption);
             if (result.text !== currentText) {
                 currentText = result.text;
                 modifiedCitations += result.changes;
@@ -931,7 +967,7 @@ export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorr
         }
 
         if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && currentNote) {
-            const result = enforceText(currentNote);
+            const result = enforceText(currentNote, true); // metadata notes are always note/caption context
             if (result.text !== currentNote) {
                 currentNote = result.text;
                 modifiedCitations += result.changes;

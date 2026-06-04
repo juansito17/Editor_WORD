@@ -183,8 +183,8 @@ describe('correctInTextCitations', () => {
 
         const result = correctInTextCitations(blocks);
 
-        expect(result.modifiedBlocks).toBe(1);
-        expect(result.blocks[0].text).toBe('Observatorio de eCommerce - MinTIC (2024) reporta crecimiento acelerado del sector.');
+        expect(result.modifiedBlocks).toBe(0);
+        expect(result.blocks[0].text).toBe('El Observatorio de eCommerce - MinTIC (2024) reporta crecimiento acelerado del sector.');
     });
 });
 
@@ -791,5 +791,77 @@ describe('s.f. (sin fecha) citation support', () => {
         ];
         const result = auditInTextCitations(blocks);
         expect(result.unmatchedCitations).toBe(0);
+    });
+});
+
+describe('citation lead-in prefix preservation', () => {
+    it('should preserve lead-in prefixes in parenthetical citations', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'El sector digital crece a tasas exponenciales (p. ej., Laudon y Traver, 2021). Ver también (véase CEPAL, s.f.).',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                }
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'CEPAL',
+                    year: 's.f.',
+                }
+            }
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('El sector digital crece a tasas exponenciales (p. ej., Laudon & Traver, 2021). Ver también (véase CEPAL, s.f.).');
+    });
+
+    it('should preserve complex narrative prefixes', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Como lo señalan Laudon y Traver (2021), la adopción en línea es veloz.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Laudon, K. C., Traver, C. G.',
+                    year: '2021',
+                }
+            }
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(1);
+        expect(result.blocks[0].text).toBe('Como lo señalan Laudon and Traver (2021), la adopción en línea es veloz.');
+    });
+
+    it('should preserve corporate acronym prefixes in narrative citations', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'De acuerdo con la CCCE (2025), las ventas son mayores.',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    author: 'Cámara Colombiana de Comercio Electrónico',
+                    year: '2025',
+                }
+            }
+        ];
+
+        const result = correctInTextCitations(blocks);
+
+        expect(result.modifiedBlocks).toBe(0);
+        expect(result.blocks[0].text).toBe('De acuerdo con la CCCE (2025), las ventas son mayores.');
     });
 });

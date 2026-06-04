@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getCitationStyleProfile, normalizeCitationStyle } from '../src/lib/citationStyle';
-import { applyIeeeReferenceNumbering, auditIeeeReferenceConsistency, collectIeeeCitationNumbers, normalizeIeeeCitationText } from '../src/lib/ieeeReferences';
+import { applyIeeeReferenceNumbering, auditIeeeReferenceConsistency, collectIeeeCitationNumbers, normalizeIeeeCitationText, correctIeeeInTextCitations } from '../src/lib/ieeeReferences';
 import { getAvailableToolDeclarations } from '../src/lib/chat-edit/plannerToolDeclarations';
 import { buildTextToolDescriptions } from '../src/lib/chat-edit/textModeToolCalls';
 import { buildMainEditorPrompt } from '../src/lib/prompts';
@@ -130,5 +130,22 @@ describe('citation style profiles', () => {
     expect(prompt).toContain('Reference" en el estilo activo');
     expect(prompt).not.toContain('FORMATO APA 7 de referencias existentes');
     expect(prompt).not.toContain('bloque Reference APA 7');
+  });
+
+  it('aplica normalizacion local de citas IEEE en una lista de bloques', () => {
+    const blocks = [
+      { type: 'Paragraph', text: 'Resultados [3, 1, 2, 2].' },
+      { type: 'Reference', text: '[1] Ref 1.' },
+      { type: 'Paragraph', text: 'Sin cambios en esta cita [4].' },
+      { type: 'Table', text: 'Tabla', metadata: { note: 'Notas [3, 2, 1]' } }
+    ];
+
+    const result = correctIeeeInTextCitations(blocks);
+
+    expect(result.modifiedBlocks).toBe(2);
+    expect(result.modifiedCitations).toBe(2);
+    expect(result.blocks[0].text).toBe('Resultados [1]-[3].');
+    expect(result.blocks[2].text).toBe('Sin cambios en esta cita [4].');
+    expect(result.blocks[3].metadata.note).toBe('Notas [1]-[3]');
   });
 });

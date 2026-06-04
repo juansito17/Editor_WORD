@@ -106,7 +106,7 @@ function stripEditionFromTitle(title: string, editionStr: string, editionRaw: st
     for (const ed of sortedEditions) {
         const escaped = ed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         // Match globally to clean up nested or repeated editions
-        const re = new RegExp(escaped.replace(/[()]/g, '\\$1'), 'gi');
+        const re = new RegExp(escaped, 'gi');
         t = t.replace(re, '').trim();
     }
     
@@ -1034,9 +1034,6 @@ function parseCitationRuns(
             const withoutEtAl = normalized.replace(/\s+et\s+al\s*$/, '').trim();
             if (withoutEtAl) candidates.add(withoutEtAl);
         }
-
-        const trimmedLeadIn = normalized.replace(/^(segun|según|de acuerdo con|according to)\s+/i, '').replace(/^(la|el|los|las)\s+/i, '');
-        if (trimmedLeadIn) candidates.add(trimmedLeadIn);
 
         return [...candidates].filter(Boolean);
     }

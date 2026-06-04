@@ -201,3 +201,64 @@ export function referenceHasIeeeNumber(reference: { text?: string; metadata?: Re
     const metadataNumber = Number(reference.metadata?.ieeeNumber);
     return textNumber || (Number.isFinite(metadataNumber) && metadataNumber > 0);
 }
+
+const TEXT_BLOCK_TYPES = new Set([
+    'Paragraph', 'Abstract', 'BlockQuote', 'ListItem',
+    'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6', 'Title',
+    'Heading', 'SectionHeader', 'Caption', 'Header', 'Subheading',
+    'TableCaption', 'FigureCaption', 'Note'
+]);
+const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table', 'Paragraph']);
+
+export function correctIeeeInTextCitations(blocks: any[]): {
+    blocks: any[];
+    modifiedBlocks: number;
+    modifiedCitations: number;
+} {
+    if (!Array.isArray(blocks)) return { blocks: [], modifiedBlocks: 0, modifiedCitations: 0 };
+
+    let modifiedBlocks = 0;
+    let modifiedCitations = 0;
+
+    const updatedBlocks = blocks.map(block => {
+        let currentText = typeof block?.text === 'string' ? block.text : '';
+        let currentNote = typeof block?.metadata?.note === 'string' ? block.metadata.note : '';
+        let hasChanges = false;
+
+        if (TEXT_BLOCK_TYPES.has(block?.type) && currentText) {
+            const normalized = normalizeIeeeCitationText(currentText);
+            if (normalized !== currentText) {
+                const matchCount = (currentText.match(IEEE_CITATION_RE) ?? []).length;
+                currentText = normalized;
+                modifiedCitations += matchCount || 1;
+                hasChanges = true;
+            }
+        }
+
+        if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && currentNote) {
+            const normalized = normalizeIeeeCitationText(currentNote);
+            if (normalized !== currentNote) {
+                const matchCount = (currentNote.match(IEEE_CITATION_RE) ?? []).length;
+                currentNote = normalized;
+                modifiedCitations += matchCount || 1;
+                hasChanges = true;
+            }
+        }
+
+        if (hasChanges) {
+            modifiedBlocks += 1;
+            return {
+                ...block,
+                text: currentText,
+                metadata: {
+                    ...(block?.metadata ?? {}),
+                    note: currentNote
+                }
+            };
+        }
+
+        return block;
+    });
+
+    return { blocks: updatedBlocks, modifiedBlocks, modifiedCitations };
+}
