@@ -47,8 +47,26 @@ describe('docxGenerator', () => {
 
         expect(documentXml).toContain('TOC \\f F \\h \\z');
         expect(documentXml).toContain('TOC \\f T \\h \\z');
-        expect(documentXml).toContain('TC &quot;Figura 1. Punto rojo&quot; \\f F');
-        expect(documentXml).toContain('TC &quot;Tabla 1. Datos de prueba&quot; \\f T');
+        expect(documentXml).toContain('TC "Figura 1. Punto rojo" \\f F');
+        expect(documentXml).toContain('TC "Tabla 1. Datos de prueba" \\f T');
+    });
+
+    it('should process TC fields and convert them to complex fields even if there are no references, TOC, TOF, or equations (only tables)', async () => {
+        const blocks = [
+            {
+                type: 'Table',
+                text: '| Variable | Valor |\n| --- | --- |\n| Alfa | 1 |',
+                metadata: { title: 'Tabla 1. Datos de prueba' },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        // Check that the TC field is outputted as a complex field, not a simple field
+        expect(documentXml).toContain('TC "Tabla 1. Datos de prueba" \\f T');
+        expect(documentXml).not.toContain('<w:fldSimple w:instr="TC');
     });
 
     it('should handle references section correctly', async () => {
@@ -920,4 +938,36 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('(3rd).');
         expect(documentXml).not.toContain('(3rd) (3rd)');
     });
+
+    it('should place TitlePage block at the very beginning of the exported document even if it is not first in the input blocks', async () => {
+        const blocks = [
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Paragraph', text: 'Texto de la introducción.' },
+            {
+                type: 'TitlePage',
+                metadata: {
+                    title: 'Mi Portada Ordenada',
+                    author: 'Juan Perez',
+                    lang: 'es',
+                },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        const titleIndex = documentXml.indexOf('Mi Portada Ordenada');
+        const introHeadingIndex = documentXml.indexOf('Introducción');
+        const introTextIndex = documentXml.indexOf('Texto de la introducción');
+
+        expect(titleIndex).toBeGreaterThan(-1);
+        expect(introHeadingIndex).toBeGreaterThan(-1);
+        expect(introTextIndex).toBeGreaterThan(-1);
+
+        // TitlePage must be placed before the content blocks
+        expect(titleIndex).toBeLessThan(introHeadingIndex);
+        expect(titleIndex).toBeLessThan(introTextIndex);
+    });
 });
+

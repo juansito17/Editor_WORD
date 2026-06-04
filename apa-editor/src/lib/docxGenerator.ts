@@ -1854,17 +1854,22 @@ export async function generateDocxBuffer(
     // Extraer bloque HeaderImage (no va al cuerpo del documento)
     const headerImageBlock = blocks.find((b: any) => b.type === 'HeaderImage');
 
-    const contentBlocks = hasReferences
+    const contentBlocksWithoutTitle = hasReferences
         ? blocks.filter((block: any, index: number) => {
             if (block.type === 'Reference') return false;
             if (block.type === 'HeaderImage') return false;
+            if (block.type === 'TitlePage') return false;
             if (index === referenceSectionStartIndex && isReferenceHeadingBlock(block)) return false;
             if (referenceSectionStartIndex !== -1 && index > referenceSectionStartIndex && index < firstReferenceIndex && isEmptyParagraphBlock(block)) {
                 return false;
             }
             return true;
         }).map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }))
-        : blocks.filter((b: any) => b.type !== 'HeaderImage').map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }));
+        : blocks.filter((b: any) => b.type !== 'HeaderImage' && b.type !== 'TitlePage').map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }));
+
+    const contentBlocks = titlePageBlock
+        ? [{ ...titlePageBlock, __originalIndex: blocks.indexOf(titlePageBlock) }, ...contentBlocksWithoutTitle]
+        : contentBlocksWithoutTitle;
 
     const originalRefHeading = blocks.find(isReferenceHeadingBlock);
     const refHeadingText = citationStyle === 'ieee'
@@ -2532,6 +2537,8 @@ export async function generateDocxBuffer(
     const hasTof = blocks.some((b: any) => b.type === 'TableOfFigures');
     const hasTot = blocks.some((b: any) => b.type === 'TableOfTables');
     const hasEquations = equationBlocks.length > 0;
+    const hasTables = blocks.some((b: any) => b.type === 'Table' || (b.type === 'Paragraph' && typeof b.text === 'string' && b.text.includes('|') && b.text.includes('---')));
+    const hasFigures = blocks.some((b: any) => b.type === 'Figure');
     if (citationStyle === 'ieee') {
         const zip = await JSZip.loadAsync(rawBuffer);
         const docXmlFile = zip.file('word/document.xml');
@@ -2540,7 +2547,7 @@ export async function generateDocxBuffer(
         }
         return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
     }
-    if ((citationStyle !== 'apa7' || !references || references.length === 0) && !hasToc && !hasTof && !hasTot && !hasEquations) {
+    if ((citationStyle !== 'apa7' || !references || references.length === 0) && !hasToc && !hasTof && !hasTot && !hasEquations && !hasTables && !hasFigures) {
         return rawBuffer;
     }
 
@@ -2710,24 +2717,37 @@ export async function generateDocxBuffer(
 
         // 7a. CITATION fldSimple → w:sdt<w:citation/>
         const FLD_RE = /<w:fldSimple w:instr="([^"]+)">([\s\S]*?)<\/w:fldSimple>/g;
-        docXml = docXml.replace(FLD_RE, (_match, instr, innerRuns) => {
-            const tMatch = innerRuns.match(/<w:t[^>]*>([^<]*)<\/w:t>/);
-            const cachedText = tMatch ? tMatch[1] : '';
-            const rPrMatch = innerRuns.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/);
-            const rPr = rPrMatch ? `<w:rPr>${rPrMatch[1]}</w:rPr>` : '';
-            return [
-                `<w:sdt>`,
-                `<w:sdtPr><w:citation/></w:sdtPr>`,
-                `<w:sdtEndPr/>`,
-                `<w:sdtContent>`,
-                `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>`,
-                `<w:r>${rPr}<w:instrText xml:space="preserve">${instr}</w:instrText></w:r>`,
-                `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>`,
-                `<w:r>${rPr}<w:t xml:space="preserve">${cachedText}</w:t></w:r>`,
-                `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`,
-                `</w:sdtContent>`,
-                `</w:sdt>`,
-            ].join('');
+        docXml = docXml.replace(FLD_RE, (match, instr, innerRuns) => {
+            const unescapedInstr = instr.replace(/&quot;/g, '"');
+            if (unescapedInstr.includes('CITATION')) {
+                const tMatch = innerRuns.match(/<w:t[^>]*>([^<]*)<\/w:t>/);
+                const cachedText = tMatch ? tMatch[1] : '';
+                const rPrMatch = innerRuns.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/);
+                const rPr = rPrMatch ? `<w:rPr>${rPrMatch[1]}</w:rPr>` : '';
+                return [
+                    `<w:sdt>`,
+                    `<w:sdtPr><w:citation/></w:sdtPr>`,
+                    `<w:sdtEndPr/>`,
+                    `<w:sdtContent>`,
+                    `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>`,
+                    `<w:r>${rPr}<w:instrText xml:space="preserve">${unescapedInstr}</w:instrText></w:r>`,
+                    `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>`,
+                    `<w:r>${rPr}<w:t xml:space="preserve">${cachedText}</w:t></w:r>`,
+                    `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`,
+                    `</w:sdtContent>`,
+                    `</w:sdt>`,
+                ].join('');
+            }
+            if (unescapedInstr.startsWith('TC ')) {
+                const rPr = `<w:rPr><w:vanish/></w:rPr>`;
+                return [
+                    `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>`,
+                    `<w:r>${rPr}<w:instrText xml:space="preserve">${unescapedInstr}</w:instrText></w:r>`,
+                    `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>`,
+                    `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`,
+                ].join('');
+            }
+            return match;
         });
 
         // 7b. Build bibliography SDT structure matching exactly what Word's "Insertar bibliografía" produces.
