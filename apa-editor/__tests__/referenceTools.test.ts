@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('node:dns/promises', () => ({
+    default: { lookup: vi.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]) },
+}));
+
 import { buildApaFromCrossRef, extractDoi, fetchUrlText, isSsrfBlocked, resolveDoi, verifyUrls } from '../src/lib/referenceTools';
 import { parseReferenceText } from '../src/lib/docxGenerator';
 

@@ -1,4 +1,4 @@
-﻿import { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { jsonrepair } from 'jsonrepair';
 import { enrichReference } from '@/lib/crossrefAgent';
 import { generateHash, getFromCache, setToCache } from '@/lib/cacheManager';
@@ -28,6 +28,7 @@ const ALLOWED_BLOCK_TYPES = new Set([
     'ListItem',
     'Table',
     'Figure',
+    'Equation',
     'TableOfContents',
     'TableOfFigures',
     'TableOfTables',

@@ -86,10 +86,6 @@ const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-pro',
-  'gemini-3-flash-preview',
-  'gemini-3-pro-preview',
-  'gemini-3.1-pro-preview',
-  'gemini-3.1-flash-lite-preview',
   'gemma-4-31b-it',
 ];
 
@@ -105,10 +101,6 @@ const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
   'gemini-3.5-pro',
   'gemini-3.1-pro',
   'gemini-2.5-pro',
-  'gemini-3-flash-preview',
-  'gemini-3-pro-preview',
-  'gemini-3.1-pro-preview',
-  'gemini-3.1-flash-lite-preview',
 ];
 
 const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
@@ -119,20 +111,13 @@ const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
   'gemini-3.5-pro',
   'gemini-3.1-pro',
   'gemini-2.5-pro',
-  'gemini-3-flash-preview',
-  'gemini-3-pro-preview',
-  'gemini-3.1-pro-preview',
-  'gemini-3.1-flash-lite-preview',
   'gemma-4-31b-it',
 ];
 
 const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
   'gemini-3.5-flash',
   'gemini-3.1-pro',
-  'gemini-3-flash-preview',
-  'gemini-3.1-pro-preview',
   'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite-preview',
   'gemini-2.5-flash',
 ];
 
@@ -156,11 +141,8 @@ function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearc
   return (
     model === 'gemini-3.5-flash' ||
     model === 'gemini-3.1-pro' ||
-    model === 'gemini-3-flash-preview' ||
     model === 'gemini-2.5-flash-lite' ||
-    model === 'gemini-3.1-flash-lite-preview' ||
-    model === 'gemini-2.5-flash' ||
-    model === 'gemini-3.1-pro-preview'
+    model === 'gemini-2.5-flash'
   );
 }
 
@@ -414,6 +396,7 @@ export default function Home() {
   const commentsRef = useRef<Comment[]>([]);
   const restoringSessionActivityRef = useRef<{ id: string; lastMessageAt?: number; messageCount: number } | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [visibleSessionCount, setVisibleSessionCount] = useState(50);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [chatMode, setChatMode] = useState<'plan' | 'edit'>('edit');
@@ -463,15 +446,9 @@ export default function Home() {
     if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
     return 'gemini-api';
   });
-  const [apiKeyInput, setApiKeyInput] = useState(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-gemini-api-key') ?? '';
-    return '';
-  });
+  const [apiKeyInput, setApiKeyInput] = useState('');
   const [apiKeySaved, setApiKeySaved] = useState(false);
-  const [githubCopilotTokenInput, setGithubCopilotTokenInput] = useState(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-github-copilot-token') ?? '';
-    return '';
-  });
+  const [githubCopilotTokenInput, setGithubCopilotTokenInput] = useState('');
   const [githubCopilotAuthState, setGithubCopilotAuthState] = useState<{
     deviceCode: string;
     userCode: string;
@@ -511,18 +488,12 @@ export default function Home() {
     if (typeof window === 'undefined') return 'glm-5.1';
     return (localStorage.getItem('apa-zai-model') ?? 'glm-5.1') as ZaiModelId;
   });
-  const [zaiApiKeyInput, setZaiApiKeyInput] = useState(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-zai-api-key') ?? '';
-    return '';
-  });
+  const [zaiApiKeyInput, setZaiApiKeyInput] = useState('');
   const [deepseekModel, setDeepseekModel] = useState<DeepSeekModelId>(() => {
     if (typeof window === 'undefined') return 'deepseek-v4-flash';
     return (localStorage.getItem('apa-deepseek-model') ?? 'deepseek-v4-flash') as DeepSeekModelId;
   });
-  const [deepseekApiKeyInput, setDeepseekApiKeyInput] = useState(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-deepseek-api-key') ?? '';
-    return '';
-  });
+  const [deepseekApiKeyInput, setDeepseekApiKeyInput] = useState('');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-ollama-base-url') ?? 'http://127.0.0.1:11434';
     return 'http://127.0.0.1:11434';
@@ -531,10 +502,18 @@ export default function Home() {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-ollama-model') ?? 'llama3.3';
     return 'llama3.3';
   });
-  const [codexTokenInput, setCodexTokenInput] = useState(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-token') ?? '';
-    return '';
-  });
+  const [codexTokenInput, setCodexTokenInput] = useState('');
+  useEffect(() => {
+    for (const key of [
+      'apa-gemini-api-key',
+      'apa-github-copilot-token',
+      'apa-zai-api-key',
+      'apa-deepseek-api-key',
+      'apa-codex-token',
+    ]) {
+      localStorage.removeItem(key);
+    }
+  }, []);
   const [codexModelInput, setCodexModelInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-model') ?? 'gpt-5.5';
     return 'gpt-5.5';
@@ -803,8 +782,6 @@ export default function Home() {
 
   const saveSettings = () => {
     localStorage.setItem('apa-ai-provider', aiProvider);
-    localStorage.setItem('apa-gemini-api-key', apiKeyInput.trim());
-    localStorage.setItem('apa-github-copilot-token', githubCopilotTokenInput.trim());
     localStorage.setItem('apa-github-copilot-model', githubCopilotModel);
     if (supportsGitHubCopilotReasoningEffort(githubCopilotModel)) {
       localStorage.setItem('apa-github-copilot-reasoning-effort', githubCopilotReasoningEffort);
@@ -837,9 +814,7 @@ export default function Home() {
     localStorage.setItem('apa-codex-native-web-search-context-size', codexNativeWebSearchContextSize);
     localStorage.setItem('apa-codex-native-web-search-domains', codexNativeWebSearchAllowedDomainsInput);
     localStorage.setItem('apa-zai-model', zaiModel);
-    localStorage.setItem('apa-zai-api-key', zaiApiKeyInput.trim());
     localStorage.setItem('apa-deepseek-model', deepseekModel);
-    localStorage.setItem('apa-deepseek-api-key', deepseekApiKeyInput.trim());
     localStorage.setItem('apa-ollama-base-url', ollamaBaseUrl.trim());
     localStorage.setItem('apa-ollama-model', ollamaModelInput.trim());
     setApiKeySaved(true);
@@ -896,14 +871,14 @@ export default function Home() {
     setSettingsSectionsOpen(prev => ({ ...prev, [section]: !prev[section] }));
   };
 
-  const getAuxiliaryApiKey = () => localStorage.getItem('apa-gemini-api-key') ?? '';
+  const getAuxiliaryApiKey = () => apiKeyInput.trim();
 
   const getEffectiveApiKeyForRequest = () => {
     if (aiProvider === 'gemini-api') return getAuxiliaryApiKey();
     if (aiProvider === 'github-copilot') return getAuxiliaryApiKey();
     if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
-    if (aiProvider === 'zai') return localStorage.getItem('apa-zai-api-key')?.trim() || undefined;
-    if (aiProvider === 'deepseek') return localStorage.getItem('apa-deepseek-api-key')?.trim() || undefined;
+    if (aiProvider === 'zai') return zaiApiKeyInput.trim() || undefined;
+    if (aiProvider === 'deepseek') return deepseekApiKeyInput.trim() || undefined;
     if (aiProvider === 'ollama') return 'ollama-local'; // Ollama no usa key real, pero previene errores de validación
     // Para otros proveedores (claude-code, etc.): enviar la key auxiliar si está configurada,
     // ya que la búsqueda web siempre requiere Gemini API key independientemente del proveedor principal.
@@ -968,7 +943,6 @@ export default function Home() {
 
         if (pollPayload.status === 'authorized' && typeof pollPayload.accessToken === 'string') {
           setGithubCopilotTokenInput(pollPayload.accessToken);
-          localStorage.setItem('apa-github-copilot-token', pollPayload.accessToken);
           setGithubCopilotAuthState({
             ...authState,
             status: 'authorized',
@@ -3123,7 +3097,9 @@ ${baseMsg}` : ''}`
                       Aún no hay sesiones.
                     </div>
                   ) : (
-                    sortSidebarSessions(sessions)
+                    <>
+                    {sortSidebarSessions(sessions)
+                      .slice(0, visibleSessionCount)
                       .map((session) => (
                         <SidebarSessionCard
                           key={session.id}
@@ -3146,7 +3122,17 @@ ${baseMsg}` : ''}`
                             setHistoryMenuSessionId(null);
                           }}
                         />
-                      ))
+                      ))}
+                    {sessions.length > visibleSessionCount && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleSessionCount(count => count + 50)}
+                        className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                      >
+                        Mostrar 50 sesiones más
+                      </button>
+                    )}
+                    </>
                   )}
                 </div>
               </div>

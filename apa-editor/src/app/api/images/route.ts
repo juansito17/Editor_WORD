@@ -1,8 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
 
 const IMAGES_DIR = path.join(process.cwd(), 'data', 'images');
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGE_JSON_BYTES = 14 * 1024 * 1024;
+const MAX_IMAGE_STORE_BYTES = 500 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function imagePath(hash: string) {
   return path.join(IMAGES_DIR, `${hash}.json`);
@@ -19,7 +24,7 @@ export async function GET(req: Request) {
     return new Response(content, {
       headers: {
         'Content-Type': 'application/json',
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Cache-Control': 'private, no-store',
       },
     });
   } catch {
@@ -30,17 +35,36 @@ export async function GET(req: Request) {
 // POST /api/images  body: {data: string, mimeType: string}  → {hash}
 export async function POST(req: Request) {
   try {
-    const { data, mimeType } = await req.json();
-    if (typeof data !== 'string' || !mimeType)
+    const { data, mimeType } = await readJsonBodyWithLimit<{ data?: unknown; mimeType?: unknown }>(req, MAX_IMAGE_JSON_BYTES);
+    if (typeof data !== 'string' || typeof mimeType !== 'string')
       return Response.json({ error: 'Missing fields' }, { status: 400 });
+    if (!ALLOWED_IMAGE_TYPES.has(mimeType)) {
+      return Response.json({ error: 'Unsupported image type' }, { status: 415 });
+    }
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data) || data.length % 4 === 1) {
+      return Response.json({ error: 'Invalid base64 image' }, { status: 400 });
+    }
+    const decodedBytes = Math.floor(data.length * 3 / 4);
+    if (decodedBytes > MAX_IMAGE_BYTES) {
+      return Response.json({ error: 'Image too large' }, { status: 413 });
+    }
     const hash = crypto.createHash('sha256').update(data).digest('hex');
     fs.mkdirSync(IMAGES_DIR, { recursive: true });
     const file = imagePath(hash);
     if (!fs.existsSync(file)) {
+      const storedBytes = fs.readdirSync(IMAGES_DIR, { withFileTypes: true })
+        .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+        .reduce((total, entry) => total + fs.statSync(path.join(IMAGES_DIR, entry.name)).size, 0);
+      if (storedBytes + data.length > MAX_IMAGE_STORE_BYTES) {
+        return Response.json({ error: 'Image storage quota exceeded' }, { status: 507 });
+      }
       fs.writeFileSync(file, JSON.stringify({ data, mimeType }));
     }
     return Response.json({ hash });
   } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return Response.json({ error: 'Image too large' }, { status: 413 });
+    }
     return Response.json({ error: String(err) }, { status: 500 });
   }
 }

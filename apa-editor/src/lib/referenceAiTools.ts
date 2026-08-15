@@ -471,30 +471,65 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
     }
 }
 
-/** Returns true if a block looks like a bare reference entry (just a URL or reference-like text). */
 function isBareReferenceCandidate(block: any): boolean {
     const text = String(block?.text ?? '').trim();
     if (!text || text.length < 5) return false;
-
-    // contains a URL
     const hasUrl = /(https?:\/\/|www\.)\S+/i.test(text);
     if (!hasUrl) return false;
-
-    // If it's short and has a URL, it's likely a candidate unless it already looks like a full reference
+    if (/^https?:\/\/\S+$/.test(text)) return true;
     const isShort = text.length < 300;
     const hasYearPattern = /\(\d{4}[a-z]?\)/.test(text);
-
-    // Bare URL (exactly)
-    if (/^https?:\/\/\S+$/.test(text)) return true;
-
-    // Starts with URL or phrases like "Fuente:" or "Source:" and is short
     const isReferenceLikePrompt = /^(fuente|source|enlace|url|link|recuperado|disponible)[:\s]/i.test(text);
-    if (isShort && (isReferenceLikePrompt || !hasYearPattern)) return true;
-
-    return false;
+    return isShort && (isReferenceLikePrompt || !hasYearPattern);
 }
 
-function buildCompactReferenceReviewBlocks(blocks: any[]): any[] {
+function normalizeHeadingLabel(value: unknown): string {
+    return String(value ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+}
+
+function headingLevel(type: unknown): number | null {
+    const match = /^Heading([1-5])$/.exec(String(type ?? ''));
+    if (match) return Number(match[1]);
+    return type === 'Title' ? 1 : null;
+}
+
+function buildReferenceCandidateIndices(blocks: any[]): Set<number> {
+    const indices = new Set<number>();
+    blocks.forEach((block, index) => {
+        if (block?.type === 'Reference') indices.add(index);
+    });
+
+    const headingIndex = blocks.findIndex(block => {
+        if (headingLevel(block?.type) === null) return false;
+        return /^(referencias|bibliografia|references|bibliography)$/.test(normalizeHeadingLabel(block?.text));
+    });
+    if (headingIndex === -1) return indices;
+
+    const referenceHeadingLevel = headingLevel(blocks[headingIndex]?.type) ?? 1;
+    let endIndex = blocks.length;
+    for (let index = headingIndex + 1; index < blocks.length; index++) {
+        const level = headingLevel(blocks[index]?.type);
+        if (level !== null && level <= referenceHeadingLevel) {
+            endIndex = index;
+            break;
+        }
+    }
+
+    for (let index = headingIndex + 1; index < endIndex; index++) {
+        const block = blocks[index];
+        if (block?.type === 'ListItem'
+            || (block?.type === 'Paragraph' && isBareReferenceCandidate(block))) {
+            indices.add(index);
+        }
+    }
+    return indices;
+}
+
+function buildCompactReferenceReviewBlocks(blocks: any[], candidateIndices: Set<number>): any[] {
     const compacted: any[] = [];
     const seenIndices = new Set<number>();
 
@@ -519,7 +554,7 @@ function buildCompactReferenceReviewBlocks(blocks: any[]): any[] {
     });
 
     blocks.forEach((block, index) => {
-        if (block?.type === 'Reference' || isBareReferenceCandidate(block)) {
+        if (candidateIndices.has(index)) {
             pushBlock(block, index);
         }
     });
@@ -529,13 +564,8 @@ function buildCompactReferenceReviewBlocks(blocks: any[]): any[] {
 
 export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput): Promise<ReferenceAiCorrectionResult> {
     const citationStyle = normalizeCitationStyle(input.citationStyle);
-    // Include ALL Reference-type blocks (not just flagged ones) so the AI reviews format APA 7
-    // on every reference, plus Paragraph/ListItem blocks that look like bare URL references.
-    const referencesNeedingReview = input.blocks.filter(b => {
-        if (b?.type === 'Reference') return true;
-        if ((b?.type === 'Paragraph' || b?.type === 'ListItem') && isBareReferenceCandidate(b)) return true;
-        return false;
-    });
+    const candidateIndices = buildReferenceCandidateIndices(input.blocks);
+    const referencesNeedingReview = input.blocks.filter((_block, index) => candidateIndices.has(index));
 
 
 
@@ -543,15 +573,16 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         return { blocks: input.blocks, explanation: 'No se encontraron bloques de tipo Reference en el documento. Las referencias pueden estar guardadas como párrafos. Intenta reescribir o resubir el documento para que el parser las detecte.', modifiedBlocks: 0, updates: [] };
     }
 
-    const compactBlocks = buildCompactReferenceReviewBlocks(input.blocks);
+    const compactBlocks = buildCompactReferenceReviewBlocks(input.blocks, candidateIndices);
 
-    // Temporarily promote bare URL Paragraph and ListItem blocks to Reference type so the AI processes them.
+    // Temporarily present ListItem blocks as Reference candidates so the AI can classify and correct them.
     // This keeps the model context small while preserving original block indices for updates.
     const blocksForAi = compactBlocks.map((b, index) => {
-        if ((b?.type === 'Paragraph' || b?.type === 'ListItem') && isBareReferenceCandidate(b)) {
-            return { ...b, originalIndex: getOriginalBlockIndex(b, index), type: 'Reference', metadata: b.metadata ?? {} };
+        const originalIndex = getOriginalBlockIndex(b, index);
+        if (candidateIndices.has(originalIndex) && b?.type !== 'Reference') {
+            return { ...b, originalIndex, type: 'Reference', metadata: b.metadata ?? {} };
         }
-        return { ...b, originalIndex: getOriginalBlockIndex(b, index) };
+        return { ...b, originalIndex };
     });
     const augmentedInput = { ...input, blocks: blocksForAi };
 
@@ -561,6 +592,10 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     const rawUpdates = Array.isArray(parsed.updates)
         ? parsed.updates.filter(update => {
             if (!Number.isInteger(update?.blockIndex) || typeof update?.newText !== 'string') return false;
+            if (!candidateIndices.has(update.blockIndex)) {
+                skippedDestructiveUpdates += 1;
+                return false;
+            }
             const original = input.blocks[update.blockIndex];
             if (String(original?.text ?? '').trim() && !update.newText.trim()) {
                 skippedDestructiveUpdates += 1;
@@ -574,41 +609,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         })
         : [];
 
-    // Fallback automatizado: Si el modelo falló en retornar un update para una URL solitaria (muy común en modelos conservadores como Codex), forzar la corrección en servidor.
     const updates = [...rawUpdates];
-    if (input.disableEnrichment) {
-        for (const block of blocksForAi) {
-            const index = getOriginalBlockIndex(block, -1);
-            if (!updates.some(u => u.blockIndex === index) && isBareReferenceCandidate(block)) {
-                const text = String(block.text ?? '').trim();
-                const urlMatch = text.match(/(https?:\/\/|www\.)[^\s,;]+/i);
-                if (urlMatch) {
-                    const url = urlMatch[0];
-                    let siteName = 'Sitio Web';
-                    let title = 'Documento en línea';
-                    try {
-                        const parsedUrl = new URL(url.startsWith('www.') ? `https://${url}` : url);
-                        siteName = parsedUrl.hostname.replace(/^www\./, '').split('.')[0];
-                        siteName = siteName.charAt(0).toUpperCase() + siteName.slice(1);
-                        const pathParts = parsedUrl.pathname.split('/').filter(Boolean);
-                        if (pathParts.length > 0) {
-                            title = pathParts[pathParts.length - 1].replace(/[-_]/g, ' ');
-                            title = title.charAt(0).toUpperCase() + title.slice(1);
-                        }
-                    } catch { /* ignorar fail de URL nativo */ }
-                    const newText = citationStyle === 'ieee'
-                        ? `[1] ${siteName}, "${title}," n.d. ${url}`
-                        : `${siteName}. (s.f.). *${title}*. ${url}`;
-                    updates.push({
-                        blockIndex: index,
-                        newText,
-                        metadata: { type: 'website', author: siteName, year: citationStyle === 'ieee' ? 'n.d.' : 's.f.', title, url, citationStyle },
-                        reason: 'Reconstrucción local automática (fallback) aplicada por el motor interno.'
-                    });
-                }
-            }
-        }
-    }
 
     let modifiedBlocks = 0;
     let updatedBlocks = input.blocks.map((block, index) => {
@@ -616,7 +617,7 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
         const requiresTextRender = block?.type === 'Reference' && (!block.text || block.text.trim().length === 0);
 
         if (!update && !requiresTextRender) return block;
-        if (!update && block?.type !== 'Reference' && !isBareReferenceCandidate(block)) return block;
+        if (!update && block?.type !== 'Reference') return block;
 
         let nextText = update ? (normalizeReferenceTextOutput(update.newText) ?? update.newText) : block.text;
         const nextMetadata = update && update.metadata && typeof update.metadata === 'object'

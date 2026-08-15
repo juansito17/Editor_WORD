@@ -85,6 +85,13 @@ function renderInlineWithDiff(newText: string, oldText: string): React.ReactNode
   const newWords = newWordMatches.map(word => word.word);
   const m = oldWords.length;
   const n = newWords.length;
+  if (m * n > 250_000) {
+    return (
+      <mark style={{ backgroundColor: '#dcfce7', color: 'inherit', padding: 0 }}>
+        {renderInline(newText)}
+      </mark>
+    );
+  }
   const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
 
   for (let ii = 1; ii <= m; ii += 1) {

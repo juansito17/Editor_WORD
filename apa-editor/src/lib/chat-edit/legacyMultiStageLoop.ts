@@ -394,6 +394,7 @@ export async function runLegacyMultiStageLoop(params: {
                     webSearchBackend: params.webSearchBackend,
                     zaiApiKey: params.bodyApiKey,
                     citationStyle: params.citationStyle,
+                    providerGenerationConfig: params.providerGenerationConfig,
                 },
             ),
         });

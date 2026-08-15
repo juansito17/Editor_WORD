@@ -16,7 +16,7 @@ import {
 } from '@/lib/chat-edit/reviewReportUtils';
 import { detectRiskyDeleteInsertRewrite } from '@/lib/chat-edit/toolStepPresentation';
 import { enforceParentheticalInTextCitations, findUnusedReferences } from '@/lib/citationCorrection';
-import { fixMergedWordsWithCopilot, type MergedWordsFixResult } from '@/lib/mergedWordsFixer';
+import { fixMergedWordsWithCodex, type MergedWordsFixResult } from '@/lib/mergedWordsFixer';
 import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupContext';
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { WebSearchModelId } from '@/lib/referenceTools';
@@ -27,6 +27,20 @@ export type SingleLoopEditDocumentResult = {
     modified: boolean;
     message: string;
 };
+
+/** Accepts an output only when it preserves every original character and inserts plain spaces. */
+export function isOnlySpaceInsertion(original: string, corrected: string): boolean {
+    if (corrected.length < original.length) return false;
+    let sourceIndex = 0;
+    for (let outputIndex = 0; outputIndex < corrected.length; outputIndex++) {
+        if (sourceIndex < original.length && corrected[outputIndex] === original[sourceIndex]) {
+            sourceIndex++;
+            continue;
+        }
+        if (corrected[outputIndex] !== ' ') return false;
+    }
+    return sourceIndex === original.length;
+}
 
 export function handleSingleLoopEditDocument(params: {
     callArgs: Record<string, any> | undefined;
@@ -48,10 +62,16 @@ export function handleSingleLoopEditDocument(params: {
     const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
     if (riskyRewrite) {
         params.warn(`[single-loop edit_document] ${riskyRewrite}`);
+        const bibliographyRepairHint = [
+            'No intentes restaurar, ordenar o convertir una bibliografia con delete+insert masivo.',
+            'Si las fuentes finales estan como ListItem o parrafos bibliograficos, llama correct_references para convertirlas y normalizarlas como bloques Reference conservando los bloques originales.',
+            'Si ya leiste un bloque concreto y solo debes cambiarlo, usa modify sobre ese indice exacto o patch_text puntual.',
+            'Despues de tener bloques Reference finales, usa correct_in_text_citations para ajustar las citas intratextuales.',
+        ].join(' ');
         return {
             blocks: params.blocks,
             modified: false,
-            message: `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con sort_references si quieres ordenar referencias, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`,
+            message: `ERROR DE SEGURIDAD: ${riskyRewrite} ${bibliographyRepairHint} Reintenta con sort_references si quieres ordenar referencias ya convertidas, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`,
         };
     }
 
@@ -63,7 +83,7 @@ export function handleSingleLoopEditDocument(params: {
     const pageMetrics = `\n\nMETRICAS DESPUES DE EDITAR:\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(applyResult.blocks))}`;
 
     if (modified && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, applyResult.blocks, params.snapshotMessage);
+        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     if (applyResult.warnings?.length > 0) {
         params.warn(`[single-loop edit_document] warnings: ${applyResult.warnings.join('; ')}`);
@@ -117,7 +137,7 @@ export async function handleSingleLoopCorrectInTextCitations(params: {
 
     const modCount = countStructuredReviewChanges(result);
     if (modCount > 0 && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, result.blocks, params.snapshotMessage);
+        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     params.info(`[single-loop correct_in_text_citations] ${modCount} bloques ajustados (${Date.now() - t0}ms)`);
 
@@ -157,7 +177,7 @@ export async function handleSingleLoopCorrectReferences(params: {
 
     const modCount = countStructuredReviewChanges(result);
     if (modCount > 0 && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, result.blocks, params.snapshotMessage);
+        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     params.info(`[single-loop correct_references] ${modCount} referencias ajustadas (${Date.now() - t0}ms)`);
 
@@ -299,7 +319,7 @@ export async function handleSingleLoopFixMergedWords(params: {
 
     let fixResult: MergedWordsFixResult;
     try {
-        fixResult = await fixMergedWordsWithCopilot({
+        fixResult = await fixMergedWordsWithCodex({
             blocks: targetBlocks,
             providerConfig: params.providerInput as any,
             signal: AbortSignal.timeout(60_000),
@@ -313,22 +333,38 @@ export async function handleSingleLoopFixMergedWords(params: {
         };
     }
 
-    const blocks = [...params.blocks];
+    const blocks = params.blocks.map(block => (
+        block && typeof block === 'object' ? { ...block } : block
+    ));
+    const allowedIndices = new Set(targetBlocks.map(block => block.index));
+    const processedIndices = new Set<number>();
     let appliedCount = 0;
     const changesSummary: string[] = [];
     for (const fix of fixResult.blocks) {
+        if (!Number.isInteger(fix.blockIndex)
+            || !allowedIndices.has(fix.blockIndex)
+            || processedIndices.has(fix.blockIndex)) {
+            params.warn(`[single-loop fix_merged_words] indice rechazado: ${String(fix.blockIndex)}`);
+            continue;
+        }
+        processedIndices.add(fix.blockIndex);
         const block = blocks[fix.blockIndex];
-        if (block && typeof block.text === 'string' && fix.correctedText !== block.text) {
+        if (block
+            && typeof block.text === 'string'
+            && fix.correctedText !== block.text
+            && isOnlySpaceInsertion(block.text, fix.correctedText)) {
             block.text = fix.correctedText;
             appliedCount++;
             for (const change of fix.changes) {
                 changesSummary.push(`"${change.before}" -> "${change.after}"`);
             }
+        } else if (block && typeof block.text === 'string' && fix.correctedText !== block.text) {
+            params.warn(`[single-loop fix_merged_words] cambio no aditivo rechazado en bloque ${fix.blockIndex}`);
         }
     }
 
     if (appliedCount > 0 && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, blocks, params.snapshotMessage);
+        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     params.info(`[single-loop fix_merged_words] ${appliedCount} bloques corregidos, ${changesSummary.length} palabras separadas (${Date.now() - t0}ms)`);
 

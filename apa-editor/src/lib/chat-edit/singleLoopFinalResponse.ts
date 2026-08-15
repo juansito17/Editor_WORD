@@ -1,7 +1,7 @@
 import { warn } from '@/lib/logger';
 import { jsonrepair } from 'jsonrepair';
 import { appendUnusedReferencesDetails } from './reviewReportUtils';
-import { fixMarkdownTablesInText, formatReviewReportForChat } from './responseFormatting';
+import { fixMarkdownTablesInText, formatReviewReportForChat, isDangerouslyPartialLegacyBlocks } from './responseFormatting';
 import { detectRiskyDeleteInsertRewrite } from './toolStepPresentation';
 import { normalizeBlocksSpacing, normalizeSpacing, applyOps } from '@/lib/document-ops/applyOps';
 import { snapshotVersion } from '@/lib/documentVersionStore';
@@ -207,15 +207,6 @@ export async function handleSingleLoopParsedFinalResponse(params: {
         : normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput((params.explanationText || parsed.explanation || 'Hecho.').trim()))))
         + params.loopCompletionWarningSuffix;
     explanation = appendUnusedReferencesDetails(explanation, params.furSummary);
-    if (params.loopCompletionWarnings.length > 0) {
-        explanation = [
-            '**Ejecucion parcial con advertencias.**',
-            '',
-            'No todos los cambios solicitados quedaron verificados o aplicados. Revisa los pendientes antes de considerar la tarea completada.',
-            '',
-            explanation,
-        ].join('\n');
-    }
 
     if (Array.isArray(parsed.memory_set) && parsed.memory_set.length > 0) {
         await params.send({ memory_set: parsed.memory_set });
@@ -253,10 +244,21 @@ export async function handleSingleLoopParsedFinalResponse(params: {
             appliedOpsCount = opsResult.appliedCount ?? 0;
             if (opsWarnings.length > 0) {
                 warn(`[single-loop] ops warnings: ${opsWarnings.join('; ')}`);
+                params.loopCompletionWarnings.push(`Ops no aplicadas:\n${opsWarnings.map((warning: string) => `- ${warning}`).join('\n')}`);
             }
         }
-    } else if (parsed.blocks !== undefined) {
-        finalBlocks = parsed.blocks;
+    } else if (Array.isArray(parsed.blocks)) {
+        const dangerouslyPartial = params.hasDocument
+            && !params.sectionInfo
+            && isDangerouslyPartialLegacyBlocks(params.blocks, parsed.blocks, parsed.replace_document);
+        if (dangerouslyPartial) {
+            finalBlocks = params.blocks;
+            params.loopCompletionWarnings.push(
+                `Salida parcial bloqueada: el modelo devolvio ${parsed.blocks.length}/${params.blocks.length} bloques sin replace_document:true.`,
+            );
+        } else {
+            finalBlocks = parsed.blocks;
+        }
     } else if ((params.hasDocument || params.blocksModifiedByTools) && (params.blocksModifiedByTools || params.reviewOnly)) {
         finalBlocks = params.blocks;
     }
@@ -278,6 +280,18 @@ export async function handleSingleLoopParsedFinalResponse(params: {
             'No se modifico el documento. Reintenta la solicitud o acota el cambio para que pueda aplicarse con operaciones concretas.',
         ].join('\n');
         params.loopCompletionWarnings.push('El cierre afirmaba una edicion sin operaciones aplicadas.');
+    }
+
+    if (params.loopCompletionWarnings.length > 0) {
+        explanation = [
+            '**Ejecucion parcial con advertencias.**',
+            '',
+            'No todos los cambios solicitados quedaron verificados o aplicados. Revisa los pendientes antes de considerar la tarea completada.',
+            '',
+            ...params.loopCompletionWarnings.map(warning => `- ${warning}`),
+            '',
+            explanation,
+        ].join('\n');
     }
 
     const doneStep = addStep(params.chain, {

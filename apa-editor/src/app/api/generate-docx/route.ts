@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { generateDocxBuffer } from '@/lib/docxGenerator';
 import { getCitationStyleProfile, normalizeCitationStyle } from '@/lib/citationStyle';
+import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
+
+const MAX_DOCX_REQUEST_BYTES = 15 * 1024 * 1024;
+const MAX_BLOCKS = 5_000;
+const MAX_TEXT_CHARS = 5_000_000;
+const MAX_COMMENTS = 2_000;
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -8,12 +14,17 @@ function getErrorMessage(error: unknown): string {
 
 export async function POST(req: Request) {
     try {
-        const { blocks = [], comments, citationStyle: rawCitationStyle } = await req.json();
+        const { blocks = [], comments, citationStyle: rawCitationStyle } = await readJsonBodyWithLimit<any>(req, MAX_DOCX_REQUEST_BYTES);
         const citationStyle = normalizeCitationStyle(rawCitationStyle);
         const citationStyleProfile = getCitationStyleProfile(citationStyle);
 
-        if (!blocks || blocks.length === 0) {
+        if (!Array.isArray(blocks) || blocks.length === 0) {
             return NextResponse.json({ error: 'Blocks array is required' }, { status: 400 });
+        }
+        if (blocks.length > MAX_BLOCKS
+            || blocks.reduce((total: number, block: any) => total + String(block?.text ?? '').length, 0) > MAX_TEXT_CHARS
+            || (Array.isArray(comments) && comments.length > MAX_COMMENTS)) {
+            return NextResponse.json({ error: 'Document exceeds generation limits' }, { status: 413 });
         }
 
         const buffer = Array.isArray(comments)
@@ -28,6 +39,9 @@ export async function POST(req: Request) {
             status: 200,
         });
     } catch (error: unknown) {
+        if (error instanceof RequestBodyTooLargeError) {
+            return NextResponse.json({ error: 'Document request too large' }, { status: 413 });
+        }
         console.error('Error generating document:', error);
         return NextResponse.json({ error: `Error generating DOCX: ${getErrorMessage(error)}` }, { status: 500 });
     }

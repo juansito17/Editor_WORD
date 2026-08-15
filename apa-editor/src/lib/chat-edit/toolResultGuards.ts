@@ -4,13 +4,14 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
     web_search: 12_000,
     read_blocks: 20_000,
     read_version_blocks: 20_000,
-    search_document: 8_000,
+    search_document: 16_000,
+    grep_search: 16_000,
     resolve_doi: 6_000,
     audit_all_links: 6_000,
     check_link_connectivity: 6_000,
     verify_reference_content_APA7: 30_000,
     fetch_batch_references: 30_000,
-    edit_document: 1_000,
+    edit_document: 8_000,
 };
 
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import { Readable } from 'stream';
 import path from 'path';
+import crypto from 'crypto';
 import { info, warn } from '@/lib/logger';
 
 
@@ -8,6 +9,13 @@ import { info, warn } from '@/lib/logger';
 const DATA_DIR = path.join(process.cwd(), 'data', 'sessions');
 const INDEX_FILE = path.join(DATA_DIR, '_index.json');
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+let mutationQueue: Promise<void> = Promise.resolve();
+
+function runSerializedMutation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = mutationQueue.then(operation, operation);
+  mutationQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
 
 function sessionPath(id: string) {
   if (!SESSION_ID_RE.test(id)) {
@@ -69,7 +77,9 @@ function readIndex(): SessionSummary[] {
 
 async function writeIndex(sessions: SessionSummary[]) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  await fs.promises.writeFile(INDEX_FILE, JSON.stringify(sessions));
+  const tempFile = `${INDEX_FILE}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  await fs.promises.writeFile(tempFile, JSON.stringify(sessions));
+  await fs.promises.rename(tempFile, INDEX_FILE);
 }
 
 async function updateIndex(summary: SessionSummary) {
@@ -83,9 +93,9 @@ async function updateIndex(summary: SessionSummary) {
   await writeIndex(sessions);
 }
 
-function removeFromIndex(id: string) {
+async function removeFromIndex(id: string) {
   const sessions = readIndex();
-  writeIndex(sessions.filter((s) => s.id !== id));
+  await writeIndex(sessions.filter((s) => s.id !== id));
 }
 
 function readSessionMeta(filePath: string): SessionSummary | null {
@@ -229,7 +239,7 @@ export async function GET(req: Request) {
       return Response.json({ error: 'Not found' }, { status: 404 });
     }
   }
-  return Response.json(await readAllSessions(rebuild));
+  return Response.json(await runSerializedMutation(() => readAllSessions(rebuild)));
 }
 
 
@@ -246,10 +256,12 @@ export async function PUT(req: Request) {
     if (validSessions.length !== sessions.length) {
       return Response.json({ error: 'Invalid session id' }, { status: 400 });
     }
-    await Promise.all(validSessions.map(async session => {
-      await writeSession(session);
-      await updateIndex(sessionSummary(session));
-    }));
+    await runSerializedMutation(async () => {
+      await Promise.all(validSessions.map(writeSession));
+      const indexed = new Map(readIndex().map(summary => [summary.id, summary]));
+      for (const session of validSessions) indexed.set(session.id, sessionSummary(session));
+      await writeIndex(Array.from(indexed.values()).sort((a, b) => sessionSortTime(b) - sessionSortTime(a)));
+    });
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
@@ -261,18 +273,18 @@ export async function PATCH(req: Request) {
     const session = await req.json() as StoredSession;
     if (!session?.id) return Response.json({ error: 'Missing id' }, { status: 400 });
     if (!SESSION_ID_RE.test(session.id)) return Response.json({ error: 'Invalid id' }, { status: 400 });
-    const filePath = sessionPath(session.id);
-    let existingSession = {};
-    try {
-      if (fs.existsSync(filePath)) {
-        existingSession = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      }
-    } catch { /* ignore */ }
-    const mergedSession = { ...existingSession, ...session };
-    await Promise.all([
-      writeSession(mergedSession),
-      updateIndex(sessionSummary(mergedSession)),
-    ]);
+    await runSerializedMutation(async () => {
+      const filePath = sessionPath(session.id);
+      let existingSession = {};
+      try {
+        if (fs.existsSync(filePath)) {
+          existingSession = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        }
+      } catch { /* ignore */ }
+      const mergedSession = { ...existingSession, ...session };
+      await writeSession(mergedSession);
+      await updateIndex(sessionSummary(mergedSession));
+    });
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });
@@ -285,8 +297,10 @@ export async function DELETE(req: Request) {
     const id = searchParams.get('id');
     if (!id) return Response.json({ error: 'Missing id' }, { status: 400 });
     if (!SESSION_ID_RE.test(id)) return Response.json({ error: 'Invalid id' }, { status: 400 });
-    try { fs.unlinkSync(sessionPath(id)); } catch { /* already gone */ }
-    removeFromIndex(id);
+    await runSerializedMutation(async () => {
+      try { await fs.promises.unlink(sessionPath(id)); } catch { /* already gone */ }
+      await removeFromIndex(id);
+    });
     return Response.json({ ok: true });
   } catch (err) {
     return Response.json({ error: String(err) }, { status: 500 });

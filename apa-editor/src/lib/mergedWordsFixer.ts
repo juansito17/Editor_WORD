@@ -1,5 +1,5 @@
 /**
- * mergedWordsFixer.ts — Corrige palabras pegadas (merged words) usando GPT-4.1 via GitHub Copilot.
+ * mergedWordsFixer.ts — Corrige palabras pegadas (merged words) usando OpenAI Codex.
  *
  * El modelo recibe el texto de uno o más bloques y devuelve el texto corregido
  * con los espacios faltantes insertados, sin modificar el resto del contenido.
@@ -122,7 +122,7 @@ function parseMergedWordsResponse(raw: string): MergedWordsFixResult {
     };
 }
 
-export async function fixMergedWordsWithCopilot(params: {
+export async function fixMergedWordsWithCodex(params: {
     blocks: Array<{ index: number; type: string; text: string }>;
     providerConfig: LLMProviderConfig;
     signal?: AbortSignal;
@@ -131,13 +131,14 @@ export async function fixMergedWordsWithCopilot(params: {
 
     const prompt = buildMergedWordsPrompt(blocks);
 
-    // Use GitHub Copilot provider with gpt-4.1 (fast, free for merged-word fixes)
-    const copilotConfig: LLMProviderConfig = {
+    const codexConfig: LLMProviderConfig = {
         ...providerConfig,
-        type: 'github-copilot',
-        copilotModel: providerConfig.copilotModel ?? 'gpt-4.1',
+        type: 'openai-codex',
+        codexTextVerbosity: providerConfig.codexTextVerbosity ?? 'low',
+        codexReasoningEffort: providerConfig.codexReasoningEffort ?? 'low',
+        codexNativeWebSearchEnabled: false,
     };
-    const llm: LLMProvider = createProvider(copilotConfig);
+    const llm: LLMProvider = createProvider(codexConfig);
 
     const raw = await llm.complete(
         MERGED_WORDS_SYSTEM_PROMPT,

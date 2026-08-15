@@ -20,6 +20,15 @@ vi.mock('fs', () => ({
             writeFile: vi.fn(async (filePath: string, content: string) => {
                 files.set(filePath, content);
             }),
+            rename: vi.fn(async (from: string, to: string) => {
+                const content = files.get(from);
+                if (content === undefined) throw new Error('ENOENT');
+                files.set(to, content);
+                files.delete(from);
+            }),
+            unlink: vi.fn(async (filePath: string) => {
+                files.delete(filePath);
+            }),
         },
     },
 }));
@@ -62,5 +71,17 @@ describe('sessions route', () => {
 
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ ok: true });
+    });
+
+    it('serializes concurrent index updates without losing sessions', async () => {
+        const { PATCH } = await import('../src/app/api/sessions/route');
+        const responses = await Promise.all(['session-a', 'session-b'].map(id => PATCH(new Request('http://localhost/api/sessions', {
+            method: 'PATCH',
+            body: JSON.stringify({ id, chatThread: [{ role: 'user', content: id }] }),
+        }))));
+
+        expect(responses.every(response => response.status === 200)).toBe(true);
+        const indexContent = Array.from(files.entries()).find(([filePath]) => filePath.endsWith('_index.json'))?.[1];
+        expect(JSON.parse(indexContent ?? '[]').map((item: any) => item.id).sort()).toEqual(['session-a', 'session-b']);
     });
 });

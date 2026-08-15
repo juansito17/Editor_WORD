@@ -163,6 +163,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let softLimitNoticeSent = false;
     let finalizationReserved = false;
     const toolWarnings: string[] = [];
+    let bibliographyRewriteRepairPending = false;
     let warningRepairAttempts = 0;
     const MAX_WARNING_REPAIR_ATTEMPTS = 2;
     let emptyResponseRetries = 0;
@@ -177,6 +178,22 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     const resultLooksLikeWarning = (callName: string, result: string) => {
         if (callName !== 'edit_document') return false;
         return /EDICI[ÓO]N PARCIAL|Advertencias:|Op .*omitida|rechazada|no se pudo aplicar/i.test(result);
+    };
+    const callHasRiskyBibliographyRewrite = (call: ToolCall) =>
+        call.name === 'edit_document'
+        && detectRiskyDeleteInsertRewrite(Array.isArray(call.args?.ops) ? call.args.ops : []) !== null;
+    const hasRiskyBibliographyRewriteWarning = () => bibliographyRewriteRepairPending;
+    const clearResolvedToolWarnings = (callName: string) => {
+        if (hasRiskyBibliographyRewriteWarning() && callName !== 'correct_references') {
+            return;
+        }
+        if (correctionToolNames.has(callName)) {
+            if (callName === 'correct_references') bibliographyRewriteRepairPending = false;
+            toolWarnings.length = 0;
+            return;
+        }
+        if (callName !== 'edit_document') return;
+        toolWarnings.length = 0;
     };
     const resultLooksModified = (callName: string, result: string) => {
         if (resultLooksLikeToolError(result)) return false;
@@ -505,6 +522,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 continue;
             }
             if (!reviewOnly && toolWarnings.length > 0 && warningRepairAttempts < MAX_WARNING_REPAIR_ATTEMPTS && loopCount < hardLoopLimit - 1) {
+                const latestWarnings = toolWarnings.slice(-3);
+                const hasRiskyBibliographyRewriteWarning = bibliographyRewriteRepairPending;
                 const nextLoopLimit = Math.max(loopLimit, Math.min(hardLoopLimit, loopCount + 2));
                 if (nextLoopLimit > loopLimit) {
                     loopLimit = nextLoopLimit;
@@ -518,10 +537,24 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                         '[REPARACION REQUERIDA] No generes cierre final todavia.',
                         'Hay advertencias de herramientas de edicion: algunas operaciones no se aplicaron.',
                         '',
-                        toolWarnings.slice(-3).map(w => `- ${w}`).join('\n'),
+                        latestWarnings.map(w => `- ${w}`).join('\n'),
                         '',
+                        hasRiskyBibliographyRewriteWarning
+                            ? [
+                                'REGLA ESPECIFICA PARA BIBLIOGRAFIA:',
+                                '- No uses delete+insert para reconstruir la bibliografia.',
+                                '- La siguiente accion debe ser llamar correct_references si esa herramienta esta disponible.',
+                                '- correct_references debe convertir los ListItem que el modelo clasifique como fuentes finales a Reference y normalizarlas.',
+                                '- Si ya tienes indices exactos de bloques existentes, usa modify o patch_text sobre esos bloques; conserva URLs y fuentes citadas.',
+                                '- Solo despues de tener bloques Reference finales llama correct_in_text_citations para ajustar citas intratextuales.',
+                                '- No generes cierre final mientras esta advertencia siga pendiente y no hayas intentado correct_references.',
+                                '',
+                            ].join('\n')
+                            : '',
                         'Debes hacer una de estas dos cosas ahora:',
-                        '1. Si todavia faltan cambios concretos, lee los bloques exactos necesarios y aplica SOLO las correcciones pendientes con edit_document usando el texto actual del documento.',
+                        hasRiskyBibliographyRewriteWarning
+                            ? '1. Llama correct_references ahora. Despues, si faltan cambios concretos, usa edit_document solo para cambios puntuales con indices/texto actuales.'
+                            : '1. Si todavia faltan cambios concretos, lee los bloques exactos necesarios y aplica SOLO las correcciones pendientes con edit_document usando el texto actual del documento.',
                         '2. Si una advertencia ya no aplica o no puede corregirse con los datos disponibles, genera un cierre final que indique explicitamente que la ejecucion queda incompleta y enumere que puntos no pudieron verificarse o aplicarse.',
                         '',
                         'No afirmes que todos los problemas fueron corregidos mientras existan advertencias sin resolver.',
@@ -639,14 +672,17 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             }));
 
             for (const { call, status, result } of executedTools) {
+                if (callHasRiskyBibliographyRewrite(call)) {
+                    bibliographyRewriteRepairPending = true;
+                }
                 if (status === 'ok' && resultLooksModified(call.name, result)) {
                     blocksModifiedByTools = true;
                 }
                 if (status === 'error' || resultLooksLikeWarning(call.name, result)) {
                     toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
                     if (call.name === 'edit_document') researchToolsLocked = true;
-                } else if (call.name === 'edit_document' && status === 'ok') {
-                    toolWarnings.length = 0;
+                } else if (status === 'ok') {
+                    clearResolvedToolWarnings(call.name);
                 }
                 // Registrar resultado de herramientas de corrección para el resumen final
                 if (status === 'ok' && specializedToolNames.has(call.name)) {
@@ -668,24 +704,38 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
             const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name));
             const usedAuditTool = toolCallsThisTurn.some(tc => auditToolNames.has(tc.name));
-            const wrapUp = usedCorrectionTool || usedAuditTool
+            const riskyBibliographyRepairFollowUp = hasRiskyBibliographyRewriteWarning()
                 ? [
-                    usedCorrectionTool ? '✅ La herramienta se ejecutó correctamente.' : '✅ La auditoría se ejecutó correctamente.',
+                    '⛔ REPARACION OBLIGATORIA DE BIBLIOGRAFIA:',
+                    'La ultima edicion masiva de referencias fue bloqueada.',
+                    'No uses delete+insert para bibliografia.',
+                    'Llama correct_references AHORA para que el modelo convierta/corrija los ListItem de fuentes finales como Reference.',
+                    'Despues llama correct_in_text_citations si el texto todavia tiene citas numericas o inconsistentes.',
+                    'No generes cierre final hasta intentar esas herramientas especializadas.',
+                ].join('\n')
+                : '';
+            const wrapUp = riskyBibliographyRepairFollowUp || usedCorrectionTool || usedAuditTool
+                ? [
+                    riskyBibliographyRepairFollowUp || (usedCorrectionTool ? '✅ La herramienta se ejecutó correctamente.' : '✅ La auditoría se ejecutó correctamente.'),
                     '',
-                    'AHORA:',
-                    '- Si la tarea del usuario requiere OTRA herramienta especializada (correct_references, correct_in_text_citations, fix_merged_words), llámala AHORA.',
-                    '- Si necesitas INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto), usa edit_document AHORA con TODAS las operaciones en una sola llamada.',
-                    '- Si YA aplicaste todos los cambios necesarios, genera el resultado final:',
-                    '```',
-                    '---JSON---',
-                    '{ "ops": [] }',
-                    '---EXPLICACIÓN---',
-                    'Describe qué hizo cada herramienta y el resultado.',
-                    '```',
-                    '',
-                    usedCorrectionTool
-                        ? 'No sigas investigando si ya tienes los datos para editar. Usa edit_document.'
-                        : 'Si esta es una revisión sin ediciones, puedes seguir inspeccionando lo necesario para completar la cobertura y luego emitir el informe.',
+                    riskyBibliographyRepairFollowUp
+                        ? ''
+                        : [
+                            'AHORA:',
+                            '- Si la tarea del usuario requiere OTRA herramienta especializada (correct_references, correct_in_text_citations, fix_merged_words), llámala AHORA.',
+                            '- Si necesitas INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto), usa edit_document AHORA con TODAS las operaciones en una sola llamada.',
+                            '- Si YA aplicaste todos los cambios necesarios, genera el resultado final:',
+                            '```',
+                            '---JSON---',
+                            '{ "ops": [] }',
+                            '---EXPLICACIÓN---',
+                            'Describe qué hizo cada herramienta y el resultado.',
+                            '```',
+                            '',
+                            usedCorrectionTool
+                                ? 'No sigas investigando si ya tienes los datos para editar. Usa edit_document.'
+                                : 'Si esta es una revisión sin ediciones, puedes seguir inspeccionando lo necesario para completar la cobertura y luego emitir el informe.',
+                        ].join('\n'),
                 ].join('\n')
                 : '';
 
@@ -766,14 +816,17 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
             for (const { call, result, isError } of executedToolsNative) {
                 emptyResponseRetries = 0; // LLM called tools — reset stuck-detection counter
+                if (callHasRiskyBibliographyRewrite(call)) {
+                    bibliographyRewriteRepairPending = true;
+                }
                 if (resultLooksModified(call.name, result)) {
                     blocksModifiedByTools = true;
                 }
                 if (isError || resultLooksLikeWarning(call.name, result)) {
                     toolWarnings.push(`${call.name}: ${result.slice(0, 1200)}`);
                     if (call.name === 'edit_document') researchToolsLocked = true;
-                } else if (call.name === 'edit_document') {
-                    toolWarnings.length = 0;
+                } else if (!isError) {
+                    clearResolvedToolWarnings(call.name);
                 }
                 // Registrar resultado de herramientas de corrección para el resumen final
                 if (correctionToolNames.has(call.name)) {
@@ -801,16 +854,30 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             // separar texto de tool results manualmente.
             const usedCorrectionTool = toolCallsThisTurn.some(tc => correctionToolNames.has(tc.name));
             const usedAuditTool = toolCallsThisTurn.some(tc => auditToolNames.has(tc.name));
-            const wrapUpNative = usedCorrectionTool || usedAuditTool
+            const riskyBibliographyRepairFollowUpNative = hasRiskyBibliographyRewriteWarning()
                 ? [
-                    usedCorrectionTool ? '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.' : '✅ La auditoría se ejecutó correctamente.',
-                    '---EXPLICACIÓN---',
-                    'Proporciona una explicación DETALLADA y COMPLETA de qué corrigió cada herramienta, qué hallazgos hubo en la auditoría y el resultado final.',
-                    'No cierres en texto plano.',
-                    '',
-                    usedCorrectionTool
-                        ? 'No sigas investigando si ya tienes los datos para editar. Usa edit_document.'
-                        : 'Si esta es una revisión sin ediciones, puedes seguir inspeccionando lo necesario para completar la cobertura y luego emitir el informe.',
+                    '⛔ REPARACION OBLIGATORIA DE BIBLIOGRAFIA:',
+                    'La ultima edicion masiva de referencias fue bloqueada.',
+                    'No uses delete+insert para bibliografia.',
+                    'Llama correct_references AHORA para que el modelo convierta/corrija los ListItem de fuentes finales como Reference.',
+                    'Despues llama correct_in_text_citations si el texto todavia tiene citas numericas o inconsistentes.',
+                    'No generes cierre final hasta intentar esas herramientas especializadas.',
+                ].join('\n')
+                : '';
+            const wrapUpNative = riskyBibliographyRepairFollowUpNative || usedCorrectionTool || usedAuditTool
+                ? [
+                    riskyBibliographyRepairFollowUpNative || (usedCorrectionTool ? '✅ La herramienta aplicó las correcciones. Los cambios ya están en el documento.' : '✅ La auditoría se ejecutó correctamente.'),
+                    riskyBibliographyRepairFollowUpNative
+                        ? ''
+                        : [
+                            '---EXPLICACIÓN---',
+                            'Proporciona una explicación DETALLADA y COMPLETA de qué corrigió cada herramienta, qué hallazgos hubo en la auditoría y el resultado final.',
+                            'No cierres en texto plano.',
+                            '',
+                            usedCorrectionTool
+                                ? 'No sigas investigando si ya tienes los datos para editar. Usa edit_document.'
+                                : 'Si esta es una revisión sin ediciones, puedes seguir inspeccionando lo necesario para completar la cobertura y luego emitir el informe.',
+                        ].join('\n'),
                 ].join('\n')
                 : '';
 
@@ -840,14 +907,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 consecutiveResearchRoundsWithoutEdit = 0;
                 if (usedEditDocumentThisTurn) {
                     researchToolsLocked = true;
-                    messages.push({
-                        role: 'user',
-                        content: [
-                            'Ya aplicaste cambios con edit_document.',
-                            'No vuelvas a buscar fuentes externas en esta tarea. Si falta algo, usa read_blocks/search_document para verificar texto local y edit_document para corregirlo.',
-                            'Si los cambios ya quedaron aplicados, genera el cierre final con ---JSON--- {"ops": []} y explica el resultado.',
-                        ].join('\n'),
-                    });
+                    if (!hasRiskyBibliographyRewriteWarning()) {
+                        messages.push({
+                            role: 'user',
+                            content: [
+                                'Ya aplicaste cambios con edit_document.',
+                                'No vuelvas a buscar fuentes externas en esta tarea. Si falta algo, usa read_blocks/search_document para verificar texto local y edit_document para corregirlo.',
+                                'Si los cambios ya quedaron aplicados, genera el cierre final con ---JSON--- {"ops": []} y explica el resultado.',
+                            ].join('\n'),
+                        });
+                    }
                 } else if (toolWarnings.length === 0) {
                     researchToolsLocked = false;
                 } else {

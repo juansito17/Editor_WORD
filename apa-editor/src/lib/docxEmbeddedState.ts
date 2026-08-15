@@ -23,6 +23,14 @@ export const EDITOR_STATE_RELS_PART = 'customXml/_rels/item2.xml.rels';
 const CUSTOM_XML_PROPS_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.customXmlProperties+xml';
 const CUSTOM_XML_REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml';
 const CUSTOM_XML_PROPS_REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps';
+const MAX_EMBEDDED_BLOCKS = 5_000;
+const MAX_EMBEDDED_COMMENTS = 2_000;
+const MAX_EMBEDDED_TEXT_CHARS = 5_000_000;
+const MAX_EMBEDDED_BASE64_CHARS = 14 * 1024 * 1024;
+const ALLOWED_BLOCK_TYPES = new Set([
+    'TitlePage', 'Abstract', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5',
+    'Paragraph', 'BlockQuote', 'Reference', 'ListItem', 'Table', 'Figure', 'Equation', 'PageBreak',
+]);
 
 function escapeXmlText(value: string): string {
     return value
@@ -39,18 +47,41 @@ function unescapeXmlText(value: string): string {
 }
 
 function normalizeEmbeddedState(value: unknown): EmbeddedEditorState | null {
-    if (Array.isArray(value)) {
-        return { blocks: value, comments: [] };
+    const candidate = Array.isArray(value)
+        ? { blocks: value, comments: [] }
+        : value as { blocks?: unknown; comments?: unknown };
+    if (!candidate || typeof candidate !== 'object') return null;
+    if (!Array.isArray(candidate.blocks)) return null;
+    const blocks = candidate.blocks;
+    if (blocks.length > MAX_EMBEDDED_BLOCKS) return null;
+
+    let textChars = 0;
+    for (const block of blocks) {
+        if (!block || typeof block !== 'object') return null;
+        const record = block as Record<string, unknown>;
+        if (typeof record.type !== 'string' || !ALLOWED_BLOCK_TYPES.has(record.type)) return null;
+        if (record.text !== undefined && typeof record.text !== 'string') return null;
+        textChars += typeof record.text === 'string' ? record.text.length : 0;
+        if (textChars > MAX_EMBEDDED_TEXT_CHARS) return null;
+        if (record.metadata !== undefined && (record.metadata === null || typeof record.metadata !== 'object' || Array.isArray(record.metadata))) {
+            return null;
+        }
     }
 
-    if (!value || typeof value !== 'object') return null;
-
-    const candidate = value as { blocks?: unknown; comments?: unknown };
-    if (!Array.isArray(candidate.blocks)) return null;
+    const comments = Array.isArray(candidate.comments) ? candidate.comments : [];
+    if (comments.length > MAX_EMBEDDED_COMMENTS) return null;
+    if (comments.some(comment => {
+        if (!comment || typeof comment !== 'object') return true;
+        const item = comment as Record<string, unknown>;
+        return typeof item.text !== 'string'
+            || typeof item.selection !== 'string'
+            || !Array.isArray(item.blockIndices)
+            || item.blockIndices.some(index => !Number.isInteger(index) || Number(index) < 0 || Number(index) >= blocks.length);
+    })) return null;
 
     return {
-        blocks: candidate.blocks,
-        comments: Array.isArray(candidate.comments) ? candidate.comments as EmbeddedEditorComment[] : [],
+        blocks,
+        comments: comments as EmbeddedEditorComment[],
     };
 }
 
@@ -71,9 +102,11 @@ export function serializeEmbeddedEditorState(state: EmbeddedEditorState): string
 export function parseEmbeddedEditorStateXml(xml: string): EmbeddedEditorState | null {
     const dataMatch = xml.match(/<apa:data>([\s\S]*?)<\/apa:data>/);
     if (!dataMatch) return null;
+    const encoded = unescapeXmlText(dataMatch[1].trim());
+    if (encoded.length > MAX_EMBEDDED_BASE64_CHARS || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) return null;
 
     try {
-        const json = Buffer.from(unescapeXmlText(dataMatch[1].trim()), 'base64').toString('utf-8');
+        const json = Buffer.from(encoded, 'base64').toString('utf-8');
         return normalizeEmbeddedState(JSON.parse(json));
     } catch {
         return null;

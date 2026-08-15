@@ -308,6 +308,8 @@ export async function runLegacyToolExecutionRound(params: {
                     sessionId: params.sessionId,
                     webSearchBackend: params.webSearchBackend,
                     zaiApiKey: params.zaiApiKey,
+                    providerGenerationConfig: params.llmToolProviderInput as any,
+                    citationStyle: params.citationStyle,
                 },
             );
             if (!rawResult) {

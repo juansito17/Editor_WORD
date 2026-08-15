@@ -88,6 +88,16 @@ function normalizeStrictJsonSchema(schema: unknown): Record<string, unknown> {
         normalized.allOf = normalized.allOf.map(normalizeStrictJsonSchema);
     }
 
+    if (normalized.type === 'object') {
+        if (!normalized.properties || typeof normalized.properties !== 'object' || Array.isArray(normalized.properties)) {
+            normalized.properties = {};
+        }
+        if (!Array.isArray(normalized.required)) {
+            normalized.required = Object.keys(normalized.properties as Record<string, unknown>);
+        }
+        normalized.additionalProperties = false;
+    }
+
     if (!normalized.type && !normalized.properties) {
         normalized.type = 'object';
         normalized.properties = {};
@@ -98,22 +108,22 @@ function normalizeStrictJsonSchema(schema: unknown): Record<string, unknown> {
     return normalized;
 }
 
-function normalizeFunctionTool(tool: unknown): unknown {
-    if (!tool || typeof tool !== 'object') return tool;
+function normalizeFunctionTool(tool: unknown): unknown | null {
+    if (!tool || typeof tool !== 'object' || Array.isArray(tool)) return null;
     const candidate = tool as Record<string, any>;
-    if (candidate.type !== 'function') {
-        return tool;
-    }
     const source = candidate.function && typeof candidate.function === 'object'
         ? candidate.function
         : candidate;
+    const name = normalizeString(source.name);
+    if (!name) return null;
+    if (candidate.type && candidate.type !== 'function') return null;
     const params = source.parameters && typeof source.parameters === 'object'
         ? source.parameters
         : { type: 'object', properties: {} };
     return {
         type: 'function',
-        name: source.name,
-        description: source.description,
+        name,
+        description: normalizeString(source.description) ?? '',
         strict: true,
         parameters: normalizeStrictJsonSchema(params),
     };
@@ -143,7 +153,7 @@ export function applyCodexPayloadPolicy(payload: Record<string, unknown>, option
     }
 
     const finalTools = Array.isArray(options.requestedTools)
-        ? options.requestedTools.map(normalizeFunctionTool)
+        ? options.requestedTools.map(normalizeFunctionTool).filter((tool): tool is Record<string, unknown> => Boolean(tool))
         : [];
 
     if (options.nativeWebSearchEnabled) {

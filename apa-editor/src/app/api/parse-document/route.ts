@@ -63,6 +63,70 @@ function decodeHtmlEntities(text: string): string {
     );
 }
 
+function cleanContent(htmlContent: string): string {
+    let text = htmlContent;
+
+    // Convert bold: <strong> or <b>, with or without attributes, supporting newlines
+    text = text.replace(/<(?:strong|b)(?:\s[^>]*)?>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**');
+
+    // Convert italic: <em> or </em>, with or without attributes, supporting newlines
+    text = text.replace(/<(?:em|i)(?:\s[^>]*)?>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*');
+
+    // Strip other HTML tags
+    text = text.replace(/<[^>]+>/g, '');
+
+    // Decode HTML entities
+    text = decodeHtmlEntities(text);
+
+    return text.trim();
+}
+
+function isMathEquation(altText: string): boolean {
+    if (!altText) return false;
+    const trimmed = altText.trim();
+
+    // If it looks like a file name (e.g. image.png, photo.jpg), it's not an equation
+    if (/\.(png|jpg|jpeg|gif|svg|webp|bmp|tiff|wmf|emf)$/i.test(trimmed)) {
+        return false;
+    }
+
+    // If it starts with common image labels, it's probably a figure description, not an equation
+    if (/^(figura|figure|fig\.|imagen|image|photo|foto|gráfica|grafica|chart|diagrama|mapa|canvas)/i.test(trimmed)) {
+        return false;
+    }
+
+    // 1. Check for LaTeX-like math indicators (e.g. \frac, \sqrt, \alpha, \beta, etc.)
+    if (/\\(frac|sqrt|alpha|beta|gamma|delta|theta|sigma|mu|pi|lambda|phi|omega|sum|int|times|cdot|approx|leq|geq|mathbf|math)/i.test(trimmed)) {
+        return true;
+    }
+
+    // 2. Contains subscript/superscript patterns like x^2, x_i, or x_1
+    if (/\w[\^_]\{?\d+\}?/i.test(trimmed)) {
+        return true;
+    }
+    if (/\w[\^_]\w/i.test(trimmed)) {
+        return true;
+    }
+
+    // 3. Contains standard math operators and numbers/variables (e.g. "CPTP = 250 * 3.000 USD = 750.000 USD")
+    // Check if there is an equal sign and mathematical operators/numbers
+    const hasEqual = trimmed.includes('=');
+    const hasDigits = /\d/.test(trimmed);
+    const hasMathChars = /[\+\-\*\/÷±×•\^]/.test(trimmed);
+
+    // If it has '=', some numbers, and is short/typical equation structure
+    if (hasEqual && (hasDigits || hasMathChars) && trimmed.length < 150) {
+        return true;
+    }
+
+    // 4. Case where there is no '=' but it's a clear mathematical expression (e.g., "2 + 2" or "a^2 + b^2")
+    if (hasMathChars && hasDigits && trimmed.length < 50) {
+        return true;
+    }
+
+    return false;
+}
+
 function createBlock(tag: string, content: string): ParsedBlock {
     // Headings don't need markdown bold/italic markers — their type implies formatting
     const isHeading = tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6';
@@ -72,8 +136,16 @@ function createBlock(tag: string, content: string): ParsedBlock {
     if (tag === 'h3') return { type: 'Heading3', text };
     if (tag === 'h4') return { type: 'Heading4', text };
     if (tag === 'h5' || tag === 'h6') return { type: 'Heading5', text };
-    if (tag === 'li') return { type: 'ListItem', text: content };
-    return { type: 'Paragraph', text: content };
+
+    const bulletRegex = /^[•\-–—*▪◦■∙°]\s*/;
+    if (tag === 'li') {
+        return { type: 'ListItem', text: text.replace(bulletRegex, '').trim() };
+    }
+    if (tag === 'p' && bulletRegex.test(text)) {
+        return { type: 'ListItem', text: text.replace(bulletRegex, '').trim() };
+    }
+
+    return { type: 'Paragraph', text };
 }
 
 function parseMammothHtmlToBlocks(html: string): ParsedBlock[] {
@@ -122,39 +194,46 @@ function parseMammothHtmlToBlocks(html: string): ParsedBlock[] {
         if (hrRegex.test(content)) {
             const parts = content.split(hrRegex);
             for (let i = 0; i < parts.length; i++) {
-                let partText = parts[i]
-                    .replace(/<strong>(.*?)<\/strong>/gi, '**$1**')
-                    .replace(/<em>(.*?)<\/em>/gi, '*$1*')
-                    .replace(/<[^>]+>/g, '')
-                    .trim();
-                partText = decodeHtmlEntities(partText);
+                const partText = cleanContent(parts[i]);
                 if (partText) blocks.push(createBlock(tag, partText));
                 if (i < parts.length - 1) blocks.push({ type: 'PageBreak' });
             }
             continue;
         }
 
-        // Detect embedded images before stripping HTML — create Figure blocks
+        // Detect embedded images before stripping HTML
         const imgTagMatch = content.match(/<img\s[^>]*src="([^"]+)"[^>]*\/?>/i);
         if (imgTagMatch?.[1]) {
-            const captionText = decodeHtmlEntities(
-                content
-                    .replace(/<img\s[^>]*\/?>/gi, '')
-                    .replace(/<[^>]+>/g, '')
-                    .trim()
-            );
-            blocks.push({ type: 'Figure', text: '', metadata: { src: imgTagMatch[1], title: captionText } });
+            const altMatch = content.match(/alt="([^"]*)"/i);
+            const altText = altMatch?.[1] ? decodeHtmlEntities(altMatch[1]).trim() : '';
+
+            if (altText && isMathEquation(altText)) {
+                // Extract optional equation number like (1) or (1.2) at the end
+                const numMatch = altText.match(/\s*\((\d+(?:\.\d+)?)\)\s*$/);
+                let equationText = altText;
+                let number: string | undefined = undefined;
+                if (numMatch) {
+                    number = numMatch[1];
+                    equationText = altText.slice(0, numMatch.index).trim();
+                }
+                blocks.push({
+                    type: 'Equation',
+                    text: equationText,
+                    metadata: number ? { number } : undefined,
+                });
+            } else {
+                let captionText = cleanContent(content.replace(/<img\s[^>]*\/?>/gi, ''));
+                if (!captionText && altText) {
+                    captionText = altText;
+                }
+                blocks.push({ type: 'Figure', text: '', metadata: { src: imgTagMatch[1], title: captionText } });
+            }
             continue;
         }
 
-        content = content
-            .replace(/<strong>(.*?)<\/strong>/gi, '**$1**')
-            .replace(/<em>(.*?)<\/em>/gi, '*$1*')
-            .replace(/<[^>]+>/g, '')
-            .trim();
-        content = decodeHtmlEntities(content);
-        if (!content) continue;
-        blocks.push(createBlock(tag, content));
+        const cleanedText = cleanContent(content);
+        if (!cleanedText) continue;
+        blocks.push(createBlock(tag, cleanedText));
     }
 
     return blocks;
@@ -368,6 +447,13 @@ function postProcessBlocks(blocks: ParsedBlock[]): ParsedBlock[] {
 
 export async function POST(req: Request) {
     try {
+        const MAX_DOCX_BYTES = 25 * 1024 * 1024;
+        const MAX_ZIP_ENTRIES = 2_000;
+        const MAX_UNCOMPRESSED_BYTES = 75 * 1024 * 1024;
+        const declaredLength = Number(req.headers.get('content-length') ?? 0);
+        if (declaredLength > MAX_DOCX_BYTES + 1024 * 1024) {
+            return NextResponse.json({ error: 'Document too large' }, { status: 413 });
+        }
         const url = new URL(req.url);
         const mode = url.searchParams.get('mode'); // 'detect' | 'embedded' | 'plain' | null
 
@@ -376,10 +462,28 @@ export async function POST(req: Request) {
         if (!file) {
             return NextResponse.json({ error: 'No file provided' }, { status: 400 });
         }
+        if (file.size > MAX_DOCX_BYTES) {
+            return NextResponse.json({ error: 'Document too large' }, { status: 413 });
+        }
+        if (!file.name.toLowerCase().endsWith('.docx')
+            && file.type !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+            return NextResponse.json({ error: 'Only DOCX files are supported' }, { status: 415 });
+        }
         const bytes = await file.arrayBuffer();
         const buffer = Buffer.from(bytes);
 
         const zip = await JSZip.loadAsync(buffer);
+        const zipEntries = Object.values((zip as any).files ?? {});
+        if (zipEntries.length > MAX_ZIP_ENTRIES) {
+            return NextResponse.json({ error: 'DOCX has too many ZIP entries' }, { status: 413 });
+        }
+        const uncompressedBytes = zipEntries.reduce((total: number, entry: any) => (
+            total + Number(entry?._data?.uncompressedSize ?? 0)
+        ), 0);
+        if (uncompressedBytes > MAX_UNCOMPRESSED_BYTES) {
+            return NextResponse.json({ error: 'DOCX expands beyond the allowed size' }, { status: 413 });
+        }
+
 
         // mode=detect: just check if embedded APA blocks exist, return early without full parse.
         if (mode === 'detect') {
@@ -504,9 +608,10 @@ export async function POST(req: Request) {
                 { buffer: workingBuffer },
                 {
                     styleMap: ["br[type='page'] => hr:fresh"],
-                    convertImage: mammoth.images.imgElement((image: { contentType: string; read(format: 'base64'): Promise<string> }) =>
+                    convertImage: mammoth.images.imgElement((image: { contentType: string; altText?: string; read(format: 'base64'): Promise<string> }) =>
                         image.read('base64').then((data: string) => ({
                             src: `data:${image.contentType};base64,${data}`,
+                            alt: image.altText || '',
                         }))
                     ),
                 }
@@ -563,7 +668,6 @@ export async function POST(req: Request) {
                 blocks = cleanCommentMarkers(blocks);
             }
         }
-
         const rawText = repairMojibake((await mammoth.extractRawText({ buffer })).value)
             .replace(/\r\n/g, '\n')
             .trim();

@@ -78,16 +78,39 @@ export interface OllamaTagModel {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+export function resolveAllowedOllamaBaseUrl(baseUrl: string): string {
+    const raw = baseUrl.trim() || OLLAMA_DEFAULT_BASE_URL;
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Ollama: protocolo no permitido. Usa http o https.');
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error('Ollama: no se permiten credenciales embebidas en la URL.');
+    }
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    const isLoopback = hostname === 'localhost'
+        || hostname === '::1'
+        || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+    const allowedHosts = new Set(
+        String(process.env.OLLAMA_ALLOWED_HOSTS ?? '')
+            .split(',')
+            .map(value => value.trim().toLowerCase())
+            .filter(Boolean),
+    );
+    if (!isLoopback && !allowedHosts.has(hostname)) {
+        throw new Error('Ollama: host no permitido. Configura OLLAMA_ALLOWED_HOSTS para habilitarlo explicitamente.');
+    }
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '')}`;
+}
+
 function resolveOllamaChatUrl(baseUrl: string): string {
-    const trimmed = baseUrl.trim().replace(/\/+$/, '');
+    const trimmed = resolveAllowedOllamaBaseUrl(baseUrl);
     // Strip /v1 suffix if someone mistakenly uses the OpenAI-compat URL
-    const normalizedBase = trimmed.replace(/\/v1$/i, '');
-    return `${normalizedBase || OLLAMA_DEFAULT_BASE_URL}/api/chat`;
+    return `${trimmed}/api/chat`;
 }
 
 function resolveOllamaTagsUrl(baseUrl: string): string {
-    const trimmed = baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/i, '');
-    return `${trimmed || OLLAMA_DEFAULT_BASE_URL}/api/tags`;
+    return `${resolveAllowedOllamaBaseUrl(baseUrl)}/api/tags`;
 }
 
 /** Heurística: modelos con nombres que sugieren razonamiento. */
@@ -182,7 +205,7 @@ export class OllamaProvider implements LLMProvider {
         baseUrl: string = OLLAMA_DEFAULT_BASE_URL,
         modelId: string = OLLAMA_DEFAULT_MODEL,
     ) {
-        this.baseUrl = baseUrl.trim().replace(/\/+$/, '');
+        this.baseUrl = resolveAllowedOllamaBaseUrl(baseUrl);
         this.modelId = modelId.trim() || OLLAMA_DEFAULT_MODEL;
     }
 

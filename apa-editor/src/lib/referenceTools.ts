@@ -8,6 +8,8 @@ import { collectGeminiApiKeys, parseGeminiAuth } from './geminiAuth';
 import { sanitizeHtml, stripInvisibleUnicode, normalizeWhitespace, htmlToMarkdown } from './htmlSanitizer';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import net from 'node:net';
+import { fetchPublicResource, isPrivateOrReservedIp } from './networkSecurity';
 
 const require = createRequire(import.meta.url);
 
@@ -28,15 +30,16 @@ const BLOCKED_HOSTNAMES = new Set([
 
 export function isSsrfBlocked(url: string): boolean {
   try {
-    const { hostname } = new URL(url);
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+    if (parsed.username || parsed.password) return true;
+    const { hostname } = parsed;
     const lower = hostname.toLowerCase();
     
     if (BLOCKED_HOSTNAMES.has(lower)) return true;
     if (lower.endsWith('.local') || lower.endsWith('.internal')) return true;
 
-    if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '0.0.0.0') return true;
-    const privateIpPattern = /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|169\.254\.)/;
-    if (privateIpPattern.test(hostname)) return true;
+    if (net.isIP(hostname) && isPrivateOrReservedIp(hostname)) return true;
 
     return false;
   } catch {
@@ -232,11 +235,13 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   if (isSsrfBlocked(url)) throw new Error('URL bloqueada por politica de seguridad.');
 
   const doFetch = async (userAgent: string) => {
-    const response = await fetch(url, {
+    return fetchPublicResource(url, {
       headers: { 'User-Agent': userAgent },
-      signal: AbortSignal.timeout(20_000),
+      timeoutMs: 20_000,
+      maxBytes: headers => (headers.get('content-type') ?? '').toLowerCase().includes('application/pdf')
+        ? 20 * 1024 * 1024
+        : 1_250_000,
     });
-    return response;
   };
 
   let res = await doFetch('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0');
@@ -248,7 +253,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     try { res = await doFetch('opencode'); } catch { /* usar respuesta original */ }
   }
 
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
   // Capturar la URL real después de todos los redirects.
   // Crítico cuando la URL de entrada es un proxy de Google Grounding:
   //   https://vertexaisearch.cloud.google.com/grounding-api-redirect/... → URL real
@@ -260,37 +265,11 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   }
   const contentType = res.headers.get('content-type') || '';
   if (contentType.toLowerCase().includes('application/pdf')) {
-    const buffer = Buffer.from(await res.arrayBuffer());
+    const buffer = Buffer.from(res.bytes);
     const text = await extractPdfText(buffer, 20);
     return { text, title: url.split('/').pop() || url, resolvedUrl };
   }
-  let html = '';
-  if (res.body) {
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let totalBytes = 0;
-    const MAX_BYTES = 750_000;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          totalBytes += value.length;
-          html += decoder.decode(value, { stream: true });
-          if (totalBytes > MAX_BYTES) {
-            warn(`fetchUrlText: Stream aborted after ${totalBytes} bytes for ${url}`);
-            await reader.cancel('Max bytes exceeded');
-            break;
-          }
-        }
-      }
-      html += decoder.decode();
-    } catch (e) {
-      warn(`fetchUrlText: Error streaming body for ${url}:`, e);
-    }
-  } else {
-    html = await res.text();
-  }
+  const html = new TextDecoder().decode(res.bytes);
 
   info(`fetchUrlText: content retrieved from ${url} (${html.length} chars)`);
 
@@ -525,11 +504,11 @@ export async function verifyUrls(urls: string[]): Promise<any[]> {
   return Promise.all(urls.map(async url => {
     if (isSsrfBlocked(url)) return { url, alive: false, error: 'URL bloqueada por politica de seguridad' };
     try {
-      let res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) });
+      let res = await fetchPublicResource(url, { method: 'HEAD', maxBytes: 0, timeoutMs: 5_000 });
       if (res.status === 405) {
-        res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(5000) });
+        res = await fetchPublicResource(url, { method: 'GET', maxBytes: 0, timeoutMs: 5_000 });
       }
-      return { url, alive: res.ok || res.status === 403, status: res.status };
+      return { url, alive: (res.status >= 200 && res.status < 400) || res.status === 403, status: res.status };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/unexpected EOF|socket hang up|ECONNRESET|network|fetch failed/i.test(message)) {

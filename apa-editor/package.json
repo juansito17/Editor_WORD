@@ -3,11 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "dev:verbose": "cross-env VERBOSE=true next dev",
+    "dev": "next dev --hostname 127.0.0.1",
+    "dev:verbose": "cross-env VERBOSE=true next dev --hostname 127.0.0.1",
     "benchmark:deepseek-ast": "node scripts/benchmark-deepseek-ast.mjs",
     "build": "next build",
-    "start": "next start",
+    "start": "next start --hostname 127.0.0.1",
     "lint": "eslint .",
     "test": "vitest run --maxWorkers=1 --no-file-parallelism"
   },
@@ -27,7 +27,7 @@
     "katex": "^0.16.42",
     "lucide-react": "^0.577.0",
     "mammoth": "^1.11.0",
-    "next": "16.1.6",
+    "next": "16.2.10",
     "openai": "^6.33.0",
     "pdfjs-dist": "^5.5.207",
     "react": "19.2.3",
@@ -45,9 +45,16 @@
     "@vitest/ui": "^4.0.18",
     "cross-env": "^10.1.0",
     "eslint": "^9",
-    "eslint-config-next": "16.1.6",
+    "eslint-config-next": "16.2.10",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^4.0.18"
+  },
+  "overrides": {
+    "@xmldom/xmldom": "^0.8.13",
+    "brace-expansion": "^2.0.3",
+    "js-yaml": "^4.1.2",
+    "postcss": "^8.5.10",
+    "undici": "^7.28.0"
   }
 }

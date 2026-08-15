@@ -3,10 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('mammoth', () => {
     const extractRawText = vi.fn();
     const convertToHtml = vi.fn();
+    const images = {
+        imgElement: vi.fn().mockImplementation((fn) => fn),
+    };
     return {
-        default: { extractRawText, convertToHtml },
+        default: { extractRawText, convertToHtml, images },
         extractRawText,
         convertToHtml,
+        images,
     };
 });
 
@@ -39,6 +43,18 @@ describe('parse-document route', () => {
 
         expect(response.status).toBe(400);
         expect(payload.error).toContain('No file provided');
+    });
+
+    it('rejects oversized multipart requests before parsing form data', async () => {
+        const { POST } = await import('../src/app/api/parse-document/route');
+        const req = new Request('http://localhost/api/parse-document', {
+            method: 'POST',
+            headers: { 'Content-Length': String(27 * 1024 * 1024) },
+            body: new Uint8Array([1]),
+        });
+
+        const response = await POST(req);
+        expect(response.status).toBe(413);
     });
 
     it('should normalize mammoth output successfully', async () => {
@@ -135,5 +151,83 @@ describe('parse-document route', () => {
         const { repairMojibake } = await import('../src/app/api/parse-document/route');
         expect(repairMojibake('UrabÃ¡ y reseÃ±a histÃ³rica')).toBe('Urabá y reseña histórica');
         expect(repairMojibake('Texto normal')).toBe('Texto normal');
+    });
+
+    it('should preserve formatting (bold, italic) and convert bullet paragraphs to ListItems', async () => {
+        const JSZip = await import('jszip');
+        const zip = {
+            file: vi.fn((path: string) => path === 'word/document.xml'
+                ? { async: vi.fn().mockResolvedValue('<w:document>...</w:document>') }
+                : null),
+        };
+        vi.mocked(JSZip.default.loadAsync).mockResolvedValue(zip as any);
+
+        const mammoth = await import('mammoth');
+        vi.mocked(mammoth.extractRawText).mockResolvedValue({ value: 'Text' } as any);
+        vi.mocked(mammoth.convertToHtml).mockResolvedValue({
+            value: '<p>Some <strong style="color: blue">bold</strong> and <i class="it">italic</i> text</p>' +
+                   '<p>• Bullet item 1</p>' +
+                   '<li>Bullet item 2</li>' +
+                   '<p>- Hyphen bullet</p>'
+        } as any);
+
+        const { POST } = await import('../src/app/api/parse-document/route');
+        const form = new FormData();
+        form.append('file', new File([new Uint8Array([1, 2, 3])], 'paper.docx', {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        }));
+
+        const response = await POST(new Request('http://localhost/api/parse-document', {
+            method: 'POST',
+            body: form,
+        }));
+        const payload = await response.json();
+
+        expect(response.status).toBe(200);
+        expect(payload.blocks).toEqual([
+            { type: 'Paragraph', text: 'Some **bold** and *italic* text' },
+            { type: 'ListItem', text: 'Bullet item 1' },
+            { type: 'ListItem', text: 'Bullet item 2' },
+            { type: 'ListItem', text: 'Hyphen bullet' }
+        ]);
+    });
+
+    it('should parse math equations/formulas from img altText to Equation blocks', async () => {
+        const JSZip = await import('jszip');
+        const zip = {
+            file: vi.fn((path: string) => path === 'word/document.xml'
+                ? { async: vi.fn().mockResolvedValue('<w:document>...</w:document>') }
+                : null),
+        };
+        vi.mocked(JSZip.default.loadAsync).mockResolvedValue(zip as any);
+
+        const mammoth = await import('mammoth');
+        vi.mocked(mammoth.extractRawText).mockResolvedValue({ value: 'Text' } as any);
+        vi.mocked(mammoth.convertToHtml).mockResolvedValue({
+            value: '<p>Some text</p>' +
+                   '<p><img src="data:image/png;base64,abc" alt="CPTP = 250 * 3.000 USD = 750.000 USD" /></p>' +
+                   '<p><img src="data:image/png;base64,def" alt="E = mc^2 (1)" /></p>' +
+                   '<p><img src="data:image/png;base64,ghi" alt="standard figure description" /></p>'
+        } as any);
+
+        const { POST } = await import('../src/app/api/parse-document/route');
+        const form = new FormData();
+        form.append('file', new File([new Uint8Array([1, 2, 3])], 'paper.docx', {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        }));
+
+        const response = await POST(new Request('http://localhost/api/parse-document', {
+            method: 'POST',
+            body: form,
+        }));
+        const payload = await response.json();
+
+        expect(response.status).toBe(200);
+        expect(payload.blocks).toEqual([
+            { type: 'Paragraph', text: 'Some text' },
+            { type: 'Equation', text: 'CPTP = 250 * 3.000 USD = 750.000 USD' },
+            { type: 'Equation', text: 'E = mc^2', metadata: { number: '1' } },
+            { type: 'Figure', text: '', metadata: { src: 'data:image/png;base64,ghi', title: 'standard figure description' } }
+        ]);
     });
 });

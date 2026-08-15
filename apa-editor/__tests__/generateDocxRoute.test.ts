@@ -85,4 +85,18 @@ describe('generate-docx route', () => {
         expect(response.headers.get('Content-Disposition')).toContain('Documento_IEEE.docx');
         expect(docxGenerator.generateDocxBuffer).toHaveBeenCalledWith([{ type: 'Paragraph', text: 'Hello [1].' }], undefined, { citationStyle: 'ieee' });
     });
+
+    it('rejects documents above the block limit before generation', async () => {
+        const docxGenerator = await import('@/lib/docxGenerator');
+        const { POST } = await import('../src/app/api/generate-docx/route');
+        const req = new Request('http://localhost/api/generate-docx', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ blocks: Array.from({ length: 5001 }, () => ({ type: 'Paragraph', text: 'x' })) }),
+        });
+
+        const response = await POST(req);
+        expect(response.status).toBe(413);
+        expect(docxGenerator.generateDocxBuffer).not.toHaveBeenCalled();
+    });
 });

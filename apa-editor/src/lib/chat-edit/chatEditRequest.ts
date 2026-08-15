@@ -95,8 +95,8 @@ export async function parseChatEditRequest(req: Request): Promise<{
 
     const codexToken = resolveCodexToken(bodyCodexToken);
     const githubToken = resolveGithubToken(requestGithubToken);
-    if (!githubToken) {
-        warn('[setup] No se encontro githubToken en el request ni en variables de entorno (COPILOT_GITHUB_TOKEN, GH_TOKEN, GITHUB_TOKEN, GITHUB_PAT). fix_merged_words usara el cache de Copilot si existe.');
+    if (!codexToken) {
+        warn('[setup] No se encontro codexToken en el request ni en variables de entorno/credenciales CLI. fix_merged_words requiere OpenAI Codex.');
     }
 
     return {

@@ -69,4 +69,18 @@ describe('docxEmbeddedState', () => {
         expect(parseEmbeddedEditorStateXml('<apa:blocks><apa:data>not-base64-json</apa:data></apa:blocks>')).toBeNull();
         expect(parseEmbeddedEditorStateXml('<apa:blocks />')).toBeNull();
     });
+
+    it('rejects embedded blocks with unknown types or invalid comments', () => {
+        const unknownType = Buffer.from(JSON.stringify({
+            blocks: [{ type: 'ExecutableScript', text: 'bad' }],
+            comments: [],
+        })).toString('base64');
+        const invalidComment = Buffer.from(JSON.stringify({
+            blocks: [{ type: 'Paragraph', text: 'ok' }],
+            comments: [{ text: 'bad', selection: '', blockIndices: [99] }],
+        })).toString('base64');
+
+        expect(parseEmbeddedEditorStateXml(`<apa:blocks><apa:data>${unknownType}</apa:data></apa:blocks>`)).toBeNull();
+        expect(parseEmbeddedEditorStateXml(`<apa:blocks><apa:data>${invalidComment}</apa:data></apa:blocks>`)).toBeNull();
+    });
 });

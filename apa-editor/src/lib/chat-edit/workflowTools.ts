@@ -1,5 +1,6 @@
 import { listVersions, restoreVersion } from '@/lib/documentVersionStore';
-import { fixMergedWordsWithCopilot } from '@/lib/mergedWordsFixer';
+import { fixMergedWordsWithCodex } from '@/lib/mergedWordsFixer';
+import type { LLMProviderConfig } from '@/lib/llm/factory';
 import { buildLongFormToolContext } from '@/lib/prompts';
 import { loadSkills } from '@/lib/skills';
 import { warn } from '@/lib/logger';
@@ -168,7 +169,7 @@ export function runEditDocumentConfirmationTool(call: ToolCallLike): string {
     return `Se recibió un lote de ${rawOps.length} operaciones. Este resultado es confirmatorio, la aplicación a la RAM de tu sesión ocurre de inmediato dentro del loop principal.`;
 }
 
-export async function runFixMergedWordsTool(call: ToolCallLike, blocks: any[]): Promise<string> {
+export async function runFixMergedWordsTool(call: ToolCallLike, blocks: any[], providerConfig?: LLMProviderConfig): Promise<string> {
     const from = typeof call.args?.from === 'number' ? call.args.from : -1;
     const to = typeof call.args?.to === 'number' ? call.args.to : from;
     if (from < 0 || from >= (blocks?.length ?? 0)) {
@@ -187,10 +188,11 @@ export async function runFixMergedWordsTool(call: ToolCallLike, blocks: any[]): 
     }
 
     try {
-        const fixResult = await fixMergedWordsWithCopilot({
+        const fixResult = await fixMergedWordsWithCodex({
             blocks: targetBlocks,
             providerConfig: {
-                type: 'github-copilot',
+                ...(providerConfig ?? {}),
+                type: 'openai-codex',
             },
             signal: AbortSignal.timeout(60_000),
         });

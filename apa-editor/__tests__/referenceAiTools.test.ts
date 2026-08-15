@@ -310,6 +310,121 @@ describe('referenceAiTools', () => {
         expect(result.modifiedBlocks).toBeGreaterThan(0);
     });
 
+    it('should let the model promote ListItems to Reference blocks and sort them', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'Fuentes revisadas y convertidas a referencias.',
+            updates: [
+                {
+                    blockIndex: 2,
+                    newText: 'Delta Institute. (2024). *Population statistics*. https://example.com/delta',
+                    metadata: { author: 'Delta Institute', year: '2024', title: 'Population statistics', url: 'https://example.com/delta' },
+                },
+                {
+                    blockIndex: 3,
+                    newText: 'Beta News. (2026, febrero 5). *Commerce bulletin*. https://example.com/beta',
+                    metadata: { author: 'Beta News', year: '2026', title: 'Commerce bulletin', url: 'https://example.com/beta' },
+                },
+                {
+                    blockIndex: 4,
+                    newText: 'City Telecom. (2025). *Enterprise services*. https://example.com/city',
+                    metadata: { author: 'City Telecom', year: '2025', title: 'Enterprise services', url: 'https://example.com/city' },
+                },
+            ],
+        })));
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto del documento con citas.' },
+                { type: 'Heading1', text: 'Referencias' },
+                {
+                    type: 'ListItem',
+                    text: 'Delta Institute. (2024). *Population statistics*. https://example.com/delta',
+                    metadata: { author: 'Delta Institute', year: '2024', title: 'Population statistics', url: 'https://example.com/delta' },
+                },
+                {
+                    type: 'ListItem',
+                    text: 'Beta News. (2026, febrero 5). *Commerce bulletin*. https://example.com/beta',
+                    metadata: { author: 'Beta News', year: '2026', title: 'Commerce bulletin', url: 'https://example.com/beta' },
+                },
+                {
+                    type: 'ListItem',
+                    text: 'City Telecom. (2025). *Enterprise services*. https://example.com/city',
+                    metadata: { author: 'City Telecom', year: '2025', title: 'Enterprise services', url: 'https://example.com/city' },
+                },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige lo que falta en las referencias APA 7',
+        });
+
+        const references = result.blocks.slice(2);
+        expect(references.every(block => block.type === 'Reference')).toBe(true);
+        expect(references.map(block => block.metadata.author)).toEqual([
+            'Beta News',
+            'City Telecom',
+            'Delta Institute',
+        ]);
+        expect(references.map(block => block.metadata.url)).toEqual([
+            'https://example.com/beta',
+            'https://example.com/city',
+            'https://example.com/delta',
+        ]);
+        expect(references.map(block => block.text)).toEqual([
+            'Beta News. (2026, febrero 5). *Commerce bulletin*. https://example.com/beta',
+            'City Telecom. (2025). *Enterprise services*. https://example.com/city',
+            'Delta Institute. (2024). *Population statistics*. https://example.com/delta',
+        ]);
+        expect(result.modifiedBlocks).toBeGreaterThanOrEqual(3);
+    });
+
+    it('does not promote body ListItems outside the references section', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'Referencias revisadas.',
+            updates: [
+                { blockIndex: 1, newText: 'Lista alterada como referencia.', metadata: { author: 'Incorrecto' } },
+                { blockIndex: 3, newText: 'Autor, A. (2024). *Fuente*. https://example.com', metadata: { author: 'Autor, A.', year: '2024' } },
+            ],
+        })));
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Heading1', text: 'Objetivos' },
+                { type: 'ListItem', text: 'Mejorar la calidad del servicio.' },
+                { type: 'Heading1', text: 'Referencias' },
+                { type: 'Reference', text: 'Autor. (2024). Fuente. https://example.com' },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige las referencias',
+        });
+
+        expect(result.blocks[1]).toEqual({ type: 'ListItem', text: 'Mejorar la calidad del servicio.' });
+        expect(result.blocks.some(block => block.type === 'Reference' && block.metadata?.author === 'Autor, A.')).toBe(true);
+        expect(result.updates.some(update => update.blockIndex === 1)).toBe(false);
+    });
+
+    it('processes a bare URL paragraph inside the references section', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'URL convertida.',
+            updates: [{
+                blockIndex: 2,
+                newText: 'Example. (s.f.). *Documento*. https://example.com/documento',
+                metadata: { author: 'Example', year: 's.f.', title: 'Documento', url: 'https://example.com/documento' },
+            }],
+        })));
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto.' },
+                { type: 'Heading1', text: 'Bibliografía' },
+                { type: 'Paragraph', text: 'https://example.com/documento' },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige las referencias',
+        });
+
+        expect(result.blocks[2].type).toBe('Reference');
+        expect(result.blocks[2].metadata.url).toBe('https://example.com/documento');
+    });
+
     it('should report likely author-list et al. abbreviations as APA 7 pending issues', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'Referencias revisadas sin cambios seguros.',

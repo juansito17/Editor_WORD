@@ -129,12 +129,11 @@ export async function handleLegacyFinalBlocks(params: {
             };
         }
     } else if (Array.isArray(params.parsed.blocks)) {
-        if (
+        const dangerouslyPartial =
             params.hasDocument
             && !params.sectionInfo
-            && isDangerouslyPartialLegacyBlocks(params.blocks, params.parsed.blocks, params.parsed?.replace_document)
-            && params.generationAttempt < 2
-        ) {
+            && isDangerouslyPartialLegacyBlocks(params.blocks, params.parsed.blocks, params.parsed?.replace_document);
+        if (dangerouslyPartial && params.generationAttempt < 2) {
             await emitRetry({
                 generationStep: params.generationStep,
                 chain: params.chain,
@@ -152,7 +151,14 @@ export async function handleLegacyFinalBlocks(params: {
                 ].join('\n'),
             };
         }
-        finalBlocks = params.parsed.blocks;
+        if (dangerouslyPartial) {
+            finalBlocks = Array.isArray(params.blocks) ? params.blocks : null;
+            opsWarnings.push(
+                `Salida parcial bloqueada: ${params.parsed.blocks.length}/${params.blocks?.length ?? 0} bloques sin replace_document:true.`,
+            );
+        } else {
+            finalBlocks = params.parsed.blocks;
+        }
         if (finalBlocks && params.sectionInfo && Array.isArray(params.blocks)) {
             finalBlocks = [
                 ...params.blocks.slice(0, params.sectionInfo.start),

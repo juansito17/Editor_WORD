@@ -81,10 +81,11 @@ export class OAuthManager {
 			}
 		}
 
-		const credPath = this.oauthPath || path.join(os.homedir(), ".gemini", "oauth_creds.json")
+		const credPath =
+			this.oauthPath || path.join(/*turbopackIgnore: true*/ os.homedir(), ".gemini", "oauth_creds.json")
 		let credentials: any
 		try {
-			const data = await fs.readFile(credPath, "utf8")
+			const data = await fs.readFile(/*turbopackIgnore: true*/ credPath, "utf8")
 			credentials = JSON.parse(data)
 		} catch {
 			throw new Error(`Failed to load OAuth credentials from ${credPath}. Please authenticate with 'gemini auth' first.`)

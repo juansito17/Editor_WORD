@@ -389,6 +389,86 @@ describe('OpenAICodexProvider', () => {
         }]);
     });
 
+    it('normaliza declaraciones internas de herramientas para evitar type ausente en Codex', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_text.delta","delta":"ok"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        await provider.complete('sys', [{ role: 'user', content: 'hola' }], {
+            tools: [
+                {
+                    name: 'grep_search',
+                    description: 'Busca',
+                    parameters: { type: 'object', properties: { regex: { type: 'string' } }, required: ['regex'] },
+                },
+                { type: 'unsupported_native_tool' },
+            ],
+        });
+
+        const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(payload.tools).toEqual([{
+            type: 'function',
+            name: 'grep_search',
+            description: 'Busca',
+            strict: true,
+            parameters: {
+                type: 'object',
+                properties: { regex: { type: 'string' } },
+                required: ['regex'],
+                additionalProperties: false,
+            },
+        }]);
+    });
+
+    it('normaliza objetos anidados en arrays para schemas estrictos de Codex', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_text.delta","delta":"ok"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        await provider.complete('sys', [{ role: 'user', content: 'hola' }], {
+            tools: [{
+                name: 'edit_document',
+                description: 'Edita',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        ops: {
+                            type: 'array',
+                            items: {
+                                type: 'object',
+                                properties: {
+                                    blocks: {
+                                        type: 'array',
+                                        items: { type: 'object' },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            }],
+        });
+
+        const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        const blockItemSchema = payload.tools[0].parameters.properties.ops.items.properties.blocks.items;
+        expect(blockItemSchema).toEqual({
+            type: 'object',
+            properties: {},
+            required: [],
+            additionalProperties: false,
+        });
+    });
+
     it('refresca credenciales JSON pegadas antes de llamar Codex', async () => {
         const fetchMock = global.fetch as any;
         fetchMock

@@ -3,6 +3,8 @@ import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { WebSearchBackend } from '@/lib/searchService';
 import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
+import type { ProviderGenerationConfig } from '@/lib/chat-edit/providerGeneration';
+import { toCreateProviderConfig } from '@/lib/chat-edit/providerGeneration';
 import { runGetDocumentStatsTool, runGrepSearchTool, runReadBlocksTool, runSearchDocumentTool } from '@/lib/chat-edit/localDocumentTools';
 import { runAddCommentsTool, runAskClarificationTool, runEditChartTool, runEditCommentsTool, runEditDocumentConfirmationTool, runFixMergedWordsTool, runListDocumentVersionsTool, runPlanLongFormWritingTool, runReadVersionBlocksTool, runSkillTool } from '@/lib/chat-edit/workflowTools';
 import { runWebFetchTool } from '@/lib/chat-edit/webFetchTool';
@@ -22,7 +24,7 @@ export async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
-    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean; citationStyle?: CitationStyle },
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean; citationStyle?: CitationStyle; providerGenerationConfig?: ProviderGenerationConfig },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         return runGrepSearchTool(call, blocks);
@@ -109,7 +111,13 @@ export async function executeTool(
     }
 
     if (call.name === 'fix_merged_words') {
-        return runFixMergedWordsTool(call, blocks);
+        return runFixMergedWordsTool(
+            call,
+            blocks,
+            runtimeOptions?.providerGenerationConfig
+                ? toCreateProviderConfig(runtimeOptions.providerGenerationConfig)
+                : undefined,
+        );
     }
 
     warn(`executeTool: herramienta desconocida "${call.name}"`);

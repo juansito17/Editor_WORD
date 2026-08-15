@@ -40,12 +40,12 @@ describe('gemini-cli utils', () => {
     });
 
     it('should fail fast when all configured Gemini CLI models are cooling down', async () => {
-        __setGeminiCliModelCooldown('gemini-3-flash-preview', 15);
+        __setGeminiCliModelCooldown('gemini-3.5-flash', 15);
         __setGeminiCliModelCooldown('gemini-2.5-flash-lite', 15);
         __setGeminiCliModelCooldown('gemini-2.5-flash', 15);
         __setGeminiCliModelCooldown('gemini-2.5-pro', 15);
 
-        const client = new GeminiCliClient({ apiModelId: 'gemini-3-flash-preview' });
+        const client = new GeminiCliClient({ apiModelId: 'gemini-3.5-flash' });
 
         try {
             for await (const _chunk of client.createMessage('system', [{ role: 'user', content: 'hola' }])) {

@@ -1382,6 +1382,139 @@ describe('chat tool planner', () => {
         expect(editStep?.outcome).toBe('failed');
     });
 
+    it('should inject bibliography-specific repair guidance after risky delete insert rewrites', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+        const seenMessages: any[][] = [];
+        let streamCount = 0;
+        const llmProvider = {
+            async *stream(_system: string, messages: any[]) {
+                seenMessages.push(messages);
+                streamCount++;
+                if (streamCount === 1) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: {
+                            ops: [
+                                ...Array.from({ length: 17 }, (_, index) => ({ op: 'delete', index })),
+                                ...Array.from({ length: 14 }, (_, index) => ({ op: 'insert', after: index, block: { type: 'Reference', text: `Ref ${index}` } })),
+                            ],
+                        },
+                    });
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nCierre parcial.';
+            },
+            complete: vi.fn(),
+        };
+
+        await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'corrige lo que falta en APA 7' }],
+            tools: [
+                { name: 'edit_document', description: 'edit', parameters: { type: 'object' } },
+                { name: 'correct_references', description: 'refs', parameters: { type: 'object' } },
+                { name: 'correct_in_text_citations', description: 'cites', parameters: { type: 'object' } },
+            ] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [
+                { type: 'Heading1', text: 'Referencias' },
+                { type: 'ListItem', text: 'Beta News. (2026). *Commerce bulletin*. https://example.com/beta' },
+            ],
+            maxLoops: 2,
+            send: vi.fn(),
+            executeTool: vi.fn(async () => 'ERROR DE SEGURIDAD: Edicion masiva riesgosa detectada: 17 delete + 14 insert.'),
+            mode: 'native',
+        });
+
+        const combinedMessages = seenMessages.flat().map(message => String(message?.content ?? '')).join('\n');
+        expect(combinedMessages).toContain('REGLA ESPECIFICA PARA BIBLIOGRAFIA');
+        expect(combinedMessages).toContain('No uses delete+insert para reconstruir la bibliografia');
+        expect(combinedMessages.toLowerCase()).toContain('llama correct_references');
+        expect(combinedMessages).toContain('correct_in_text_citations');
+    });
+
+    it('should keep risky bibliography warnings after later small edit_document success', async () => {
+        const { runEditLoop } = await import('../src/app/api/chat-edit/route');
+        const seenMessages: any[][] = [];
+        let streamCount = 0;
+        const llmProvider = {
+            async *stream(_system: string, messages: any[]) {
+                seenMessages.push(messages);
+                streamCount++;
+                if (streamCount === 1) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: {
+                            ops: [
+                                ...Array.from({ length: 17 }, (_, index) => ({ op: 'delete', index })),
+                                ...Array.from({ length: 14 }, (_, index) => ({ op: 'insert', after: index, block: { type: 'Reference', text: `Ref ${index}` } })),
+                            ],
+                        },
+                    });
+                    return;
+                }
+                if (streamCount === 2) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({
+                        name: 'edit_document',
+                        args: { ops: [{ op: 'insert', after: -1, block: { type: 'TitlePage', text: 'Title' } }] },
+                    });
+                    return;
+                }
+                if (streamCount === 3) {
+                    yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nTodo listo.';
+                    return;
+                }
+                if (streamCount === 4) {
+                    yield '\x00TOOL_CALL\x00' + JSON.stringify({ name: 'correct_references', args: {} });
+                    return;
+                }
+                yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nCierre despues de referencias.';
+            },
+            complete: vi.fn(),
+        };
+        const executeTool = vi.fn(async (call: any) => {
+            if (call.name === 'correct_references') {
+                return '━━━ HERRAMIENTA: correct_references ━━━\nResultado: 3 referencias ajustadas.';
+            }
+            if (executeTool.mock.calls.length === 1) {
+                return 'ERROR DE SEGURIDAD: Edicion masiva riesgosa detectada: 17 delete + 14 insert.';
+            }
+            return 'Operaciones aplicadas con exito. 1/1 operaciones ejecutadas.';
+        });
+
+        const result = await runEditLoop({
+            systemPrompt: 'system',
+            messages: [{ role: 'user', content: 'corrige todo APA 7' }],
+            tools: [
+                { name: 'edit_document', description: 'edit', parameters: { type: 'object' } },
+                { name: 'correct_references', description: 'refs', parameters: { type: 'object' } },
+                { name: 'correct_in_text_citations', description: 'cites', parameters: { type: 'object' } },
+            ] as any,
+            llmProvider: llmProvider as any,
+            llmOptions: {},
+            blocks: [
+                { type: 'Heading1', text: 'Referencias' },
+                { type: 'ListItem', text: 'Beta News. (2026). *Commerce bulletin*. https://example.com/beta' },
+            ],
+            maxLoops: 3,
+            send: vi.fn(),
+            executeTool,
+            mode: 'native',
+        });
+
+        expect(executeTool.mock.calls.map(([call]) => call.name)).toEqual([
+            'edit_document',
+            'edit_document',
+            'correct_references',
+        ]);
+        const combinedMessages = seenMessages.flat().map(message => String(message?.content ?? '')).join('\n');
+        expect(combinedMessages).toContain('No generes cierre final mientras esta advertencia siga pendiente');
+        expect(combinedMessages).toContain('Llama correct_references AHORA');
+        expect(result.toolWarnings).toHaveLength(0);
+        expect(result.text).toContain('Cierre despues de referencias');
+    });
+
     it('should emit distinct progress steps for repeated native tool calls in the same round', async () => {
         const { runEditLoop } = await import('../src/app/api/chat-edit/route');
         let streamCount = 0;

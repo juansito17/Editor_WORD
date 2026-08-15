@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import { spawn } from 'child_process';
 import path from 'path';
+import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
 
 const PYTHON_TIMEOUT_MS = 30_000;
 const PYTHON_SCRIPT = path.join(process.cwd(), 'src', 'lib', 'chart_generator.py');
+const MAX_CHART_REQUEST_BYTES = 2 * 1024 * 1024;
+const MAX_CHART_OUTPUT_BYTES = 15 * 1024 * 1024;
 
 function runPython(specJson: string): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -15,8 +18,17 @@ function runPython(specJson: string): Promise<string> {
         let stdout = '';
         let stderr = '';
 
-        proc.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
-        proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+        proc.stdout.on('data', (chunk: Buffer) => {
+            if (Buffer.byteLength(stdout) + chunk.byteLength > MAX_CHART_OUTPUT_BYTES) {
+                proc.kill();
+                reject(new Error('La salida de la gráfica excede el límite permitido.'));
+                return;
+            }
+            stdout += chunk.toString();
+        });
+        proc.stderr.on('data', (chunk: Buffer) => {
+            if (Buffer.byteLength(stderr) < 64 * 1024) stderr += chunk.toString();
+        });
 
         const timer = setTimeout(() => {
             proc.kill();
@@ -53,8 +65,11 @@ function runPython(specJson: string): Promise<string> {
 export async function POST(req: Request) {
     let spec: Record<string, unknown>;
     try {
-        spec = await req.json();
-    } catch {
+        spec = await readJsonBodyWithLimit<Record<string, unknown>>(req, MAX_CHART_REQUEST_BYTES);
+    } catch (error) {
+        if (error instanceof RequestBodyTooLargeError) {
+            return NextResponse.json({ error: 'La solicitud de gráfica excede el límite permitido' }, { status: 413 });
+        }
         return NextResponse.json({ error: 'JSON inválido en el cuerpo de la solicitud' }, { status: 400 });
     }
 

@@ -2,7 +2,7 @@ import type { EditScope } from '@/lib/prompts';
 
 const VALID_APA_BLOCK_TYPES = new Set([
     'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5',
-    'Paragraph', 'Abstract', 'BlockQuote', 'Table', 'Figure', 'Reference', 'ListItem',
+    'Paragraph', 'Abstract', 'BlockQuote', 'Table', 'Figure', 'Equation', 'Reference', 'ListItem',
     'HeaderImage',   // imagen en encabezado de todas las páginas
     'chart-request', // bloque transitorio: el frontend lo convierte en Figure vía /api/generate-chart
 ]);
