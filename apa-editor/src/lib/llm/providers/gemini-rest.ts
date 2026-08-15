@@ -111,12 +111,6 @@ export function buildGeminiThinkingConfig(
     const budget = Math.max(0, Math.trunc(thinkingBudget ?? 0));
     if (budget <= 0) return undefined;
 
-    if (model === 'gemma-4-31b-it') {
-        return {
-            thinkingLevel: budget <= 4096 ? 'MINIMAL' : 'HIGH',
-        };
-    }
-
     // Gemini 3+ usa thinkingLevel (string) en vez de thinkingBudget (numérico).
     // La guía dice: no usar ambos en la misma solicitud.
     // Mapeo: 0-4096 → LOW, 4097-8192 → MEDIUM, >8192 → HIGH

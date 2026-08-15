@@ -36,10 +36,15 @@ import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import {
   CITATION_STYLE_STORAGE_KEY,
+  APA_PAPER_TYPE_STORAGE_KEY,
+  DEFAULT_APA_PAPER_TYPE,
   getCitationStyleProfile,
+  normalizeApaPaperType,
   normalizeCitationStyle,
+  type ApaPaperType,
   type CitationStyle,
 } from '@/lib/citationStyle';
+import type { FormatIssue } from '@/lib/formatValidation';
 import {
   DEFAULT_GITHUB_COPILOT_MODEL,
   DEFAULT_GITHUB_COPILOT_REASONING_EFFORT,
@@ -49,79 +54,31 @@ import {
   type GitHubCopilotModelId,
   type GitHubCopilotReasoningEffort,
 } from '@/lib/githubCopilotModels';
-import { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
+import { DEFAULT_CLAUDE_CODE_MODEL, normalizeClaudeCodeModel, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 import { repairVisibleText, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
+import {
+  DEFAULT_GEMINI_CLI_FALLBACK_MODELS,
+  DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+  DEFAULT_WEB_SEARCH_PRIMARY_MODEL,
+  GEMINI_CLI_MODEL_OPTIONS,
+  GEMINI_REST_MODEL_OPTIONS,
+  WEB_SEARCH_MODEL_OPTIONS,
+  isWebSearchCompatibleModel,
+  normalizeDeepSeekModelId,
+  normalizeGeminiRestFallbackModels,
+  normalizeZaiModelId,
+  DEFAULT_CODEX_MODEL_ID,
+  type DeepSeekModelId,
+  type GeminiRestModelId,
+  type WebSearchModelId,
+  type ZaiModelId,
+} from './editor/pageHelpers';
 
-type GeminiRestModelId = 'gemini-3.5-flash' | 'gemini-3.5-pro' | 'gemini-3.1-pro' | 'gemini-3.1-flash-lite' | 'gemini-2.5-flash-lite' | 'gemini-2.5-pro' | 'gemini-2.5-flash' | 'gemma-4-31b-it';
-type WebSearchModelId = 'gemini-3.5-flash' | 'gemini-3.1-pro' | 'gemini-2.5-flash-lite' | 'gemini-2.5-flash';
 type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 type CodexTextVerbosity = 'low' | 'medium' | 'high';
 type CodexNativeWebSearchMode = 'cached' | 'live';
 type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
-type ZaiModelId = 'glm-5.1' | 'glm-5' | 'glm-5-turbo' | 'glm-4.7' | 'glm-4.7-flash' | 'glm-4.7-flashx';
 type ZaiWebSearchBackend = 'gemini' | 'zai';
-type DeepSeekModelId = 'deepseek-v4-flash' | 'deepseek-v4-pro' | 'deepseek-chat' | 'deepseek-reasoner';
-
-const _ZAI_MODEL_OPTIONS: ZaiModelId[] = [
-  'glm-5.1',
-  'glm-5',
-  'glm-5-turbo',
-  'glm-4.7',
-  'glm-4.7-flash',
-  'glm-4.7-flashx',
-];
-
-const _DEEPSEEK_MODEL_OPTIONS: DeepSeekModelId[] = [
-  'deepseek-v4-flash',
-  'deepseek-v4-pro',
-  'deepseek-chat',
-  'deepseek-reasoner',
-];
-
-const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.5-pro',
-  'gemini-3.1-pro',
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-pro',
-  'gemma-4-31b-it',
-];
-
-const GEMINI_CLI_MODEL_OPTIONS: GeminiRestModelId[] = GEMINI_REST_MODEL_OPTIONS.filter(
-  model => model !== 'gemma-4-31b-it',
-);
-
-const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.5-pro',
-  'gemini-3.1-pro',
-  'gemini-2.5-pro',
-];
-
-const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.5-pro',
-  'gemini-3.1-pro',
-  'gemini-2.5-pro',
-  'gemma-4-31b-it',
-];
-
-const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.1-pro',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
-];
-
-const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
 const DEFAULT_CODEX_REASONING_EFFORT: CodexReasoningEffort = 'medium';
 const DEFAULT_CODEX_TEXT_VERBOSITY: CodexTextVerbosity = 'medium';
 const DEFAULT_ZAI_WEB_SEARCH_BACKEND: ZaiWebSearchBackend = 'zai';
@@ -137,22 +94,15 @@ interface Comment {
 }
 
 
-function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
-  return (
-    model === 'gemini-3.5-flash' ||
-    model === 'gemini-3.1-pro' ||
-    model === 'gemini-2.5-flash-lite' ||
-    model === 'gemini-2.5-flash'
-  );
-}
-
 function normalizeChatSession(session: ChatSession): ChatSession {
   return {
     ...session,
     citationStyle: normalizeCitationStyle(session.citationStyle),
+    apaPaperType: normalizeApaPaperType(session.apaPaperType),
     checkpoints: session.checkpoints?.map(checkpoint => ({
       ...checkpoint,
       citationStyle: normalizeCitationStyle(checkpoint.citationStyle ?? session.citationStyle),
+      apaPaperType: normalizeApaPaperType(checkpoint.apaPaperType ?? session.apaPaperType),
     })),
     title: repairVisibleText(session.title),
     docTitle: repairVisibleText(session.docTitle) || session.docTitle || 'Sin documento',
@@ -169,6 +119,7 @@ interface Checkpoint {
   canvasHistory: CanvasRevision[];
   canvasHistoryIndex: number;
   citationStyle?: CitationStyle;
+  apaPaperType?: ApaPaperType;
 }
 
 interface ChatSession {
@@ -185,6 +136,7 @@ interface ChatSession {
   comments?: Comment[];
   checkpoints?: Checkpoint[];
   citationStyle?: CitationStyle;
+  apaPaperType?: ApaPaperType;
   rawContent?: string;
   favorite?: boolean;
   isRenamed?: boolean;
@@ -364,6 +316,7 @@ export default function Home() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressStatus, setProgressStatus] = useState('');
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
+  const [formatIssues, setFormatIssues] = useState<FormatIssue[]>([]);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -482,16 +435,16 @@ export default function Home() {
   const [claudeCodeModel, setClaudeCodeModel] = useState<ClaudeCodeModelId>(() => {
     if (typeof window === 'undefined') return DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
     const stored = localStorage.getItem('apa-claude-code-model');
-    return (CLAUDE_CODE_MODEL_OPTIONS as readonly string[]).includes(stored ?? '') ? stored as ClaudeCodeModelId : DEFAULT_CLAUDE_CODE_MODEL as ClaudeCodeModelId;
+    return normalizeClaudeCodeModel(stored);
   });
   const [zaiModel, setZaiModel] = useState<ZaiModelId>(() => {
-    if (typeof window === 'undefined') return 'glm-5.1';
-    return (localStorage.getItem('apa-zai-model') ?? 'glm-5.1') as ZaiModelId;
+    if (typeof window === 'undefined') return normalizeZaiModelId(undefined);
+    return normalizeZaiModelId(localStorage.getItem('apa-zai-model'));
   });
   const [zaiApiKeyInput, setZaiApiKeyInput] = useState('');
   const [deepseekModel, setDeepseekModel] = useState<DeepSeekModelId>(() => {
-    if (typeof window === 'undefined') return 'deepseek-v4-flash';
-    return (localStorage.getItem('apa-deepseek-model') ?? 'deepseek-v4-flash') as DeepSeekModelId;
+    if (typeof window === 'undefined') return normalizeDeepSeekModelId(undefined);
+    return normalizeDeepSeekModelId(localStorage.getItem('apa-deepseek-model'));
   });
   const [deepseekApiKeyInput, setDeepseekApiKeyInput] = useState('');
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState(() => {
@@ -515,8 +468,8 @@ export default function Home() {
     }
   }, []);
   const [codexModelInput, setCodexModelInput] = useState(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-model') ?? 'gpt-5.5';
-    return 'gpt-5.5';
+    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-model') ?? DEFAULT_CODEX_MODEL_ID;
+    return DEFAULT_CODEX_MODEL_ID;
   });
   const [codexReasoningEffort, setCodexReasoningEffort] = useState<CodexReasoningEffort>(() => {
     if (typeof window === 'undefined') return DEFAULT_CODEX_REASONING_EFFORT;
@@ -582,6 +535,7 @@ export default function Home() {
     return true;
   });
   const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
+  const [apaPaperType, setApaPaperType] = useState<ApaPaperType>(DEFAULT_APA_PAPER_TYPE);
   const [autoStructureApplyComments, setAutoStructureApplyComments] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-auto-structure-apply-comments') === 'true';
     return false;
@@ -620,8 +574,7 @@ export default function Home() {
       if (!stored) return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
       const parsed = JSON.parse(stored);
       if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
-      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_CLI_MODEL_OPTIONS.includes(value));
-      return filtered.length > 0 ? Array.from(new Set(filtered)) : [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
+      return normalizeGeminiRestFallbackModels(parsed).filter(model => GEMINI_CLI_MODEL_OPTIONS.includes(model));
     } catch {
       return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
     }
@@ -633,8 +586,7 @@ export default function Home() {
       if (!stored) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
       const parsed = JSON.parse(stored);
       if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-      const filtered = parsed.filter((value): value is GeminiRestModelId => GEMINI_CLI_MODEL_OPTIONS.includes(value));
-      return filtered.length > 0 ? Array.from(new Set(filtered)) : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
+      return normalizeGeminiRestFallbackModels(parsed);
     } catch {
       return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
     }
@@ -668,6 +620,8 @@ export default function Home() {
     if (storedStyle) {
       setCitationStyle(normalizeCitationStyle(storedStyle));
     }
+    const storedPaperType = localStorage.getItem(APA_PAPER_TYPE_STORAGE_KEY);
+    setApaPaperType(normalizeApaPaperType(storedPaperType));
     const storedChatMode = localStorage.getItem('apa-chat-mode');
     if (storedChatMode === 'plan' || storedChatMode === 'edit') {
       setChatMode(storedChatMode);
@@ -759,6 +713,7 @@ export default function Home() {
       canvasHistory: [...canvasHistoryRef.current],
       canvasHistoryIndex: canvasHistoryIndexRef.current,
       citationStyle,
+      apaPaperType,
     }]);
     setChatthread(prev => [...prev, { role: 'assistant', content: '__checkpoint__', checkpoint: { id, label } }]);
   };
@@ -774,6 +729,7 @@ export default function Home() {
       syncCanvasHistoryState(cp.canvasHistory, cp.canvasHistoryIndex);
       setComments(cp.comments);
       setCitationStyle(normalizeCitationStyle(cp.citationStyle));
+      setApaPaperType(normalizeApaPaperType(cp.apaPaperType));
     }
     setRestoreDialog(null);
     if (pendingInput) setPendingRestoreInput(pendingInput);
@@ -796,6 +752,7 @@ export default function Home() {
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
     localStorage.setItem(CITATION_STYLE_STORAGE_KEY, citationStyle);
+    localStorage.setItem(APA_PAPER_TYPE_STORAGE_KEY, apaPaperType);
     localStorage.setItem('apa-auto-structure-apply-comments', autoStructureApplyComments ? 'true' : 'false');
     localStorage.setItem('apa-use-evaluator', useEvaluator ? 'true' : 'false');
     localStorage.setItem('apa-use-crossref', useCrossRef ? 'true' : 'false');
@@ -1258,6 +1215,7 @@ export default function Home() {
         comments,
         checkpoints: pruneCheckpoints(checkpoints, chatThread),
         citationStyle,
+        apaPaperType,
         rawContent: content,
         favorite: existing?.favorite,
         claudeCodeSessionId: claudeCodeSessionId,
@@ -1279,7 +1237,7 @@ export default function Home() {
       }
       return updated;
     });
-  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, citationStyle, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, citationStyle, apaPaperType, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
 
   // Ctrl+S / Cmd+S • guardar inmediatamente sin esperar el debounce
   useEffect(() => {
@@ -1389,6 +1347,7 @@ export default function Home() {
     setClaudeCodeSessionId(full.claudeCodeSessionId);
     setCodexSessionId(full.codexSessionId);
     setCitationStyle(normalizeCitationStyle(full.citationStyle));
+    setApaPaperType(normalizeApaPaperType(full.apaPaperType));
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
     setCheckpoints(full.checkpoints ?? []);
@@ -1615,6 +1574,7 @@ export default function Home() {
       : content.trim();
     if (!textToProcess) return;
     setIsProcessing(true);
+    setFormatIssues([]);
     setResult(null);
     setProgressStatus('Iniciando agentes...');
 
@@ -1629,6 +1589,7 @@ export default function Home() {
         body: JSON.stringify({
           text: textToProcess,
           citationStyle,
+          apaPaperType,
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: githubCopilotTokenInput.trim() || undefined,
@@ -1700,6 +1661,7 @@ export default function Home() {
             }
             if (payload.blocks) {
               const newBlocks = payload.blocks;
+              if (Array.isArray(payload.issues)) setFormatIssues(payload.issues);
               setIsEditorOpen(false); // Auto-close editor on first result to show canvas
               const resolvedSet = new Set<string>(Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []);
 
@@ -2700,10 +2662,19 @@ ${baseMsg}` : ''}`
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle }),
+        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle, apaPaperType }),
       });
 
       if (!response.ok) throw new Error('Error generating DOCX');
+      const issueCount = Number(response.headers.get('X-Format-Issue-Count') ?? '0');
+      if (issueCount > 0) {
+        setFormatIssues(prev => prev.length > 0 ? prev : [{
+          code: 'DOCX_EXPORT_WARNINGS',
+          severity: 'warning',
+          message: `La exportación conserva ${issueCount} advertencia${issueCount === 1 ? '' : 's'} de conformidad.`,
+          fixable: false,
+        }]);
+      }
 
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
@@ -2862,6 +2833,8 @@ ${baseMsg}` : ''}`
         setAiProvider={setAiProvider}
         citationStyle={citationStyle}
         setCitationStyle={setCitationStyle}
+        apaPaperType={apaPaperType}
+        setApaPaperType={setApaPaperType}
         settingsSectionsOpen={settingsSectionsOpen}
         toggleSettingsSection={toggleSettingsSection}
         githubCopilotTokenInput={githubCopilotTokenInput}
@@ -3197,6 +3170,17 @@ ${baseMsg}` : ''}`
             onDownload={handleDownloadDocx}
           />
 
+          {formatIssues.length > 0 && (
+            <details className="mb-4 w-full max-w-204 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-amber-900 shadow-sm">
+              <summary className="cursor-pointer text-sm font-semibold">
+                {formatIssues.length} advertencia{formatIssues.length === 1 ? '' : 's'} de conformidad {citationStyleProfile.label}
+              </summary>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
+                {formatIssues.slice(0, 12).map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.message}</li>)}
+              </ul>
+            </details>
+          )}
+
           {/* Banner de cambios resaltados */}
           <CanvasChangeBanner
             count={highlightedBlocks.size}
@@ -3235,6 +3219,7 @@ ${baseMsg}` : ''}`
             changedBlockTexts={changedBlockTexts}
             autoResolvedIds={autoResolvedIds}
             citationStyleLabel={citationStyleProfile.label}
+            apaPaperType={apaPaperType}
             renderBlock={renderBlock}
             onSelectComment={handleSelectComment}
             onSolveComment={handleSolveComment}

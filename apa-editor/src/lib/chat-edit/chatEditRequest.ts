@@ -1,4 +1,3 @@
-import { warn } from '@/lib/logger';
 import { normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 import { resolveCodexToken, resolveGithubToken } from './requestContextUtils';
 
@@ -95,9 +94,6 @@ export async function parseChatEditRequest(req: Request): Promise<{
 
     const codexToken = resolveCodexToken(bodyCodexToken);
     const githubToken = resolveGithubToken(requestGithubToken);
-    if (!codexToken) {
-        warn('[setup] No se encontro codexToken en el request ni en variables de entorno/credenciales CLI. fix_merged_words requiere OpenAI Codex.');
-    }
 
     return {
         body,

@@ -667,6 +667,41 @@ export function renderDocumentBlock({
           {ri(block.text)}
         </p>
       );
+    case 'AuthorNote':
+      return (
+        <p key={index} style={{ ...base, textIndent: 0, textAlign: 'left' }}>
+          <strong>{block.metadata?.label || (isIeee ? 'Author Information' : 'Nota del autor')}</strong>{block.text ? ` ${block.text}` : ''}
+        </p>
+      );
+    case 'Keywords':
+      return (
+        <p key={index} style={{ ...base, textIndent: 0 }}>
+          <em><strong>{block.metadata?.label || (isIeee ? 'Index Terms-' : 'Palabras clave:')}</strong></em>{' '}
+          {ri(block.text || (Array.isArray(block.metadata?.keywords) ? block.metadata.keywords.join(', ') : String(block.metadata?.keywords || '')))}
+        </p>
+      );
+    case 'Appendix':
+      return (
+        <div key={index}>
+          <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{block.metadata?.label || 'Apéndice'}</p>
+          <p style={{ ...base }}>{ri(block.text)}</p>
+        </div>
+      );
+    case 'Footnote':
+    case 'Endnote':
+    case 'Note':
+      return (
+        <p key={index} style={{ ...base, fontSize: isIeee ? '8pt' : '10pt', textIndent: 0 }}>
+          {block.metadata?.label ? <strong>{block.metadata.label} </strong> : null}{ri(block.text)}
+        </p>
+      );
+    case 'Unsupported':
+      return (
+        <div key={index} style={{ ...base, border: '1px solid #f59e0b', background: '#fffbeb', padding: '8px', textIndent: 0 }}>
+          <strong>Bloque no soportado ({block.metadata?.originalType || 'desconocido'})</strong>
+          <p style={{ ...base, marginBottom: 0 }}>{ri(block.text)}</p>
+        </div>
+      );
     case 'Reference': {
       const referenceWarnings = getReferenceCanvasWarnings({ ...(block.metadata ?? {}), text: block.text }, citationStyle);
       let displayText = block.text ?? '';

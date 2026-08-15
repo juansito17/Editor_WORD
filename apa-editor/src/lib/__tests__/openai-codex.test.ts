@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
 import { DEFAULT_CODEX_MODEL, OpenAICodexProvider } from '../llm/providers/openai-codex';
+import { clearCodexAuthFileCredentials, resolveCodexCredential } from '../llm/providers/codex/credentials';
+import { ensureCodexAuthFileCredentials } from '../llm/providers/codex/auth-file';
 import { normalizeCodexModelId } from '../llm/providers/codex/models';
 import { parseNativeToolCallChunk } from '../chat-edit/editLoopRunner';
 
@@ -31,6 +37,7 @@ describe('OpenAICodexProvider', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.restoreAllMocks();
+        clearCodexAuthFileCredentials();
         process.env = { ...originalEnv };
     });
 
@@ -177,7 +184,7 @@ describe('OpenAICodexProvider', () => {
         expect(payload.text).toEqual({ verbosity: 'high' });
     });
 
-    it('usa gpt-5.5 como default alineado con OpenClaw', async () => {
+    it('usa gpt-5.6 como default actualizado', async () => {
         const fetchMock = global.fetch as any;
         fetchMock.mockResolvedValue(
             sseResponse([
@@ -190,9 +197,28 @@ describe('OpenAICodexProvider', () => {
         await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
 
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-        expect(DEFAULT_CODEX_MODEL).toBe('gpt-5.5');
-        expect(normalizeCodexModelId(undefined)).toBe('gpt-5.5');
-        expect(payload.model).toBe('gpt-5.5');
+        expect(DEFAULT_CODEX_MODEL).toBe('gpt-5.6');
+        expect(normalizeCodexModelId(undefined)).toBe('gpt-5.6');
+        expect(payload.model).toBe('gpt-5.6');
+    });
+
+    it('envia la identidad de cliente compatible con el backend de Codex', async () => {
+        const fetchMock = global.fetch as any;
+        fetchMock.mockResolvedValue(
+            sseResponse([
+                '{"type":"response.output_text.delta","delta":"ok"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test');
+        await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
+
+        const headers = fetchMock.mock.calls[0][1].headers;
+        expect(headers.originator).toBe('codex_cli_rs');
+        expect(headers.version).toBe('0.144.5');
+        expect(headers['User-Agent']).toBe('codex_cli_rs/0.144.5');
+        expect(headers.session_id).toBeTruthy();
     });
 
     it('inyecta configuracion ampliada de busqueda web nativa', async () => {
@@ -531,6 +557,160 @@ describe('OpenAICodexProvider', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer nested-access');
         expect(fetchMock.mock.calls[0][1].headers['ChatGPT-Account-Id']).toBe('acct-nested');
+    });
+
+    it('reutiliza automaticamente la sesion guardada por Codex CLI', async () => {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-auth-'));
+        const authPath = path.join(tempDir, 'auth.json');
+        await fs.writeFile(authPath, JSON.stringify({
+            auth_mode: 'chatgpt',
+            tokens: {
+                access_token: 'cached-access',
+                refresh_token: 'cached-refresh',
+                account_id: 'acct-cached',
+            },
+        }), 'utf8');
+
+        delete process.env.OPENAI_CODEX_CREDENTIALS_JSON;
+        delete process.env.CODEX_CLI_CREDENTIALS_JSON;
+        delete process.env.OPENAI_CODEX_TOKEN;
+        delete process.env.CODEX_OAUTH_TOKEN;
+        process.env.CODEX_AUTH_FILE = authPath;
+        ensureCodexAuthFileCredentials();
+
+        await expect(resolveCodexCredential()).resolves.toMatchObject({
+            accessToken: 'cached-access',
+            accountId: 'acct-cached',
+            source: 'auth-file',
+        });
+    });
+
+    it('refresca y persiste la sesion local de Codex CLI sin volver a pedir el token', async () => {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-auth-refresh-'));
+        const authPath = path.join(tempDir, 'auth.json');
+        await fs.writeFile(authPath, JSON.stringify({
+            auth_mode: 'chatgpt',
+            tokens: {
+                access_token: 'expired-access',
+                refresh_token: 'cached-refresh',
+                account_id: 'acct-cached',
+                expires_at: Date.now() - 1000,
+            },
+            last_refresh: '2026-01-01T00:00:00.000Z',
+        }), 'utf8');
+
+        delete process.env.OPENAI_CODEX_CREDENTIALS_JSON;
+        delete process.env.CODEX_CLI_CREDENTIALS_JSON;
+        delete process.env.OPENAI_CODEX_TOKEN;
+        delete process.env.CODEX_OAUTH_TOKEN;
+        process.env.CODEX_AUTH_FILE = authPath;
+        ensureCodexAuthFileCredentials();
+
+        const fetchImpl = vi.fn().mockResolvedValue({
+            ok: true,
+            text: async () => JSON.stringify({
+                access_token: 'refreshed-access',
+                refresh_token: 'refreshed-refresh',
+                expires_in: 3600,
+                account_id: 'acct-cached',
+            }),
+        });
+
+        await expect(resolveCodexCredential(undefined, { fetchImpl })).resolves.toMatchObject({
+            accessToken: 'refreshed-access',
+            source: 'refreshed-auth-file',
+        });
+
+        expect(fetchImpl.mock.calls[0][1].headers['Content-Type']).toBe('application/json');
+        expect(JSON.parse(fetchImpl.mock.calls[0][1].body as string)).toMatchObject({
+            client_id: 'app_EMoamEEZ73f0CkXaXp7hrann',
+            grant_type: 'refresh_token',
+            refresh_token: 'cached-refresh',
+        });
+
+        const persisted = JSON.parse(await fs.readFile(authPath, 'utf8')) as { tokens: { access_token: string; refresh_token: string } };
+        expect(persisted.tokens.access_token).toBe('refreshed-access');
+        expect(persisted.tokens.refresh_token).toBe('refreshed-refresh');
+    });
+
+    it('prefiere la sesion local renovable frente a un token de entorno antiguo', async () => {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-auth-priority-'));
+        const authPath = path.join(tempDir, 'auth.json');
+        await fs.writeFile(authPath, JSON.stringify({
+            auth_mode: 'chatgpt',
+            tokens: {
+                access_token: 'local-access',
+                refresh_token: 'local-refresh',
+                account_id: 'acct-local',
+            },
+        }), 'utf8');
+
+        process.env.OPENAI_CODEX_TOKEN = 'old-env-token';
+        process.env.CODEX_AUTH_FILE = authPath;
+        ensureCodexAuthFileCredentials();
+
+        await expect(resolveCodexCredential()).resolves.toMatchObject({
+            accessToken: 'local-access',
+            accountId: 'acct-local',
+            source: 'auth-file',
+        });
+    });
+
+    it('renueva la sesion local automaticamente cuando Codex responde 401', async () => {
+        const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-auth-401-'));
+        const authPath = path.join(tempDir, 'auth.json');
+        await fs.writeFile(authPath, JSON.stringify({
+            auth_mode: 'chatgpt',
+            tokens: {
+                access_token: 'stale-access',
+                refresh_token: 'local-refresh',
+                account_id: 'acct-local',
+            },
+        }), 'utf8');
+
+        delete process.env.OPENAI_CODEX_CREDENTIALS_JSON;
+        delete process.env.CODEX_CLI_CREDENTIALS_JSON;
+        delete process.env.OPENAI_CODEX_TOKEN;
+        delete process.env.CODEX_OAUTH_TOKEN;
+        process.env.CODEX_AUTH_FILE = authPath;
+        ensureCodexAuthFileCredentials();
+
+        const fetchMock = global.fetch as any;
+        fetchMock
+            .mockResolvedValueOnce({
+                ok: false,
+                status: 401,
+                text: async () => '{"error":{"code":"invalid_token"}}',
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                text: async () => JSON.stringify({
+                    access_token: 'fresh-access',
+                    refresh_token: 'fresh-refresh',
+                    id_token: 'fresh-id-token',
+                    account_id: 'acct-local',
+                    expires_in: 3600,
+                }),
+            })
+            .mockResolvedValueOnce(
+                sseResponse([
+                    '{"type":"response.output_text.delta","delta":"ok"}',
+                    '[DONE]',
+                ]),
+            );
+
+        const provider = new OpenAICodexProvider();
+        await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
+
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer stale-access');
+        expect(fetchMock.mock.calls[2][1].headers.Authorization).toBe('Bearer fresh-access');
+        const persisted = JSON.parse(await fs.readFile(authPath, 'utf8')) as { tokens: { access_token: string; refresh_token: string; id_token: string } };
+        expect(persisted.tokens).toMatchObject({
+            access_token: 'fresh-access',
+            refresh_token: 'fresh-refresh',
+            id_token: 'fresh-id-token',
+        });
     });
 
     it('si el token pegado expiro, cae a credenciales de entorno disponibles', async () => {

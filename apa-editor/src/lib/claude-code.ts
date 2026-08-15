@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
-export { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL } from './claudeCodeModels';
+export { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, normalizeClaudeCodeModel } from './claudeCodeModels';
 export type { ClaudeCodeModelId } from './claudeCodeModels';
-import { DEFAULT_CLAUDE_CODE_MODEL } from './claudeCodeModels';
+import { normalizeClaudeCodeModel } from './claudeCodeModels';
 
 
 async function* runClaudeProcess(options: {
@@ -216,7 +216,7 @@ export async function* streamClaudeCode(options: {
         systemPrompt: options.systemPrompt,
         prompt: options.prompt,
         claudeCodePath: options.claudeCodePath?.trim() || 'claude',
-        modelId: options.modelId?.trim() || DEFAULT_CLAUDE_CODE_MODEL,
+        modelId: normalizeClaudeCodeModel(options.modelId),
         signal: options.signal,
         images: options.images,
         blockNativeTools: options.blockNativeTools ?? true,

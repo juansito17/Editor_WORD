@@ -1,9 +1,10 @@
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 
 export function resolveCodexToken(bodyCodexToken: unknown): string | undefined {
-    return typeof bodyCodexToken === 'string'
-        ? bodyCodexToken.trim() || process.env.OPENAI_CODEX_TOKEN?.trim() || undefined
-        : process.env.OPENAI_CODEX_TOKEN?.trim() || undefined;
+    // El token enviado por la UI es un override manual. Si está vacío, el
+    // proveedor debe resolver la sesión local de ~/.codex/auth.json; no
+    // convertir OPENAI_CODEX_TOKEN en override porque podría ser antiguo.
+    return typeof bodyCodexToken === 'string' ? bodyCodexToken.trim() || undefined : undefined;
 }
 
 export function resolveGithubToken(requestGithubToken: unknown): string | undefined {

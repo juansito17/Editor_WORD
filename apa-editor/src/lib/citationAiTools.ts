@@ -2,19 +2,12 @@ import { jsonrepair } from 'jsonrepair';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { findSkill } from '@/lib/skills';
 import { correctInTextCitations } from '@/lib/citationCorrection';
-import { correctIeeeInTextCitations } from '@/lib/ieeeReferences';
+import { convertUnambiguousAuthorDateCitations, correctIeeeInTextCitations } from '@/lib/ieeeReferences';
 import { createProvider } from '@/lib/llm/factory';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
 
-export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [
-    'gemini-3.5-flash',
-    'gemini-3.5-pro',
-    'gemini-3.1-pro',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-];
+export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [...GEMINI_REST_MODEL_OPTIONS];
 
 type CitationToolMode = 'correct' | 'audit';
 
@@ -322,7 +315,10 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
     const pureResult = citationStyle === 'apa7'
         ? correctInTextCitations(input.blocks)
         : citationStyle === 'ieee'
-            ? correctIeeeInTextCitations(input.blocks)
+            ? (() => {
+                const normalized = correctIeeeInTextCitations(input.blocks);
+                return { ...normalized, blocks: convertUnambiguousAuthorDateCitations(normalized.blocks) };
+            })()
             : { blocks: input.blocks };
 
     const internalInput: InternalInvokeCitationAiInput = { ...input, blocks: pureResult.blocks, mode: 'correct' };
@@ -361,7 +357,10 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
     const normalized = citationStyle === 'apa7'
         ? correctInTextCitations(updatedBlocks)
         : citationStyle === 'ieee'
-            ? correctIeeeInTextCitations(updatedBlocks)
+            ? (() => {
+                const normalizedIeee = correctIeeeInTextCitations(updatedBlocks);
+                return { ...normalizedIeee, blocks: convertUnambiguousAuthorDateCitations(normalizedIeee.blocks) };
+            })()
             : { blocks: updatedBlocks };
 
     const netModifiedBlocks = countNetModifiedBlocks(input.blocks, normalized.blocks);

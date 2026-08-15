@@ -10,6 +10,12 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { info, warn } from '../../logger';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
+import {
+    DEEPSEEK_DEFAULT_MODEL,
+    DEEPSEEK_MODEL_OPTIONS as CURRENT_DEEPSEEK_MODEL_OPTIONS,
+    normalizeDeepSeekModelId,
+    type DeepSeekModelId as CurrentDeepSeekModelId,
+} from '../modelCatalog';
 
 // ── Raw DeepSeek API helpers ────────────────────────────────────────────────
 // The @ai-sdk/openai-compatible adapter cannot inject `reasoning_content` into
@@ -261,12 +267,11 @@ async function* streamRawDeepSeek(params: {
 }
 
 export type DeepSeekModelId =
-    | 'deepseek-v4-flash'
-    | 'deepseek-v4-pro'
+    | CurrentDeepSeekModelId
     | 'deepseek-chat'
     | 'deepseek-reasoner';
 
-export const DEEPSEEK_DEFAULT_MODEL: DeepSeekModelId = 'deepseek-v4-flash';
+export { DEEPSEEK_DEFAULT_MODEL } from '../modelCatalog';
 
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 const DEEPSEEK_DEFAULT_MAX_OUTPUT_TOKENS = 384_000;
@@ -343,7 +348,7 @@ export const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> 
     },
 };
 
-export const DEEPSEEK_MODEL_OPTIONS = Object.keys(DEEPSEEK_MODEL_CATALOG) as DeepSeekModelId[];
+export const DEEPSEEK_MODEL_OPTIONS = [...CURRENT_DEEPSEEK_MODEL_OPTIONS] as DeepSeekModelId[];
 
 export const DEEPSEEK_AI_SDK_MIGRATION_TARGET = {
     packageName: '@ai-sdk/openai-compatible',
@@ -572,7 +577,7 @@ export class DeepSeekProvider implements LLMProvider {
         private readonly apiKey?: string,
         model?: DeepSeekModelId,
     ) {
-        this.model = model && DEEPSEEK_MODEL_CATALOG[model] ? model : DEEPSEEK_DEFAULT_MODEL;
+        this.model = model ? normalizeDeepSeekModelId(model) : DEEPSEEK_DEFAULT_MODEL;
     }
 
     getModel(): DeepSeekModelId {

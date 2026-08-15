@@ -1,102 +1,33 @@
 import { APA_PAGE_CONTENT_HEIGHT, estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
+import {
+  CODEX_MODEL_OPTIONS,
+  DEFAULT_CODEX_MODEL_ID,
+  DEFAULT_GEMINI_CLI_FALLBACK_MODELS,
+  DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+  DEFAULT_WEB_SEARCH_PRIMARY_MODEL,
+  DEEPSEEK_MODEL_OPTIONS,
+  GEMINI_CLI_MODEL_OPTIONS,
+  GEMINI_REST_MODEL_OPTIONS,
+  WEB_SEARCH_MODEL_OPTIONS,
+  ZAI_MODEL_OPTIONS,
+  isWebSearchCompatibleModel,
+  normalizeDeepSeekModelId,
+  normalizeGeminiRestFallbackModels,
+  normalizeZaiModelId,
+  type CodexModelId,
+  type DeepSeekModelId,
+  type GeminiRestModelId,
+  type WebSearchModelId,
+  type ZaiModelId,
+} from '@/lib/llm/modelCatalog';
 
-export type GeminiRestModelId =
-  | 'gemini-3.5-flash'
-  | 'gemini-3.5-pro'
-  | 'gemini-3.1-pro'
-  | 'gemini-3.1-flash-lite'
-  | 'gemini-2.5-flash-lite'
-  | 'gemini-2.5-pro'
-  | 'gemini-2.5-flash'
-  | 'gemma-4-31b-it';
-
-export type WebSearchModelId =
-  | 'gemini-3.5-flash'
-  | 'gemini-3.1-pro'
-  | 'gemini-2.5-flash-lite'
-  | 'gemini-2.5-flash';
+export type { CodexModelId, DeepSeekModelId, GeminiRestModelId, WebSearchModelId, ZaiModelId } from '@/lib/llm/modelCatalog';
 
 export type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 export type CodexTextVerbosity = 'low' | 'medium' | 'high';
 export type CodexNativeWebSearchMode = 'cached' | 'live';
 export type CodexNativeWebSearchContextSize = 'low' | 'medium' | 'high';
-export const CODEX_MODEL_OPTIONS = [
-  'gpt-5.5',
-  'gpt-5.5-pro',
-  'gpt-5.4',
-  'gpt-5.4-mini',
-  'gpt-5.3-codex',
-  'gpt-5.3-codex-spark',
-  'gpt-5.3',
-  'gpt-5.2-codex',
-  'gpt-5.2',
-  'o3',
-] as const;
 export type ZaiWebSearchBackend = 'gemini' | 'zai';
-
-export const ZAI_MODEL_OPTIONS = [
-  'glm-5.1',
-  'glm-5',
-  'glm-5-turbo',
-  'glm-4.7',
-  'glm-4.7-flash',
-  'glm-4.7-flashx',
-] as const;
-
-export type ZaiModelId = typeof ZAI_MODEL_OPTIONS[number];
-
-export const DEEPSEEK_MODEL_OPTIONS = [
-  'deepseek-v4-flash',
-  'deepseek-v4-pro',
-  'deepseek-chat',
-  'deepseek-reasoner',
-] as const;
-
-export type DeepSeekModelId = typeof DEEPSEEK_MODEL_OPTIONS[number];
-
-export const GEMINI_REST_MODEL_OPTIONS: GeminiRestModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.5-pro',
-  'gemini-3.1-pro',
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-pro',
-  'gemma-4-31b-it',
-];
-
-export const GEMINI_CLI_MODEL_OPTIONS: GeminiRestModelId[] =
-  GEMINI_REST_MODEL_OPTIONS.filter(model => model !== 'gemma-4-31b-it');
-
-export const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.5-pro',
-  'gemini-3.1-pro',
-  'gemini-2.5-pro',
-];
-
-export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.5-pro',
-  'gemini-3.1-pro',
-  'gemini-2.5-pro',
-  'gemma-4-31b-it',
-];
-
-export const WEB_SEARCH_MODEL_OPTIONS: WebSearchModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-3.1-pro',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
-];
-
-export const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
 export const DEFAULT_CODEX_REASONING_EFFORT: CodexReasoningEffort = 'medium';
 export const DEFAULT_CODEX_TEXT_VERBOSITY: CodexTextVerbosity = 'medium';
 export const DEFAULT_ZAI_WEB_SEARCH_BACKEND: ZaiWebSearchBackend = 'zai';
@@ -302,14 +233,7 @@ export function parsePipeTableRows(text: string): string[][] | null {
   return rows.length > 1 ? rows : null;
 }
 
-export function isWebSearchCompatibleModel(model: GeminiRestModelId): model is WebSearchModelId {
-  return (
-    model === 'gemini-3.5-flash' ||
-    model === 'gemini-3.1-pro' ||
-    model === 'gemini-2.5-flash-lite' ||
-    model === 'gemini-2.5-flash'
-  );
-}
+export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
 
 export function getDisplayStepState(
   step: ReasoningStep,

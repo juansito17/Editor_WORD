@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle, ChevronDown, Loader2, RefreshCw, X } from 'lucide-react';
 import { type AiProviderId } from '@/lib/llm/registry';
 import { fetchOllamaModels } from '@/lib/llm/providers/ollama';
@@ -33,10 +33,18 @@ import {
   type GitHubCopilotModelId,
   type GitHubCopilotReasoningEffort,
 } from '@/lib/githubCopilotModels';
-import { getCitationStyleOptions, type CitationStyle } from '@/lib/citationStyle';
+import { getCitationStyleOptions, type ApaPaperType, type CitationStyle } from '@/lib/citationStyle';
 
 type BoolSetter = React.Dispatch<React.SetStateAction<boolean>>;
 type StringSetter = React.Dispatch<React.SetStateAction<string>>;
+
+type CodexAuthStatus = {
+  authenticated: boolean;
+  source?: string;
+  accountIdPresent: boolean;
+  refreshable: boolean;
+  error?: string;
+};
 
 interface GitHubCopilotAuthState {
   status?: 'idle' | 'authorizing' | 'authorized' | 'expired' | 'denied' | 'error';
@@ -54,6 +62,8 @@ interface SettingsModalProps {
   setAiProvider: React.Dispatch<React.SetStateAction<AiProviderId>>;
   citationStyle: CitationStyle;
   setCitationStyle: React.Dispatch<React.SetStateAction<CitationStyle>>;
+  apaPaperType: ApaPaperType;
+  setApaPaperType: React.Dispatch<React.SetStateAction<ApaPaperType>>;
   settingsSectionsOpen: Record<string, boolean>;
   toggleSettingsSection: (section: string) => void;
   githubCopilotTokenInput: string;
@@ -182,6 +192,8 @@ export function SettingsModal(props: SettingsModalProps) {
     setAiProvider,
     citationStyle,
     setCitationStyle,
+    apaPaperType,
+    setApaPaperType,
     settingsSectionsOpen,
     toggleSettingsSection,
     githubCopilotTokenInput,
@@ -294,6 +306,41 @@ export function SettingsModal(props: SettingsModalProps) {
   const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
   const [codexDiscoveredModels, setCodexDiscoveredModels] = useState<string[]>([]);
   const codexModelOptions = Array.from(new Set([codexModelInput, ...codexDiscoveredModels, ...CODEX_MODEL_OPTIONS].filter(Boolean)));
+  const [codexAuthStatus, setCodexAuthStatus] = useState<CodexAuthStatus | null>(null);
+  const [codexAuthStatusLoading, setCodexAuthStatusLoading] = useState(false);
+  const [codexAuthCheckedAt, setCodexAuthCheckedAt] = useState<number | null>(null);
+  const [codexAuthCheckMessage, setCodexAuthCheckMessage] = useState<string | null>(null);
+
+  const checkCodexAuth = useCallback(async () => {
+    setCodexAuthStatusLoading(true);
+    setCodexAuthCheckMessage('Comprobando la sesión local…');
+    try {
+      const response = await fetch('/api/codex-auth', { cache: 'no-store' });
+      const payload = await response.json() as CodexAuthStatus;
+      if (!response.ok) {
+        throw new Error(payload.error || `La comprobación respondió con HTTP ${response.status}.`);
+      }
+      setCodexAuthStatus(payload);
+      setCodexAuthCheckedAt(Date.now());
+      setCodexAuthCheckMessage(payload.authenticated ? 'Sesión lista para usar.' : 'No hay una sesión local activa.');
+    } catch (error) {
+      setCodexAuthStatus({
+        authenticated: false,
+        accountIdPresent: false,
+        refreshable: false,
+        error: error instanceof Error ? error.message : 'No se pudo comprobar la sesión local.',
+      });
+      setCodexAuthCheckedAt(Date.now());
+      setCodexAuthCheckMessage('No se pudo comprobar la sesión.');
+    } finally {
+      setCodexAuthStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || aiProvider !== 'openai-codex') return;
+    void checkCodexAuth();
+  }, [aiProvider, checkCodexAuth, isOpen]);
 
   useEffect(() => {
     if (!isOpen || aiProvider !== 'openai-codex') return;
@@ -610,9 +657,7 @@ export function SettingsModal(props: SettingsModalProps) {
                           {DEEPSEEK_MODEL_OPTIONS.map(model => (
                             <option key={model} value={model}>
                               {model === 'deepseek-v4-flash' ? 'DeepSeek V4 Flash (actual, recomendado)' :
-                               model === 'deepseek-v4-pro' ? 'DeepSeek V4 Pro (alto rendimiento)' :
-                               model === 'deepseek-chat' ? 'DeepSeek Chat (alias legacy)' :
-                               'DeepSeek Reasoner (alias legacy)'}
+                               'DeepSeek V4 Pro (alto rendimiento)'}
                             </option>
                           ))}
                         </select>
@@ -631,7 +676,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         />
                       </div>
                       <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-xs text-blue-800">
-                        API key en <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer" className="underline">platform.deepseek.com</a>. Los aliases deepseek-chat/deepseek-reasoner se mantienen solo por compatibilidad.
+                        API key en <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer" className="underline">platform.deepseek.com</a>. Las sesiones antiguas con deepseek-chat/deepseek-reasoner se migran a V4 Flash.
                       </div>
                     </>
                   )}
@@ -641,7 +686,28 @@ export function SettingsModal(props: SettingsModalProps) {
                       <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">Modelo Codex</label><select id="codex-model-input" value={codexModelInput} onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{codexModelOptions.map(model => <option key={model} value={model}>{model}</option>)}</select></div>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-reasoning-effort-input">Nivel de razonamiento</label><select id="codex-reasoning-effort-input" value={codexReasoningEffort} onChange={e => { const value = e.target.value as CodexReasoningEffort; setCodexReasoningEffort(value); localStorage.setItem('apa-codex-reasoning-effort', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo</option><option value="medium">Medio</option><option value="high">Alto</option><option value="xhigh">Extremadamente alto</option></select></div>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-text-verbosity-input">Nivel de detalle</label><select id="codex-text-verbosity-input" value={codexTextVerbosity} onChange={e => { const value = e.target.value as CodexTextVerbosity; setCodexTextVerbosity(value); localStorage.setItem('apa-codex-text-verbosity', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo</option><option value="medium">Medio</option><option value="high">Alto</option></select></div>
-                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-token-input">Token OAuth de OpenAI</label><input id="codex-token-input" type="password" value={codexTokenInput} onChange={e => setCodexTokenInput(e.target.value)} placeholder="eyJ... (solo se mantiene durante esta sesión)" autoComplete="off" className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
+                      <div className={`rounded-xl border p-3 ${codexAuthStatus?.authenticated ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-medium text-neutral-800">Sesión de Codex</p>
+                            <p className="text-xs text-neutral-600 mt-1">
+                              {codexAuthStatus?.authenticated
+                                ? 'Sesión local detectada. Se reutiliza y se refresca automáticamente; no tienes que pegar tokens.'
+                                : 'No se detectó una sesión local. Ejecuta codex login una sola vez y vuelve a revisar.'}
+                            </p>
+                          </div>
+                          <button type="button" onClick={() => void checkCodexAuth()} disabled={codexAuthStatusLoading} className="inline-flex items-center gap-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-60">
+                            {codexAuthStatusLoading && <Loader2 size={13} className="animate-spin" />}
+                            {codexAuthStatusLoading ? 'Comprobando…' : 'Revisar'}
+                          </button>
+                        </div>
+                        {codexAuthCheckMessage && <p className={`mt-2 text-xs ${codexAuthStatus?.authenticated ? 'text-emerald-700' : codexAuthStatus?.error ? 'text-red-700' : 'text-neutral-600'}`}>{codexAuthCheckMessage}</p>}
+                        {codexAuthCheckedAt && <p className="mt-1 text-[11px] text-neutral-500">Última revisión: {new Date(codexAuthCheckedAt).toLocaleTimeString()}</p>}
+                        {codexAuthStatus?.authenticated && <p className="mt-1 text-[11px] text-neutral-500">Origen: {codexAuthStatus.source === 'auth-file' || codexAuthStatus.source === 'refreshed-auth-file' ? 'archivo local de Codex' : codexAuthStatus.source === 'env-token' ? 'variable de entorno' : 'credenciales configuradas'}{codexAuthStatus.refreshable ? ' · renovable' : ''}</p>}
+                        {codexAuthStatus?.error && <p className="mt-2 text-xs text-red-700">{codexAuthStatus.error}</p>}
+                        {!codexAuthStatus?.authenticated && <a href="https://developers.openai.com/codex/auth/" target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-blue-700 underline">Ver cómo iniciar sesión con Codex</a>}
+                      </div>
+                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-token-input">Token OAuth manual (opcional)</label><input id="codex-token-input" type="password" value={codexTokenInput} onChange={e => setCodexTokenInput(e.target.value)} placeholder="Déjalo vacío para usar la sesión de codex login" autoComplete="off" className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /><p className="text-xs text-neutral-500">El token escrito aquí solo se usa como override temporal y no se guarda en el navegador.</p></div>
                       <ToggleRow title="Búsqueda web gestionada (Editor)" detail="Permite usar la herramienta web_search del editor (Google/CrossRef) cuando Codex la pida." value={codexManagedWebSearchEnabled} onToggle={() => setCodexManagedWebSearchEnabled(v => !v)} className="rounded-xl border border-neutral-200" />
                       <ToggleRow title="Búsqueda web nativa (Codex)" detail="Inyecta el tool nativo web_search en el payload de Codex (modo cached)." value={codexNativeWebSearchEnabled} onToggle={() => setCodexNativeWebSearchEnabled(v => !v)} className="rounded-xl border border-neutral-200" />
                       <div className={codexNativeWebSearchEnabled ? 'grid gap-3' : 'grid gap-3 opacity-50 pointer-events-none'}>
@@ -690,6 +756,21 @@ export function SettingsModal(props: SettingsModalProps) {
                       ))}
                     </select>
                   </div>
+                  {citationStyle === 'apa7' && (
+                    <div className="flex flex-col gap-1.5 mt-3">
+                      <label className="text-sm font-medium text-neutral-700" htmlFor="apa-paper-type-input">Tipo de trabajo APA</label>
+                      <select
+                        id="apa-paper-type-input"
+                        value={apaPaperType}
+                        onChange={event => setApaPaperType(event.target.value as ApaPaperType)}
+                        className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                      >
+                        <option value="student">Estudiante</option>
+                        <option value="professional">Profesional</option>
+                      </select>
+                      <p className="text-xs text-neutral-500">El modo profesional activa running head y elementos de portada profesional.</p>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

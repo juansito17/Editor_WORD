@@ -1,5 +1,12 @@
 import type { LLMProvider } from './types';
 import { getProvider } from './registry';
+import { ensureCodexAuthFileCredentials } from './providers/codex/auth-file';
+
+function prepareProviderAuth(type: string | undefined): void {
+    if (type === 'openai-codex') {
+        ensureCodexAuthFileCredentials();
+    }
+}
 
 /**
  * Config legacy (flat object) — mantenida por compatibilidad con callers existentes.
@@ -23,12 +30,14 @@ export interface LLMProviderConfig {
  */
 export function createProvider(typeOrConfig: string | undefined | LLMProviderConfig, config?: Record<string, unknown>): LLMProvider {
     if (typeof typeOrConfig === 'string' || typeOrConfig === undefined) {
+        prepareProviderAuth(typeOrConfig);
         return getProvider(typeOrConfig).instantiate(config ?? {});
     }
     // Legacy: primer argumento es el objeto config
     // Normalizamos usando extractConfig para compatibilidad con claves del request body
     // (ej: ollamaModelId -> modelId) sin romper callers que ya pasan claves internas.
     const provider = getProvider(typeOrConfig.type);
+    prepareProviderAuth(typeOrConfig.type);
     const legacyConfig = typeOrConfig as Record<string, unknown>;
     const extracted = provider.extractConfig(legacyConfig);
     const normalized: Record<string, unknown> = { ...legacyConfig };

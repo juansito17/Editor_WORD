@@ -1,30 +1,36 @@
 export const GITHUB_COPILOT_MODEL_OPTIONS = [
-    // 0x Cost Models
+    // Auto y modelos publicados actualmente por GitHub Copilot.
+    'auto',
+    'gpt-5-mini',
+    'gpt-5.3-codex',
+    'gpt-5.4',
+    'gpt-5.4-mini',
+    'gpt-5.4-nano',
+    'gpt-5.5',
+    'gpt-5.6-luna',
+    'gpt-5.6-sol',
+    'gpt-5.6-terra',
+    'claude-fable-5',
+    'claude-haiku-4.5',
+    'claude-opus-4.5',
+    'claude-opus-4.6',
+    'claude-opus-4.7',
+    'claude-opus-4.8',
+    'claude-sonnet-4.5',
+    'claude-sonnet-4.6',
+    'claude-sonnet-5',
+    'gemini-2.5-pro',
+    'gemini-3-flash',
+    'gemini-3.1-pro',
+    'gemini-3.5-flash',
+    'gemini-3.6-flash',
+    'mai-code-1-flash',
+    'raptor-mini',
+    'kimi-k2.7-code',
+
+    // IDs que se mantienen para compatibilidad de código cliente antiguo.
     'gpt-4.1',
     'gpt-4o',
-    'gpt-5-mini', // shown as GPT-5 mini
-    'raptor-mini-preview',
-
-    // Other Models
-    'auto',
-    'claude-opus-4.6',
-    'claude-sonnet-4.6',
-    'gpt-5.4',
-    'claude-haiku-4.5',
-    'gemini-3.5-flash',
-    'gemini-3.5-pro',
-    'gemini-3.1-pro',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-pro',
-    'gpt-5.1',
-    'gpt-5.1-codex',
-    'gpt-5.1-codex-max',
-    'gpt-5.1-codex-mini-preview',
-    'gpt-5.2',
-    'gpt-5.2-codex',
-    'gpt-5.3-codex',
-    'gpt-5.4-mini',
-    'grok-code-fast-1',
 ] as const;
 
 export type GitHubCopilotModelId = typeof GITHUB_COPILOT_MODEL_OPTIONS[number];
@@ -39,15 +45,13 @@ export const DEFAULT_GITHUB_COPILOT_REASONING_EFFORT: GitHubCopilotReasoningEffo
  */
 export const COPILOT_REASONING_MODEL_IDS: ReadonlySet<string> = new Set([
     'gpt-5-mini',
-    'gpt-5.1',
-    'gpt-5.1-codex',
-    'gpt-5.1-codex-max',
-    'gpt-5.1-codex-mini-preview',
-    'gpt-5.2',
-    'gpt-5.2-codex',
     'gpt-5.3-codex',
     'gpt-5.4',
     'gpt-5.4-mini',
+    'gpt-5.5',
+    'gpt-5.6-luna',
+    'gpt-5.6-sol',
+    'gpt-5.6-terra',
 ]);
 
 /**
@@ -55,29 +59,48 @@ export const COPILOT_REASONING_MODEL_IDS: ReadonlySet<string> = new Set([
  * Updated with new models shown in the image.
  */
 export const COPILOT_XHIGH_MODEL_IDS: ReadonlySet<string> = new Set([
-    'gpt-5.1',
-    'gpt-5.1-codex',
-    'gpt-5.1-codex-max',
-    'gpt-5.2',
-    'gpt-5.2-codex',
     'gpt-5.3-codex',
     'gpt-5.4',
+    'gpt-5.5',
+    'gpt-5.6-sol',
+    'gpt-5.6-terra',
 ]);
 
 const GITHUB_COPILOT_MODEL_ALIASES: Record<string, GitHubCopilotModelId> = {
+    'gemini 3 flash': 'gemini-3-flash',
     'gemini 3.5 flash': 'gemini-3.5-flash',
-    'gemini 3.5 pro': 'gemini-3.5-pro',
+    'gemini 3.6 flash': 'gemini-3.6-flash',
     'gemini 3.1 pro': 'gemini-3.1-pro',
-    'gemini 3.1 flash lite': 'gemini-3.1-flash-lite',
-    'raptor mini (preview)': 'raptor-mini-preview',
-    'gpt-5.1-codex-mini (preview)': 'gpt-5.1-codex-mini-preview',
-    'grok code fast 1': 'grok-code-fast-1',
+    'gemini 3.5 pro': 'gemini-3.1-pro',
+    'gemini 2.5 pro': 'gemini-2.5-pro',
+    'raptor mini': 'raptor-mini',
+    'raptor mini (preview)': 'raptor-mini',
+    'claude fable 5': 'claude-fable-5',
+    'claude opus 4.8': 'claude-opus-4.8',
+    'claude sonnet 5': 'claude-sonnet-5',
     'claude opus 4.6': 'claude-opus-4.6',
     'claude sonnet 4.6': 'claude-sonnet-4.6',
     'claude haiku 4.5': 'claude-haiku-4.5',
-    'gemini 2.5 pro': 'gemini-2.5-pro',
     'gpt-5 mini': 'gpt-5-mini',
     'gpt-5.4 mini': 'gpt-5.4-mini',
+    'gpt-5.6 sol': 'gpt-5.6-sol',
+    'gpt-5.6 terra': 'gpt-5.6-terra',
+    'gpt-5.6 luna': 'gpt-5.6-luna',
+};
+
+const GITHUB_COPILOT_LEGACY_MODEL_ALIASES: Record<string, GitHubCopilotModelId> = {
+    'gpt-5.1': 'gpt-5.4',
+    'gpt-5.1-codex': 'gpt-5.3-codex',
+    'gpt-5.1-codex-max': 'gpt-5.3-codex',
+    'gpt-5.1-codex-mini-preview': 'gpt-5.3-codex',
+    'gpt-5.2': 'gpt-5.4',
+    'gpt-5.2-codex': 'gpt-5.3-codex',
+    'gpt-5.3-codex-spark': 'gpt-5.3-codex',
+    'gpt-5.4-codex': 'gpt-5.3-codex',
+    'gemini-3.5-pro': 'gemini-3.1-pro',
+    'gemini-3.1-flash-lite': 'gemini-3.5-flash',
+    'raptor-mini-preview': 'raptor-mini',
+    'grok-code-fast-1': 'gpt-5.3-codex',
 };
 
 export function normalizeGitHubCopilotModel(input?: unknown): GitHubCopilotModelId {
@@ -88,6 +111,9 @@ export function normalizeGitHubCopilotModel(input?: unknown): GitHubCopilotModel
     if (alias) {
         return alias;
     }
+
+    const legacyAlias = GITHUB_COPILOT_LEGACY_MODEL_ALIASES[value.toLowerCase()];
+    if (legacyAlias) return legacyAlias;
 
     if (GITHUB_COPILOT_MODEL_OPTIONS.includes(value as GitHubCopilotModelId)) {
         return value as GitHubCopilotModelId;

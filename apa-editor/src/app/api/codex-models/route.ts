@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server';
 import { discoverCodexModels, resolveCodexToken } from '@/lib/llm/providers/openai-codex';
+import { ensureCodexAuthFileCredentials } from '@/lib/llm/providers/codex/auth-file';
+import { resolveCodexCredential } from '@/lib/llm/providers/codex/credentials';
 
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
     try {
         const body = await req.json().catch(() => ({})) as { codexToken?: string };
-        const token = body.codexToken?.trim() || resolveCodexToken();
+        ensureCodexAuthFileCredentials();
+        const credential = await resolveCodexCredential(body.codexToken?.trim() || undefined);
+        const token = credential?.accessToken || resolveCodexToken(body.codexToken?.trim() || undefined);
         const models = await discoverCodexModels({ token });
         return NextResponse.json({ models });
     } catch (error) {

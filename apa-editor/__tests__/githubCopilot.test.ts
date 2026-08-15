@@ -86,29 +86,32 @@ describe('githubCopilot utils', () => {
         expect(normalizeGitHubCopilotModel('gpt-5-mini')).toBe('gpt-5-mini');
     });
 
-    it('accepts Gemini 3.5 model ids as valid copilot models', () => {
+    it('accepts current Gemini model ids and migrates retired ids', () => {
+        expect(normalizeGitHubCopilotModel('gemini-3.6-flash')).toBe('gemini-3.6-flash');
         expect(normalizeGitHubCopilotModel('gemini-3.5-flash')).toBe('gemini-3.5-flash');
-        expect(normalizeGitHubCopilotModel('gemini-3.5-pro')).toBe('gemini-3.5-pro');
+        expect(normalizeGitHubCopilotModel('gemini-3.5-pro')).toBe('gemini-3.1-pro');
     });
 
     it('normalizes friendly Gemini model names from the UI to supported ids', () => {
+        expect(normalizeGitHubCopilotModel('gemini 3.6 flash')).toBe('gemini-3.6-flash');
         expect(normalizeGitHubCopilotModel('gemini 3.5 flash')).toBe('gemini-3.5-flash');
-        expect(normalizeGitHubCopilotModel('gemini 3.5 pro')).toBe('gemini-3.5-pro');
+        expect(normalizeGitHubCopilotModel('gemini 3.5 pro')).toBe('gemini-3.1-pro');
     });
 
-    it('accepts gpt-5.1 and gpt-5.3-codex as valid copilot models', () => {
-        expect(normalizeGitHubCopilotModel('gpt-5.1')).toBe('gpt-5.1');
+    it('accepts current GPT models and migrates retired ids', () => {
+        expect(normalizeGitHubCopilotModel('gpt-5.4')).toBe('gpt-5.4');
         expect(normalizeGitHubCopilotModel('gpt-5.3-codex')).toBe('gpt-5.3-codex');
+        expect(normalizeGitHubCopilotModel('gpt-5.1')).toBe('gpt-5.4');
     });
 
     it('normalizes UI friendly names into corresponding IDs', () => {
-        expect(normalizeGitHubCopilotModel('Raptor mini (Preview)')).toBe('raptor-mini-preview');
+        expect(normalizeGitHubCopilotModel('Raptor mini (Preview)')).toBe('raptor-mini');
         expect(normalizeGitHubCopilotModel('GPT-5 mini')).toBe('gpt-5-mini');
     });
 
     it('identifies X-High thinking models correctly (COPILOT_XHIGH_MODEL_IDS)', () => {
         expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-5.3-codex')).toBe(true);
-        expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-5.1')).toBe(true);
+        expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-5.6-sol')).toBe(true);
         expect(COPILOT_XHIGH_MODEL_IDS.has('gpt-4o')).toBe(false);
         expect(COPILOT_XHIGH_MODEL_IDS.has('claude-sonnet-4.6')).toBe(false);
     });

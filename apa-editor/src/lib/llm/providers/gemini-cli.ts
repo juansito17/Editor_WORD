@@ -10,11 +10,9 @@ export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
     apiModelId: GeminiCliModelId;
     fallbackModelIds: GeminiCliModelId[];
 } {
-    const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter(
-        (m): m is GeminiCliModelId => m !== 'gemma-4-31b-it',
-    );
+    const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter(Boolean);
     const normalized: GeminiCliModelId[] =
-        cliSupported.length > 0 ? cliSupported : ['gemini-3.5-flash', 'gemini-2.5-flash-lite'];
+        cliSupported.length > 0 ? cliSupported : ['gemini-3.7-flash', 'gemini-2.5-flash'];
     return { apiModelId: normalized[0], fallbackModelIds: normalized.slice(1) };
 }
 

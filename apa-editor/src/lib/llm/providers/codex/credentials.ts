@@ -3,6 +3,7 @@ import { warn } from '@/lib/logger';
 export type CodexOAuthCredentials = {
     access: string;
     refresh?: string;
+    idToken?: string;
     expires?: number;
     accountId?: string;
 };
@@ -10,12 +11,36 @@ export type CodexOAuthCredentials = {
 export type CodexCredentialResolution = {
     accessToken: string;
     accountId?: string;
-    source: 'override' | 'override-json' | 'refreshed-override-json' | 'env-token' | 'env-json' | 'refreshed-json' | 'cli-json' | 'refreshed-cli-json';
+    source: 'override' | 'override-json' | 'refreshed-override-json' | 'env-token' | 'env-json' | 'refreshed-json' | 'cli-json' | 'refreshed-cli-json' | 'auth-file' | 'refreshed-auth-file';
     refreshedCredentials?: CodexOAuthCredentials;
 };
 
 const REFRESH_SKEW_MS = 120_000;
 const DEFAULT_CODEX_OAUTH_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const DEFAULT_CODEX_OAUTH_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+
+type CodexAuthFilePersistence = (credentials: CodexOAuthCredentials) => void | Promise<void>;
+
+let configuredAuthFileCredentials: {
+    credentials: CodexOAuthCredentials;
+    persist: CodexAuthFilePersistence;
+} | null = null;
+
+/**
+ * Configura la sesión local desde el límite server-only de la aplicación.
+ * Este archivo se mantiene libre de imports de Node para no incluir secretos
+ * ni módulos del sistema en el bundle del navegador.
+ */
+export function configureCodexAuthFileCredentials(
+    credentials: CodexOAuthCredentials,
+    persist: CodexAuthFilePersistence,
+): void {
+    configuredAuthFileCredentials = { credentials, persist };
+}
+
+export function clearCodexAuthFileCredentials(): void {
+    configuredAuthFileCredentials = null;
+}
 
 export function parseCodexJsonCredentials(value: string | undefined): CodexOAuthCredentials | null {
     if (!value?.trim()) return null;
@@ -43,6 +68,11 @@ export function parseCodexJsonCredentials(value: string | undefined): CodexOAuth
                     : typeof nestedTokens?.refresh_token === 'string'
                         ? nestedTokens.refresh_token
                         : undefined;
+        const idToken = typeof parsed.id_token === 'string'
+            ? parsed.id_token
+            : typeof nestedTokens?.id_token === 'string'
+                ? nestedTokens.id_token
+                : undefined;
         const expiresRaw = parsed.expires ?? parsed.expires_at ?? parsed.expiry ?? nestedTokens?.expires ?? nestedTokens?.expires_at ?? nestedTokens?.expiry;
         const expires = typeof expiresRaw === 'number'
             ? expiresRaw
@@ -61,7 +91,8 @@ export function parseCodexJsonCredentials(value: string | undefined): CodexOAuth
         return {
             access: access.trim(),
             refresh: refresh?.trim() || undefined,
-            expires: Number.isFinite(expires) ? Number(expires) : undefined,
+            idToken: idToken?.trim() || undefined,
+            expires: Number.isFinite(expires) ? Number(expires) : readJwtExpiration(access.trim()),
             accountId: accountId?.trim() || undefined,
         };
     } catch {
@@ -71,6 +102,19 @@ export function parseCodexJsonCredentials(value: string | undefined): CodexOAuth
 
 function isNearExpiry(credentials: CodexOAuthCredentials): boolean {
     return typeof credentials.expires === 'number' && credentials.expires <= Date.now() + REFRESH_SKEW_MS;
+}
+
+function readJwtExpiration(accessToken: string): number | undefined {
+    const payload = accessToken.split('.')[1];
+    if (!payload || typeof atob !== 'function') return undefined;
+
+    try {
+        const normalized = payload.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(payload.length / 4) * 4, '=');
+        const parsed = JSON.parse(atob(normalized)) as { exp?: unknown };
+        return typeof parsed.exp === 'number' && Number.isFinite(parsed.exp) ? parsed.exp * 1000 : undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 function normalizeExpires(value: unknown): number | undefined {
@@ -91,10 +135,16 @@ export async function refreshCodexOAuthCredentials(
 ): Promise<CodexOAuthCredentials | null> {
     if (!credentials.refresh?.trim()) return null;
     const fetchImpl = options?.fetchImpl ?? fetch;
-    const tokenUrl = options?.tokenUrl ?? process.env.OPENAI_CODEX_OAUTH_TOKEN_URL ?? DEFAULT_CODEX_OAUTH_TOKEN_URL;
-    const clientId = options?.clientId ?? process.env.OPENAI_CODEX_CLIENT_ID ?? 'codex-cli';
+    const tokenUrl = options?.tokenUrl
+        ?? process.env.CODEX_REFRESH_TOKEN_URL_OVERRIDE
+        ?? process.env.OPENAI_CODEX_OAUTH_TOKEN_URL
+        ?? DEFAULT_CODEX_OAUTH_TOKEN_URL;
+    const clientId = options?.clientId
+        ?? process.env.CODEX_APP_SERVER_LOGIN_CLIENT_ID
+        ?? process.env.OPENAI_CODEX_CLIENT_ID
+        ?? DEFAULT_CODEX_OAUTH_CLIENT_ID;
 
-    const body = new URLSearchParams({
+    const body = JSON.stringify({
         grant_type: 'refresh_token',
         refresh_token: credentials.refresh.trim(),
         client_id: clientId,
@@ -102,7 +152,7 @@ export async function refreshCodexOAuthCredentials(
 
     const res = await fetchImpl(tokenUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        headers: { 'Content-Type': 'application/json' },
         body,
         signal: AbortSignal.timeout(20_000),
     });
@@ -132,7 +182,12 @@ export async function refreshCodexOAuthCredentials(
         refresh: typeof parsed.refresh_token === 'string' && parsed.refresh_token.trim()
             ? parsed.refresh_token.trim()
             : credentials.refresh,
-        expires: normalizeExpires(parsed.expires_in ?? parsed.expires_at ?? parsed.expires) ?? credentials.expires,
+        idToken: typeof parsed.id_token === 'string' && parsed.id_token.trim()
+            ? parsed.id_token.trim()
+            : credentials.idToken,
+        expires: normalizeExpires(parsed.expires_in ?? parsed.expires_at ?? parsed.expires)
+            ?? readJwtExpiration(access.trim())
+            ?? credentials.expires,
         accountId: typeof parsed.account_id === 'string' && parsed.account_id.trim()
             ? parsed.account_id.trim()
             : credentials.accountId,
@@ -145,12 +200,12 @@ export function parseCodexCliCredentials(value: string | undefined): CodexOAuthC
 
 export async function resolveCodexCredential(
     tokenOverride?: string,
-    options?: { fetchImpl?: typeof fetch },
+    options?: { fetchImpl?: typeof fetch; forceRefresh?: boolean },
 ): Promise<CodexCredentialResolution | null> {
     if (tokenOverride?.trim()) {
         const overrideCredentials = parseCodexJsonCredentials(tokenOverride);
         if (overrideCredentials) {
-            if (isNearExpiry(overrideCredentials) && overrideCredentials.refresh) {
+            if ((options?.forceRefresh || isNearExpiry(overrideCredentials)) && overrideCredentials.refresh) {
                 try {
                     const refreshed = await refreshCodexOAuthCredentials(overrideCredentials, options);
                     if (refreshed) {
@@ -176,7 +231,7 @@ export async function resolveCodexCredential(
 
     const jsonCredentials = parseCodexJsonCredentials(process.env.OPENAI_CODEX_CREDENTIALS_JSON);
     if (jsonCredentials) {
-        if (isNearExpiry(jsonCredentials) && jsonCredentials.refresh) {
+        if ((options?.forceRefresh || isNearExpiry(jsonCredentials)) && jsonCredentials.refresh) {
             try {
                 const refreshed = await refreshCodexOAuthCredentials(jsonCredentials, options);
                 if (refreshed) {
@@ -200,7 +255,7 @@ export async function resolveCodexCredential(
 
     const cliCredentials = parseCodexCliCredentials(process.env.CODEX_CLI_CREDENTIALS_JSON);
     if (cliCredentials) {
-        if (isNearExpiry(cliCredentials) && cliCredentials.refresh) {
+        if ((options?.forceRefresh || isNearExpiry(cliCredentials)) && cliCredentials.refresh) {
             try {
                 const refreshed = await refreshCodexOAuthCredentials(cliCredentials, options);
                 if (refreshed) {
@@ -219,6 +274,37 @@ export async function resolveCodexCredential(
             accessToken: cliCredentials.access,
             accountId: cliCredentials.accountId,
             source: 'cli-json',
+        };
+    }
+
+    const authFile = configuredAuthFileCredentials;
+    if (authFile) {
+        if ((options?.forceRefresh || isNearExpiry(authFile.credentials)) && authFile.credentials.refresh) {
+            try {
+                const refreshed = await refreshCodexOAuthCredentials(authFile.credentials, options);
+                if (refreshed) {
+                    try {
+                        await authFile.persist(refreshed);
+                    } catch (error) {
+                        warn('[Codex credentials] Could not persist refreshed local auth.json; continuing with refreshed credentials:', error);
+                    }
+                    authFile.credentials = refreshed;
+                    return {
+                        accessToken: refreshed.access,
+                        accountId: refreshed.accountId,
+                        source: 'refreshed-auth-file',
+                        refreshedCredentials: refreshed,
+                    };
+                }
+            } catch (error) {
+                warn('[Codex credentials] OAuth refresh failed for ~/.codex/auth.json; using cached access token:', error);
+            }
+        }
+
+        return {
+            accessToken: authFile.credentials.access,
+            accountId: authFile.credentials.accountId,
+            source: 'auth-file',
         };
     }
 

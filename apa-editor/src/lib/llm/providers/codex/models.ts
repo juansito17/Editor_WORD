@@ -7,25 +7,32 @@ export type CodexModelInfo = {
     maxOutputTokens?: number;
 };
 
-export const DEFAULT_CODEX_MODEL_ID = 'gpt-5.5';
+export const DEFAULT_CODEX_MODEL_ID = 'gpt-5.6';
 const OPENCLAW_CODEX_CONTEXT_WINDOW = 272_000;
 const OPENCLAW_CODEX_MAX_OUTPUT_TOKENS = 128_000;
 
 export const STATIC_CODEX_MODELS: CodexModelInfo[] = [
+    { id: 'gpt-5.6', label: 'gpt-5.6', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
+    { id: 'gpt-5.6-sol', label: 'gpt-5.6-sol', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
+    { id: 'gpt-5.6-terra', label: 'gpt-5.6-terra', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
+    { id: 'gpt-5.6-luna', label: 'gpt-5.6-luna', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
     { id: 'gpt-5.5', label: 'gpt-5.5', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
-    { id: 'gpt-5.5-pro', label: 'gpt-5.5-pro', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
     { id: 'gpt-5.4', label: 'gpt-5.4', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
     { id: 'gpt-5.4-mini', label: 'gpt-5.4-mini', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-5.4-nano', label: 'gpt-5.4-nano', reasoning: false, input: ['text', 'image'] },
     { id: 'gpt-5.3-codex', label: 'gpt-5.3-codex', reasoning: true, input: ['text', 'image'] },
-    { id: 'gpt-5.3-codex-spark', label: 'gpt-5.3-codex-spark', reasoning: true, input: ['text', 'image'] },
-    { id: 'gpt-5.3', label: 'gpt-5.3', reasoning: true, input: ['text', 'image'] },
     { id: 'gpt-5.2-codex', label: 'gpt-5.2-codex', reasoning: true, input: ['text', 'image'] },
     { id: 'gpt-5.2', label: 'gpt-5.2', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-5.1', label: 'gpt-5.1', reasoning: true, input: ['text', 'image'] },
+    { id: 'gpt-4.1', label: 'gpt-4.1', reasoning: false, input: ['text', 'image'] },
     { id: 'o3', label: 'o3', reasoning: true, input: ['text'] },
 ];
 
 const LEGACY_MODEL_ALIASES: Record<string, string> = {
+    'gpt-5.5-pro': 'gpt-5.5',
     'gpt-5.4-codex': 'gpt-5.4',
+    'gpt-5.3': 'gpt-5.4',
+    'gpt-5.3-codex-spark': 'gpt-5.3-codex',
 };
 
 let cachedDynamicModels: { fetchedAt: number; models: CodexModelInfo[] } | null = null;

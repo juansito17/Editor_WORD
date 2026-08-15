@@ -25,21 +25,23 @@ import {
 } from './codex/payload-policy';
 
 export const OPENAI_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex';
+const CODEX_CLIENT_ORIGINATOR = 'codex_cli_rs';
+const CODEX_CLIENT_VERSION = '0.144.5';
 
-/** Modelos soportados actualmente por el backend de ChatGPT (abril 2026). */
+/** Modelos conocidos; el catálogo autenticado del backend tiene prioridad. */
 export type OpenAICodexModelId =
-    | 'gpt-5.5'              // Default alineado con OpenClaw
-    | 'gpt-5.5-pro'          // Variante pro si el backend la expone
-    | 'gpt-5.4'              // Flagship actual
-    | 'gpt-5.4-mini'         // Versión eficiente
-    | 'gpt-5.3-codex'        // Especializado en coding
-    | 'gpt-5.3-codex-spark'  // Iteración ultra-rápida
-    | 'gpt-5.3'              // Versión base
-    | 'gpt-5.2-codex'        // Histórico codex v5.2
-    | 'gpt-5.2'              // Histórico base v5.2
-    | 'gpt-5.1-codex-max'    // Versión max v5.1
-    | 'gpt-5.1-codex-mini'   // Versión mini v5.1
-    | 'o3'                   // Reasoning puro
+    | 'gpt-5.6'
+    | 'gpt-5.6-sol'
+    | 'gpt-5.6-terra'
+    | 'gpt-5.6-luna'
+    | 'gpt-5.5'
+    | 'gpt-5.4'
+    | 'gpt-5.4-mini'
+    | 'gpt-5.3-codex'
+    | 'gpt-5.2-codex'
+    | 'gpt-5.2'
+    | 'gpt-5.1'
+    | 'o3'
     | string;
 
 export type OpenAICodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
@@ -268,12 +270,12 @@ export function resolveCodexTokens(tokenOverride?: string): string[] {
     return tokens;
 }
 
-async function resolveCodexAuthHeaders(tokenOverride?: string, options?: LLMStreamOptions): Promise<{
+async function resolveCodexAuthHeaders(tokenOverride?: string, options?: LLMStreamOptions, forceRefresh = false): Promise<{
     tokens: string[];
     accountId?: string;
     source?: string;
 }> {
-    const credential = await resolveCodexCredential(tokenOverride);
+    const credential = await resolveCodexCredential(tokenOverride, { forceRefresh });
     if (credential?.refreshedCredentials) {
         info(`[openai-codex] credentials refreshed source=${credential.source} accountId=${credential.refreshedCredentials.accountId ? 'present' : 'none'}`);
         options?.onCodexCredentialsRefreshed?.(credential.refreshedCredentials);
@@ -305,9 +307,9 @@ export function resolveCodexToken(tokenOverride?: string): string | undefined {
  */
 function buildCodexAttributionHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
-        originator: 'apa-editor',
-        version: '1.0.0',
-        'User-Agent': 'apa-editor/1.0.0',
+        originator: CODEX_CLIENT_ORIGINATOR,
+        version: CODEX_CLIENT_VERSION,
+        'User-Agent': `${CODEX_CLIENT_ORIGINATOR}/${CODEX_CLIENT_VERSION}`,
     };
 
     // Propagar el account ID si está en el entorno (necesario para sesiones multi-cuenta en ChatGPT)
@@ -412,8 +414,8 @@ export class OpenAICodexProvider implements LLMProvider {
         let tokens = auth.tokens.length > 0 ? auth.tokens : this.tokens;
         if (tokens.length === 0) {
             throw new Error(
-                'OpenAI Codex: no OAuth token disponible. ' +
-                'Configura OPENAI_CODEX_TOKEN en las variables de entorno o en la configuración del proveedor.',
+                'OpenAI Codex: no hay una sesión disponible. ' +
+                'Ejecuta `codex login` una vez o configura OPENAI_CODEX_TOKEN para un override manual.',
             );
         }
 
@@ -427,6 +429,7 @@ export class OpenAICodexProvider implements LLMProvider {
             'Content-Type': 'application/json',
             'Accept': 'text/event-stream',
             'x-client-request-id': turnId,
+            session_id: requestSessionId,
             'x-apa-session-id': requestSessionId,
             'x-apa-turn-id': turnId,
             'OpenAI-Beta': 'responses=experimental',
@@ -477,6 +480,7 @@ export class OpenAICodexProvider implements LLMProvider {
         let response: Response | null = null;
         let lastError: Error | null = null;
         let expiredOverrideFallbackApplied = false;
+        let authFileRefreshAttempted = false;
         const maxRetries = 3;
         const baseDelayMs = 1500;
 
@@ -501,10 +505,28 @@ export class OpenAICodexProvider implements LLMProvider {
 
                 const errorText = await response.text();
                 if (
+                    (response.status === 401 || response.status === 403) &&
+                    !authFileRefreshAttempted &&
+                    auth.source === 'auth-file'
+                ) {
+                    const refreshedAuth = await resolveCodexAuthHeaders(undefined, _options, true);
+                    authFileRefreshAttempted = true;
+                    if (refreshedAuth.tokens.length > 0 && refreshedAuth.tokens[0] !== tokens[currentTokenIndex]) {
+                        warn('[Codex Provider] sesión local rechazada; renovando credenciales de Codex y reintentando.');
+                        info(`[openai-codex] auth refresh source=${auth.source} -> ${refreshedAuth.source ?? 'legacy'}`);
+                        auth = refreshedAuth;
+                        tokens = refreshedAuth.tokens;
+                        currentTokenIndex = 0;
+                        if (auth.accountId) {
+                            headers['ChatGPT-Account-Id'] = auth.accountId;
+                        }
+                        continue;
+                    }
+                }
+                if (
                     isCodexExpiredTokenResponse(errorText, response.status) &&
                     !expiredOverrideFallbackApplied &&
-                    (auth.source === 'override' || auth.source === 'override-json') &&
-                    (process.env.OPENAI_CODEX_CREDENTIALS_JSON?.trim() || process.env.CODEX_CLI_CREDENTIALS_JSON?.trim() || process.env.OPENAI_CODEX_TOKEN?.trim() || process.env.CODEX_OAUTH_TOKEN?.trim())
+                    (auth.source === 'override' || auth.source === 'override-json')
                 ) {
                     const fallbackAuth = await resolveCodexAuthHeaders(undefined, _options);
                     if (fallbackAuth.tokens.length > 0 && fallbackAuth.tokens[0] !== tokens[currentTokenIndex]) {
@@ -539,7 +561,9 @@ export class OpenAICodexProvider implements LLMProvider {
                 try {
                     const parsed = JSON.parse(errorText);
                     const code = parsed?.error?.code || parsed?.error?.type;
-                    if (response.status === 429 || (code && /usage_limit_reached|usage_not_included|rate_limit_exceeded/i.test(code))) {
+                    if (response.status === 401 || response.status === 403) {
+                        friendlyMessage = 'La sesión de Codex no es válida o caducó. Ejecuta `codex login` una vez para renovarla; no necesitas pegar el token en el editor.';
+                    } else if (response.status === 429 || (code && /usage_limit_reached|usage_not_included|rate_limit_exceeded/i.test(code))) {
                         const plan = parsed?.error?.plan_type ? ` (plan ${parsed.error.plan_type.toLowerCase()})` : "";
                         const mins = parsed?.error?.resets_at ? Math.max(0, Math.round((parsed.error.resets_at * 1000 - Date.now()) / 60000)) : undefined;
                         const when = mins !== undefined ? ` Inténtalo de nuevo en ~${mins} min.` : "";

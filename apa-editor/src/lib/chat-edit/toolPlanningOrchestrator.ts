@@ -181,12 +181,12 @@ export async function planToolCalls(
         return normalizeWithHeuristic(plannedCalls);
     }
 
-    if (options.provider === 'openai-codex' && options.codexToken) {
+    if (options.provider === 'openai-codex') {
         const plannedCalls = await planToolCallsWithCodex(
             message,
             selectedText,
             docTitle,
-            options.codexToken!,
+            options.codexToken,
             options.codexModel,
             options.codexReasoningEffort,
             providerCapabilities.supportsNativeWebSearch && options.codexNativeWebSearchEnabled === true,

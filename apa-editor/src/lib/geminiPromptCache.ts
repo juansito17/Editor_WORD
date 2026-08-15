@@ -23,7 +23,7 @@ function hashGeminiPromptCacheKey(value: string): string {
 }
 
 export function supportsGeminiExplicitPromptCache(model: GeminiRestModelId): boolean {
-    return model !== 'gemma-4-31b-it';
+    return Boolean(model);
 }
 
 export function getGeminiPromptCacheMinChars(model: GeminiRestModelId): number {

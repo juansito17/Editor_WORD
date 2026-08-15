@@ -6,7 +6,6 @@
 import type { OpenAICodexTextVerbosity } from './providers/openai-codex';
 import type { CodexAgentToolCall } from './providers/codex/agent-transport';
 import type { CodexOAuthCredentials } from './providers/codex/credentials';
-
 export type {
     OpenAICodexModelId,
     OpenAICodexReasoningEffort,
@@ -14,6 +13,27 @@ export type {
     OpenAICodexNativeSearchMode,
     OpenAICodexNativeSearchContextSize,
 } from './providers/openai-codex';
+export {
+    DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    DEFAULT_GEMINI_CLI_FALLBACK_MODELS,
+    GEMINI_REST_MODEL_OPTIONS,
+    GEMINI_CLI_MODEL_OPTIONS,
+    WEB_SEARCH_MODEL_OPTIONS,
+    DEFAULT_WEB_SEARCH_PRIMARY_MODEL,
+    normalizeGeminiRestModelId,
+    normalizeGeminiRestFallbackModels,
+    CODEX_MODEL_OPTIONS,
+    ZAI_MODEL_OPTIONS,
+    DEFAULT_ZAI_MODELS,
+    DEEPSEEK_MODEL_OPTIONS,
+    normalizeDeepSeekModelId,
+} from './modelCatalog';
+export type {
+    GeminiRestModelId,
+    WebSearchModelId,
+    CodexModelId,
+    ZaiModelId,
+} from './modelCatalog';
 export {
     OPENAI_CODEX_BASE_URL,
     DEFAULT_CODEX_MODEL,
@@ -112,48 +132,6 @@ export interface LLMProvider {
     ): Promise<string>;
 }
 
-export type GeminiRestModelId =
-    | 'gemini-3.5-flash'
-    | 'gemini-3.5-pro'
-    | 'gemini-3.1-pro'
-    | 'gemini-3.1-flash-lite'
-    | 'gemini-2.5-flash-lite'
-    | 'gemini-2.5-flash'
-    | 'gemini-2.5-pro'
-    | 'gemma-4-31b-it';
-
-export type ZaiModelId =
-    | 'glm-5.1'
-    | 'glm-5'
-    | 'glm-5-turbo'
-    | 'glm-5v-turbo'
-    | 'glm-4.7'
-    | 'glm-4.7-flash'
-    | 'glm-4.7-flashx'
-    | 'glm-4.6'
-    | 'glm-4.6v'
-    | 'glm-4.5'
-    | 'glm-4.5-air'
-    | 'glm-4.5-x'
-    | 'glm-4.5-airx'
-    | 'glm-4.5-flash'
-    | 'glm-4.5v'
-    | 'glm-4'
-    | 'glm-4-flash'
-    | 'glm-4v'
-    | 'glm-4-32b-0414-128k';
-
-export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-3.5-flash',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-3.5-pro',
-    'gemini-3.1-pro',
-    'gemini-2.5-pro',
-    'gemma-4-31b-it',
-];
-
 export const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434';
 export const OLLAMA_DEFAULT_MODEL = 'llama3.3';
 
@@ -161,33 +139,14 @@ export const OLLAMA_DEFAULT_MODEL = 'llama3.3';
 export type OllamaModelId = string;
 
 export const OLLAMA_SUGGESTED_MODELS: string[] = [
+    'gemma3',
     'llama3.3',
-    'gemma4',
-    'gemma3:27b',
-    'deepseek-r1:32b',
+    'deepseek-r1:8b',
+    'qwen3:8b',
     'qwen2.5-coder:32b',
     'mistral',
-    'phi4',
+    'phi4-mini',
 ];
-
-export const DEFAULT_ZAI_MODELS: ZaiModelId[] = [
-    'glm-5.1',
-    'glm-5',
-    'glm-5-turbo',
-    'glm-4.7',
-    'glm-4.7-flash',
-    'glm-4.7-flashx',
-];
-
-export function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {
-    if (!Array.isArray(input)) return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-    const allowed = new Set<string>(DEFAULT_GEMINI_REST_FALLBACK_MODELS);
-    const filtered = input
-        .map(value => String(value).trim())
-        .filter((value): value is GeminiRestModelId => allowed.has(value));
-    const deduped = Array.from(new Set(filtered));
-    return deduped.length > 0 ? deduped : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
-}
 
 /** Convierte un array de mensajes a un prompt plano (formato legado). */
 export function messagesToPrompt(messages: LLMMessage[]): string {

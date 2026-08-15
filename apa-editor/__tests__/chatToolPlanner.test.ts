@@ -208,8 +208,8 @@ describe('chat tool planner', () => {
             },
         ]);
 
-        expect(buildGeminiThinkingConfig('gemma-4-31b-it', 2048)).toEqual({ thinkingLevel: 'MINIMAL' });
-        expect(buildGeminiThinkingConfig('gemma-4-31b-it', 8192)).toEqual({ thinkingLevel: 'HIGH' });
+        expect(buildGeminiThinkingConfig('gemini-3.5-flash', 2048)).toEqual({ thinkingLevel: 'LOW', includeThoughts: true });
+        expect(buildGeminiThinkingConfig('gemini-3.5-flash', 8192)).toEqual({ thinkingLevel: 'MEDIUM', includeThoughts: true });
         expect(buildGeminiThinkingConfig('gemini-2.5-flash', 2048)).toEqual({
             thinkingBudget: 2048,
             includeThoughts: true,
@@ -285,24 +285,25 @@ describe('chat tool planner', () => {
         expect(String(fetchMock.mock.calls[0][0])).not.toContain('generativelanguage.googleapis.com');
     });
 
-    it('should exclude gemma from Gemini CLI fallback models', async () => {
+    it('should pass current Gemini models to Gemini CLI fallback', async () => {
         const { buildGeminiCliOptions } = await import('../src/lib/llm/providers/gemini-cli');
 
         const cliOptions = buildGeminiCliOptions([
-            'gemma-4-31b-it',
+            'gemini-3.7-flash',
             'gemini-2.5-flash-lite',
         ] as any);
 
         expect(cliOptions).toEqual({
-            apiModelId: 'gemini-2.5-flash-lite',
-            fallbackModelIds: [],
+            apiModelId: 'gemini-3.7-flash',
+            fallbackModelIds: ['gemini-2.5-flash-lite'],
         });
     });
 
-    it('should keep gemma in Gemini REST fallback defaults', async () => {
+    it('should use current Gemini REST fallback defaults', async () => {
         const { DEFAULT_GEMINI_REST_FALLBACK_MODELS } = await import('../src/lib/llm/types');
 
-        expect(DEFAULT_GEMINI_REST_FALLBACK_MODELS.includes('gemma-4-31b-it' as any)).toBe(true);
+        expect(DEFAULT_GEMINI_REST_FALLBACK_MODELS.includes('gemini-3.7-flash')).toBe(true);
+        expect(DEFAULT_GEMINI_REST_FALLBACK_MODELS.includes('gemini-3.5-pro' as any)).toBe(false);
     });
 
     it('should plan tool calls through Gemini CLI function calling', async () => {

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { generateDocxBuffer } from '@/lib/docxGenerator';
-import { getCitationStyleProfile, normalizeCitationStyle } from '@/lib/citationStyle';
+import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle } from '@/lib/citationStyle';
+import { validateFormatting } from '@/lib/formatValidation';
 import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
 
 const MAX_DOCX_REQUEST_BYTES = 15 * 1024 * 1024;
@@ -14,8 +15,9 @@ function getErrorMessage(error: unknown): string {
 
 export async function POST(req: Request) {
     try {
-        const { blocks = [], comments, citationStyle: rawCitationStyle } = await readJsonBodyWithLimit<any>(req, MAX_DOCX_REQUEST_BYTES);
+        const { blocks = [], comments, citationStyle: rawCitationStyle, apaPaperType: rawApaPaperType } = await readJsonBodyWithLimit<any>(req, MAX_DOCX_REQUEST_BYTES);
         const citationStyle = normalizeCitationStyle(rawCitationStyle);
+        const apaPaperType = normalizeApaPaperType(rawApaPaperType);
         const citationStyleProfile = getCitationStyleProfile(citationStyle);
 
         if (!Array.isArray(blocks) || blocks.length === 0) {
@@ -27,14 +29,17 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: 'Document exceeds generation limits' }, { status: 413 });
         }
 
+        const validation = validateFormatting(blocks, { citationStyle, apaPaperType });
         const buffer = Array.isArray(comments)
-            ? await generateDocxBuffer(blocks, comments, { citationStyle })
-            : await generateDocxBuffer(blocks, undefined, { citationStyle });
+            ? await generateDocxBuffer(blocks, comments, { citationStyle, apaPaperType })
+            : await generateDocxBuffer(blocks, undefined, { citationStyle, apaPaperType });
 
         return new Response(new Uint8Array(buffer), {
             headers: {
                 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
                 'Content-Disposition': `attachment; filename="Documento_${citationStyleProfile.fileSuffix}.docx"`,
+                'X-Format-Status': validation.status,
+                'X-Format-Issue-Count': String(validation.issues.length),
             },
             status: 200,
         });

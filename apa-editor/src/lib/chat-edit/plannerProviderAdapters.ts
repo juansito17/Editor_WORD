@@ -6,6 +6,7 @@ import { createCopilotChatCompletion, extractCopilotToolCalls } from '@/lib/gith
 import { invokeClaudeCode } from '@/lib/claude-code';
 import { buildGeminiContents } from '@/lib/llm/providers/gemini-rest';
 import { createProvider, DEFAULT_GEMINI_REST_FALLBACK_MODELS, buildGeminiCliOptions, canFallbackFromCliToApi } from '@/lib/llm';
+import { ensureCodexAuthFileCredentials } from '@/lib/llm/providers/codex/auth-file';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { findSkill } from '@/lib/skills';
 import { buildPlanningPrompt } from '@/lib/prompts';
@@ -358,7 +359,7 @@ export async function planToolCallsWithCodex(
     message: string,
     selectedText: string,
     docTitle: string,
-    codexToken: string,
+    codexToken: string | undefined,
     codexModel: string | undefined,
     codexReasoningEffort: string | undefined,
     codexNativeWebSearchEnabled: boolean,
@@ -388,6 +389,7 @@ export async function planToolCallsWithCodex(
     for (let attempt = 0; attempt < plannerAttempts.length; attempt++) {
         try {
             info(`[planner] Codex model=${codexModel ?? 'default'} attempt=${attempt + 1}/${plannerAttempts.length}`);
+            ensureCodexAuthFileCredentials();
             const { OpenAICodexProvider } = await import('@/lib/llm/providers/openai-codex');
             const llm = new OpenAICodexProvider(
                 codexToken,

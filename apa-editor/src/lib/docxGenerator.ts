@@ -2,8 +2,9 @@ import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header,
 import sharp from 'sharp';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
-import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from './citationStyle';
-import { applyIeeeReferenceNumbering } from './ieeeReferences';
+import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle, type ApaPaperType, type CitationStyle } from './citationStyle';
+import { applyIeeeReferenceNumbering, formatIeeeReferenceText } from './ieeeReferences';
+import { applyApaReferenceYearSuffixes } from './formatValidation';
 
 /** Lee ancho y alto en píxeles de un buffer PNG o JPEG sin dependencias externas. */
 function getImageDimensions(buf: Buffer): { width: number; height: number } | null {
@@ -405,7 +406,7 @@ function getCorporateCitationAliases(corporate: string): string[] {
 function getReferenceCitationAliases(ref: ReferenceMetadata): string[] {
     if (!ref.author?.trim()) return [];
 
-    const authors = splitAuthors(ref.author);
+    const authors = resolveAuthors(ref);
     if (authors.length === 0) return [];
 
     // Si solo hay uno y es corporativo, usamos el método especializado que incluye siglas/acrónimos
@@ -531,7 +532,7 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
         const siteName = ref.siteName?.trim() || ref.journal?.trim() || publisher || '';
         return [
             `${author} (${year}). ${cleanTitle}${editionStr ? ' ' + editionStr : ''}.`,
-            siteName ? `${siteName}.` : '',
+            siteName && siteName.toLowerCase() !== author.toLowerCase() ? `${siteName}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
     }
@@ -620,7 +621,7 @@ function buildReferenceRuns(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): (
         }
         if (type === 'InternetSite' || type === 'DocumentFromInternetSite') {
             const siteName = ref.siteName?.trim() || ref.journal?.trim() || ref.publisher?.trim() || '';
-            if (siteName) runs.push(new TextRun({ text: `${siteName}. `, ...base }));
+            if (siteName && siteName.toLowerCase() !== author.toLowerCase()) runs.push(new TextRun({ text: `${siteName}. `, ...base }));
         } else {
             const pub = ref.publisher?.trim() || '';
             if (pub && pub.toLowerCase() !== author.toLowerCase()) {
@@ -869,7 +870,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
 
         if (bookSectionTail) {
             return {
-                type: 'Book',
+                type: 'BookSection',
                 author,
                 year,
                 title,
@@ -1763,21 +1764,24 @@ function getIeeeReferenceNumberForExport(block: any): number {
 export async function generateDocxBuffer(
     blocks: any[],
     docComments?: Array<{ text: string; blockIndices: number[]; selection: string; author?: string; date?: string }>,
-    options: { citationStyle?: CitationStyle } = {},
+    options: { citationStyle?: CitationStyle; apaPaperType?: ApaPaperType } = {},
 ): Promise<Buffer> {
     const citationStyle = normalizeCitationStyle(options.citationStyle);
+    const apaPaperType = normalizeApaPaperType(options.apaPaperType);
     const citationStyleProfile = getCitationStyleProfile(citationStyle);
     const isIeee = citationStyle === 'ieee';
     const bodyRunSize = isIeee ? 20 : 24;
     const bodySpacing = isIeee
         ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
         : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
-    if (citationStyle === 'ieee') {
-        blocks = applyIeeeReferenceNumbering(blocks, citationStyle);
-    }
+    blocks = citationStyle === 'ieee'
+        ? applyIeeeReferenceNumbering(blocks, citationStyle)
+        : applyApaReferenceYearSuffixes(blocks);
     const docLang = detectDocLang(blocks);
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
-    const runningHead = titlePageBlock?.metadata?.runningHead?.trim().toUpperCase() || '';
+    const runningHead = citationStyle === 'apa7' && apaPaperType === 'professional'
+        ? (titlePageBlock?.metadata?.runningHead?.trim() || titlePageBlock?.metadata?.title?.trim() || '').toUpperCase().slice(0, 50)
+        : '';
     const firstReferenceIndex = blocks.findIndex((b: any) => b.type === 'Reference');
     let referenceSectionStartIndex = -1;
     let tableCount = 0;
@@ -1845,7 +1849,7 @@ export async function generateDocxBuffer(
         type: 'Reference',
         metadata: ref,
         text: citationStyle === 'ieee'
-            ? (referenceBlocksForExport[index]?.text || buildReferencePlainText(ref, docLang))
+            ? formatIeeeReferenceText(referenceBlocksForExport[index] ?? { metadata: ref }, getIeeeReferenceNumberForExport(referenceBlocksForExport[index] ?? { metadata: ref }))
             : buildReferencePlainText(ref, docLang),
     }));
 
@@ -2312,7 +2316,9 @@ export async function generateDocxBuffer(
                     ? effectiveBlock.metadata
                     : null;
                 const rawText = effectiveBlock.type === 'Reference' && referenceMeta
-                    ? (citationStyle === 'ieee' ? (effectiveBlock.text || buildReferencePlainText(referenceMeta, docLang)) : buildReferencePlainText(referenceMeta, docLang))
+                    ? (citationStyle === 'ieee'
+                        ? formatIeeeReferenceText(effectiveBlock, getIeeeReferenceNumberForExport(effectiveBlock))
+                        : buildReferencePlainText(referenceMeta, docLang))
                     : effectiveBlock.text || '';
 
                 // Para referencias: insertar zero-width spaces en URLs largas para que
@@ -2413,6 +2419,14 @@ export async function generateDocxBuffer(
                     }
                     case 'BlockQuote': // APA 7 §8.27: indented 0.5in from left margin only, no first-line indent
                         paragraphOptions.indent = { left: 720 };
+                        break;
+                    case 'AuthorNote':
+                    case 'Footnote':
+                    case 'Endnote':
+                    case 'Appendix':
+                    case 'Note':
+                    case 'Keywords':
+                        paragraphOptions.indent = isIeee ? {} : { firstLine: 720 };
                         break;
                     case 'Abstract': {
                         // APA 7: sin sangría, se precede con un párrafo de título centrado+bold
@@ -2580,7 +2594,7 @@ export async function generateDocxBuffer(
             };
             const authorRole = ref.authorRole?.trim() || authorRoleByType[sourceType] || 'Author';
             const authorNode = source.ele('b:Author').ele(`b:${authorRole}`);
-            const authors = splitAuthors(String(ref.author));
+            const authors = resolveAuthors(ref);
             if (authors.some(author => author.corporate)) {
                 authorNode.ele('b:Corporate').txt(authors[0].corporate ?? '').up();
             } else {

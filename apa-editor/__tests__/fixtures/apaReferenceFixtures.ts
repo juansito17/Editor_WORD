@@ -112,14 +112,14 @@ export const apaReferenceFixtures: ApaReferenceFixture[] = [
         id: 'book-chapter-basic',
         raw: 'Aron, L., Botella, M., & Torralba, A. (2015). Scene understanding and retrieval. In L. Nadel (Ed.), Encyclopedia of cognitive science (pp. 1-8). Wiley.',
         expected: {
-            type: 'Book',
+            type: 'BookSection',
             author: 'Aron, L., Botella, M., & Torralba, A.',
             year: '2015',
             title: 'Scene understanding and retrieval',
             publisher: 'Wiley',
             pages: '1-8',
         },
-        xmlContains: ['<b:SourceType>Book</b:SourceType>', '<b:Publisher>Wiley</b:Publisher>', '<b:Pages>1-8</b:Pages>'],
+        xmlContains: ['<b:SourceType>BookSection</b:SourceType>', '<b:Publisher>Wiley</b:Publisher>', '<b:Pages>1-8</b:Pages>'],
     },
     {
         id: 'website-no-date',

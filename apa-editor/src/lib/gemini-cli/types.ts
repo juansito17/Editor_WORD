@@ -1,11 +1,7 @@
-export type GeminiCliModelId =
-	| "gemini-3.5-flash"
-	| "gemini-3.5-pro"
-	| "gemini-3.1-pro"
-	| "gemini-3.1-flash-lite"
-	| "gemini-2.5-flash-lite"
-	| "gemini-2.5-flash"
-	| "gemini-2.5-pro"
+// Gemini CLI acepta los identificadores publicados por el servicio OAuth.
+// Se mantiene como string para no bloquear modelos nuevos antes de publicar
+// una versión del editor.
+export type GeminiCliModelId = string
 
 export interface ModelInfo {
 	name?: string

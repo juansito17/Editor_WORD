@@ -10,12 +10,15 @@ import type { ZaiModelId, GeminiRestModelId } from '@/lib/llm/types';
 import { normalizeGeminiRestFallbackModels, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '@/lib/llm';
 import type { AiProviderId } from '@/lib/llm';
 import { buildGeminiCliOptions } from '@/lib/llm/providers/gemini-cli';
-import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle, type ApaPaperType, type CitationStyle } from '@/lib/citationStyle';
 import { applyIeeeReferenceNumbering } from '@/lib/ieeeReferences';
+import { applyApaReferenceYearSuffixes, validateFormatting } from '@/lib/formatValidation';
 
 const ALLOWED_BLOCK_TYPES = new Set([
     'TitlePage',
+    'AuthorNote',
     'Abstract',
+    'Keywords',
     'Title',
     'Heading1',
     'Heading2',
@@ -28,7 +31,15 @@ const ALLOWED_BLOCK_TYPES = new Set([
     'ListItem',
     'Table',
     'Figure',
+    'FigureCaption',
+    'TableCaption',
     'Equation',
+    'Footnote',
+    'Endnote',
+    'Appendix',
+    'Note',
+    'Header',
+    'Caption',
     'TableOfContents',
     'TableOfFigures',
     'TableOfTables',
@@ -104,6 +115,7 @@ type FormatApaRequest = {
     ollamaModelId?: string;
     deepseekModel?: string;
     citationStyle?: CitationStyle;
+    apaPaperType?: ApaPaperType;
 };
 
 function getErrorMessage(error: unknown): string {
@@ -296,7 +308,7 @@ function sanitizeMetadata(value: unknown): Record<string, unknown> {
 function normalizeBlockType(rawType: unknown, _text: string): string {
     const candidate = typeof rawType === 'string' ? rawType.trim() : '';
     if (ALLOWED_BLOCK_TYPES.has(candidate)) return candidate;
-    return 'Paragraph';
+    return 'Unsupported';
 }
 
 function normalizeBlockText(_type: string, text: string): string {
@@ -321,6 +333,7 @@ function normalizeApaBlocks(blocks: unknown[]): ApaBlock[] {
         const rawText = typeof blockRecord.text === 'string' ? blockRecord.text : '';
         const type = normalizeBlockType(blockRecord.type, rawText);
         const text = normalizeBlockText(type, rawText);
+        if (type === 'Unsupported') metadata.originalType = typeof blockRecord.type === 'string' ? blockRecord.type : 'unknown';
 
         if (!text && !['TitlePage', 'Table', 'Figure', 'Reference'].includes(type)) continue;
 
@@ -384,8 +397,10 @@ export async function POST(req: Request) {
         ollamaModelId,
         deepseekModel,
         citationStyle: rawCitationStyle,
+        apaPaperType: rawApaPaperType,
     } = await req.json() as FormatApaRequest;
     const citationStyle = normalizeCitationStyle(rawCitationStyle);
+    const apaPaperType = normalizeApaPaperType(rawApaPaperType);
     const citationStyleProfile = getCitationStyleProfile(citationStyle);
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
     if (provider === 'gemini-cli' && process.env.NODE_ENV === 'test') {
@@ -432,6 +447,7 @@ export async function POST(req: Request) {
                     const actorSkill = findSkill('internal_structurer_actor');
                     const prompt = [
                         `Estilo bibliográfico activo: ${citationStyleProfile.label}`,
+                        citationStyle === 'apa7' ? `Tipo de trabajo APA activo: ${apaPaperType === 'professional' ? 'profesional' : 'estudiante'}. Conserva o crea metadata.paperType con ese valor.` : '',
                         citationStyleProfile.promptRules,
                         actorSkill?.body ?? `Actúa como un editor experto en estilo ${citationStyleProfile.promptLabel}.`,
                         `TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):` + '\n' + currentTextChunk,
@@ -481,10 +497,14 @@ export async function POST(req: Request) {
                             sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
                             try {
                                 const evaluatorSkill = findSkill('internal_structurer_evaluator');
-                                const verificationPrompt = `${evaluatorSkill?.body ?? 'Eres el "Agente Verificador APA 7"...'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
+                                const verificationPrompt = `${citationStyle === 'apa7'
+                                    ? (evaluatorSkill?.body ?? 'Eres un verificador estricto de APA 7.')
+                                    : 'Eres un verificador estricto de IEEE genérico. Comprueba bloques, citas numéricas entre corchetes y referencias en orden de primera aparición. No apliques reglas APA.'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
                                 const verificationResult = await invokeModel(
-                                    `Eres un Agente Verificador APA estricto. Elimina ruido estructural, Ã­ndices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya tÃ­tulo, autores, afiliaciÃ³n, asignatura, docente y fecha; corrige reasignaciones errÃ³neas como docente dentro de autores o programa dentro de course. Verifica que cada bloque Reference tenga metadata.type compatible con Word APA 7. ${REFERENCE_TYPE_INSTRUCTIONS}`,
+                                    citationStyle === 'apa7'
+                                        ? `Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha. Verifica que cada bloque Reference tenga metadata.type compatible con Word APA 7. ${REFERENCE_TYPE_INSTRUCTIONS}`
+                                        : 'Eres un Agente Verificador IEEE estricto. Elimina ruido estructural, índices, HTML residual y duplicados; conserva el cuerpo y responde solamente con el objeto JSON auditado. Usa citas numéricas [n], referencias numeradas por primera aparición y Heading1 "References". No conviertas el documento a APA ni ordenes referencias alfabéticamente.',
                                     verificationPrompt,
                                     provider,
                                     apiKey,
@@ -638,9 +658,9 @@ export async function POST(req: Request) {
                 }
 
                 finalBlocks = normalizeApaBlocks(finalBlocks);
-                if (citationStyle === 'ieee') {
-                    finalBlocks = applyIeeeReferenceNumbering(finalBlocks, citationStyle);
-                }
+                finalBlocks = citationStyle === 'ieee'
+                    ? applyIeeeReferenceNumbering(finalBlocks, citationStyle)
+                    : applyApaReferenceYearSuffixes(finalBlocks);
 
                 // Paso opcional: aplicar correcciones de comentarios
                 let resolvedCommentIds: string[] = [];
@@ -655,7 +675,7 @@ export async function POST(req: Request) {
                             return `${i + 1}. [id: "${c.id}"]${blockRef} Comentario: "${c.text}" â€” Texto original: "${c.selection}"`;
                         }).join('\n');
 
-                        const commentPrompt = `Tienes el siguiente documento estructurado en formato JSON APA 7 y una lista de comentarios de correcciÃ³n que deben aplicarse al texto. Para cada comentario, localiza el fragmento de texto al que se refiere y aplica la correcciÃ³n indicada. MantÃ©n el formato APA 7 y la estructura de bloques existente. Devuelve el JSON completo con todos los bloques (modificados y no modificados) y la lista de IDs de comentarios que aplicaste.
+                        const commentPrompt = `Tienes el siguiente documento estructurado en formato JSON ${citationStyleProfile.label} y una lista de comentarios de corrección que deben aplicarse al texto. Para cada comentario, localiza el fragmento de texto al que se refiere y aplica la corrección indicada. Mantén el formato ${citationStyleProfile.label} y la estructura de bloques existente. Devuelve el JSON completo con todos los bloques (modificados y no modificados) y la lista de IDs de comentarios que aplicaste.
 
 COMENTARIOS A APLICAR:
 ${commentsContext}
@@ -670,7 +690,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
 }`;
 
                         const rawCommentResult = await invokeModel(
-                            'Eres un editor acadÃ©mico experto en normas APA 7. Tu tarea es aplicar correcciones especÃ­ficas seÃ±aladas por comentarios de revisiÃ³n. Localiza cada fragmento indicado, aplica la correcciÃ³n y devuelve el documento JSON completo con todos los bloques y los IDs de comentarios resueltos.',
+                            `Eres un editor académico experto en ${citationStyleProfile.label}. Tu tarea es aplicar correcciones específicas señaladas por comentarios de revisión. Localiza cada fragmento indicado, aplica la corrección y devuelve el documento JSON completo con todos los bloques y los IDs de comentarios resueltos.`,
                             commentPrompt,
                             provider,
                             apiKey,
@@ -714,7 +734,21 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                     }
                 }
 
-                sendEvent({ status: 'Completado', blocks: finalBlocks, resolvedCommentIds: resolvedCommentIds.length > 0 ? resolvedCommentIds : undefined });
+                finalBlocks = normalizeApaBlocks(finalBlocks);
+                finalBlocks = citationStyle === 'ieee'
+                    ? applyIeeeReferenceNumbering(finalBlocks, citationStyle)
+                    : applyApaReferenceYearSuffixes(finalBlocks);
+
+                const validation = validateFormatting(finalBlocks, { citationStyle, apaPaperType });
+                sendEvent({
+                    status: 'Completado',
+                    blocks: finalBlocks,
+                    issues: validation.issues,
+                    complianceStatus: validation.status,
+                    citationStyle,
+                    apaPaperType,
+                    resolvedCommentIds: resolvedCommentIds.length > 0 ? resolvedCommentIds : undefined,
+                });
 
             } catch (error: unknown) {
                 console.error('Error formatting APA:', error);

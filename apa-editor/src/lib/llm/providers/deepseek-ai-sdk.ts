@@ -6,6 +6,7 @@ import {
     DEEPSEEK_MODEL_CATALOG,
     type DeepSeekModelId,
 } from './deepseek';
+import { normalizeDeepSeekModelId } from '../modelCatalog';
 
 export interface DeepSeekAiSdkConfig {
     apiKey?: string;
@@ -18,9 +19,7 @@ export function createDeepSeekAiSdkLanguageModel(config: DeepSeekAiSdkConfig = {
         throw new Error('DEEPSEEK_API_KEY no configurada. Anade tu API key de DeepSeek en Configuracion o .env.local.');
     }
 
-    const modelId = config.model && DEEPSEEK_MODEL_CATALOG[config.model]
-        ? config.model
-        : DEEPSEEK_DEFAULT_MODEL;
+    const modelId = normalizeDeepSeekModelId(config.model ?? DEEPSEEK_DEFAULT_MODEL);
     const modelInfo = DEEPSEEK_MODEL_CATALOG[modelId];
     const provider = createOpenAICompatible({
         name: 'deepseek',

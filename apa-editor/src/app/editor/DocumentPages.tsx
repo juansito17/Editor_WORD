@@ -9,6 +9,7 @@ import {
   parsePipeTableRows,
   type Comment,
 } from './pageHelpers';
+import type { ApaPaperType } from '@/lib/citationStyle';
 
 interface DocumentPagesProps {
   result: { blocks: any[] } | null;
@@ -21,6 +22,7 @@ interface DocumentPagesProps {
   changedBlockTexts: Map<number, string>;
   autoResolvedIds: Set<string>;
   citationStyleLabel?: string;
+  apaPaperType?: ApaPaperType;
   renderBlock: (
     block: any,
     index: number,
@@ -65,12 +67,17 @@ export function DocumentPages({
   changedBlockTexts,
   autoResolvedIds,
   citationStyleLabel = 'APA 7',
+  apaPaperType = 'student',
   renderBlock,
   onSelectComment,
   onSolveComment,
   onCompleteComment,
 }: DocumentPagesProps) {
   const isIeee = citationStyleLabel.toLowerCase() === 'ieee';
+  const titlePageMetadata = result?.blocks?.find((block: any) => block.type === 'TitlePage')?.metadata ?? {};
+  const runningHead = !isIeee && apaPaperType === 'professional'
+    ? String(titlePageMetadata.runningHead ?? titlePageMetadata.title ?? '').trim().toUpperCase().slice(0, 50)
+    : '';
   if (!result?.blocks) {
     return (
       <div className="w-full max-w-204 pb-12" data-testid="empty-canvas">
@@ -194,6 +201,22 @@ export function DocumentPages({
                   }}
                 />
               )}
+
+            {runningHead && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '0.5in',
+                  left: '1in',
+                  fontFamily: "'Times New Roman', serif",
+                  fontSize: '12pt',
+                  lineHeight: '1',
+                  color: '#000',
+                }}
+              >
+                {runningHead}
+              </div>
+            )}
 
             <div
               style={{

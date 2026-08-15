@@ -47,7 +47,7 @@ describe('generate-docx route', () => {
         expect(response.headers.get('Content-Type')).toContain('wordprocessingml.document');
         expect(response.headers.get('Content-Disposition')).toContain('Documento_APA7.docx');
         expect(body.equals(Buffer.from('PK\x03\x04'))).toBe(true);
-        expect(docxGenerator.generateDocxBuffer).toHaveBeenCalledWith([{ type: 'Paragraph', text: 'Hello' }], undefined, { citationStyle: 'apa7' });
+        expect(docxGenerator.generateDocxBuffer).toHaveBeenCalledWith([{ type: 'Paragraph', text: 'Hello' }], undefined, { citationStyle: 'apa7', apaPaperType: 'student' });
     });
 
     it('should return 500 when docx generation fails', async () => {
@@ -83,7 +83,7 @@ describe('generate-docx route', () => {
 
         expect(response.status).toBe(200);
         expect(response.headers.get('Content-Disposition')).toContain('Documento_IEEE.docx');
-        expect(docxGenerator.generateDocxBuffer).toHaveBeenCalledWith([{ type: 'Paragraph', text: 'Hello [1].' }], undefined, { citationStyle: 'ieee' });
+        expect(docxGenerator.generateDocxBuffer).toHaveBeenCalledWith([{ type: 'Paragraph', text: 'Hello [1].' }], undefined, { citationStyle: 'ieee', apaPaperType: 'student' });
     });
 
     it('rejects documents above the block limit before generation', async () => {

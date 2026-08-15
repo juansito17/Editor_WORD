@@ -42,33 +42,35 @@ interface PricingTier {
 
 // Ordenados de menor a mayor upTo; el último tramo siempre tiene upTo: null
 const GEMINI_PRICING: Record<string, PricingTier[]> = {
+    // Precios estándar vigentes hasta el 31-12-2026 según la tabla oficial.
+    'gemini-3.6-flash': [
+        { upTo: null, input: 0.75, output: 3.75 },
+    ],
     'gemini-3.5-flash': [
         { upTo: null, input: 1.50, output: 9.00 },
     ],
-    'gemini-3.5-pro': [
-        { upTo: 200_000, input: 2.00, output: 12.00 },
-        { upTo: null, input: 4.00, output: 18.00 },
+    'gemini-3.5-flash-lite': [
+        { upTo: null, input: 0.30, output: 2.50 },
     ],
-    'gemini-3.1-pro': [
+    'gemini-3.1-pro-preview': [
         { upTo: 200_000, input: 2.00, output: 12.00 },
         { upTo: null, input: 4.00, output: 18.00 },
     ],
     'gemini-3.1-flash-lite': [
         { upTo: null, input: 0.25, output: 1.50 },
     ],
+    'gemini-3-flash-preview': [
+        { upTo: null, input: 0.50, output: 3.00 },
+    ],
     'gemini-2.5-flash': [
-        { upTo: 200_000, input: 0.075, output: 0.30 },
-        { upTo: null, input: 0.15, output: 0.60 },
+        { upTo: null, input: 0.30, output: 2.50 },
     ],
     'gemini-2.5-flash-lite': [
-        { upTo: null, input: 0.0375, output: 0.15 },
+        { upTo: null, input: 0.10, output: 0.40 },
     ],
     'gemini-2.5-pro': [
         { upTo: 200_000, input: 1.25, output: 10.00 },
         { upTo: null, input: 2.50, output: 15.00 },
-    ],
-    'gemma-4-31b-it': [
-        { upTo: null, input: 0.00, output: 0.00 },
     ],
     'deepseek-chat': [
         { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.0028 },

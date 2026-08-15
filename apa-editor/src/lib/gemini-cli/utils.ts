@@ -55,10 +55,13 @@ export function getGeminiSystemPrompt(): string {
 
 export function getModel(apiModelId?: string): { id: GeminiCliModelId; info: ModelInfo } {
 	const modelId = apiModelId || geminiCliDefaultModelId
-	if (modelId && modelId in geminiCliModels) {
-		return { id: modelId as GeminiCliModelId, info: geminiCliModels[modelId as GeminiCliModelId] }
+	const knownInfo = geminiCliModels[modelId as GeminiCliModelId]
+	if (knownInfo) {
+		return { id: modelId as GeminiCliModelId, info: knownInfo }
 	}
-	return { id: geminiCliDefaultModelId, info: geminiCliModels[geminiCliDefaultModelId] }
+	// Un modelo nuevo conserva su ID real; solo reutilizamos límites seguros
+	// hasta que el catálogo local conozca sus metadatos específicos.
+	return { id: modelId as GeminiCliModelId, info: geminiCliModels[geminiCliDefaultModelId] }
 }
 
 // ─── OAuth Manager ───────────────────────────────────────────────────────────
