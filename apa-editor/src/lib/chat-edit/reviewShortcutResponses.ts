@@ -7,6 +7,7 @@ import {
 import { addStep } from '@/lib/thinkingChain';
 import type { ThinkingChain } from '@/lib/thinkingChain';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export async function sendReviewShortcutResponse(params: {
     parentheticalCitationResult: any;
@@ -115,7 +116,7 @@ export async function sendReviewShortcutResponse(params: {
     }
 
     if (referenceCorrectionResult) {
-        const refCount = referenceCorrectionResult.blocks?.filter((block: any) => block.type === 'Reference').length ?? 0;
+        const refCount = referenceCorrectionResult.blocks?.filter(isReferenceSemanticBlock).length ?? 0;
         const refModifiedCount = countStructuredReviewChanges(referenceCorrectionResult);
         const refReflect = addStep(chain, {
             phase: 'reflect',

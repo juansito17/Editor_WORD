@@ -13,36 +13,24 @@ import { buildGeminiCliOptions } from '@/lib/llm/providers/gemini-cli';
 import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle, type ApaPaperType, type CitationStyle } from '@/lib/citationStyle';
 import { applyIeeeReferenceNumbering } from '@/lib/ieeeReferences';
 import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormatting } from '@/lib/formatValidation';
+import { normalizeSemanticBlockType } from '@/lib/semanticBlockType';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
-const ALLOWED_BLOCK_TYPES = new Set([
+// Estos bloques pueden representar contenido únicamente a través de metadata
+// (por ejemplo, una portada o una imagen de encabezado con `src`).
+const BLOCK_TYPES_ALLOWED_WITHOUT_TEXT = new Set([
     'TitlePage',
-    'AuthorNote',
-    'Abstract',
-    'Keywords',
-    'Title',
-    'Heading1',
-    'Heading2',
-    'Heading3',
-    'Heading4',
-    'Heading5',
-    'Paragraph',
-    'BlockQuote',
-    'Reference',
-    'ListItem',
     'Table',
     'Figure',
-    'FigureCaption',
-    'TableCaption',
-    'Equation',
-    'Footnote',
-    'Endnote',
+    'Reference',
+    'HeaderImage',
+    'PageBreak',
+    'AuthorNote',
     'Appendix',
-    'Note',
-    'Header',
-    'Caption',
     'TableOfContents',
     'TableOfFigures',
     'TableOfTables',
+    'chart-request',
 ]);
 
 const WORD_APA_REFERENCE_TYPES = [
@@ -65,7 +53,7 @@ const WORD_APA_REFERENCE_TYPES = [
     'Misc',
 ].join(', ');
 
-const REFERENCE_TYPE_INSTRUCTIONS = `Para cada bloque Reference incluye en metadata el campo "type" OBLIGATORIO usando los SourceType compatibles con Word APA 7 / APASeventhEdition.xsl: ${WORD_APA_REFERENCE_TYPES}. Usa "JournalArticle" para revista academica con volumen/numero/paginas; "ArticleInAPeriodical" para periodico, revista no academica o blog periodico; "Book" para libro; "BookSection" para capitulo de libro editado; "ConferenceProceedings" para ponencia o actas; "Report" para informe, tesis o documento institucional; "InternetSite" para pagina web; "DocumentFromInternetSite" para documento web de organismo; "Patent" para patentes; "Case" para jurisprudencia/casos legales; "Film", "SoundRecording", "Performance", "Art" o "Interview" para materiales audiovisuales, arte, presentaciones o entrevistas; "ElectronicSource" para software, dataset o repositorio; "Misc" solo si no encaja en otra categoria. Si aplica, conserva metadata especifica como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version y numberVolumes.`;
+const REFERENCE_TYPE_INSTRUCTIONS = `Para cada referencia declarada explícitamente por el modelo (type:"Reference" o metadata.role/semanticRole:"reference") conserva texto, tipo visual y metadata que el modelo haya decidido. Cuando necesite interoperabilidad bibliográfica con Word APA 7 / APASeventhEdition.xsl, puede elegir metadata.type entre los SourceType disponibles: ${WORD_APA_REFERENCE_TYPES}. La categoría se decide por la evidencia completa de la fuente, no por una lista de palabras, URL, puntuación o heurística del runtime. Si no puede determinarla con seguridad, conserva los datos y usa "Misc" junto con metadata.role:"reference"; Word lo exportará sin reinterpretarlo. Conserva metadata específica como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version y numberVolumes solo cuando el modelo disponga de esos datos.`;
 
 type ApaBlock = {
     type: string;
@@ -306,9 +294,7 @@ function sanitizeMetadata(value: unknown): Record<string, unknown> {
 }
 
 function normalizeBlockType(rawType: unknown, _text: string): string {
-    const candidate = typeof rawType === 'string' ? rawType.trim() : '';
-    if (ALLOWED_BLOCK_TYPES.has(candidate)) return candidate;
-    return 'Unsupported';
+    return normalizeSemanticBlockType(rawType);
 }
 
 function normalizeBlockText(_type: string, text: string): string {
@@ -333,9 +319,18 @@ function normalizeApaBlocks(blocks: unknown[]): ApaBlock[] {
         const rawText = typeof blockRecord.text === 'string' ? blockRecord.text : '';
         const type = normalizeBlockType(blockRecord.type, rawText);
         const text = normalizeBlockText(type, rawText);
-        if (type === 'Unsupported') metadata.originalType = typeof blockRecord.type === 'string' ? blockRecord.type : 'unknown';
+        if (type === 'SemanticBlock' && !metadata.originalType) {
+            metadata.originalType = typeof blockRecord.type === 'string' ? blockRecord.type : 'unknown';
+        }
 
-        if (!text && !['TitlePage', 'Table', 'Figure', 'Reference'].includes(type)) continue;
+        const hasMetadataObject = Boolean(
+            blockRecord.metadata &&
+            typeof blockRecord.metadata === 'object' &&
+            !Array.isArray(blockRecord.metadata),
+        );
+        // Los bloques semánticos pueden ser metadata-only. No se descartan
+        // por no tener text si el modelo proporcionó metadata estructurada.
+        if (!text && !BLOCK_TYPES_ALLOWED_WITHOUT_TEXT.has(type) && !hasMetadataObject) continue;
 
         normalizedBlocks.push({ type, text, metadata });
     }
@@ -358,9 +353,9 @@ function _actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
     if (blocks.some((b) => b.type === 'Paragraph' && /^abstract\s*:/i.test(b.text))) return false;
     if (blocks.some((b) => b.type === 'Paragraph' && /(?:^|\s)[Ã¢â‚¬Â¢â€¢]\s+\S.*(?:\s[Ã¢â‚¬Â¢â€¢]\s+\S)/.test(b.text))) return false;
     if (blocks.some((b) => b.type === 'Paragraph' && /^\s*\|.+\|\s*\n\s*\|[-:\s|]+\|/m.test(b.text))) return false;
-    if (blocks.some((b) => b.type === 'Reference' && /^\s*\d+\.\s+/.test(b.text))) return false;
+    if (blocks.some((b) => isReferenceSemanticBlock(b) && /^\s*\d+\.\s+/.test(b.text))) return false;
     const refTexts = blocks
-        .filter((b) => b.type === 'Reference')
+        .filter(isReferenceSemanticBlock)
         .map((b) => b.text.trim().toLowerCase().slice(0, 80));
     if (new Set(refTexts).size < refTexts.length) return false;
     return true;
@@ -454,7 +449,7 @@ export async function POST(req: Request) {
                     ].join('\n\n');
 
                     const rawActorResult = await invokeModel(
-                        `Eres un editor estructural experto en estilo ${citationStyleProfile.promptLabel}. ${citationStyleProfile.promptRules} Detecta la estructura académica real del documento, excluye índices o tablas de contenido, no devuelvas HTML residual ni encabezados duplicados y responde estrictamente y solamente con un objeto JSON. No reescribas el cuerpo del documento salvo limpieza mínima de ruido estructural; tu trabajo es separar la estructura y preservar el contenido. Si existe portada académica, debes conservar todos sus datos visibles dentro de un único TitlePage: título, autores reales, afiliación completa, asignatura o materia, docente y fecha. No clasifiques al docente como autor. No confundas programa o facultad con la asignatura. ${citationStyle === 'apa7' ? REFERENCE_TYPE_INSTRUCTIONS : 'Para IEEE, usa Heading1 "References" y bloques Reference numerados [n]. Conserva metadata bibliográfica útil cuando exista.'}`,
+                        `Eres un editor estructural experto en estilo ${citationStyleProfile.promptLabel}. ${citationStyleProfile.promptRules} Detecta la estructura académica real del documento, pero conserva índices, tablas de contenido y cualquier otro contenido sustantivo salvo que el usuario pida retirarlos. No devuelvas HTML residual ni encabezados duplicados; responde estrictamente y solamente con un objeto JSON. No reescribas, resumas, elimines ni reordenes el cuerpo del documento salvo limpieza mínima de ruido inequívoco o la corrección específica solicitada; tu trabajo es separar la estructura y preservar el contenido y sus metadatos. Si existe portada, conserva todos sus datos visibles dentro de un único TitlePage cuando ese bloque sea semánticamente adecuado; no inventes campos ni clasifiques al docente como autor. ${citationStyle === 'apa7' ? REFERENCE_TYPE_INSTRUCTIONS : 'Para IEEE, cuando el modelo haya declarado referencias explícitas, usa citas numéricas [n] y presentación numerada bajo References si corresponde. Una referencia puede conservar cualquier tipo visual con metadata.role/semanticRole:"reference"; no la reetiquetes por palabras, URL, posición o puntuación.'}`,
                         prompt,
                         provider,
                         apiKey,
@@ -503,8 +498,8 @@ export async function POST(req: Request) {
 
                                 const verificationResult = await invokeModel(
                                     citationStyle === 'apa7'
-                                        ? `Eres un Agente Verificador APA estricto. Elimina ruido estructural, índices, HTML residual y duplicados; responde solamente con el objeto JSON auditado. No reescribas el cuerpo del documento salvo para corregir estructura, citas y referencias. Si hay TitlePage, verifica que incluya título, autores, afiliación, asignatura, docente y fecha. Verifica que cada bloque Reference tenga metadata.type compatible con Word APA 7. ${REFERENCE_TYPE_INSTRUCTIONS}`
-                                        : 'Eres un Agente Verificador IEEE estricto. Elimina ruido estructural, índices, HTML residual y duplicados; conserva el cuerpo y responde solamente con el objeto JSON auditado. Usa citas numéricas [n], referencias numeradas por primera aparición y Heading1 "References". No conviertas el documento a APA ni ordenes referencias alfabéticamente.',
+                                        ? `Eres un Agente Verificador APA cuidadoso. Corrige solo ruido estructural inequívoco, HTML residual o duplicados exactos; conserva índices, tablas de contenido y todo contenido sustantivo. Responde solamente con el objeto JSON auditado. No reescribas, resumas, elimines ni reordenes el cuerpo salvo para la corrección específica solicitada. Si hay TitlePage, verifica sus datos sin inventar campos. Para cada referencia explícitamente declarada, conserva el tipo visual y verifica metadata.type compatible con Word APA 7 solo cuando exista. ${REFERENCE_TYPE_INSTRUCTIONS}`
+                                        : 'Eres un Agente Verificador IEEE cuidadoso. Corrige solo ruido estructural inequívoco, HTML residual o duplicados exactos; conserva índices, tablas de contenido y todo contenido sustantivo. Responde solamente con el objeto JSON auditado. No reescribas, resumas, elimines ni reordenes el cuerpo salvo para la corrección solicitada. Usa citas numéricas [n] y referencias numeradas solo cuando el documento y la petición lo requieran. No conviertas el documento a APA ni ordenes referencias alfabéticamente.',
                                     verificationPrompt,
                                     provider,
                                     apiKey,
@@ -550,7 +545,7 @@ export async function POST(req: Request) {
                     return;
                 }
 
-                const referencesCount = allBlocks.filter(b => b.type === 'Reference').length;
+                const referencesCount = allBlocks.filter(isReferenceSemanticBlock).length;
                 let finalBlocks = allBlocks;
 
                 if (referencesCount > 0) {
@@ -558,7 +553,7 @@ export async function POST(req: Request) {
                         sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
                         finalBlocks = await withTimeout(
                             () => Promise.all(allBlocks.map(async (block) => {
-                                if (block.type === 'Reference' && block.metadata) {
+                                if (isReferenceSemanticBlock(block) && block.metadata) {
                                     return { ...block, metadata: await enrichReference(block.metadata) };
                                 }
                                 return block;

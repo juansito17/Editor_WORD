@@ -230,4 +230,55 @@ describe('parse-document route', () => {
             { type: 'Figure', text: '', metadata: { src: 'data:image/png;base64,ghi', title: 'standard figure description' } }
         ]);
     });
+
+    it('preserves document structure and leaves semantic interpretation to the model', async () => {
+        const JSZip = await import('jszip');
+        const zip = {
+            file: vi.fn((path: string) => path === 'word/document.xml'
+                ? { async: vi.fn().mockResolvedValue('<w:document>...</w:document>') }
+                : null),
+        };
+        vi.mocked(JSZip.default.loadAsync).mockResolvedValue(zip as any);
+
+        const mammoth = await import('mammoth');
+        vi.mocked(mammoth.extractRawText).mockResolvedValue({ value: 'Texto importado' } as any);
+        vi.mocked(mammoth.convertToHtml).mockResolvedValue({
+            value: '<p>Portada elegida por el usuario</p>' +
+                '<hr />' +
+                '<h1>Referencias</h1>' +
+                '<p>Este párrafo sigue siendo un párrafo aunque tenga un DOI https://doi.org/10.1234/example</p>' +
+                '<h2>Resumen</h2>' +
+                '<p>Este texto sigue siendo un párrafo, no un bloque Abstract.</p>' +
+                '<p>Tabla 1. Título proporcionado</p>' +
+                '<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>',
+        } as any);
+
+        const { POST } = await import('../src/app/api/parse-document/route');
+        const form = new FormData();
+        form.append('file', new File([new Uint8Array([1, 2, 3])], 'paper.docx', {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        }));
+
+        const response = await POST(new Request('http://localhost/api/parse-document', {
+            method: 'POST',
+            body: form,
+        }));
+        const payload = await response.json();
+
+        expect(response.status).toBe(200);
+        expect(payload.blocks).toEqual([
+            { type: 'Paragraph', text: 'Portada elegida por el usuario' },
+            { type: 'PageBreak' },
+            { type: 'Heading1', text: 'Referencias' },
+            { type: 'Paragraph', text: 'Este párrafo sigue siendo un párrafo aunque tenga un DOI https://doi.org/10.1234/example' },
+            { type: 'Heading2', text: 'Resumen' },
+            { type: 'Paragraph', text: 'Este texto sigue siendo un párrafo, no un bloque Abstract.' },
+            { type: 'Paragraph', text: 'Tabla 1. Título proporcionado' },
+            { type: 'Table', text: '| A | B |\n| --- | --- |\n| 1 | 2 |' },
+        ]);
+        expect(payload.blocks.some((block: { type: string }) => block.type === 'TitlePage')).toBe(false);
+        expect(payload.blocks.some((block: { type: string }) => block.type === 'Reference')).toBe(false);
+        expect(payload.blocks.some((block: { type: string }) => block.type === 'Abstract')).toBe(false);
+        expect(payload.blocks.every((block: { metadata?: { type?: unknown } }) => block.metadata?.type === undefined)).toBe(true);
+    });
 });

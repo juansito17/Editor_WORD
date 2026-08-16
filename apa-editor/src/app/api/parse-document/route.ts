@@ -239,166 +239,6 @@ function parseMammothHtmlToBlocks(html: string): ParsedBlock[] {
     return blocks;
 }
 
-// ── Structural normalization ──────────────────────────────────────────────────
-
-function normalizeCoverPage(blocks: ParsedBlock[]): ParsedBlock[] {
-    const firstPageBreakIdx = blocks.findIndex(b => b.type === 'PageBreak');
-    if (firstPageBreakIdx === -1 || firstPageBreakIdx >= 20) return blocks;
-    const cover = blocks.slice(0, firstPageBreakIdx).filter(b => b.text && b.text.trim());
-    if (cover.length === 0 || cover.length > 10) return blocks;
-    const stripMd = (s: string) => s.replace(/\*\*/g, '').replace(/\*/g, '').trim();
-    const getT = (idx: number) => stripMd(cover[idx]?.text || '');
-    const titleMetadata = {
-        title: getT(0),
-        author: getT(1),
-        affiliation: getT(2),
-        course: getT(3),
-        instructor: getT(4),
-        date: getT(5),
-    };
-    return [{ type: 'TitlePage', metadata: titleMetadata }, ...blocks.slice(firstPageBreakIdx)];
-}
-
-function mergeTableTitles(blocks: ParsedBlock[]): ParsedBlock[] {
-    const result = [...blocks];
-    for (let i = 0; i < result.length; i++) {
-        if (result[i].type === 'Table' && i >= 1) {
-            const p1 = result[i - 1];
-            const p2 = i >= 2 ? result[i - 2] : null;
-            let title = '', count = 0;
-            if (p2 && /^\**_*(Tabla|Table)\**_*\s*\d+/i.test(p2.text?.trim() || '')) {
-                title = p1.text || '';
-                count = 2;
-            } else if (/^\**_*(Tabla|Table)\**_*\s*\d+/i.test(p1.text?.trim() || '')) {
-                title = (p1.text || '').replace(/^\**_*(Tabla|Table)\**_*\s*\d+\s*[.:\-]?\s*/i, '').trim();
-                count = 1;
-            }
-            if (count > 0) {
-                result[i] = { ...result[i], metadata: { ...result[i].metadata, title } };
-                result.splice(i - count, count);
-                i -= count;
-            }
-        }
-    }
-    return result;
-}
-
-// ── Reference metadata parsing ────────────────────────────────────────────────
-
-function parseReferenceMetadata(text: string): Record<string, string> {
-    const meta: Record<string, string> = {};
-    const clean = text.replace(/\*\*/g, '').replace(/\*/g, '').trim();
-
-    // Year
-    const yearMatch = clean.match(/\((\d{4}[a-z]?(?:,\s*[A-Za-z]+\.?\s*\d+)?)\)/);
-    if (yearMatch) meta.year = yearMatch[1].match(/\d{4}/)?.[0] ?? yearMatch[1];
-
-    // DOI
-    const doiMatch = clean.match(/https?:\/\/doi\.org\/(10\.[^\s,;]+)/i) ||
-                     clean.match(/\bdoi[:\s]+(10\.[^\s,;]+)/i);
-    if (doiMatch) meta.doi = doiMatch[1].replace(/[.,;)]$/, '');
-
-    // URL (non-DOI)
-    if (!meta.doi) {
-        const urlMatch = clean.match(/(https?:\/\/|www\.)(?!doi\.org)[^\s,;]+/i);
-        if (urlMatch) meta.url = urlMatch[0].replace(/[.,;)]$/, '');
-    }
-
-    // Author — everything before the year parenthesis
-    if (yearMatch) {
-        const yearPos = clean.indexOf(yearMatch[0]);
-        const beforeYear = clean.slice(0, yearPos).replace(/\.$/, '').trim();
-        if (beforeYear) meta.author = beforeYear;
-    }
-
-    // Title — text between closing year paren and next period+space or end
-    if (yearMatch) {
-        const yearEnd = clean.indexOf(yearMatch[0]) + yearMatch[0].length;
-        const afterYear = clean.slice(yearEnd).replace(/^\.\s*/, '').trim();
-        // Title ends at first '. ' (start of journal/publisher info) or italic marker
-        const titleEndMatch = afterYear.match(/^(.+?)\.\s+(?=[A-ZÁÉÍÓÚÑ*])/);
-        if (titleEndMatch) {
-            meta.title = titleEndMatch[1].trim();
-        } else if (afterYear) {
-            meta.title = afterYear.split('\n')[0].trim();
-        }
-    }
-
-    // Volume(Issue), pages — pattern like 12(3), 45-67
-    const volIssueMatch = clean.match(/\b(\d+)\((\d+)\),?\s*([\d\u2013\-]+)/);
-    if (volIssueMatch) {
-        meta.volume = volIssueMatch[1];
-        meta.issue = volIssueMatch[2];
-        meta.pages = volIssueMatch[3];
-    } else {
-        // Pages without volume/issue
-        const pagesMatch = clean.match(/,\s*(pp?\.\s*)?([\d\u2013\-]+)\./);
-        if (pagesMatch) meta.pages = pagesMatch[2];
-    }
-
-    // Type heuristics
-    if (meta.doi || volIssueMatch) {
-        meta.type = 'journal';
-    } else if (meta.url) {
-        meta.type = 'website';
-    } else {
-        meta.type = 'book';
-    }
-
-    return meta;
-}
-
-// ── Section classification ────────────────────────────────────────────────────
-
-const HEADING_TYPES = new Set(['Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5']);
-
-function classifySections(blocks: ParsedBlock[]): ParsedBlock[] {
-    const result = [...blocks];
-    let inReferences = false;
-    let inAbstract = false;
-
-    for (let i = 0; i < result.length; i++) {
-        const block = result[i];
-        if (!block) continue;
-
-        const rawText = (block.text || '').replace(/\*\*/g, '').replace(/\*/g, '').trim();
-
-        if (HEADING_TYPES.has(block.type)) {
-            const isRef = /^(referencias?|references?|bibliograf[ií]a|bibliography)$/i.test(rawText);
-            const isAbs = /^(resumen|abstract|keywords?|palabras\s+clave)$/i.test(rawText);
-            inReferences = isRef;
-            inAbstract = isAbs && !isRef;
-            continue;
-        }
-
-        if (!block.text?.trim()) continue;
-
-        if (inReferences && (block.type === 'Paragraph' || block.type === 'ListItem')) {
-            // Only classify as Reference if it looks like a reference (has year-like pattern or DOI/URL)
-            const looksLikeRef = /\(\d{4}[a-z]?\)/.test(rawText) ||
-                                 /(https?:\/\/|www\.)/.test(rawText) ||
-                                 /\bdoi[:\s]/i.test(rawText) ||
-                                 (rawText.length > 30 && /(https?:\/\/|www\.)/.test(rawText)) ||
-                                 rawText.length > 50;
-            if (looksLikeRef) {
-                result[i] = {
-                    type: 'Reference',
-                    text: block.text,
-                    metadata: parseReferenceMetadata(block.text),
-                };
-                continue;
-            }
-        }
-
-        if (inAbstract && block.type === 'Paragraph') {
-            result[i] = { type: 'Abstract', text: block.text };
-            inAbstract = false; // Only first paragraph is the abstract body
-        }
-    }
-
-    return result;
-}
-
 // ── Comment marker cleanup ────────────────────────────────────────────────────
 
 function cleanCommentMarkers(blocks: ParsedBlock[]): ParsedBlock[] {
@@ -427,20 +267,14 @@ function cleanCommentMarkers(blocks: ParsedBlock[]): ParsedBlock[] {
 // ── Full post-processing pipeline ─────────────────────────────────────────────
 
 function postProcessBlocks(blocks: ParsedBlock[]): ParsedBlock[] {
-    let result = blocks;
-    result = normalizeCoverPage(result);
-    result = mergeTableTitles(result);
-    result = classifySections(result);
-    // Strip all PageBreak blocks: normalizeCoverPage already used them to detect the cover page,
-    // and Word's embedded auto-page-breaks (lastRenderedPageBreak) create half-full pages in the
-    // canvas. The canvas re-paginates the content via its own height-based algorithm.
-    result = result.filter(b => b.type !== 'PageBreak');
-    result = result.map(block => ({
+    // Parsing is intentionally loss-preserving. The document's explicit structure
+    // (including page breaks) is retained; semantic interpretation belongs to the
+    // model/tools after import, where the user can accept or revise it.
+    return blocks.map(block => ({
         ...block,
         text: typeof block.text === 'string' ? repairMojibake(block.text) : block.text,
         metadata: normalizeMetadataStrings(block.metadata),
     }));
-    return result;
 }
 
 // ── Main handler ──────────────────────────────────────────────────────────────

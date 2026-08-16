@@ -1,3 +1,5 @@
+import { isReferenceSemanticBlock } from './semanticBlockType';
+
 type CitationReference = {
     author: string;
     year: string;
@@ -302,10 +304,27 @@ function getReferenceCitationAliases(ref: CitationReference): string[] {
 
 function buildReferenceIndex(blocks: any[]): Map<string, CitationReference> {
     const index = new Map<string, CitationReference>();
+    const ambiguousAuthorAliases = new Set<string>();
+
+    // The author-only key is only safe when it identifies one reference. If
+    // several works share the same author, an unsuffixed citation must not be
+    // resolved to whichever reference happened to be indexed last.
+    const setUniqueAuthorAlias = (alias: string, ref: CitationReference): void => {
+        if (ambiguousAuthorAliases.has(alias)) return;
+        const existing = index.get(alias);
+        if (!existing) {
+            index.set(alias, ref);
+            return;
+        }
+        if (existing.blockIndex !== ref.blockIndex) {
+            index.delete(alias);
+            ambiguousAuthorAliases.add(alias);
+        }
+    };
 
     blocks
         .forEach((block, blockIndex) => {
-            if (block?.type !== 'Reference') return;
+            if (!isReferenceSemanticBlock(block)) return;
             
             const referenceIdentity = getReferenceAuthorAndYear(block);
             let author = referenceIdentity.author;
@@ -340,7 +359,7 @@ function buildReferenceIndex(blocks: any[]): Map<string, CitationReference> {
                 index.set(`${normalizedAlias}_${normYear}`, ref);
                 if (altNormYear) index.set(`${normalizedAlias}_${altNormYear}`, ref);
                 if (baseNormYear !== normYear) index.set(`${normalizedAlias}_${baseNormYear}`, ref);
-                index.set(normalizedAlias, ref);
+                setUniqueAuthorAlias(normalizedAlias, ref);
             });
         });
 
@@ -1005,7 +1024,7 @@ export type UnusedReferencesResult = {
 export function findUnusedReferences(blocks: any[]): UnusedReferencesResult {
     const refBlocks = blocks
         .map((block, index) => ({ block, index }))
-        .filter(({ block }) => block?.type === 'Reference');
+        .filter(({ block }) => isReferenceSemanticBlock(block));
 
     if (refBlocks.length === 0) {
         return { unusedReferences: [], totalReferences: 0 };

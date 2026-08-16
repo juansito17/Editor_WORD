@@ -119,6 +119,7 @@ export function selectSkillByTriggers(message: string, skills: Skill[]): Skill |
     const msgLower = message.toLowerCase();
     let bestSkill: Skill | undefined;
     let bestScore = 0;
+    let bestSpecificity = 0;
 
     for (const skill of skills) {
         const triggers = skill.metadata.triggers;
@@ -127,13 +128,21 @@ export function selectSkillByTriggers(message: string, skills: Skill[]): Skill |
         if (skill.metadata.role === 'main_editor') continue;
 
         let score = 0;
+        let specificity = 0;
         for (const trigger of triggers) {
-            if (msgLower.includes(trigger.toLowerCase())) {
+            const normalizedTrigger = trigger.trim().toLowerCase();
+            if (normalizedTrigger && msgLower.includes(normalizedTrigger)) {
                 score++;
+                // When two skills match the same number of triggers, prefer
+                // the one that matched the more specific phrase. This keeps a
+                // request such as "IEEE 830" from being routed to the generic
+                // IEEE citation-style skill merely because it is loaded first.
+                specificity += normalizedTrigger.length;
             }
         }
-        if (score > bestScore) {
+        if (score > bestScore || (score === bestScore && specificity > bestSpecificity)) {
             bestScore = score;
+            bestSpecificity = specificity;
             bestSkill = skill;
         }
     }

@@ -1,5 +1,6 @@
 import { normalizeCitationStyle, type CitationStyle } from './citationStyle';
 import { getBlockSearchTexts } from './formatValidation';
+import { isReferenceSemanticBlock } from './semanticBlockType';
 
 const IEEE_PREFIX_RE = /^\s*\[(\d+)\]\s*/;
 const IEEE_RANGE_SEPARATOR_RE = /[-\u2013\u2014]/;
@@ -59,7 +60,7 @@ export function collectIeeeCitationNumbers(blocks: any[]): number[] {
     const seen = new Set<number>();
     const ordered: number[] = [];
     for (const block of Array.isArray(blocks) ? blocks : []) {
-        if (block?.type === 'Reference') continue;
+        if (isReferenceSemanticBlock(block)) continue;
         for (const text of getBlockSearchTexts(block)) {
             for (const value of getCitationNumbersFromText(text)) {
                 if (value > 0 && !seen.has(value)) {
@@ -95,7 +96,7 @@ export function auditIeeeReferenceConsistency(blocks: any[]): {
     const seen = new Set<number>();
 
     for (const block of Array.isArray(blocks) ? blocks : []) {
-        if (block?.type !== 'Reference') continue;
+        if (!isReferenceSemanticBlock(block)) continue;
         const text = typeof block.text === 'string' ? block.text : '';
         const number = Number(text.match(IEEE_PREFIX_RE)?.[1] ?? block?.metadata?.ieeeNumber);
         if (!Number.isFinite(number) || number <= 0) continue;
@@ -155,7 +156,7 @@ function getAuthorDateKey(value: unknown): string {
 export function convertUnambiguousAuthorDateCitations(blocks: any[]): any[] {
     const candidates = new Map<string, number[]>();
     for (const block of Array.isArray(blocks) ? blocks : []) {
-        if (block?.type !== 'Reference') continue;
+        if (!isReferenceSemanticBlock(block)) continue;
         const number = getReferenceExplicitNumber(block);
         const year = String(block?.metadata?.year ?? '').match(/\d{4}/)?.[0];
         const author = block?.metadata?.author ?? block?.metadata?.authors?.[0]?.last ?? '';
@@ -180,7 +181,7 @@ export function convertUnambiguousAuthorDateCitations(blocks: any[]): any[] {
     };
 
     return blocks.map(block => {
-        if (block?.type === 'Reference') return block;
+        if (isReferenceSemanticBlock(block)) return block;
         const nextText = typeof block?.text === 'string' ? replace(block.text) : block?.text;
         const metadata = block?.metadata && typeof block.metadata === 'object' ? { ...block.metadata } : block?.metadata;
         if (metadata && typeof metadata === 'object') {
@@ -195,7 +196,7 @@ export function convertUnambiguousAuthorDateCitations(blocks: any[]): any[] {
 /** Renumbers references by first citation appearance and rewrites all body citations. */
 export function applyIeeeReferenceNumbering(blocks: any[], citationStyle: CitationStyle = 'ieee'): any[] {
     if (normalizeCitationStyle(citationStyle) !== 'ieee' || !Array.isArray(blocks)) return blocks;
-    const references = blocks.map((block, index) => ({ block, index })).filter(item => item.block?.type === 'Reference');
+    const references = blocks.map((block, index) => ({ block, index })).filter(item => isReferenceSemanticBlock(item.block));
     if (references.length === 0) return blocks.map(block => replaceBlockCitationFields(block, new Map()));
 
     const citedNumbers = collectIeeeCitationNumbers(blocks);
@@ -230,7 +231,7 @@ export function applyIeeeReferenceNumbering(blocks: any[], citationStyle: Citati
 
     let referenceCursor = 0;
     const renumbered = blocks.map((block) => {
-        if (block?.type === 'Reference') return numberedReferences[referenceCursor++];
+        if (isReferenceSemanticBlock(block)) return numberedReferences[referenceCursor++];
         return replaceBlockCitationFields(block, numberMap);
     });
     return convertUnambiguousAuthorDateCitations(renumbered);

@@ -421,8 +421,8 @@ describe('applyOps - busqueda tolerante con coma decimal', () => {
     });
 });
 
-describe('applyOps - preserva bibliografia final', () => {
-    it('reubica inserciones no-Reference antes de Referencias cuando el modelo intenta agregarlas al final absoluto', async () => {
+describe('applyOps - preserva decisiones de ubicación del modelo', () => {
+    it('conserva una inserción no-Reference en la posición que eligió el modelo', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
@@ -441,16 +441,15 @@ describe('applyOps - preserva bibliografia final', () => {
             'Heading1',
             'Paragraph',
             'Heading1',
-            'Heading1',
             'Reference',
+            'Heading1',
         ]);
-        expect(result.blocks[2].text).toBe('Plan de mercadeo');
-        expect(result.blocks[3].text).toBe('Referencias');
+        expect(result.blocks[4].text).toBe('Plan de mercadeo');
         expect(result.appliedCount).toBe(1);
         expect(result.warnings).toHaveLength(0);
     });
 
-    it('preserva el orden de varias inserciones no-Reference reubicadas antes de Referencias', async () => {
+    it('preserva el orden y la posición elegidos para varias inserciones', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
@@ -467,14 +466,14 @@ describe('applyOps - preserva bibliografia final', () => {
         expect(result.blocks.map(block => block.text)).toEqual([
             'Cuerpo',
             'Contenido previo.',
-            'Plan de mercadeo',
-            'Estrategias de precio',
             'Referencias',
             'Autor, A. (2024). Fuente. https://example.com',
+            'Plan de mercadeo',
+            'Estrategias de precio',
         ]);
     });
 
-    it('mantiene nuevas referencias al final absoluto de la bibliografia', async () => {
+    it('conserva una referencia nueva en la posición elegida por el modelo', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Paragraph', text: 'Contenido previo.' },
@@ -488,10 +487,10 @@ describe('applyOps - preserva bibliografia final', () => {
             block: { type: 'Reference', text: 'Autor, B. (2025). Otra fuente. https://example.org' },
         }]);
 
-        expect(result.blocks.at(-1)?.text).toBe('Autor, B. (2025). Otra fuente. https://example.org');
+        expect(result.blocks[1]?.text).toBe('Autor, B. (2025). Otra fuente. https://example.org');
     });
 
-    it('rechaza nuevas referencias sin URL ni DOI', async () => {
+    it('conserva referencias impresas sin URL ni DOI y emite una advertencia', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Paragraph', text: 'Contenido previo.' },
@@ -505,9 +504,9 @@ describe('applyOps - preserva bibliografia final', () => {
             block: { type: 'Reference', text: 'Kotler, P., & Keller, K. L. (2016). Marketing management. Pearson.' },
         }]);
 
-        expect(result.blocks).toHaveLength(3);
-        expect(result.appliedCount).toBe(0);
-        expect(result.warnings.join(' ')).toContain('URL http(s) ni DOI');
+        expect(result.blocks).toHaveLength(4);
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings.join(' ')).toContain('no tiene URL o DOI verificable');
     });
 
     it('permite nuevas referencias con DOI', async () => {
@@ -529,7 +528,7 @@ describe('applyOps - preserva bibliografia final', () => {
         expect(result.warnings).toHaveLength(0);
     });
 
-    it('rechaza insertar una referencia duplicada por DOI', async () => {
+    it('preserva una inserción duplicada explícita y la advierte', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const referenceText = 'Valencia Orozco, C. H., Bedoya Bedoya, M. R., & Ocampo Parias, B. S. (2023). Conflictos en plataformas digitales: precariedad laboral y accion colectiva de los trabajadores de Rappi en Colombia. *Estudios Socio-Juridicos, 26*(1), 1-32. https://doi.org/10.12804/revistas.urosario.edu.co/sociojuridicos/a.13427';
         const original = [
@@ -544,12 +543,12 @@ describe('applyOps - preserva bibliografia final', () => {
             block: { type: 'Reference', text: referenceText },
         }]);
 
-        expect(result.blocks.filter(block => block.type === 'Reference')).toHaveLength(1);
-        expect(result.appliedCount).toBe(0);
-        expect(result.warnings.join(' ')).toContain('duplica una referencia existente');
+        expect(result.blocks.filter(block => block.type === 'Reference')).toHaveLength(2);
+        expect(result.appliedCount).toBe(1);
+        expect(result.warnings.join(' ')).toContain('posible referencia duplicada');
     });
 
-    it('patch_text_all sin type no modifica bloques Reference', async () => {
+    it('patch_text_all sin type puede modificar referencias cuando el modelo lo solicita', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Paragraph', text: 'Cita antigua en el cuerpo.' },
@@ -563,7 +562,7 @@ describe('applyOps - preserva bibliografia final', () => {
         }]);
 
         expect(result.blocks[0].text).toBe('Cita nueva en el cuerpo.');
-        expect(result.blocks[1].text).toBe('Cita antigua. (2024). Fuente. https://example.com');
+        expect(result.blocks[1].text).toBe('Cita nueva. (2024). Fuente. https://example.com');
     });
 
     it('patch_text_all con type Reference puede modificar referencias explicitamente', async () => {
@@ -584,7 +583,7 @@ describe('applyOps - preserva bibliografia final', () => {
         expect(result.blocks[1].text).toBe('Cita nueva. (2024). Fuente. https://example.com');
     });
 
-    it('rechaza patch_text que elimina la URL o DOI de una referencia existente', async () => {
+    it('advierte pero aplica patch_text que elimina el localizador de una referencia por decisión del modelo', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable. https://example.com/fuente' },
@@ -597,12 +596,12 @@ describe('applyOps - preserva bibliografia final', () => {
             replace: '',
         }]);
 
-        expect(result.blocks[0].text).toBe('Autor, A. (2024). Fuente verificable. https://example.com/fuente');
-        expect(result.appliedCount).toBe(0);
+        expect(result.blocks[0].text).toBe('Autor, A. (2024). Fuente verificable.');
+        expect(result.appliedCount).toBe(1);
         expect(result.warnings.join(' ')).toContain('URL o DOI');
     });
 
-    it('rechaza modify que degrada una referencia existente quitando su localizador', async () => {
+    it('advierte pero aplica modify que quita el localizador de una referencia por decisión del modelo', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable. https://example.com/fuente' },
@@ -614,12 +613,12 @@ describe('applyOps - preserva bibliografia final', () => {
             block: { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable.' },
         }]);
 
-        expect(result.blocks[0].text).toContain('https://example.com/fuente');
-        expect(result.appliedCount).toBe(0);
+        expect(result.blocks[0].text).not.toContain('https://example.com/fuente');
+        expect(result.appliedCount).toBe(1);
         expect(result.warnings.join(' ')).toContain('URL o DOI');
     });
 
-    it('move no deja bloques Reference antes del cuerpo del documento', async () => {
+    it('conserva un move de Reference antes del cuerpo cuando el modelo lo solicita', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
@@ -631,11 +630,11 @@ describe('applyOps - preserva bibliografia final', () => {
 
         const result = applyOps(original, [{ op: 'move', from: 4, to: 0 }]);
 
-        expect(result.blocks.slice(0, 3).map(block => block.type)).toEqual(['Heading1', 'Paragraph', 'Heading1']);
-        expect(result.blocks.at(-1)?.text).toBe('Autor, B. (2025). Fuente. https://example.com/b');
+        expect(result.blocks[0]?.type).toBe('Reference');
+        expect(result.blocks[0]?.text).toBe('Autor, B. (2025). Fuente. https://example.com/b');
     });
 
-    it('move reubica bloques no-Reference antes de la bibliografia final', async () => {
+    it('conserva un move no-Reference después de la bibliografía si el modelo lo solicita', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
@@ -647,9 +646,9 @@ describe('applyOps - preserva bibliografia final', () => {
 
         const result = applyOps(original, [{ op: 'move', from: 1, to: 5 }]);
 
-        expect(result.blocks.at(-1)?.type).toBe('Reference');
-        expect(result.blocks[2].text).toBe('Contenido.');
-        expect(result.blocks[3].text).toBe('Referencias');
+        expect(result.blocks.at(-1)?.type).toBe('Paragraph');
+        expect(result.blocks.at(-1)?.text).toBe('Contenido.');
+        expect(result.blocks[2].text).toBe('Referencias');
     });
 
     it('sort_references ordena alfabeticamente la bibliografia conservando los bloques originales', async () => {

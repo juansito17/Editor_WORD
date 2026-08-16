@@ -41,7 +41,7 @@ describe('enrichReference', () => {
         expect(enriched.pages).toBe('11-19');
     });
 
-    it('should map missing type from CrossRef when possible', async () => {
+    it('preserves an undecided model type and exposes the raw CrossRef type as evidence', async () => {
         vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
             message: {
                 items: [
@@ -61,7 +61,8 @@ describe('enrichReference', () => {
             title: 'Emissions Gap Report 2023',
         });
 
-        expect(enriched.type).toBe('Report');
+        expect(enriched.type).toBeUndefined();
+        expect(enriched.crossrefType).toBe('report');
         expect(enriched.publisher).toBe('UNEP');
         expect(enriched.year).toBe('2023');
     });
@@ -90,8 +91,10 @@ describe('enrichReference', () => {
         expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('should skip CrossRef lookup for report references without doi', async () => {
-        const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    it('keeps a model-selected report type while allowing a CrossRef lookup', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+            message: { items: [] },
+        }), { status: 200 }));
 
         const original = {
             type: 'Report',
@@ -104,7 +107,7 @@ describe('enrichReference', () => {
         const enriched = await enrichReference(original);
 
         expect(enriched).toEqual(original);
-        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(fetchSpy).toHaveBeenCalledOnce();
     });
 
     it('should reject weak CrossRef matches that conflict with the original reference', async () => {

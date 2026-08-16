@@ -6,6 +6,7 @@ import { convertUnambiguousAuthorDateCitations, correctIeeeInTextCitations } fro
 import { createProvider } from '@/lib/llm/factory';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [...GEMINI_REST_MODEL_OPTIONS];
 
@@ -56,6 +57,64 @@ function countNetModifiedBlocks(previousBlocks: any[], nextBlocks: any[]): numbe
         const previous = previousBlocks[index];
         return JSON.stringify(block ?? null) === JSON.stringify(previous ?? null) ? count : count + 1;
     }, 0);
+}
+
+type ApaCitationPart = {
+    authorKey: string;
+    year: string;
+    suffix: string;
+};
+
+function normalizeApaCitationAuthor(value: string): string {
+    return value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLocaleLowerCase();
+}
+
+function extractApaCitationParts(text: string): ApaCitationPart[] {
+    const parts: ApaCitationPart[] = [];
+    const parentheticalRe = /\(([^()]*)\)/g;
+    let parenthetical: RegExpExecArray | null;
+
+    while ((parenthetical = parentheticalRe.exec(text)) !== null) {
+        for (const rawPart of parenthetical[1].split(';')) {
+            const match = rawPart.trim().match(/^(.+?),\s*(\d{4})([a-z])?\b/i);
+            if (!match) continue;
+
+            const authorKey = normalizeApaCitationAuthor(match[1]);
+            if (!authorKey) continue;
+            parts.push({
+                authorKey,
+                year: match[2],
+                suffix: (match[3] ?? '').toLowerCase(),
+            });
+        }
+    }
+
+    return parts;
+}
+
+/**
+ * AI citation updates are allowed to improve spacing and author formatting,
+ * but they must never erase APA's disambiguating year suffixes. Returning
+ * true causes the whole unsafe block update to be discarded; the local pass
+ * has already produced the safe baseline for that block.
+ */
+function removesApaYearSuffix(previousText: string, nextText: string): boolean {
+    const previousParts = extractApaCitationParts(previousText).filter(part => part.suffix);
+    if (previousParts.length === 0) return false;
+
+    const nextParts = extractApaCitationParts(nextText);
+    return previousParts.some(previousPart => {
+        const sameCitation = nextParts.filter(part =>
+            part.authorKey === previousPart.authorKey && part.year === previousPart.year
+        );
+        return sameCitation.some(part => !part.suffix) && !sameCitation.some(part => part.suffix === previousPart.suffix);
+    });
 }
 
 type InvokeCitationAiInput = {
@@ -133,7 +192,7 @@ function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[];
 
     const references = blocks
         .map((block, index) => ({ block, index }))
-        .filter(({ block }) => block?.type === 'Reference')
+        .filter(({ block }) => isReferenceSemanticBlock(block))
         .map(({ block, index }) => ({
             blockIndex: index,
             text: String(block.text ?? ''),
@@ -232,9 +291,15 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string, citationStyl
         'No inventes referencias ni autores.',
     ].join('\n'));
 
+    const apaSuffixProtection = [
+        'REGLA INNEGOCIABLE SOBRE SUFIJOS APA: si las referencias finales distinguen obras del mismo autor y año con 2026a, 2026b, etc., las citas intratextuales deben conservar exactamente esos sufijos unidos al año.',
+        'Nunca conviertas 2026a o 2026b en 2026. Si una cita sin sufijo es ambigua, déjala intacta y repórtala; no elijas arbitrariamente una de las referencias.',
+    ].join('\n');
+
     return [
         `Estilo activo: ${styleProfile.label}\n${styleProfile.promptRules}`,
         instructions,
+        apaSuffixProtection,
         userMessage ? `Solicitud del usuario: ${userMessage}` : '',
         'Contexto del documento para revisar:',
         JSON.stringify(context),
@@ -345,8 +410,15 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
         ? parsed.updates.filter(update => Number.isInteger(update?.blockIndex) && typeof update?.newText === 'string')
         : [];
 
+    const safeUpdates = updates.filter(update => {
+        const baselineBlock = pureResult.blocks[update.blockIndex];
+        if (!TEXT_BLOCK_TYPES.has(baselineBlock?.type) || typeof baselineBlock?.text !== 'string') return true;
+        return !removesApaYearSuffix(baselineBlock.text, update.newText);
+    });
+    const rejectedSuffixUpdates = updates.length - safeUpdates.length;
+
     const updatedBlocks = pureResult.blocks.map((block, index) => {
-        const update = updates.find(item => item.blockIndex === index);
+        const update = safeUpdates.find(item => item.blockIndex === index);
         if (!update) return block;
         if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') return block;
         if (update.newText === block.text) return block;
@@ -367,11 +439,16 @@ export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput):
 
     return {
         blocks: normalized.blocks,
-        explanation: parsed.explanation?.trim() || (netModifiedBlocks > 0
-            ? `La IA revisó las citas intratextuales y aplicó cambios en ${netModifiedBlocks} bloque${netModifiedBlocks === 1 ? '' : 's'}.`
-            : 'La IA revisó las citas intratextuales y no detectó cambios seguros para aplicar.'),
+        explanation: [
+            parsed.explanation?.trim() || (netModifiedBlocks > 0
+                ? `La IA revisó las citas intratextuales y aplicó cambios en ${netModifiedBlocks} bloque${netModifiedBlocks === 1 ? '' : 's'}.`
+                : 'La IA revisó las citas intratextuales y no detectó cambios seguros para aplicar.'),
+            rejectedSuffixUpdates > 0
+                ? `Se descartó ${rejectedSuffixUpdates} cambio de IA porque eliminaba un sufijo APA necesario del año.`
+                : '',
+        ].filter(Boolean).join(' '),
         modifiedBlocks: netModifiedBlocks,
-        updates,
+        updates: safeUpdates,
     };
 }
 

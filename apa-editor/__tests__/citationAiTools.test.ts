@@ -60,6 +60,35 @@ describe('citationAiTools', () => {
         expect(generateContentMock).toHaveBeenCalledTimes(1);
     });
 
+    it('should reject AI updates that remove APA year disambiguation suffixes', async () => {
+        generateContentMock.mockResolvedValue({
+            text: JSON.stringify({
+                explanation: 'La IA corrigió los espacios de las citas.',
+                updates: [
+                    {
+                        blockIndex: 0,
+                        newText: 'La organización publicó ambos informes (El País, 2026; El País, 2026).',
+                        reason: 'Normalicé el espacio antes del año.',
+                    },
+                ],
+            }),
+        });
+
+        const result = await runCitationCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'La organización publicó ambos informes (El País, 2026a; El País, 2026b).' },
+                { type: 'Reference', metadata: { author: 'El País', year: '2026a' }, text: 'El País. (2026a). Informe inicial.' },
+                { type: 'Reference', metadata: { author: 'El País', year: '2026b' }, text: 'El País. (2026b). Informe final.' },
+            ],
+            provider: 'gemini-cli',
+            userMessage: 'corrige únicamente los espacios de las citas',
+        });
+
+        expect(result.blocks[0].text).toBe('La organización publicó ambos informes (El País, 2026a; El País, 2026b).');
+        expect(result.updates).toHaveLength(0);
+        expect(result.explanation).toContain('descartó');
+    });
+
     it('should normalize narrative citations to english after AI correction', async () => {
         generateContentMock.mockResolvedValue({
             text: JSON.stringify({

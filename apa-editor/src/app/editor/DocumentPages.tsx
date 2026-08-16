@@ -28,7 +28,6 @@ interface DocumentPagesProps {
     index: number,
     tableNum?: number,
     figureNum?: number,
-    autoRefHeading?: boolean,
     diffPrevText?: string,
   ) => React.ReactNode;
   onSelectComment: (comment: Comment) => void;
@@ -76,7 +75,7 @@ export function DocumentPages({
   const isIeee = citationStyleLabel.toLowerCase() === 'ieee';
   const titlePageMetadata = result?.blocks?.find((block: any) => block.type === 'TitlePage')?.metadata ?? {};
   const runningHead = !isIeee && apaPaperType === 'professional'
-    ? String(titlePageMetadata.runningHead ?? titlePageMetadata.title ?? '').trim().toUpperCase().slice(0, 50)
+    ? String(titlePageMetadata.runningHead ?? '').trim().toUpperCase().slice(0, 50)
     : '';
   if (!result?.blocks) {
     return (
@@ -114,19 +113,6 @@ export function DocumentPages({
       figureCount += 1;
       figureNumByIdx.set(index, figureCount);
     }
-  }
-
-  const refsHeadingRegex = /^(referencias|references|bibliografia|bibliography)$/i;
-  let firstRefGlobalIdx = -1;
-  for (let index = 0; index < result.blocks.length; index += 1) {
-    if (result.blocks[index].type !== 'Reference') continue;
-    const prev = index > 0 ? result.blocks[index - 1] : null;
-    const prevIsRefHeading =
-      prev &&
-      ['Heading1', 'Title'].includes(prev.type) &&
-      refsHeadingRegex.test((prev.text || '').trim());
-    if (!prevIsRefHeading) firstRefGlobalIdx = index;
-    break;
   }
 
   const headerBlock = result.blocks.find((block: any) => block.type === 'HeaderImage');
@@ -319,7 +305,6 @@ export function DocumentPages({
                           index,
                           tableNumByIdx.get(globalIdx),
                           figureNumByIdx.get(globalIdx),
-                          globalIdx === firstRefGlobalIdx && !block._isContinuation,
                           isHighlighted ? changedBlockTexts.get(globalIdx) : undefined,
                         )}
                       </div>

@@ -21,6 +21,7 @@ import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupCont
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export type SingleLoopEditDocumentResult = {
     blocks: any[];
@@ -64,14 +65,14 @@ export function handleSingleLoopEditDocument(params: {
         params.warn(`[single-loop edit_document] ${riskyRewrite}`);
         const bibliographyRepairHint = [
             'No intentes restaurar, ordenar o convertir una bibliografia con delete+insert masivo.',
-            'Si las fuentes finales estan como ListItem o parrafos bibliograficos, llama correct_references para convertirlas y normalizarlas como bloques Reference conservando los bloques originales.',
+            'Si las fuentes finales usan otro tipo visual, conserva ese tipo. Declara metadata.role o metadata.semanticRole como "reference" solo cuando el modelo determine explícitamente que cumplen ese rol, y luego usa correct_references para revisar su contenido.',
             'Si ya leiste un bloque concreto y solo debes cambiarlo, usa modify sobre ese indice exacto o patch_text puntual.',
-            'Despues de tener bloques Reference finales, usa correct_in_text_citations para ajustar las citas intratextuales.',
+            'Después de tener bloques de referencia explícitamente declarados, usa correct_in_text_citations para ajustar las citas intratextuales.',
         ].join(' ');
         return {
             blocks: params.blocks,
             modified: false,
-            message: `ERROR DE SEGURIDAD: ${riskyRewrite} ${bibliographyRepairHint} Reintenta con sort_references si quieres ordenar referencias ya convertidas, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`,
+            message: `ERROR DE SEGURIDAD: ${riskyRewrite} ${bibliographyRepairHint} Reintenta con operaciones puntuales sobre los bloques existentes (move, modify o patch_text) y verifica el rango editado con read_blocks.`,
         };
     }
 
@@ -198,13 +199,6 @@ export function handleSingleLoopEnforceParentheticalCitations(params: {
     info: (message: string) => void;
     citationStyle: CitationStyle;
 }): SingleLoopEditDocumentResult {
-    if (params.citationStyle !== 'apa7') {
-        return {
-            blocks: params.blocks,
-            modified: false,
-            message: 'Herramienta omitida: enforce_parenthetical_citations es exclusiva de APA 7. En IEEE usa correct_in_text_citations para producir citas numericas [n].',
-        };
-    }
     const t0 = Date.now();
     const result = enforceParentheticalInTextCitations(params.blocks);
     const modCount = result.modifiedBlocks ?? 0;
@@ -216,7 +210,7 @@ export function handleSingleLoopEnforceParentheticalCitations(params: {
         modified: modCount > 0,
         message: [
             `━━━ HERRAMIENTA: enforce_parenthetical_citations ━━━`,
-            `Resultado: ${modCount > 0 ? `${modCount} bloques ajustados a formato parentetico` : 'Citas ya estaban en formato parentetico APA 7'}.`,
+            `Resultado: ${modCount > 0 ? `${modCount} bloques ajustados a formato parentetico` : `Citas ya estaban en formato parentetico (${params.citationStyle.toUpperCase()})`}.`,
             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         ].join('\n'),
     };
@@ -239,7 +233,7 @@ export function handleSingleLoopFindUnusedReferences(params: {
         blocks = [...params.blocks];
         const sortedDesc = [...result.unusedReferences].sort((a, b) => b.blockIndex - a.blockIndex);
         for (const ref of sortedDesc) {
-            if (ref.blockIndex >= 0 && ref.blockIndex < blocks.length && blocks[ref.blockIndex]?.type === 'Reference') {
+            if (ref.blockIndex >= 0 && ref.blockIndex < blocks.length && isReferenceSemanticBlock(blocks[ref.blockIndex])) {
                 blocks.splice(ref.blockIndex, 1);
                 deletedCount++;
             }
@@ -248,7 +242,7 @@ export function handleSingleLoopFindUnusedReferences(params: {
 
     let lastRefIdxAfter = -1;
     for (let i = blocks.length - 1; i >= 0; i--) {
-        if (blocks[i]?.type === 'Reference') {
+        if (isReferenceSemanticBlock(blocks[i])) {
             lastRefIdxAfter = i;
             break;
         }
@@ -275,7 +269,7 @@ export function handleSingleLoopFindUnusedReferences(params: {
             `Resultado: ${result.totalReferences} referencias totales, ${result.unusedReferences.length} sin citas en el texto.`,
             deletedCount > 0 ? `Accion: ${deletedCount} referencia(s) eliminada(s) automaticamente.` : '',
             unusedLines,
-            `Ultimo indice Reference tras limpieza: ${lastRefIdxAfter >= 0 ? lastRefIdxAfter : 'sin referencias'}.`,
+            `Último índice de referencia tras limpieza: ${lastRefIdxAfter >= 0 ? lastRefIdxAfter : 'sin referencias'}.`,
             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         ].filter(Boolean).join('\n'),
     };
@@ -402,7 +396,7 @@ export async function handleSingleLoopAuditInTextCitations(params: {
 
     let lastRefIdx = -1;
     for (let i = params.blocks.length - 1; i >= 0; i--) {
-        if (params.blocks[i]?.type === 'Reference') {
+        if (isReferenceSemanticBlock(params.blocks[i])) {
             lastRefIdx = i;
             break;
         }
@@ -453,14 +447,14 @@ export async function handleSingleLoopAuditInTextCitations(params: {
         }
         lines.push(
             '',
-            `Indice del ultimo bloque Reference en el documento: ${lastRefIdx >= 0 ? lastRefIdx : 'NO ENCONTRADO'}`,
+            `Índice del último bloque de referencia en el documento: ${lastRefIdx >= 0 ? lastRefIdx : 'NO ENCONTRADO'}`,
             '',
             'PASO 1: Busca CADA fuente huerfana en internet con web_search (una busqueda por fuente, agrupadas si es posible).',
             `PASO 2: Usa edit_document para anadir las referencias en formato ${styleProfile.label}. Formato EXACTO:`,
             '```',
             '{',
             '  "ops": [',
-            `    {"op":"insert","after":${lastRefIdx >= 0 ? lastRefIdx : '<ULTIMO_INDICE_REFERENCE>'},"block":{"type":"Reference","text":"<referencia ${styleProfile.label} completa>"}}`,
+            `    {"op":"insert","after":${lastRefIdx >= 0 ? lastRefIdx : '<ULTIMO_INDICE_REFERENCE>'},"block":{"type":"<tipo visual elegido>","metadata":{"role":"reference"},"text":"<referencia ${styleProfile.label} completa>"}}`,
             '  ]',
             '}',
             '```',

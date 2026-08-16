@@ -144,20 +144,15 @@ export async function runLegacyToolExecutionRound(params: {
 
             if (call.name === 'enforce_parenthetical_citations') {
                 await markStep(call, 'running');
-                const isApaStyle = params.citationStyle === 'apa7';
                 const parStep = addStep(params.chain, {
                     phase: 'execute',
-                    label: isApaStyle ? 'Ajustando citas parenteticas' : 'Omitiendo herramienta APA',
-                    detail: isApaStyle
-                        ? 'Aplicando el formato (Autor, Ano) segun APA 7'
-                        : 'La herramienta de citas parenteticas no aplica al estilo IEEE',
+                    label: 'Ajustando citas parenteticas',
+                    detail: `Aplicando el formato parentetico solicitado en el estilo activo ${params.citationStyle.toUpperCase()}`,
                     toolName: call.name,
                 });
                 await params.send({
                     status: 'reviewing_citations',
-                    thought: isApaStyle
-                        ? 'Ajustando las citas intratextuales al formato parentetico (Autor, Ano)...'
-                        : 'Omitiendo herramienta APA-only en documento IEEE.',
+                    thought: `Ajustando las citas intratextuales al formato parentetico solicitado (${params.citationStyle.toUpperCase()})...`,
                     reasoning_step: parStep,
                 });
                 const result = handleLegacyParentheticalCitationTool({

@@ -529,6 +529,74 @@ describe('format-apa route', () => {
         });
     });
 
+    it('should preserve a metadata-only HeaderImage through APA normalization', async () => {
+        const blocks = [
+            { type: 'TitlePage', metadata: { title: 'Documento con membrete' } },
+            { type: 'HeaderImage', metadata: { src: '__ATTACHED_IMAGE_0__', excludeFirstPage: true } },
+        ];
+        generateContentMock
+            .mockResolvedValueOnce({ text: JSON.stringify({ blocks }) })
+            .mockResolvedValueOnce({ text: JSON.stringify({ blocks }) });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: 'Documento con un logo en el encabezado' }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+
+        expect(response.status).toBe(200);
+        expect(finalPayload.blocks).toContainEqual({
+            type: 'HeaderImage',
+            text: '',
+            metadata: { src: '__ATTACHED_IMAGE_0__', excludeFirstPage: true },
+        });
+    });
+
+    it('preserves model-selected semantic blocks without converting them to a template', async () => {
+        const blocks = [
+            { type: 'TitlePage', metadata: { title: 'Documento' } },
+            { type: 'PageBreak' },
+            { type: 'AuthorNote', text: 'Nota independiente.' },
+            { type: 'RequirementMatrix', metadata: { rows: [{ id: 'RF-01' }] } },
+            { type: 'Appendix', text: 'Instrumento.' },
+            { type: 'TableOfContents' },
+        ];
+        generateContentMock.mockResolvedValueOnce({ text: JSON.stringify({ blocks }) });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const req = new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text: 'Conserva los bloques semánticos.',
+                citationStyle: 'ieee',
+                disableEvaluator: true,
+                disableEnrichment: true,
+                disableRefCorrection: true,
+                disableCitationCorrection: true,
+            }),
+        });
+
+        const response = await POST(req);
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+
+        expect(response.status).toBe(200);
+        expect(finalPayload.blocks.map((block: any) => block.type)).toEqual([
+            'TitlePage', 'PageBreak', 'AuthorNote', 'RequirementMatrix', 'Appendix', 'TableOfContents',
+        ]);
+        expect(finalPayload.blocks[3]).toEqual({
+            type: 'RequirementMatrix',
+            text: '',
+            metadata: { rows: [{ id: 'RF-01' }] },
+        });
+    });
+
     it('should tolerate fenced JSON and extra prose from the actor and evaluator', async () => {
         generateContentMock
             .mockResolvedValueOnce({

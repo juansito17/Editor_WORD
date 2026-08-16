@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ snapshotVersion: vi.fn() }));
 vi.mock('../src/lib/documentVersionStore', () => ({ snapshotVersion: mocks.snapshotVersion }));
 
-import { handleSingleLoopEditDocument, isOnlySpaceInsertion } from '../src/lib/chat-edit/singleLoopToolHandlers';
+import { handleSingleLoopEditDocument, handleSingleLoopEnforceParentheticalCitations, isOnlySpaceInsertion } from '../src/lib/chat-edit/singleLoopToolHandlers';
 
 describe('single-loop tool safety', () => {
     it('solo acepta inserciones de espacios', () => {
@@ -30,5 +30,20 @@ describe('single-loop tool safety', () => {
         expect(result.blocks[0].text).toBe('Después');
         expect(mocks.snapshotVersion).toHaveBeenCalledWith('safe-session', original, 'editar');
         expect(mocks.snapshotVersion.mock.calls[0][1][0].text).toBe('Antes');
+    });
+
+    it('ejecuta parenthetical explícito también con estilo IEEE', () => {
+        const result = handleSingleLoopEnforceParentheticalCitations({
+            citationStyle: 'ieee',
+            blocks: [
+                { type: 'Paragraph', text: 'Laudon y Traver (2021) sostienen que el sector crece.' },
+                { type: 'Reference', metadata: { author: 'Laudon, K. C., Traver, C. G.', year: '2021' } },
+            ],
+            info: () => {},
+        });
+
+        expect(result.modified).toBe(true);
+        expect(result.blocks[0].text).toContain('(Laudon & Traver, 2021)');
+        expect(result.message).not.toContain('omitida');
     });
 });

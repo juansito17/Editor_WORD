@@ -1,6 +1,5 @@
 import { normalizeGeminiRestFallbackModels } from '@/lib/llm';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
-import { buildHeuristicToolPlan } from '@/lib/chat-edit/historyRestoreHeuristics';
 import {
     filterToolCallsByDeclaredSchema,
     getAvailableToolDeclarations,
@@ -122,12 +121,7 @@ export async function planToolCalls(
 
     const availableTools = getAvailableToolDeclarations(options);
     const availableToolNamesSet = new Set<string>(availableTools.map(tool => tool.name));
-    const normalizeWithHeuristic = (plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null => {
-        const heuristicPlan = buildHeuristicToolPlan(message, {
-            sessionId: options.sessionId,
-            availableToolNames: availableToolNamesSet,
-        });
-        if (heuristicPlan) return heuristicPlan;
+    const normalizePlannedToolCalls = (plannedCalls: ToolCall[] | null | undefined): ToolCall[] | null => {
         const normalized = normalizePlannedCalls(plannedCalls?.filter(call => availableToolNamesSet.has(call.name)) ?? plannedCalls);
         const schemaValid = filterToolCallsByDeclaredSchema(normalized, availableTools);
         if (schemaValid && schemaValid.length > 0) return schemaValid;
@@ -145,7 +139,7 @@ export async function planToolCalls(
             Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
     if (options.provider === 'gemini-cli') {
@@ -156,7 +150,7 @@ export async function planToolCalls(
             Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
     if (options.provider === 'claude-code') {
@@ -165,7 +159,7 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
 
@@ -176,7 +170,7 @@ export async function planToolCalls(
             Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
     if (options.provider === 'openai-codex') {
@@ -197,7 +191,7 @@ export async function planToolCalls(
             Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
 
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
     if (options.provider === 'ollama') {
@@ -219,7 +213,7 @@ export async function planToolCalls(
             options.history,
             options.citationStyle,
         );
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
     if (options.provider === 'deepseek' && options.deepseekApiKey) {
@@ -240,7 +234,7 @@ export async function planToolCalls(
             options.history,
             options.citationStyle,
         );
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
     if (options.apiKey) {
@@ -250,12 +244,9 @@ export async function planToolCalls(
             toolContext, memoryContext, executedTools, docHeadings, blockCount, options.zaiModels,
             Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
         );
-        return normalizeWithHeuristic(plannedCalls);
+        return normalizePlannedToolCalls(plannedCalls);
     }
 
-    return buildHeuristicToolPlan(message, {
-        sessionId: options.sessionId,
-        availableToolNames: availableToolNamesSet,
-    });
+    return null;
 }
 

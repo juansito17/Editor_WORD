@@ -407,7 +407,7 @@ describe('chat tool planner', () => {
         expect(result).toBeNull();
     });
 
-    it('should fall back to version-history heuristics for restore requests when the planner returns no tools', async () => {
+    it('does not replace the model plan with a keyword-based history heuristic', async () => {
         const fetchMock = vi.fn().mockResolvedValue({
             ok: true,
             json: async () => ({
@@ -429,12 +429,7 @@ describe('chat tool planner', () => {
             sessionId: 'session-restore',
         });
 
-        expect(result).toEqual([
-            {
-                name: 'read_version_blocks',
-                args: { type: 'Reference', limit: 20 },
-            },
-        ]);
+        expect(result).toBeNull();
     });
 
     it('should plan tool calls through GitHub Copilot', async () => {
@@ -1093,7 +1088,7 @@ describe('chat tool planner', () => {
         expect(instructions).toContain('Solo incluye listas de referencias');
     });
 
-    it('should force APA blocks when the blank canvas request is a document creation', async () => {
+    it('should require blocks for a blank-canvas document without imposing an APA template', async () => {
         const { buildDocumentPromptContext } = await import('../src/lib/prompts');
 
         const context = buildDocumentPromptContext({
@@ -1108,6 +1103,8 @@ describe('chat tool planner', () => {
         expect(context).toContain('campo "blocks"');
         expect(context).toContain('TitlePage');
         expect(context).not.toContain('respóndela normalmente con blocks=null');
+        expect(context).toContain('solo cuando correspondan');
+        expect(context).toContain('no impone contenido, secciones ni decisiones');
     });
 
     it('should keep editorial guidance for document edits', async () => {
@@ -1400,7 +1397,7 @@ describe('chat tool planner', () => {
         expect(editStep?.outcome).toBe('failed');
     });
 
-    it('should inject bibliography-specific repair guidance after risky delete insert rewrites', async () => {
+    it('should describe a blocked bulk rewrite without forcing bibliography tools or types', async () => {
         const { runEditLoop } = await import('../src/app/api/chat-edit/route');
         const seenMessages: any[][] = [];
         let streamCount = 0;
@@ -1446,13 +1443,13 @@ describe('chat tool planner', () => {
         });
 
         const combinedMessages = seenMessages.flat().map(message => String(message?.content ?? '')).join('\n');
-        expect(combinedMessages).toContain('REGLA ESPECIFICA PARA BIBLIOGRAFIA');
-        expect(combinedMessages).toContain('No uses delete+insert para reconstruir la bibliografia');
-        expect(combinedMessages.toLowerCase()).toContain('llama correct_references');
-        expect(combinedMessages).toContain('correct_in_text_citations');
+        expect(combinedMessages).toContain('Hay advertencias de herramientas de edicion');
+        expect(combinedMessages).toContain('la herramienta que consideres adecuada');
+        expect(combinedMessages).not.toContain('REGLA ESPECIFICA PARA BIBLIOGRAFIA');
+        expect(combinedMessages).not.toContain('Llama correct_references AHORA');
     });
 
-    it('should keep risky bibliography warnings after later small edit_document success', async () => {
+    it('should clear a bulk-edit warning after a later successful local edit without forcing a bibliography repair', async () => {
         const { runEditLoop } = await import('../src/app/api/chat-edit/route');
         const seenMessages: any[][] = [];
         let streamCount = 0;
@@ -1524,13 +1521,11 @@ describe('chat tool planner', () => {
         expect(executeTool.mock.calls.map(([call]) => call.name)).toEqual([
             'edit_document',
             'edit_document',
-            'correct_references',
         ]);
         const combinedMessages = seenMessages.flat().map(message => String(message?.content ?? '')).join('\n');
-        expect(combinedMessages).toContain('No generes cierre final mientras esta advertencia siga pendiente');
-        expect(combinedMessages).toContain('Llama correct_references AHORA');
+        expect(combinedMessages).not.toContain('Llama correct_references AHORA');
         expect(result.toolWarnings).toHaveLength(0);
-        expect(result.text).toContain('Cierre despues de referencias');
+        expect(result.text).toContain('Todo listo');
     });
 
     it('should emit distinct progress steps for repeated native tool calls in the same round', async () => {

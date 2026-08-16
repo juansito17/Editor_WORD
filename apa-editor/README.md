@@ -24,6 +24,10 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 
 La matriz técnica de cobertura APA 7 y sus límites actuales está documentada en [docs/apa7-coverage-checklist.md](docs/apa7-coverage-checklist.md).
 
+## IEEE 830 (SRS)
+
+Las solicitudes de especificaciones de requisitos IEEE 830 se enrutan a una revisión SRS dedicada, independiente del estilo de citas IEEE. La cobertura, sus límites y la advertencia sobre ISO/IEC/IEEE 29148:2018 están documentadas en [docs/ieee830-coverage-checklist.md](docs/ieee830-coverage-checklist.md).
+
 ## Search Quota Handling
 
 - `GEMINI_QUOTA_COOLDOWN_MS`: tiempo de espera (en milisegundos) para pausar nuevas búsquedas de Gemini Search después de detectar `429` por cuota agotada.

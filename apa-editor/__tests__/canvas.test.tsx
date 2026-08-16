@@ -201,6 +201,41 @@ describe('canvas workspace', () => {
     expect(pages).toContain('column-count:2');
   });
 
+  it('solo muestra el running head profesional cuando el modelo lo proporciona explícitamente', () => {
+    const baseProps = {
+      blockHeights: [32],
+      blockMeasureRefs: createMeasureRef(),
+      comments: [],
+      selectedCommentId: null,
+      highlightedBlocks: new Set<number>(),
+      focusedReferenceWarningBlockIndex: null,
+      changedBlockTexts: new Map<number, string>(),
+      autoResolvedIds: new Set<number>(),
+      citationStyleLabel: 'APA 7',
+      apaPaperType: 'professional' as const,
+      renderBlock: () => null,
+      onSelectComment: () => {},
+      onSolveComment: () => {},
+      onCompleteComment: () => {},
+    };
+    const withoutRunningHead = renderToStaticMarkup(
+      <DocumentPages
+        {...baseProps}
+        result={{ blocks: [{ type: 'TitlePage', metadata: { title: 'Título del documento' } }] }}
+      />,
+    );
+    const withRunningHead = renderToStaticMarkup(
+      <DocumentPages
+        {...baseProps}
+        result={{ blocks: [{ type: 'TitlePage', metadata: { title: 'Título del documento', runningHead: 'cabecera explícita' } }] }}
+      />,
+    );
+
+    expect(withoutRunningHead).not.toContain('left:1in');
+    expect(withRunningHead).toContain('CABECERA EXPLÍCITA');
+    expect(withRunningHead).toContain('left:1in');
+  });
+
   it('renderiza bloques del canvas con reglas visuales IEEE', async () => {
     const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
     const blocks = [
@@ -208,6 +243,7 @@ describe('canvas workspace', () => {
       { type: 'Heading1', text: 'Introduction' },
       { type: 'Paragraph', text: 'Body text [1].' },
       { type: 'Table', text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |', metadata: { title: 'Table 1. Results' } },
+      { type: 'Heading1', text: 'References' },
       { type: 'Reference', text: '[1] A. Author, "Title," Journal, 2024.' },
     ];
 
@@ -220,7 +256,6 @@ describe('canvas workspace', () => {
             allBlocks: blocks,
             blockHeights: [],
             tableNum: block.type === 'Table' ? 1 : undefined,
-            autoRefHeading: block.type === 'Reference',
             citationStyle: 'ieee',
           }),
         )}
@@ -238,6 +273,144 @@ describe('canvas workspace', () => {
     expect(html).toContain('text-align:justify');
     expect(html).not.toContain('Referencias');
     expect(html).not.toContain('text-indent:0.5in');
+  });
+
+  it('renderiza una referencia con rol semántico definido por el modelo sin cambiar su tipo', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const block = {
+      type: 'LegalAuthority',
+      text: 'Example v. Sample, 123 U.S. 456 (2020).',
+      metadata: { role: 'reference', sourceType: 'Case', court: 'Supreme Court' },
+    };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [],
+    })}</>);
+
+    expect(html).toContain('Example v. Sample, 123 U.S. 456 (2020).');
+    expect(html).toContain('padding-left:0.5in');
+    expect(html).toContain('text-indent:-0.5in');
+  });
+
+  it('muestra bloques semánticos personalizados y metadata-only sin convertirlos', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const block = {
+      type: 'RequirementMatrix',
+      text: '',
+      metadata: {
+        title: 'Matriz de requisitos',
+        rows: [{ id: 'RF-01', priority: 'high' }],
+      },
+    };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [],
+    })}</>);
+
+    expect(html).toContain('data-semantic-type="RequirementMatrix"');
+    expect(html).toContain('Matriz de requisitos');
+    expect(html).toContain('RF-01');
+    expect(html).toContain('high');
+    expect(html).toContain('<table');
+  });
+
+  it('muestra metadata arbitraria de un bloque elegido por el modelo', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const block = {
+      type: 'Traceability Map',
+      metadata: {
+        title: 'Trazabilidad',
+        approval: { status: 'draft', owner: 'Arquitectura' },
+        sources: ['RF-01', 'UC-03'],
+      },
+    };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [],
+    })}</>);
+
+    expect(html).toContain('Approval');
+    expect(html).toContain('Status: draft; Owner: Arquitectura');
+    expect(html).toContain('RF-01; UC-03');
+  });
+
+  it('distingue la portada APA profesional de la portada estudiantil', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const html = renderToStaticMarkup(
+      <>{renderDocumentBlock({
+        block: {
+          type: 'TitlePage',
+          metadata: {
+            lang: 'en',
+            title: 'Professional Paper',
+            author: 'A. Author',
+            affiliation: 'Example University',
+            course: 'Student course',
+            instructor: 'Student instructor',
+            date: 'Student date',
+            authorNote: 'No conflicts of interest.',
+          },
+        },
+        index: 0,
+        allBlocks: [],
+        blockHeights: [],
+        citationStyle: 'apa7',
+        apaPaperType: 'professional',
+      })}</>,
+    );
+
+    expect(html).toContain('Author Note');
+    expect(html).toContain('No conflicts of interest.');
+    expect(html).not.toContain('Student course');
+    expect(html).not.toContain('Student instructor');
+    expect(html).not.toContain('Student date');
+  });
+
+  it('mantiene en canvas la numeración de tablas/figuras y los apéndices como Word', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const blocks = [
+      { type: 'Table', text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |' },
+      { type: 'Figure', metadata: {} },
+      { type: 'Appendix', text: 'Datos A' },
+      { type: 'Appendix', text: 'Datos B' },
+    ];
+    const html = renderToStaticMarkup(
+      <>{blocks.map((block, index) => renderDocumentBlock({
+        block,
+        index,
+        allBlocks: blocks,
+        blockHeights: [],
+        tableNum: block.type === 'Table' ? 1 : undefined,
+        figureNum: block.type === 'Figure' ? 1 : undefined,
+        citationStyle: 'apa7',
+      }))}</>,
+    );
+
+    expect(html).toContain('Tabla 1');
+    expect(html).toContain('Figura 1');
+    expect(html).toContain('Apéndice A');
+    expect(html).toContain('Apéndice B');
+  });
+
+  it('conserva una AuthorNote independiente en el cuerpo cuando el modelo no creó TitlePage', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const block = { type: 'AuthorNote', text: 'Independent model-selected note.', metadata: { label: 'Author Note' } };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [],
+      citationStyle: 'apa7',
+      apaPaperType: 'professional',
+    })}</>);
+
+    expect(html).toContain('Independent model-selected note.');
   });
 
   it('muestra banner de cambios y overlay de procesamiento cuando aplica', () => {

@@ -7,6 +7,7 @@ import {
     getCitationAuditCounts,
 } from './reviewReportUtils';
 import { normalizeSpacing } from '@/lib/document-ops/applyOps';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { logToolCall } from './toolLogger';
 import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall } from './plannerToolDeclarations';
@@ -28,28 +29,6 @@ export function handleLegacyParentheticalCitationTool(params: {
     parentheticalCitationResult: ReturnType<typeof enforceParentheticalInTextCitations>;
     toolContextStr: string;
 } {
-    if (params.citationStyle !== 'apa7') {
-        return {
-            blocks: params.blocks ?? [],
-            parentheticalCitationResult: {
-                blocks: params.blocks ?? [],
-                modifiedBlocks: 0,
-                modifiedCitations: 0,
-            } as ReturnType<typeof enforceParentheticalInTextCitations>,
-            toolContextStr: appendLegacyToolContext({
-                toolContextStr: params.toolContextStr,
-                call: params.call,
-                entry: formatLegacyToolContextEntry({
-                    toolName: params.call.name,
-                    lines: [
-                        'Herramienta omitida: enforce_parenthetical_citations es exclusiva de APA 7. En IEEE usa correct_in_text_citations para producir citas numericas [n].',
-                    ],
-                }),
-                executedToolNames: params.executedToolNames,
-                executedToolKeys: params.executedToolKeys,
-            }),
-        };
-    }
     const startedAt = Date.now();
     const parentheticalCitationResult = enforceParentheticalInTextCitations(params.blocks ?? []);
     const blocks = parentheticalCitationResult.blocks;
@@ -64,7 +43,7 @@ export function handleLegacyParentheticalCitationTool(params: {
         entry: formatLegacyToolContextEntry({
             toolName: params.call.name,
             lines: [
-                `Resultado: ${modifiedBlockCount > 0 ? `${modifiedBlockCount} bloques ajustados a formato parentetico` : 'Citas ya estaban en formato parentetico APA 7'}.`,
+                `Resultado: ${modifiedBlockCount > 0 ? `${modifiedBlockCount} bloques ajustados a formato parentetico` : `Citas ya estaban en formato parentetico (${params.citationStyle.toUpperCase()})`}.`,
             ],
         }),
         executedToolNames: params.executedToolNames,
@@ -193,7 +172,7 @@ export function handleLegacyFindUnusedReferencesTool(params: {
     if (shouldDelete && furResult.unusedReferences.length > 0 && Array.isArray(blocks)) {
         const sortedDesc = [...furResult.unusedReferences].sort((a, b) => b.blockIndex - a.blockIndex);
         for (const ref of sortedDesc) {
-            if (ref.blockIndex >= 0 && ref.blockIndex < blocks.length && blocks[ref.blockIndex]?.type === 'Reference') {
+            if (ref.blockIndex >= 0 && ref.blockIndex < blocks.length && isReferenceSemanticBlock(blocks[ref.blockIndex])) {
                 blocks.splice(ref.blockIndex, 1);
                 deletedCount += 1;
             }

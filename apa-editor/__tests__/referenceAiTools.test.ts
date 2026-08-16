@@ -178,6 +178,30 @@ describe('referenceAiTools', () => {
         expect(String(createMessageMock.mock.calls[0][1]?.[0]?.content ?? '')).toContain('https://doi.org/10.9999/example-doi');
     });
 
+    it('leaves category and bare-URL decisions to the model instead of forcing domain heuristics', async () => {
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'Sin evidencia adicional, se conserva la URL.',
+            updates: [],
+        })));
+
+        await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: 'Texto.' },
+                { type: 'Reference', text: 'https://example.org/reports/item-42', metadata: {} },
+            ],
+            provider: 'gemini-cli',
+            disableEnrichment: true,
+            userMessage: 'revisa la referencia',
+        });
+
+        const prompt = String(createMessageMock.mock.calls[0][1]?.[0]?.content ?? '');
+        expect(prompt).toContain('No reconstruyas una referencia desde un dominio');
+        expect(prompt).toContain('clasificación semántica');
+        expect(prompt).toContain('decisiones del modelo');
+        expect(prompt).not.toContain('DEBES generar una actualización');
+        expect(prompt).not.toContain('Infiere el nombre de la organización');
+    });
+
     it('should reject AI updates that replace specific web reference metadata with generic placeholders', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'La IA propuso una referencia generica.',
@@ -273,7 +297,7 @@ describe('referenceAiTools', () => {
         expect(result.explanation).toContain('rollback conservador');
     });
 
-    it('should sort reference blocks alphabetically after correction review', async () => {
+    it('preserves the model-selected reference order when no operation requests a reorder', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'Referencias revisadas sin cambios de texto.',
             updates: [],
@@ -303,14 +327,14 @@ describe('referenceAiTools', () => {
         });
 
         expect(result.blocks.slice(1).map(block => block.metadata.author)).toEqual([
+            'Delta Institute',
             'Beta News',
             'City Telecom',
-            'Delta Institute',
         ]);
-        expect(result.modifiedBlocks).toBeGreaterThan(0);
+        expect(result.modifiedBlocks).toBe(0);
     });
 
-    it('should let the model promote ListItems to Reference blocks and sort them', async () => {
+    it('updates explicitly declared semantic references without changing their visual type or order', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'Fuentes revisadas y convertidas a referencias.',
             updates: [
@@ -339,17 +363,17 @@ describe('referenceAiTools', () => {
                 {
                     type: 'ListItem',
                     text: 'Delta Institute. (2024). *Population statistics*. https://example.com/delta',
-                    metadata: { author: 'Delta Institute', year: '2024', title: 'Population statistics', url: 'https://example.com/delta' },
+                    metadata: { role: 'reference', author: 'Delta Institute', year: '2024', title: 'Population statistics', url: 'https://example.com/delta' },
                 },
                 {
                     type: 'ListItem',
                     text: 'Beta News. (2026, febrero 5). *Commerce bulletin*. https://example.com/beta',
-                    metadata: { author: 'Beta News', year: '2026', title: 'Commerce bulletin', url: 'https://example.com/beta' },
+                    metadata: { role: 'reference', author: 'Beta News', year: '2026', title: 'Commerce bulletin', url: 'https://example.com/beta' },
                 },
                 {
                     type: 'ListItem',
                     text: 'City Telecom. (2025). *Enterprise services*. https://example.com/city',
-                    metadata: { author: 'City Telecom', year: '2025', title: 'Enterprise services', url: 'https://example.com/city' },
+                    metadata: { role: 'reference', author: 'City Telecom', year: '2025', title: 'Enterprise services', url: 'https://example.com/city' },
                 },
             ],
             provider: 'gemini-cli',
@@ -357,23 +381,23 @@ describe('referenceAiTools', () => {
         });
 
         const references = result.blocks.slice(2);
-        expect(references.every(block => block.type === 'Reference')).toBe(true);
+        expect(references.every(block => block.type === 'ListItem')).toBe(true);
         expect(references.map(block => block.metadata.author)).toEqual([
+            'Delta Institute',
             'Beta News',
             'City Telecom',
-            'Delta Institute',
         ]);
         expect(references.map(block => block.metadata.url)).toEqual([
+            'https://example.com/delta',
             'https://example.com/beta',
             'https://example.com/city',
-            'https://example.com/delta',
         ]);
         expect(references.map(block => block.text)).toEqual([
+            'Delta Institute. (2024). *Population statistics*. https://example.com/delta',
             'Beta News. (2026, febrero 5). *Commerce bulletin*. https://example.com/beta',
             'City Telecom. (2025). *Enterprise services*. https://example.com/city',
-            'Delta Institute. (2024). *Population statistics*. https://example.com/delta',
         ]);
-        expect(result.modifiedBlocks).toBeGreaterThanOrEqual(3);
+        expect(result.modifiedBlocks).toBe(0);
     });
 
     it('does not promote body ListItems outside the references section', async () => {
@@ -401,7 +425,7 @@ describe('referenceAiTools', () => {
         expect(result.updates.some(update => update.blockIndex === 1)).toBe(false);
     });
 
-    it('processes a bare URL paragraph inside the references section', async () => {
+    it('does not classify a bare URL paragraph as a reference without an explicit model role', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'URL convertida.',
             updates: [{
@@ -421,8 +445,9 @@ describe('referenceAiTools', () => {
             userMessage: 'corrige las referencias',
         });
 
-        expect(result.blocks[2].type).toBe('Reference');
-        expect(result.blocks[2].metadata.url).toBe('https://example.com/documento');
+        expect(result.blocks[2]).toEqual({ type: 'Paragraph', text: 'https://example.com/documento' });
+        expect(result.modifiedBlocks).toBe(0);
+        expect(createMessageMock).not.toHaveBeenCalled();
     });
 
     it('should report likely author-list et al. abbreviations as APA 7 pending issues', async () => {

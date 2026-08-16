@@ -40,12 +40,18 @@ function loadBaseTools(): ToolDeclaration[] {
 
 function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: CitationStyle): string {
     if (citationStyle !== 'ieee') return tool.description;
+    if (tool.name === 'skill_Especialista_IEEE830') {
+        return [
+            tool.description,
+            'Esta habilidad gobierna la estructura SRS y la calidad de los requisitos; IEEE bibliográfico solo se aplica a citas, referencias y presentación cuando corresponda.',
+        ].join(' ');
+    }
 
     const ieeeDescriptions: Record<string, string> = {
         web_search: [
             'Busca fuentes reales, datos actualizados o informacion factual para sostener contenido nuevo en IEEE.',
             'Usala cuando el usuario pida fuentes reales, datos recientes o evidencia externa.',
-            'En IEEE, los resultados deben convertirse en citas numericas [n] y referencias numeradas en References.',
+            'Si el modelo decide usar los resultados en un documento IEEE, aplícalos como citas numéricas [n] y referencias numeradas en References.',
             'No equivale a validar una referencia existente; para leer contenido real de una fuente concreta usa verify_reference_content_APA7 o fetch_batch_references.',
         ].join(' '),
         check_link_connectivity: [
@@ -63,10 +69,15 @@ function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: Cita
             'Usala solo cuando revisar o corregir citas existentes sea la tarea principal.',
             'Debe producir citas numericas [n], normalizar listas/rangos y evitar cualquier cita autor-fecha.',
         ].join(' '),
+        enforce_parenthetical_citations: [
+            'Convierte citas intratextuales a formato parentetico APA 7 cuando el usuario lo solicite explicitamente.',
+            'No la uses para una correccion IEEE normal: en ese caso conserva citas numericas [n] y usa correct_in_text_citations.',
+            'Si la solicitud pide convertir entre estilos, el modelo decide la herramienta y el formato de destino a partir de la instruccion.',
+        ].join(' '),
         correct_references: [
             'Corrige o actualiza la lista final de referencias EXISTENTES en estilo IEEE sin tocar el resto del documento.',
-            'Debe conservar evidencia disponible, numerar referencias como [n], usar el encabezado References y mantener el orden por primera aparicion de cita.',
-            'No la uses para redactar contenido nuevo; el editor principal insertara parrafos y bloques Reference cuando correspondan.',
+            'Al corregir referencias explícitamente declaradas, conserva evidencia disponible y aplica numeración [n], encabezado References y orden por primera aparición cuando corresponda.',
+            'No la uses para redactar contenido nuevo; si el modelo decide insertar una fuente, el editor principal puede usar cualquier tipo visual y declarar el rol bibliográfico explícitamente.',
         ].join(' '),
         verify_reference_content_APA7: [
             'Lee el contenido real de una fuente web concreta para validacion bibliografica profunda en el estilo activo.',
@@ -75,8 +86,8 @@ function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: Cita
         ].join(' '),
         edit_document: [
             'Aplica operaciones estructuradas sobre bloques del documento.',
-            'En IEEE, para bloques Reference usa texto numerado [n] y no ordenes alfabeticamente.',
-            'Si debes reordenar referencias, respeta la primera aparicion de citas en el cuerpo.',
+            'En IEEE, presenta como [n] los bloques que el modelo haya declarado explícitamente como referencias; no ordenes alfabéticamente.',
+            'Si el modelo decide reordenar referencias, respeta la primera aparición de citas en el cuerpo.',
         ].join(' '),
     };
 
@@ -84,10 +95,6 @@ function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: Cita
         tool.description,
         'En IEEE, respeta citas numericas [n], referencias numeradas bajo References y orden por primera aparicion cuando aplique.',
     ].join(' ');
-}
-
-function isApaOnlySkillName(name: string): boolean {
-    return /APA7|APA_7|Especialista_APA|Gestor_de_Referencias_Especializadas|Motor_de_Citacion|Motor_de_Estructuracion_Actor/i.test(name);
 }
 
 export function getAvailableToolDeclarations(options: {
@@ -103,9 +110,6 @@ export function getAvailableToolDeclarations(options: {
         if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
             return false;
         }
-        if (style === 'ieee' && tool.name === 'enforce_parenthetical_citations') {
-            return false;
-        }
         return true;
     }).map(tool => ({
         ...tool,
@@ -114,16 +118,26 @@ export function getAvailableToolDeclarations(options: {
 
     // Inyectar Skills dinámicas como herramientas virtuales (Progressive Disclosure)
     const skills = loadSkills();
-    const skillTools: ToolDeclaration[] = skills.filter(skill => style !== 'ieee' || !isApaOnlySkillName(skill.metadata.name)).map(skill => ({
+    // Keep the complete skill catalog available in every selected format. The
+    // active style is passed as context below, but the model must be able to
+    // choose a specialized skill when the user's request explicitly calls for
+    // it (including format conversion or mixed-format documents).
+    const skillTools: ToolDeclaration[] = skills.map(skill => {
+        const isIeee830Skill = skill.metadata.name === 'Especialista_IEEE830';
+        const description = isIeee830Skill
+            ? `${skill.metadata.description}\n\nIEEE 830 / ISO/IEC/IEEE 29148 define la estructura SRS y la calidad de requisitos. El estilo bibliográfico activo (${styleProfile.label}) solo orienta citas, referencias y presentación; no sustituye ni altera la estructura SRS.`
+            : style === 'ieee'
+                ? `${adaptToolDescriptionForStyle({ name: `skill_${skill.metadata.name}`, description: skill.metadata.description, parameters: { type: 'object', properties: {} } }, style)}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`
+                : skill.metadata.description;
+        return {
         name: `skill_${skill.metadata.name}`,
-        description: style === 'ieee'
-            ? `${adaptToolDescriptionForStyle({ name: `skill_${skill.metadata.name}`, description: skill.metadata.description, parameters: { type: 'object', properties: {} } }, style)}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`
-            : skill.metadata.description,
+        description,
         parameters: {
             type: 'object',
             properties: {}
         }
-    }));
+    };
+    });
 
     const commentTool: ToolDeclaration = {
         name: 'resolve_comments',
@@ -139,7 +153,7 @@ export function getAvailableToolDeclarations(options: {
             properties: {
                 regex: { type: 'string', description: 'La expresión regular de JavaScript a buscar. REGLA ESTRICTA: Si buscas una fuente puntual que el humano te pidió en el último mensaje, DEBES buscar únicamente esa fuente. ¡TIENES PROHIBIDO concatenar con | nombres de fuentes de turnos pasados del historial! Si lo haces, destruirás la consulta actual.' },
                 case_insensitive: { type: 'boolean', description: 'Ignorar mayúsculas y minúsculas (flag i). Por defecto es true.' },
-                type: { type: 'string', description: 'Restringir la búsqueda a un tipo de bloque específico (ej: "Reference", "Paragraph"). Opcional.' }
+                type: { type: 'string', description: 'Restringir la búsqueda a cualquier tipo visual de bloque elegido por el modelo (ej: "Reference", "Paragraph", "RequirementMatrix"). "Reference" también incluye bloques con rol bibliográfico explícito en metadata. Opcional.' }
             },
             required: ['regex']
         },
@@ -147,12 +161,12 @@ export function getAvailableToolDeclarations(options: {
 
     const searchDocumentTool: ToolDeclaration = {
         name: 'search_document',
-        description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo específico. Devuelve el bloque coincidente MÁS los N bloques vecinos (context_radius). Úsala para localizar secciones antes de editarlas. CUÁNDO NO USAR: No la uses si el bloque ya está visible en el CONTEXTO DE LECTURA del sistema. No repitas la misma query dos veces. PREFIERE SOBRE: read_blocks cuando no sabes el índice exacto del bloque. PREFIERE SOBRE: grep_search cuando el texto puede tener variaciones de formato. CASOS BORDE: Usa type="Reference" para buscar solo en bibliografía; usa full_json=true si vas a editar el bloque.',
+        description: 'Busca bloques en el documento que contengan una palabra clave o sean de un tipo visual específico. Devuelve el bloque coincidente MÁS los N bloques vecinos (context_radius). Úsala para localizar secciones antes de editarlas. CUÁNDO NO USAR: No la uses si el bloque ya está visible en el CONTEXTO DE LECTURA del sistema. No repitas la misma query dos veces. PREFIERE SOBRE: read_blocks cuando no sabes el índice exacto del bloque. PREFIERE SOBRE: grep_search cuando el texto puede tener variaciones de formato. CASOS BORDE: type="Reference" busca la bibliografía declarada explícitamente, incluso si conserva otro tipo visual; usa full_json=true si vas a editar el bloque.',
         parameters: {
             type: 'object',
             properties: {
                 query: { type: 'string', description: 'Texto a buscar (case-insensitive). Puede estar vacío si solo filtrás por tipo.' },
-                type: { type: 'string', description: 'Filtrar por tipo de bloque: Paragraph, Reference, Heading1, Heading2, Heading3, Abstract, BlockQuote, Table, Figure, HeaderImage, ListItem, TableOfContents, TableOfFigures, TableOfTables (opcional).' },
+                type: { type: 'string', description: 'Filtrar por cualquier tipo visual de bloque. Usa "Reference" para buscar bloques de referencia declarados explícitamente, aunque su tipo visual sea personalizado (opcional).' },
                 context_radius: { type: 'number', description: 'Cuántos bloques antes y después de cada coincidencia incluir (por defecto 2, máximo 5).' },
                 full_json: { type: 'boolean', description: 'Si true, devuelve el JSON completo de los bloques coincidentes (necesario antes de editar). Si false, solo preview de texto.' },
             },
@@ -184,7 +198,7 @@ export function getAvailableToolDeclarations(options: {
                     type: 'object',
                     properties: {
                         versionId: { type: 'string', description: 'ID de la versión a leer. Opcional; por defecto usa la más reciente.' },
-                        type: { type: 'string', description: 'Filtrar por tipo de bloque, por ejemplo Reference o Paragraph. Opcional.' },
+                        type: { type: 'string', description: 'Filtrar por cualquier tipo visual de bloque; "Reference" incluye roles bibliográficos explícitos. Opcional.' },
                         query: { type: 'string', description: 'Texto a buscar dentro de los bloques de esa versión. Opcional.' },
                         limit: { type: 'number', description: 'Máximo de bloques a devolver. Por defecto 10, máximo 20.' },
                     },

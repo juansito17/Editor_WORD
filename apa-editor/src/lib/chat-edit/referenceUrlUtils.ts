@@ -1,4 +1,6 @@
-/** Extrae todas las URLs http(s) y DOIs de bloques Reference. */
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+
+/** Extrae todas las URLs http(s) y DOIs de referencias explícitamente declaradas. */
 export function extractRefUrls(blocks: any[]): string[] {
     if (!Array.isArray(blocks)) return [];
     const urls = new Set<string>();
@@ -24,7 +26,7 @@ export function extractRefUrls(blocks: any[]): string[] {
     };
 
     for (const block of blocks) {
-        if (block.type === 'Reference' && block.text) {
+        if (isReferenceSemanticBlock(block) && block.text) {
             const text = String(block.text);
             for (const url of extractUrlsFromText(text)) {
                 urls.add(url);
@@ -104,7 +106,7 @@ function normalizeTextForMatching(value: string): string {
 }
 
 function extractUrlsFromSingleReferenceBlock(block: any): string[] {
-    if (!block || block.type !== 'Reference') return [];
+    if (!isReferenceSemanticBlock(block)) return [];
     const urls = new Set<string>();
     for (const url of extractRefUrls([block])) urls.add(url);
     const metadataUrl = typeof block?.metadata?.url === 'string' ? block.metadata.url.trim() : '';

@@ -7,34 +7,21 @@ import { apaAmbiguousReferenceFixtures } from './fixtures/apaAmbiguousReferenceF
 import { getReferenceCanvasWarnings, getReferenceReviewFlags } from '../src/lib/referenceReview';
 
 describe('APA regression fixtures', () => {
-    it.each(apaReferenceFixtures)('should keep parsing fixture $id stable', ({ raw, expected }) => {
+    it.each(apaReferenceFixtures)('extracts surface fields without inferring a source type for $id', ({ raw, expected }) => {
         const parsed = parseReferenceText(raw);
 
-        expect(parsed.type).toBe(expected.type);
+        expect(parsed.type).toBe('Misc');
         if (expected.author) expect(parsed.author).toBe(expected.author);
         if (expected.year) expect(parsed.year).toBe(expected.year);
         if (expected.title) expect(parsed.title).toBe(expected.title);
-        if (expected.publisher) expect(parsed.publisher).toBe(expected.publisher);
-        if (expected.journal) expect(parsed.journal).toBe(expected.journal);
-        if (expected.volume) expect(parsed.volume).toBe(expected.volume);
-        if (expected.issue) expect(parsed.issue).toBe(expected.issue);
-        if (expected.pages) expect(parsed.pages).toBe(expected.pages);
         if (expected.doi) expect(parsed.doi).toBe(expected.doi);
         if (expected.url) expect(parsed.url).toBe(expected.url);
-        if (expected.conferenceName) expect(parsed.conferenceName).toBe(expected.conferenceName);
-        if (expected.patentNumber) expect(parsed.patentNumber).toBe(expected.patentNumber);
-        if (expected.court) expect(parsed.court).toBe(expected.court);
-        if (expected.caseNumber) expect(parsed.caseNumber).toBe(expected.caseNumber);
-        if (expected.version) expect(parsed.version).toBe(expected.version);
-        if (expected.productionCompany) expect(parsed.productionCompany).toBe(expected.productionCompany);
-        if (expected.medium) expect(parsed.medium).toBe(expected.medium);
-        if (expected.institution) expect(parsed.institution).toBe(expected.institution);
     });
 
-    it('should generate bibliography xml for all regression fixtures without losing source types', async () => {
+    it('should generate bibliography xml for all model-selected source types', async () => {
         const blocks = apaReferenceFixtures.map(fixture => ({
             type: 'Reference',
-            metadata: parseReferenceText(fixture.raw),
+            metadata: fixture.expected,
         }));
 
         const buffer = await generateApaDocxBuffer(blocks);
@@ -133,7 +120,8 @@ describe('APA regression fixtures', () => {
     });
 
     it.each(apaReferenceFixtures)('should preserve xml fingerprint for fixture $id', async ({ raw, xmlContains = [] }) => {
-        const blocks = [{ type: 'Reference', metadata: parseReferenceText(raw) }];
+        const fixture = apaReferenceFixtures.find(candidate => candidate.raw === raw)!;
+        const blocks = [{ type: 'Reference', metadata: fixture.expected }];
         const buffer = await generateApaDocxBuffer(blocks);
         const zip = await JSZip.loadAsync(buffer);
         const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
@@ -153,13 +141,13 @@ describe('APA regression fixtures', () => {
         if (expectedSignals.genericFallbackType) expect(signals.genericFallbackType).toBe(true);
     });
 
-    it('should keep incomplete institutional reports as Report instead of downgrading to Book', () => {
+    it('uses Misc for incomplete plain-text sources until the model chooses a category', () => {
         const parsed = parseReferenceText('Cámara Colombiana de Comercio Electrónico. (2025). Informe de la industria de comercio electrónico en Colombia.');
 
-        expect(parsed.type).toBe('Report');
+        expect(parsed.type).toBe('Misc');
         expect(parsed.author).toBe('Cámara Colombiana de Comercio Electrónico.');
         expect(parsed.title).toBe('Informe de la industria de comercio electrónico en Colombia');
-        expect(parsed.publisher).toBe('');
+        expect(parsed.publisher).toBeUndefined();
     });
 
     it('should warn in canvas when a reference has no usable url', () => {

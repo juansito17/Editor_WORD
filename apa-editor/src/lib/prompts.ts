@@ -3,6 +3,7 @@ import { getStaticPromptBase } from '@/lib/promptCache';
 import { buildBudgetedPrompt } from '@/lib/promptBudget';
 import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 import { APA_WORDS_PER_BODY_PAGE, estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -137,7 +138,7 @@ export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<
     const lines = sanitized.map((block, i) => {
         if (focal.has(i)) return `[${i}] ${JSON.stringify(block)}`;
         const text = String(block?.text ?? block?.metadata?.title ?? '').slice(0, 120);
-        if (block?.type === 'Reference') {
+        if (isReferenceSemanticBlock(block)) {
             const currentRefIdx = refCount++;
             const m = block?.metadata ?? {};
             return `[${i}] Reference #${currentRefIdx} | ${m.author ?? ''} (${m.year ?? '?'}) — ${(m.title ?? text).slice(0, 80)}`;
@@ -157,8 +158,9 @@ export function buildDocumentPromptContext(params: {
     blocks?: any[];
     focalIndices?: Set<number>;
     charBudget?: number;
+    citationStyle?: CitationStyle;
 }): string {
-    const { hasDocument, documentCreationRequested = false, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget } = params;
+    const { hasDocument, documentCreationRequested = false, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget, citationStyle = 'apa7' } = params;
     if (hasDocument) {
         const metricsSection = blocks && blocks.length > 0
             ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks))}\n`
@@ -180,7 +182,7 @@ export function buildDocumentPromptContext(params: {
             if (editScope === 'references') {
                 const refBlocks = blocks
                     .map((b: any, i: number) => ({ block: b, index: i }))
-                    .filter(({ block }: any) => block?.type === 'Reference');
+                    .filter(({ block }: any) => isReferenceSemanticBlock(block));
                 if (refBlocks.length > 0) {
                     const detail = refBlocks.map(({ block, index }: any) => {
                         const url = block?.metadata?.url || '';
@@ -227,10 +229,11 @@ export function buildDocumentPromptContext(params: {
     }
 
     if (documentCreationRequested) {
-        return 'LIENZO EN BLANCO — el usuario solicito crear un documento académico desde cero. No respondas solo en el chat. Redacta y devuelve bloques completos para el documento en el campo "blocks". Usa la estructura APA 7 completa: primero TitlePage (portada en página separada), luego Abstract si aplica, después el cuerpo con Heading1/Heading2/Paragraph y al final los bloques Reference. NUNCA uses Paragraph o Heading1 para representar la portada. Si existe contexto web, usa sus fuentes en citas y bloques Reference con URL/DOI verificable.';
+        const styleGuide = citationStyle === 'ieee' ? 'IEEE' : 'APA 7';
+        return `LIENZO EN BLANCO — el usuario solicitó crear un documento desde cero. No respondas solo en el chat: redacta y devuelve bloques completos en el campo "blocks". El estilo ${styleGuide} orienta citas, referencias y presentación, pero no impone contenido, secciones ni decisiones que el usuario no haya pedido. Si el usuario solicita explícitamente una SRS IEEE 830 o ISO/IEC/IEEE 29148, usa esa guía de requisitos aunque el estilo bibliográfico activo sea APA 7; el estilo activo solo decide citas, referencias y presentación. No añadas una plantilla SRS si no fue solicitada. Decide la estructura adecuada al tipo de documento y al mensaje actual; crea TitlePage, Abstract, headings, tablas, figuras, apéndices o referencias solo cuando correspondan. Conserva la intención y los datos proporcionados, no inventes campos ni reordenes contenido sin una razón semántica o una petición explícita. Usa bloques semánticos que el canvas y Word puedan renderizar, y conserva metadatos útiles. Si existe contexto web y realmente lo utilizas, enlázalo con citas y referencias verificables.`;
     }
 
-    return 'No hay documento cargado aún (lienzo en blanco). IMPORTANTE: No hay restricciones temáticas — el usuario puede pedir cualquier tarea: escribir un informe, buscar información, hacer consultas sobre cualquier tema. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Nunca te niegues a responder basándote en contexto de sesiones anteriores. Solo genera bloques si el usuario pide crear o editar un documento desde cero.\nCUANDO CREES UN DOCUMENTO DESDE CERO: usa la estructura APA 7 completa — primero un bloque TitlePage (portada en página separada), luego Abstract si aplica, luego el cuerpo con Heading1/Heading2/Paragraph, y al final los bloques Reference. NUNCA uses Paragraph o Heading1 para representar la portada.';
+    return 'No hay documento cargado aún (lienzo en blanco). No hay restricciones temáticas: el usuario puede pedir cualquier tarea. Si hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si pide crear o editar un documento. Cuando cree un documento, deja que el tipo de documento y la intención actual determinen su estructura; el formato seleccionado orienta la presentación, citas y referencias, pero no obliga a añadir portada, resumen, secciones o referencias que no correspondan. Usa bloques semánticos compatibles con canvas/Word y no inventes ni descartes contenido.';
 }
 
 export function buildTaskInstructions(
@@ -277,11 +280,38 @@ export function buildTaskInstructions(
             'REGLA DE PRIORIDAD DEL ESTILO ACTIVO: el documento esta en APA 7.',
             '- Usa citas autor-fecha, heading "Referencias" y referencias en orden alfabetico.',
         ].join('\n');
+    const isIeee830Task = skill?.metadata.name === 'Especialista_IEEE830'
+        || safeAgentRole === 'Especialista_IEEE830';
+    const structuralStandardRules = isIeee830Task
+        ? [
+            'NORMA ESTRUCTURAL ACTIVA: IEEE 830 / ISO/IEC/IEEE 29148 para una SRS.',
+            '- Esta norma gobierna la estructura y la calidad de los requisitos; el estilo bibliográfico activo solo gobierna citas, referencias y presentación.',
+            '- No mezcles ni sustituyas la estructura SRS por una plantilla APA o por reglas bibliográficas IEEE.',
+            '- Conserva las secciones, el orden y los tipos semánticos que el usuario o el modelo haya decidido, salvo una instrucción editorial explícita.',
+        ].join('\n')
+        : '';
+    const activeCitationRules = citationStyle === 'ieee'
+        ? [
+            '2. Aplica IEEE únicamente a las citas, referencias y presentación que el usuario haya pedido:',
+            '   - Usa citas numéricas [n] y el encabezado "References" cuando existan referencias explícitamente declaradas.',
+            '   - Mantén el orden por primera aparición de cita cuando corresponda; no conviertas el tipo visual de un bloque para lograrlo.',
+            '   - Para tablas y figuras usa numeración y captions IEEE cuando el documento las use.',
+        ].join('\n')
+        : [
+            '2. Aplica APA 7 únicamente a las citas, referencias y presentación que el usuario haya pedido:',
+            '   - Citas intratextuales por defecto: formato parentético (Autor, Año). Evita narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.',
+            '   - Para tres o más autores usa "et al." desde la primera cita (sin cursiva).',
+            '   - Citas múltiples en un paréntesis: orden alfabético por apellido del primer autor, separadas con punto y coma: (Autor A, 2020; Autor B, 2021; Autor C, 2022).',
+            '   - Citas directas: agrega número de página cuando esté disponible: (Autor, Año, p. 45) o (Autor, Año, pp. 45–47).',
+            '   - Autores corporativos: en la primera mención incluye el acrónimo entre corchetes si es una sigla conocida; en menciones posteriores usa solo el acrónimo.',
+            '   - No cambies un tipo visual ni declares un rol bibliográfico por el texto, la posición, una URL o la puntuación.',
+        ].join('\n');
 
     return `${roleDescription}
 
 ESTILO BIBLIOGRAFICO ACTIVO: ${styleProfile.label}
 ${stylePriorityRules}
+${structuralStandardRules ? `\n${structuralStandardRules}\n` : ''}
 
 TAREAS PRINCIPALES:
 1. Clasifica el mensaje en uno de cuatro tipos:
@@ -290,8 +320,8 @@ TAREAS PRINCIPALES:
       Ejemplos: "resumen del documento", "¿de qué trata?", "¿cuántas secciones tiene?".
       → Responde en el chat con la respuesta. Devuelve "blocks": null (no toques el documento).
 
-   B) CREACIÓN DESDE LIENZO EN BLANCO: no hay documento cargado y el usuario pide un informe, reporte, ensayo, artículo, monografía o documento académico sobre un tema. Aunque diga "averigua" o "busca sus datos", la salida debe ser un documento redactado en bloques APA 7, con citas y referencias cuando haya evidencia.
-      → Devuelve un array no vacío en "blocks". No respondas solo en el chat y no devuelvas "blocks": null.
+   B) CREACIÓN DESDE LIENZO EN BLANCO: no hay documento cargado y el usuario pide un documento. Aunque diga "averigua" o "busca sus datos", decide si corresponde redactar bloques según la intención actual y el tipo de documento; el estilo activo orienta la presentación, citas y referencias, sin imponer secciones no solicitadas.
+      → Si pidió crear el documento, devuelve un array no vacío en "blocks". Si solo hizo una consulta, responde en el chat y devuelve "blocks": null.
 
    C) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
       Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "mejora el tono", "corrige la norma APA", "busca la URL de esa referencia", "actualiza ese dato", "agrega la fuente".
@@ -318,15 +348,13 @@ TAREAS PRINCIPALES:
            - NUNCA inventes espacios, puntuacion, acentos ni mayusculas que no esten en el texto original.
            - Prefiere copiar frases largas (10+ palabras) como search; mientras mas larga la frase, mas seguro el anclaje.
            - Ejemplo para citas: si el bloque tiene "(DANE [DANE], 2025)", usa search="(DANE [DANE], 2025)", replace="(DANE, 2025)".
-         REGLA DE REFERENCIAS: Solo inserta un bloque nuevo con type="Reference" cuando la fuente sea realmente nueva y no exista ya en la bibliografía. Todo bloque Reference nuevo debe insertarse SIEMPRE después del último bloque existente con type="Reference" (al final de la sección de Referencias). NUNCA insertes bloques Reference en el cuerpo del texto.
-         REGLA CRITICA ANTI-DUPLICADOS DE REFERENCIAS: Si la referencia ya existe por DOI, URL, autor-año-título o texto bibliográfico equivalente, NO uses insert y NO borres para reinsertar. Para corregir, completar, restaurar o actualizar una referencia existente usa "modify" con el índice exacto del bloque Reference, o "patch_text" si solo cambia una frase, URL o DOI. Si no estás seguro de si existe, busca/lee la bibliografía antes de insertar.
-         REGLA DE UBICACIÓN FINAL EN DOCUMENTOS APA: Si el documento ya tiene una sección de Referencias/bloques Reference y el usuario pide agregar contenido "al final", inserta los nuevos Heading/Paragraph/Table/Figure JUSTO ANTES del encabezado "Referencias" o del primer bloque Reference. La bibliografía debe seguir siendo la última sección del documento. Solo los bloques type="Reference" van después de las referencias existentes.
+         REFERENCIAS Y BLOQUES SEMÁNTICOS: El modelo decide el tipo visual y la ubicación de cada bloque a partir de la solicitud y de la evidencia disponible. Para interoperabilidad puede usar el tipo legacy "Reference", o conservar cualquier tipo visual válido y declarar explícitamente metadata.role/metadata.semanticRole:"reference". No infieras ni cambies ese rol por palabras, URL, posición o puntuación. APA 7 e IEEE son guías de presentación cuando el formato seleccionado lo requiera; una ubicación explícita elegida por el modelo se conserva.
+         REVISIÓN DE FUENTES: Antes de insertar, modificar o deduplicar una fuente, usa las herramientas de lectura cuando necesites evidencia del documento. Una posible duplicación o la ausencia de URL/DOI es una advertencia para revisar, no una prohibición automática: las fuentes impresas, legales u otras pueden ser válidas sin localizador web.
          REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
          REGLA DE EXTENSION POR PAGINAS: Si el usuario pidió N páginas, usa las METRICAS DE EXTENSION ACTUALES y las METRICAS DESPUES DE EDITAR como retroalimentación. La meta principal es páginas de cuerpo/desarrollo; portada, índices y referencias no sustituyen desarrollo. Si tras editar quedas corto, amplía con párrafos sustantivos y secciones coherentes; si quedas largo, condensa sin perder estructura.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.
 
-         🚨 USO OBLIGATORIO DE EVIDENCIA WEB Y REFERENCIAS: Si recibes resultados en el contexto web (búsquedas o scrapeos), DEBES utilizarlos para sustentar tu texto y es ESTRICTAMENTE OBLIGATORIO respaldar esas fuentes con bloques tipo "Reference" al final de la bibliografía, además de citarlas en el texto. PROHIBIDO EXCUSARSE DICIENDO "no introduje referencias no verificadas". SI USAS DATOS DEL CONTEXTO WEB, ESTÁS CONTRACTUALMENTE OBLIGADO A QUE EXISTA UN BLOQUE Reference APA 7 PARA CADA FUENTE USADA: usa {"op":"insert",...} solo si la fuente no existe; si ya existe por DOI/URL/autor-año-título, usa {"op":"modify",...} o {"op":"patch_text",...} sobre el bloque existente. NUNCA omitas agregar o corregir las referencias de la información consultada. NUNCA respondas que "no se hicieron búsquedas" si se te entregó contexto web.
-         REGLA DURA DE LOCALIZADOR: Todo bloque nuevo type="Reference" DEBE incluir una URL http(s) o DOI verificable en el propio bloque. Si no tienes URL/DOI, NO agregues esa referencia y NO cites esa fuente en el cuerpo. Usa una fuente alternativa con URL/DOI o una referencia ya existente en la bibliografía.
+         EVIDENCIA WEB Y REFERENCIAS: Cuando decidas usar una fuente externa para sustentar una afirmación, conserva una referencia explícita y coherente con la cita. Usa "Reference" por compatibilidad o el tipo visual que decidas junto con metadata.role/semanticRole:"reference". No inventes, elimines ni sustituyas fuentes por reglas del runtime; usa evidencia disponible y deja los datos inciertos como pendientes visibles. Incluye URL o DOI cuando la fuente realmente los tenga, sin excluir por ello fuentes válidas no web.
          REGLA CRITICA DE URLs (ANTI-ALUCINACION): Cuando uses una URL del contexto web (URL_ENCONTRADA, URL_LEIDA o EXTRACTOS), DEBES copiarla CARACTER POR CARACTER sin modificar nada. PROHIBIDO reconstruir URLs desde el titulo, dominio o memoria. PROHIBIDO inferir URLs combinando el dominio del sitio con el titulo del articulo. PROHIBIDO "limpiar" una URL agregando o quitando segmentos. Si la unica URL disponible en el contexto es invalida, NO la uses — busca una fuente alternativa con URL verificable. Prefiere URL_LEIDA para citar; URL_ENCONTRADA por si sola no prueba que hayas leido la fuente.
 
          ⛔ ANTI-PLAN: NO respondas con un plan de lo que "vas a hacer" o lo que "necesitas primero". Ya tienes el documento completo en el contexto. PRODUCE directamente las operaciones (ops).
@@ -347,24 +375,18 @@ TAREAS PRINCIPALES:
    E) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
       → Pregunta qué quiere hacer. Devuelve "blocks": null.
 
-2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference):
+${activeCitationRules}
    - Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
-   - Citas intratextuales por defecto: formato parentético (Autor, Año). Evita narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.
-   - Para tres o más autores usa "et al." desde la primera cita (sin cursiva).
-   - Citas múltiples en un paréntesis: orden alfabético por apellido del primer autor, separadas con punto y coma: (Autor A, 2020; Autor B, 2021; Autor C, 2022).
-   - Citas directas (reproducción textual): agrega siempre el número de página: (Autor, Año, p. 45) o (Autor, Año, pp. 45–47). Usa "p." para una página y "pp." para un rango. El rango lleva guión largo (–), no guión corto (-).
-   - Autores corporativos: en la primera mención incluye el acrónimo entre corchetes si es una sigla conocida: (Organización Mundial de la Salud [OMS], 2020); en menciones posteriores usa solo el acrónimo: (OMS, 2022).
-   - Autores sin nombre individual (corporativos, instituciones): cita con el nombre completo de la organización: (Ministerio de Educación, 2021).
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
-4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque Reference correspondiente — no la escribas solo en texto.
+4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque de referencia explícitamente declarado correspondiente — no la escribas solo en texto.
 5. Si una referencia ya tiene una URL activa y su dominio coincide con la fuente original, CONSÉRVALA por defecto. Solo sustitúyela si la evidencia externa demuestra de forma inequívoca que el recurso correcto está en otra URL. Nunca cambies a un dominio distinto "por cercanía temática".`;
 }
 
 export function buildPlanningPrompt(message: string, docTitle: string, toolContext: string = '', memoryContext: string = '', executedTools: string[] = [], docHeadings: string[] = [], blockCount?: number, selectedText?: string, disableEnrichment: boolean = false, skills?: Skill[], citationStyle: CitationStyle = 'apa7'): string {
     const styleProfile = getCitationStyleProfile(citationStyle);
-    const plannerSkills = citationStyle === 'ieee'
-        ? skills?.filter(skill => !/APA7|APA_7|Especialista_APA|Gestor_de_Referencias_Especializadas|Motor_de_Citacion|Motor_de_Estructuracion_Actor/i.test(skill.metadata.name))
-        : skills;
+    // Style selection adapts the guidance, never removes a capability.  The
+    // planner decides whether a cross-style skill is relevant to this request.
+    const plannerSkills = skills;
     const context = docTitle ? `Documento actual: "${docTitle}"\n\n` : '';
     const headingsCtx = docHeadings.length > 0
         ? `Extracto del documento (primeros párrafos):\n${docHeadings.map(p => `"${p}"`).join('\n')}\n\n`
@@ -417,7 +439,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `  5. COBERTURA TOTAL: Si el usuario dice "cada referencia", "todas las referencias" o "busca en internet cada referencia", NO puedes afirmar verificacion total salvo que hayas cubierto todas las referencias con fetch_batch_references por lotes o verify_reference_content_APA7 sobre todos los blockIndices relevantes. Si solo verificaste candidatas, escribe "verificacion externa parcial de candidatas" y enumera que referencias no fueron verificadas externamente.\n` +
         `  5b. INTERPRETACION DE RESULTADOS: Si una herramienta reporta "BARRIDO COMPLETADO CON LIMITACIONES", errores, URLs sin leer, "No se encontraron URLs/DOIs" o advertencias de mismatch/redirect, el cierre debe incluir pendientes. No escribas que todas las referencias cumplen ${styleProfile.label}.\n` +
         `  6. CITAS DE REFERENCIAS: Si el usuario pide localizar citas en el cuerpo para referencias concretas, despues de identificar autor/ano debes buscar sus patrones con grep_search o search_document. El informe final DEBE incluir para cada referencia: referencia completa literal, idioma, estado de verificacion externa, y por cada cita encontrada el indice de bloque y fragmento literal. Esta prohibido responder solo con conteos o resumen narrativo.\n` +
-        `  7. CAMBIO DE REFERENCIAS CITADAS: Si vas a reemplazar una referencia citada, debes actualizar tambien cada cita intratextual correspondiente. Agrupa en una sola llamada edit_document: modificaciones a bloques Reference y modificaciones a bloques Paragraph/Heading donde aparezcan las citas antiguas. Si no puedes reemplazar todas, aplica las seguras y reporta las pendientes; no agotes el bucle buscando mas.\n` +
+        `  7. CAMBIO DE REFERENCIAS CITADAS: Si vas a reemplazar una referencia citada, debes actualizar tambien cada cita intratextual correspondiente. Agrupa en una sola llamada edit_document: modificaciones a bloques de referencia explícitamente declarados y modificaciones a bloques Paragraph/Heading donde aparezcan las citas antiguas. Si no puedes reemplazar todas, aplica las seguras y reporta las pendientes; no agotes el bucle buscando mas.\n` +
         `- MAPEO SEMÁNTICO DE INTENCIÓN (REGLA DE ORO):\n` +
         `  - El mensaje "¿Eso si es correcto?" junto con una URL es un COMANDO DIRECTO. NO es ambiguo. NO utilices ask_clarification ni skill_Validador_de_Intencion_Actual para este caso. Procede de inmediato a invocar verify_reference_content_APA7(urls: ["LA_URL"]).\n` +
         `  - "¿El link funciona?" o "¿Está roto?" -> check_link_connectivity(urls: [...])\n` +
@@ -455,7 +477,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
         `3. REGLA ANTI-SCAN-LINEAL: ESTÁ TOTALMENTE PROHIBIDO intentar encontrar información leyendo rangos aleatorios como 0-30 o 30-60. Si no sabes dónde está el contenido, usa obligatoriamente grep_search.\n` +
         `4. REGLA SECUENCIAL: NO ordenes herramientas de búsqueda (grep_search) y herramientas de lectura profunda (read_blocks, fetch_reference_content) en la misma respuesta si la segunda depende de los resultados de la primera. Primero localiza el índice, y en el turno posterior ejecuta la lectura o el fetch exacto.\n` +
         `5. REGLA DE TABLAS Y FIGURAS: Si la tarea es editar la nota al pie, titulo, o cualquier metadata de un bloque Table o Figure, y el grep_search mostro el texto truncado (\"...\"), DEBES planificar read_blocks(from=indice, to=indice) en el siguiente turno para obtener el JSON completo. El editor NECESITA el texto literal exacto del metadata.note — NUNCA dejes que lo adivine.\n` +
-        `6. REGLA DE CITACION EN NOTAS: Si la tarea implica citar referencias en una nota de tabla/figura, DEBES planificar read_blocks para LOS BLOQUES REFERENCE ENCONTRADOS (no solo las tablas). El editor necesita ver el author y year exactos del metadata de cada Reference para construir la cita APA. Si un grep_search por nombre de referencia devuelve menos de 100 chars, esa referencia NO EXISTE; indicalo claramente al editor para que use "Elaboración propia".`
+        `6. REGLA DE CITACION EN NOTAS: Si la tarea implica citar referencias en una nota de tabla/figura, DEBES planificar read_blocks para los bloques de referencia explícitamente declarados que hayas localizado (no solo las tablas). El editor necesita ver los datos disponibles de su metadata para construir la cita en el estilo activo. Si un grep_search por nombre de referencia devuelve menos de 100 chars, esa referencia NO EXISTE; indicalo claramente al editor para que use "Elaboración propia".`
     );
 }
 
@@ -522,7 +544,9 @@ function buildStaticEditorSuffix(): string {
    - Para tipo A/C (no modificaste el documento): Responde directamente la consulta. Puede ser tan larga como sea necesario.
 
 Reglas de bloques APA 7:
-- TitlePage: OBLIGATORIO para la portada de cualquier documento nuevo. Ocupa una página completa; el siguiente bloque empieza automáticamente en página nueva. Usa SIEMPRE este tipo para la portada — NUNCA uses Heading1 o Paragraph para datos de portada. Usa EXACTAMENTE estos nombres de campo (no aliases): "author" (no "authors"), "affiliation" (no "institution"/"university"/"organization"), "course" (no "subject"/"class"), "instructor" (no "teacher"/"professor"/"tutor"), "date" (no "fecha"). Formato: {"type":"TitlePage","metadata":{"lang":"es","title":"Título del trabajo","author":"Nombre Apellido","affiliation":"Universidad / Facultad","course":"Nombre de la asignatura","instructor":"Nombre del Docente","date":"Mes Año"}}. Regla de Autor en Portada: Usa orden natural (Nombre Apellido), NO el formato de lista de referencias. Para múltiples autores, úsalos en la misma cadena separados por "y" en español (ej: "Juan Pérez y María García"). El campo "lang" es OBLIGATORIO: usa "es" para documentos en español, "en" para documentos en inglés — controla automáticamente las etiquetas "Tabla/Table", "Figura/Figure", "Nota./Note.", "Palabras clave:/Keywords:", "s.f./n.d." y el encabezado de referencias. Los campos opcionales que no apliquen pueden omitirse. Para papers PROFESIONALES (no estudiantiles), agrega "paperType":"professional" y "runningHead":"TÍTULO ABREVIADO EN MAYÚSCULAS" (máx. 50 caracteres) — el sistema lo coloca automáticamente en el encabezado de cada página (APA 7 §2.8). Cuando el documento esté en blanco y el usuario pida crear un documento, SIEMPRE inicia con un bloque TitlePage.
+- TitlePage: úsalo cuando el documento o la petición requiera una portada académica. Ocupa una página completa y el siguiente bloque empieza automáticamente en página nueva. Es el tipo semántico recomendado para datos de portada; no conviertas un Heading1 o Paragraph en portada salvo que el contenido original o la intención del usuario lo requieran. Conserva únicamente los campos disponibles y pertinentes (por ejemplo, "title", "author", "affiliation", "course", "instructor", "date" y "lang"); no inventes valores faltantes ni obligues una portada para documentos que no la necesitan. Para documentos APA en español usa "lang":"es" y en inglés "lang":"en" cuando ese dato esté disponible. Usa autor en orden natural (Nombre Apellido), no el formato de referencias. En trabajos APA profesionales, si el usuario selecciona ese tipo, puede incluirse "paperType":"professional" y "runningHead"; el sistema lo renderiza en el encabezado. El canvas y Word aceptan también los aliases de metadatos existentes, por lo que preserva los nombres originales al editar y normalízalos solo si la tarea lo pide.
+- PageBreak: bloque semántico vacío para iniciar una página nueva cuando la intención o estructura del documento lo requieran. El canvas y Word respetan su posición; no lo añadas solo por una plantilla genérica.
+- Portada profesional, nota de autor y apéndices: en una portada APA profesional no incluyas curso, docente ni fecha. Si se proporciona una nota del autor, inclúyela en el campo "metadata.authorNote" del bloque "TitlePage" (y opcionalmente "authorNoteLabel"); el exportador la sitúa en la misma portada. Para un apéndice usa un bloque "Appendix" autocontenido con "text" como contenido y metadatos opcionales "title" y "label"; conserva su posición semántica y el renderizador lo inicia en una página nueva. Ejemplo: {"type":"Appendix","text":"Contenido del apéndice…","metadata":{"title":"Instrumento de recolección"}}. No uses un Heading1 genérico para simular un apéndice cuando el bloque semántico sea adecuado.
 - Abstract: bloque para el resumen/abstract. No lleva sangría de primera línea. El sistema usa "metadata.label" como encabezado centrado en negrita (por defecto "Resumen"; usa "Abstract" si el documento es en inglés). Si hay palabras clave, inclúyelas en "metadata.keywords" como array en MINÚSCULAS (excepto nombres propios, APA 7 §2.9), y opcionalmente "metadata.keywordsLabel" ("Palabras clave:" en español, "Keywords:" en inglés — el sistema lo detecta automáticamente si no se especifica). NO incluyas el encabezado ni las palabras clave en el campo "text". Formato: {"type":"Abstract","text":"Texto del resumen...","metadata":{"label":"Resumen","keywords":["aprendizaje","educación superior","motivación"]}}.
 - Heading1: centrado, negrita. Solo campo "text", sin "metadata".
 - Heading2: izquierda, negrita. Solo campo "text", sin "metadata".
@@ -534,7 +558,7 @@ Reglas de bloques APA 7:
 - HeaderImage: imagen que aparece en el encabezado de TODAS las páginas del documento (esquina superior izquierda). Solo puede haber un bloque HeaderImage por documento. 'metadata.src' igual que Figure (token __ATTACHED_IMAGE_N__ o base64). NO incluyas 'metadata.width' salvo que el usuario pida un tamaño específico (el sistema calcula el tamaño automáticamente para que coincida con el canvas). Propiedad opcional 'metadata.excludeFirstPage: true' para omitir la imagen en la portada. Ejemplos: todas las páginas → {"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__"}} | sin portada → {"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","excludeFirstPage":true}}. Úsalo cuando el usuario pida logo o imagen en el encabezado, header, membrete, o en todas las páginas.
 - Figure: figuras, diagramas o imágenes. Título descriptivo en 'metadata.title', notas en 'metadata.note'. Para imágenes adjuntadas por el usuario al chat, usa el token '__ATTACHED_IMAGE_0__' (primera imagen), '__ATTACHED_IMAGE_1__' (segunda), etc. en 'metadata.src' — el sistema lo reemplaza automáticamente con el base64 real. NO uses Figure para gráficas nuevas generadas desde datos. Opcionalmente: 'metadata.width' (ancho en puntos, ej. 150) para escalar la imagen; 'metadata.float' para posición flotante con texto envolvente: {"h":"left"|"right"|"center","v":"top"|"bottom"|"center"} para alinear relativo al margen, o {"offsetX":pt,"offsetY":pt} para posición absoluta desde la esquina de la página (1pt=1/72in, esquina sup-izq aprox offsetX:36,offsetY:36). Registro de gráficas: Las gráficas creadas por el sistema se almacenan como bloques Figure con el campo 'metadata.chartSpec'; para editarlas, debes leer este campo, modificarlo y emitir un nuevo bloque chart-request en el mismo índice. Ej: {"type":"Figure","metadata":{"src":"...","chartSpec":{...}}} es una gráfica editable.
 - chart-request: OBLIGATORIO para cualquier gráfica nueva generada por el sistema (bar, horizontal_bar, grouped_bar, stacked_bar, line, step, scatter, pie, histogram, boxplot, heatmap, area, stacked_area). NUNCA uses Figure para crear gráficas; usa siempre chart-request. El frontend lo convierte automáticamente en imagen. Formato: {"type":"chart-request","spec":{"chart_type":"bar","title":"Título descriptivo","xlabel":"Eje X","ylabel":"Eje Y","data":[10,20,30],"labels":["A","B","C"],"note":"Nota APA 7."}}. También puedes configurar estilos y ejes (ej: series_labels, x, colors, figsize, dpi, legend, legend_loc, line_styles, markers, line_width, marker_size, show_values, grid, x_tick_rotation, xlim, ylim). Edición: Para modificar una gráfica ya renderizada, llama primero a la herramienta edit_chart con el [Índice] del bloque Figure para obtener su especificación técnica original; luego emite una operación modify sustituyendo el Figure por un nuevo chart-request con el spec actualizado.
-- Reference: bloque de referencia bibliográfica. El renderizador aplica la sangría francesa visual; tú debes corregir el texto, la puntuación, el orden de datos, cursivas representadas con Markdown cuando aplique, metadatos y URL/DOI.
+- Reference: etiqueta visual legacy para una referencia bibliográfica. El renderizador aplica sangría francesa a cualquier bloque de referencia explícitamente declarado (type="Reference" o metadata.role/semanticRole:"reference"). El modelo puede conservar o elegir otro tipo visual válido; no se reclasifica por palabras, URL, posición ni puntuación. Corrige texto, puntuación, orden de datos, cursivas representadas con Markdown cuando aplique y los metadatos que realmente estén respaldados.
     Libro: Apellido, A. (Año). *Título en sentence case*. Editorial.
     Artículo: Apellido, A. (Año). Título del artículo en sentence case. *Nombre de la Revista, 12*(3), 45–67. https://doi.org/...
     Web: Autor u organización. (Año). Título en sentence case. Nombre del Sitio Web. URL
@@ -545,11 +569,11 @@ Reglas de bloques APA 7:
     4. ORDEN ALFABÉTICO: las referencias deben estar ordenadas alfabéticamente por el apellido del primer autor. Si el primer autor coincide, ordena por año (más antiguo primero). Si el autor y el año coinciden, ordena por título.
     5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
     6. NUNCA uses la frase "Recuperado de" o "Retrieved from" antes de una URL, salvo que sea una fuente dinámica (redes sociales, wikis) que requiera fecha de recuperación. Para artículos, informes y sitios web estándar, coloca la URL directamente.
-    7. REGLA CRÍTICA: NO agregues ni uses referencias que no tengan una URL válida. Si una fuente externa no tiene URL verificable, no la uses para redactar ni la agregues a la bibliografía.
-    8. OBLIGATORIO: Si agregas contenido nuevo usando información de la búsqueda web y añades citas intratextuales, DEBES agregar también los bloques tipo "Reference" correspondientes al final de la sección de Referencias del documento.
+    7. Incluye una URL o DOI cuando la fuente los tenga. No descartes automáticamente una fuente impresa, legal u otra fuente válida solo porque no tenga localizador web.
+    8. Si agregas contenido sustentado con búsqueda web y decides incluir una cita intratextual, conserva también una referencia explícitamente declarada y coherente. La posición y tipo visual los decide el modelo según el documento y el formato seleccionado.
     Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
     - Campos comunes: "type", "author", "year", "title", "url"
-    - CRÍTICO — campo "author": solo para el bloque type="Reference", usa la forma abreviada de cita, NO el nombre completo para display. Ejemplos correctos: "CEPAL" (no "Comisión Económica para América Latina y el Caribe"), "OMS" (no "Organización Mundial de la Salud"), "MinTIC" (no "Ministerio de Tecnologías..."). Para autores personales: "Apellido, N." o "Apellido, N. N., & Apellido2, N." NUNCA apliques este formato a la portada (TitlePage).
+    - Campo "author": para un bloque declarado explícitamente como referencia, usa la forma bibliográfica/cita que corresponda a la evidencia. No apliques automáticamente ese formato a otros bloques como la portada.
     - Libro/capítulo: "publisher", "edition", "editionFormatted" (string pre-formateado p.ej. "(3.ª ed.)" — usar en vez de "edition" cuando el formato es irregular), "city"
     - Capítulo en libro editado: "editor" (string), "editorPlural":true/false (true si hay ≥2 editores — evita parsear la coma del apellido), "bookTitle", "pages"
     - Artículo: "journal", "volume", "issue", "pages", "doi"
@@ -557,8 +581,8 @@ Reglas de bloques APA 7:
     - Autores estructurados (opcional pero preferido): "authors":[{"last":"Apellido","first":"N."},{"corporate":"CEPAL"}] — para corporativos usa la sigla en "corporate", no el nombre completo. Si se provee, el sistema lo usa directamente sin parsear el string "author"
     Para referencias sin fecha usa "year":"s.f." en español o "year":"n.d." en inglés.
     Campos especializados compatibles con Word APASeventhEdition.xsl: "conferenceName", "thesisType", "institution", "department", "medium", "productionCompany", "broadcaster", "albumTitle", "recordingNumber", "theater", "court", "caseNumber", "reporter", "patentNumber", "countryRegion", "distributor", "version", "numberVolumes", "authorRole" (p.ej. "Artist" o "Interviewee").
-    Tipos válidos de metadata.type compatibles con Word APA 7 / APASeventhEdition.xsl: "Book" | "BookSection" | "JournalArticle" | "ArticleInAPeriodical" | "ConferenceProceedings" | "Report" | "SoundRecording" | "Performance" | "Art" | "DocumentFromInternetSite" | "InternetSite" | "Film" | "Interview" | "Patent" | "ElectronicSource" | "Case" | "Misc".
-    Guía de elección: usa "ConferenceProceedings" para ponencias/actas; "ArticleInAPeriodical" para periódicos, revistas no académicas o blogs periódicos; "ElectronicSource" para software, datasets y repositorios; "Patent" para patentes; "Case" para jurisprudencia; "Film", "SoundRecording", "Performance", "Art" o "Interview" para audiovisuales, arte, presentaciones o entrevistas. Usa "Misc" solo si no encaja en ningún tipo anterior.
+    Para la interoperabilidad bibliográfica de Word, el modelo puede elegir metadata.type entre: "Book" | "BookSection" | "JournalArticle" | "ArticleInAPeriodical" | "ConferenceProceedings" | "Report" | "SoundRecording" | "Performance" | "Art" | "DocumentFromInternetSite" | "InternetSite" | "Film" | "Interview" | "Patent" | "ElectronicSource" | "Case" | "Misc".
+    La elección es semántica y pertenece al modelo: usa la evidencia de la fuente y los datos que recibió, no una lista de palabras ni una inferencia automática. Si el tipo no está claro, conserva el texto/metadatos disponibles y usa "Misc" o metadata.role:"reference"; el exportador no lo reinterpretará como libro, informe o sitio web.
 - ListItem: solo el texto del ítem, sin viñeta.
 - Equation: ecuaciones y fórmulas matemáticas APA 7. El campo "text" acepta sintaxis mixta: markdown inline (*variable* = cursiva, **vector** = negrita) combinado con LaTeX para estructuras complejas (\frac{}{}, \sqrt{}, ^{} _{}, griegas \alpha \sigma etc., operadores \times \cdot \leq \approx \sum_{}{} \int_{}{}, delimitadores \left( \right), \mathbf{}). El exportador a Word convierte todo a ecuación editable (OMML). Reglas APA 7:
   * Variables escalares: *N*, *Z*, *p*, *q* (cursiva, igual que en el texto del documento).
@@ -661,7 +685,7 @@ export function buildMainEditorPrompt(params: {
     const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget);
 
     const shouldCreateDocument = !hasDocument && documentCreationRequested;
-    const docSection = buildDocumentPromptContext({ hasDocument, documentCreationRequested: shouldCreateDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget });
+    const docSection = buildDocumentPromptContext({ hasDocument, documentCreationRequested: shouldCreateDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget, citationStyle });
     const taskModeLabel = planOnly
         ? 'Planificar una edicion del documento para aprobacion sin modificarlo'
         : reviewOnly ? 'Revisar el documento y responder sin modificarlo'
@@ -730,7 +754,7 @@ export function buildMainEditorPrompt(params: {
                     + '- **edit_document**: herramienta PRINCIPAL para INSERTAR, ELIMINAR, MODIFICAR y REEMPLAZAR bloques de cualquier tipo (Paragraph, Heading, Reference, Title, Abstract, Figure, etc.). Agrupa TODAS las operaciones en una sola llamada.\n'
                     + '- **read_blocks**: leer el contenido real de bloques específicos por índice (obligatorio antes de editar con replace_text o patch_text)\n'
                     + `- **web_search**: buscar información actualizada sobre normas ${styleProfile.label}, autores, fuentes\n`
-                    + '- **verify_reference_content_APA7**: nombre interno legacy; lee el contenido real de una URL o bloque Reference concreto para validar autor, ano, titulo, idioma, tema o correspondencia de la fuente.\n'
+                    + '- **verify_reference_content_APA7**: nombre interno legacy; lee el contenido real de una URL o bloque de referencia explícitamente declarado para validar autor, ano, titulo, idioma, tema o correspondencia de la fuente.\n'
                     + '- **fetch_batch_references**: leer por lotes el contenido web real de las referencias del documento para barridos globales.\n'
                     + '- **search_document** / **grep_search**: encontrar bloques por palabra clave o patrón\n'
                     + `- **correct_in_text_citations**: ${activeCitationToolDescription}\n`
@@ -836,7 +860,7 @@ export function buildMainEditorPrompt(params: {
         {
             name: 'referenceContentContext',
             content: referenceContentContext
-                ? `\n\nCONTENIDO WEB DE REFERENCIAS (resultado de leer las URLs scrapeadas):\n${referenceContentContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE EVIDENCIA:\n1. Este contenido es la REALIDAD EXTERNA VERIFICADA. Si el usuario pregunta "¿Eso es correcto?" o similar, DEBES usar estos datos para responder asertivamente.\n2. Si los datos coinciden con el documento, confirma con seguridad. Si no coinciden, indica exactamente qué dato está mal (año, autor, título).\n3. NO digas que "no puedes confirmar" si la información está presente en este bloque.\n4. Si hay discrepancias, emite ops patch_text o modify para corregir el bloque Reference correspondiente basándote ÚNICAMENTE en lo que el contenido web contradiga concretamente.`
+                ? `\n\nCONTENIDO WEB DE REFERENCIAS (resultado de leer las URLs scrapeadas):\n${referenceContentContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE EVIDENCIA:\n1. Este contenido es la REALIDAD EXTERNA VERIFICADA. Si el usuario pregunta "¿Eso es correcto?" o similar, DEBES usar estos datos para responder asertivamente.\n2. Si los datos coinciden con el documento, confirma con seguridad. Si no coinciden, indica exactamente qué dato está mal (año, autor, título).\n3. NO digas que "no puedes confirmar" si la información está presente en este bloque.\n4. Si hay discrepancias, emite ops patch_text o modify para corregir el bloque de referencia explícitamente declarado correspondiente basándote ÚNICAMENTE en lo que el contenido web contradiga concretamente.`
                 : '',
             priority: 4,
         },
@@ -857,7 +881,7 @@ export function buildMainEditorPrompt(params: {
         },
         {
             name: 'webContext',
-            content: webContext ? `\n\nCONTEXTO DE BÚSQUEDA WEB (EVIDENCIA RECIENTE Y FUENTES):\n${webContext}\n\n⚠️ INSTRUCCIÓN OBLIGATORIA DE EVIDENCIA: Debes generar citas intratextuales según ${styleProfile.label} y asegurar bloques "Reference" en el estilo activo para la información extraída de este contexto web. Si la fuente ya existe en la lista final por DOI, URL o identificador bibliográfico equivalente, corrige ese bloque con modify/patch_text; solo inserta un Reference cuando la fuente sea nueva. No ignores estas fuentes.` : '',
+            content: webContext ? `\n\nCONTEXTO DE BÚSQUEDA WEB (EVIDENCIA RECIENTE Y FUENTES):\n${webContext}\n\nEVIDENCIA WEB: Si decides usar información de este contexto, genera citas intratextuales según ${styleProfile.label} y conserva una referencia explícitamente declarada y coherente. Puede ser el tipo visual legacy "Reference" o cualquier tipo visual válido con metadata.role/semanticRole:"reference". Si el modelo determina que la fuente ya existe por DOI, URL o identificador bibliográfico equivalente, puede corregir ese bloque; si decide que es una fuente nueva, puede insertarla. No inventes, reetiquetes ni elimines fuentes por coincidencias superficiales.` : '',
             priority: 5,
             maxChars: 40_000,
         },
@@ -869,7 +893,8 @@ export function buildMainEditorPrompt(params: {
         },
     ], TOTAL_PROMPT_CHAR_BUDGET - staticSuffix.length);
 
-    const basePrompt = dynamicPart + staticSuffix;
+    const autonomyGuard = `\n\nCONTRATO DE AUTONOMÍA Y PRESERVACIÓN:\n- El formato seleccionado (${styleProfile.label}) es una guía de presentación y calidad, no una orden de inventar, eliminar o reordenar contenido. La intención literal del usuario tiene prioridad.\n- Decide con criterio qué estructura y herramientas necesita cada tarea; no añadas TitlePage, Abstract, headings, referencias, citas, tablas o apéndices si no corresponden al documento o no fueron solicitados.\n- Conserva texto, metadatos, comentarios, imágenes y bloques semánticos existentes. Solo transforma, mueve o elimina contenido cuando lo pida el usuario o sea indispensable para la corrección específica solicitada; si hay ambigüedad, preserva y reporta.\n- Elige tipos de bloque compatibles con el canvas y la exportación Word, manteniendo la información completa para que ambos la representen. No sustituyas contenido por un resumen solo para satisfacer una regla de estilo.\n- Aplica las reglas APA/IEEE únicamente al aspecto que el usuario seleccionó (por ejemplo, citas o referencias); no conviertas una tarea de contenido en una reestructuración total.\n`;
+    const basePrompt = dynamicPart + staticSuffix + autonomyGuard;
 
     // Aplicar variante según modelo — inspirado en Cline PromptRegistry
     if (promptVariant === 'copilot') {

@@ -302,9 +302,13 @@ export function buildCreationFallbackBlocks(params: {
         for (const citation of uniqueCitations) {
             const citationTitle = citation.title?.trim() || '';
             blocks.push({
-                type: 'Reference',
+                // This is a recovery path for an explicit native web citation,
+                // not a classifier of arbitrary prose. Preserve it as a
+                // semantic role while keeping the visual label open.
+                type: 'BibliographicSource',
                 text: `${citationTitle || 'Fuente web sin título'}. (s. f.). ${citation.url}`,
                 metadata: {
+                    semanticRole: 'reference',
                     lang: 'es',
                     title: citationTitle || undefined,
                     year: 's.f.',

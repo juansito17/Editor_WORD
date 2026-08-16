@@ -34,6 +34,7 @@ import { resolveSessionLastMessageAt, SidebarSessionCard, sortSidebarSessions } 
 import { SidebarNavButton } from './editor/SidebarNavButton';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import {
   CITATION_STYLE_STORAGE_KEY,
   APA_PAPER_TYPE_STORAGE_KEY,
@@ -2715,7 +2716,6 @@ ${baseMsg}` : ''}`
     index: number,
     tableNum?: number,
     figureNum?: number,
-    autoRefHeading?: boolean,
     diffPrevText?: string,
   ) =>
     renderDocumentBlock({
@@ -2723,9 +2723,9 @@ ${baseMsg}` : ''}`
       index,
       tableNum,
       figureNum,
-      autoRefHeading,
       diffPrevText,
       citationStyle,
+      apaPaperType,
       allBlocks: result?.blocks ?? [],
       blockHeights,
     });
@@ -2752,7 +2752,7 @@ ${baseMsg}` : ''}`
       : 'Obtiene un token OAuth compatible con el exchange de Copilot sin usar un PAT.';
   const citationStyleProfile = getCitationStyleProfile(citationStyle);
   const referenceWarningBlocks = (result?.blocks ?? []).flatMap((block, index) => {
-    if (block.type !== 'Reference' || !block.metadata) return [];
+    if (!isReferenceSemanticBlock(block) || !block.metadata) return [];
     const warnings = getReferenceCanvasWarnings({ ...block.metadata, text: block.text }, citationStyle);
     return warnings.length > 0 ? [{ index, warnings }] : [];
   });

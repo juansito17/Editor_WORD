@@ -244,42 +244,38 @@ describe('buildApaFromCrossRef', () => {
         expect(reference).toContain('(n.d.).');
     });
 
-    it('should parse journal article metadata from free text', () => {
+    it('should extract free-text fields without inferring a journal type', () => {
         const parsed = parseReferenceText('Smith, J. (2024). Testing APA output. Journal of Formatting, 12(3), 45-67. https://doi.org/10.1234/example');
 
-        expect(parsed.type).toBe('JournalArticle');
+        expect(parsed.type).toBe('Misc');
         expect(parsed.author).toBe('Smith, J.');
         expect(parsed.title).toBe('Testing APA output');
-        expect(parsed.journal).toBe('Journal of Formatting');
-        expect(parsed.volume).toBe('12');
-        expect(parsed.issue).toBe('3');
-        expect(parsed.pages).toBe('45-67');
         expect(parsed.doi).toBe('10.1234/example');
     });
 
-    it('should parse website metadata from free text', () => {
+    it('should not infer a website type from a URL', () => {
         const parsed = parseReferenceText('World Health Organization. (2023). Climate change and health. World Health Organization. https://www.who.int/news-room/fact-sheets/detail/climate-change-and-health');
 
-        expect(parsed.type).toBe('InternetSite');
+        expect(parsed.type).toBe('Misc');
         expect(parsed.author).toBe('World Health Organization.');
         expect(parsed.title).toBe('Climate change and health');
         expect(parsed.publisher).toBe('World Health Organization');
         expect(parsed.url).toContain('who.int');
     });
 
-    it('should parse report metadata from free text', () => {
+    it('should not infer a report type from a title', () => {
         const parsed = parseReferenceText('United Nations Environment Programme. (2023). Emissions Gap Report 2023. United Nations Environment Programme. https://www.unep.org/resources/emissions-gap-report-2023');
 
-        expect(parsed.type).toBe('Report');
+        expect(parsed.type).toBe('Misc');
         expect(parsed.author).toBe('United Nations Environment Programme.');
         expect(parsed.title).toBe('Emissions Gap Report 2023');
         expect(parsed.publisher).toBe('United Nations Environment Programme');
     });
 
-    it('should keep book metadata when free text matches book structure', () => {
+    it('should not infer a book type from free-text structure', () => {
         const parsed = parseReferenceText('Smith, J. (2020). Book title. Publisher.');
 
-        expect(parsed.type).toBe('Book');
+        expect(parsed.type).toBe('Misc');
         expect(parsed.author).toBe('Smith, J.');
         expect(parsed.title).toBe('Book title');
         expect(parsed.publisher).toBe('Publisher');

@@ -22,21 +22,20 @@ Debes actuar como un auditor estricto de estructura académica. Si el Actor dej�
 
 ## Reglas Obligatorias de Auditoría
 
-- Si existe una tabla de contenido o índice, elimínalo del JSON final. **ATENCIÓN:** No confundas el listado de Referencias con un índice; las referencias deben conservarse siempre.
+- Evalúa una tabla de contenido, índice o navegación con el contexto completo. No la elimines ni la conserves por una coincidencia de palabras; respeta la intención explícita del documento o deja una advertencia si es ambigua.
 - Si ve etiquetas HTML como `<i>`, `<em>`, `<b>` o similares dentro de `text`, elimínalas.
-- Si hay dos encabezados consecutivos "Referencias" o equivalentes, deja solo uno.
-- Si hay bloques duplicados por error evidente de estructuración, conserva solo la versión más limpia.
-- Si una línea parece navegación interna y no contenido real del documento, elimínala.
+- Si hay encabezados o bloques potencialmente duplicados, trátalos como una advertencia de revisión; no fusiones, elimines ni reclasifiques por proximidad, palabras o formato superficial.
+- Si una línea parece navegación interna, conserva el contenido si su papel no es inequívoco; no conviertas listas o párrafos en referencias por su apariencia.
 - Si una corrección exige inventar contenido, NO la hagas.
 - Si el Actor detectó una portada, exige que conserve todos los datos visibles de portada en `metadata` y no aceptes una `TitlePage` parcial si faltan autores, afiliación, curso, instructor o fecha que sí estaban en la entrada.
 - Si `metadata.title` del bloque `TitlePage` está vacío o ausente, identifica el título de la portada original: busca la línea que exprese el tema del trabajo (puede ser una palabra inventada, nombre de proyecto, frase descriptiva), descartando nombres de personas, instituciones, programas académicos, asignaturas y fechas. Nunca dejes `metadata.title` vacío si había una portada en la entrada.
 - Si el Actor colocó al docente dentro de `author`, muévelo a `instructor` si la portada evidencia ese rol.
 - Si el Actor puso programa, carrera o facultad en `course` pero también existe una asignatura explícita, conserva la información institucional en `affiliation` y usa la asignatura en `course`.
 - No reescribas el cuerpo del documento salvo para corregir estructura, citas o referencias. **CRÍTICO:** Asegura que no se pierdan bloques de referencia legítimos.
-- Para cada bloque `"Reference"`, verifica que `metadata.type` esté presente y sea compatible con Word APA 7 / `APASeventhEdition.xsl`: `"Book"`, `"BookSection"`, `"JournalArticle"`, `"ArticleInAPeriodical"`, `"ConferenceProceedings"`, `"Report"`, `"SoundRecording"`, `"Performance"`, `"Art"`, `"DocumentFromInternetSite"`, `"InternetSite"`, `"Film"`, `"Interview"`, `"Patent"`, `"ElectronicSource"`, `"Case"` o `"Misc"`. Si el Actor no lo incluyó, infierelo del texto: revista academica+volumen → `"JournalArticle"`; periodico/revista no academica/blog periodico → `"ArticleInAPeriodical"`; editorial reconocida → `"Book"`; capítulo con editor y título de libro → `"BookSection"`; ponencia/actas → `"ConferenceProceedings"`; organismo/informe/tesis → `"Report"`; software/dataset/repositorio → `"ElectronicSource"`; patente → `"Patent"`; jurisprudencia → `"Case"`; audiovisuales/arte/entrevistas → `"Film"`, `"SoundRecording"`, `"Performance"`, `"Art"` o `"Interview"`; documento web de organismo → `"DocumentFromInternetSite"`; solo URL sin editorial → `"InternetSite"`.
+- Para cada bloque de referencia explícitamente declarado, conserva el tipo visual y la categoría que el Actor/modelo haya expresado en `metadata.type` o `sourceType`. Word admite `"Book"`, `"BookSection"`, `"JournalArticle"`, `"ArticleInAPeriodical"`, `"ConferenceProceedings"`, `"Report"`, `"SoundRecording"`, `"Performance"`, `"Art"`, `"DocumentFromInternetSite"`, `"InternetSite"`, `"Film"`, `"Interview"`, `"Patent"`, `"ElectronicSource"`, `"Case"` y `"Misc"`. No reclasifiques una fuente mediante palabras clave, URL o puntuación. Si falta la categoría y no hay evidencia suficiente, conserva el bloque; usa `"Misc"` solo si el modelo decide que necesita interoperabilidad con Word.
 - Conserva campos especializados cuando existan o sean inferibles sin inventar datos: `conferenceName`, `thesisType`, `institution`, `department`, `medium`, `productionCompany`, `broadcaster`, `albumTitle`, `recordingNumber`, `theater`, `court`, `caseNumber`, `reporter`, `patentNumber`, `countryRegion`, `distributor`, `version`, `numberVolumes`, `authorRole`.
-- Para cada bloque `"Reference"`, verifica que `metadata.year` tenga un valor. Si el texto no muestra año, asigna `"s.f."`. No dejes este campo vacío.
-- **Falsos positivos de Figure:** Si el JSON de entrada contiene un bloque `"Figure"` cuyo texto original de entrada NO contenía explícitamente la etiqueta `"Figura N"` o `"Figure N"`, conviértelo a `"Paragraph"`. Solo debe haber bloques `"Figure"` cuando la fuente original incluyó esa etiqueta numerada.
+- Para cada bloque de referencia explícitamente declarado, conserva el año que esté respaldado por el texto o metadatos. Si no hay fecha visible, el modelo puede usar `"s.f."`; no completes datos ni cambies el rol por defecto.
+- Conserva los tipos visuales elegidos por el Actor/modelo. No conviertas `"Figure"`, listas, párrafos o tipos personalizados por una comprobación textual aislada.
 
 ## Criterios de Rechazo del JSON de Entrada
 

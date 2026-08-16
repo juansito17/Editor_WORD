@@ -5,6 +5,7 @@ import {
     type CitationStyle,
 } from './citationStyle';
 import { auditIeeeReferenceConsistency } from './ieeeReferences';
+import { isReferenceSemanticBlock, isSemanticBlockType } from './semanticBlockType';
 
 export type FormatIssue = {
     code: string;
@@ -50,7 +51,7 @@ export function isRedundantApaIntroductionHeading(block: any, index: number, blo
     if (block?.type !== 'Heading1' || normalizeApaHeadingText(block.text) !== 'introduccion') return false;
 
     const previousBodyContent = blocks.slice(0, index).some(previous => {
-        if (!previous || previous.__apaSuppressed) return false;
+        if (!previous) return false;
         if (APA_STRUCTURAL_BLOCK_TYPES.has(previous.type)) return false;
         if (previous.type === 'Paragraph' && !String(previous.text ?? '').trim()) return false;
         return true;
@@ -60,29 +61,20 @@ export function isRedundantApaIntroductionHeading(block: any, index: number, blo
 }
 
 export function isApaLayoutSuppressed(block: any): boolean {
-    return block?.__apaSuppressed === true && normalizeApaHeadingText(block.text) === 'introduccion';
+    // A compliance warning must never hide a block that the model or the user
+    // deliberately kept. This legacy marker is therefore presentation-neutral.
+    void block;
+    return false;
 }
 
 /**
- * Marca el encabezado redundante sin borrar el bloque de origen. Mantener su
- * índice conserva la relación con comentarios e historial de ediciones.
+ * Compatibility hook for callers that previously normalized APA layout.
+ * Formatting validation is advisory: it must not mark, hide, delete, or
+ * reorder a semantic block selected by the model or user.
  */
 export function normalizeApaLayoutBlocks(blocks: any[], citationStyle: CitationStyle = 'apa7'): any[] {
-    if (citationStyle !== 'apa7' || !Array.isArray(blocks)) return blocks;
-
-    return blocks.map((block, index) => {
-        const shouldSuppress = isRedundantApaIntroductionHeading(block, index, blocks);
-        let normalizedBlock = block;
-        if (shouldSuppress && !isApaLayoutSuppressed(block)) {
-            normalizedBlock = { ...block, __apaSuppressed: true };
-        }
-        if (!shouldSuppress && block?.__apaSuppressed === true) {
-            const copy = { ...normalizedBlock };
-            delete copy.__apaSuppressed;
-            normalizedBlock = copy;
-        }
-        return normalizedBlock;
-    });
+    void citationStyle;
+    return blocks;
 }
 
 export const SUPPORTED_DOCUMENT_BLOCK_TYPES = new Set([
@@ -92,9 +84,8 @@ export const SUPPORTED_DOCUMENT_BLOCK_TYPES = new Set([
     'Reference', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
     'Equation', 'Footnote', 'Endnote', 'Appendix', 'Note', 'Header',
     'Caption', 'TableOfContents', 'TableOfFigures', 'TableOfTables',
-    'HeaderImage', 'chart-request',
+    'HeaderImage', 'PageBreak', 'chart-request',
 ]);
-
 const REFERENCE_YEAR_RE = /\((?:s\.?\s*f\.?|n\.?\s*d\.?|\d{4}\s*[a-z]?)\)/i;
 const APA_CITATION_RE = /\(([^()]{1,180}?,\s*(?:\d{4}\s*[a-z]?|s\.?\s*f\.?|n\.?\s*d\.?)(?:\s*,[^()]*)?)\)/gi;
 const IEEE_AUTHOR_DATE_RE = /\(([A-ZÁÉÍÓÚÜÑ][^()\n]{1,100}?,\s*\d{4}\s*[a-z]?)\)/g;
@@ -148,6 +139,14 @@ function getReferenceTitle(block: any): string {
     return String(block?.metadata?.title ?? block?.text ?? '').trim();
 }
 
+function hasMetadataValue(metadata: Record<string, unknown>, ...keys: string[]): boolean {
+    return keys.some(key => {
+        const value = metadata[key];
+        if (Array.isArray(value)) return value.some(item => String(item ?? '').trim().length > 0);
+        return String(value ?? '').trim().length > 0;
+    });
+}
+
 export function getBlockSearchTexts(block: any): string[] {
     if (!block || typeof block !== 'object') return [];
     const values: unknown[] = [block.text];
@@ -171,7 +170,7 @@ function replaceReferenceYear(text: string, oldYear: string, newYear: string): s
  */
 export function applyApaReferenceYearSuffixes(blocks: any[]): any[] {
     if (!Array.isArray(blocks)) return blocks;
-    const references = blocks.filter(block => block?.type === 'Reference');
+    const references = blocks.filter(isReferenceSemanticBlock);
     const groups = new Map<string, any[]>();
 
     for (const block of references) {
@@ -226,8 +225,31 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
     if (!titlePage) {
         issues.push({ code: 'APA_TITLE_PAGE_MISSING', severity: 'warning', message: 'El documento APA no contiene un bloque TitlePage.', fixable: true });
     }
-    if (paperType === 'professional' && titlePage && !String(titlePage.metadata?.runningHead ?? '').trim()) {
-        issues.push({ code: 'APA_RUNNING_HEAD_MISSING', severity: 'warning', blockId: String(titlePage.id ?? ''), message: 'El modo profesional requiere un running head en la portada.', fixable: true });
+    if (titlePage) {
+        const metadata = (titlePage.metadata ?? {}) as Record<string, unknown>;
+        const blockId = String(titlePage.id ?? '');
+        const requiredFields = paperType === 'professional'
+            ? [
+                [['title'], 'APA_TITLE_MISSING', 'título'],
+                [['author', 'authors'], 'APA_AUTHOR_MISSING', 'autor(es)'],
+                [['institution', 'affiliation', 'university', 'organization'], 'APA_AFFILIATION_MISSING', 'afiliación institucional'],
+            ] as const
+            : [
+                [['title'], 'APA_TITLE_MISSING', 'título'],
+                [['author', 'authors'], 'APA_AUTHOR_MISSING', 'autor(es)'],
+                [['institution', 'affiliation', 'university', 'organization'], 'APA_AFFILIATION_MISSING', 'afiliación institucional'],
+                [['course', 'subject', 'class'], 'APA_COURSE_MISSING', 'curso/asignatura'],
+                [['instructor', 'teacher', 'professor', 'tutor'], 'APA_INSTRUCTOR_MISSING', 'docente'],
+                [['date', 'fecha'], 'APA_DATE_MISSING', 'fecha de entrega'],
+            ] as const;
+        for (const [keys, code, label] of requiredFields) {
+            if (!hasMetadataValue(metadata, ...keys)) {
+                issues.push({ code, severity: 'warning', blockId, message: `La portada APA no contiene ${label}.`, fixable: true });
+            }
+        }
+        if (paperType === 'professional' && !hasMetadataValue(metadata, 'runningHead')) {
+            issues.push({ code: 'APA_RUNNING_HEAD_MISSING', severity: 'warning', blockId, message: 'El modo profesional requiere un running head en la portada.', fixable: true });
+        }
     }
 
     for (const [index, block] of blocks.entries()) {
@@ -242,7 +264,7 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
                 fixable: true,
             });
         }
-        if (block?.type === 'Reference') {
+        if (isReferenceSemanticBlock(block)) {
             const author = getReferenceAuthor(block);
             const title = getReferenceTitle(block);
             if (!author || !title) {
@@ -250,7 +272,7 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
             }
         }
         for (const text of getBlockSearchTexts(block)) {
-            if (!blockHasPlaceholder && block?.type !== 'Reference' && containsTemplateMarker(text)) {
+            if (!blockHasPlaceholder && !isReferenceSemanticBlock(block) && containsTemplateMarker(text)) {
                 issues.push({
                     code: 'APA_PLACEHOLDER_CONTENT',
                     severity: 'warning',
@@ -282,7 +304,7 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
 
 function collectSameAuthorYearGroups(blocks: any[]): Map<string, { baseYear: string; count: number }> {
     const groups = new Map<string, { baseYear: string; count: number }>();
-    for (const block of blocks.filter(item => item?.type === 'Reference')) {
+    for (const block of blocks.filter(isReferenceSemanticBlock)) {
         const author = normalizeKey(getReferenceAuthor(block));
         const baseYear = getReferenceYear(block).replace(/[a-z]$/i, '').trim();
         if (!author || !baseYear) continue;
@@ -316,7 +338,7 @@ function validateIeee(blocks: any[], issues: FormatIssue[]): void {
                 issues.push({ code: 'IEEE_AUTHOR_DATE_CITATION', severity: 'warning', blockId, message: 'El documento IEEE contiene una cita autor-fecha; solo se convierte si existe una coincidencia inequívoca.', fixable: true });
             }
         }
-        if (block?.type === 'Reference' && !/^\s*\[\d+\]\s+/.test(String(block.text ?? ''))) {
+        if (isReferenceSemanticBlock(block) && !/^\s*\[\d+\]\s+/.test(String(block.text ?? ''))) {
             issues.push({ code: 'IEEE_REFERENCE_NUMBER_MISSING', severity: 'warning', blockId, message: 'La referencia IEEE no empieza con un número entre corchetes.', fixable: true });
         }
     }
@@ -331,8 +353,11 @@ export function validateFormatting(
     const issues: FormatIssue[] = [];
 
     for (const [index, block] of (Array.isArray(blocks) ? blocks : []).entries()) {
-        if (!block?.type || !SUPPORTED_DOCUMENT_BLOCK_TYPES.has(block.type)) {
-            issues.push({ code: 'UNSUPPORTED_BLOCK_TYPE', severity: 'error', blockId: String(block?.id ?? index), message: `El bloque ${String(block?.type ?? 'sin tipo')} no tiene un renderizador semántico soportado.`, fixable: false });
+        const type = typeof block?.type === 'string' ? block.type.trim() : '';
+        if (!isSemanticBlockType(type)) {
+            issues.push({ code: 'UNSUPPORTED_BLOCK_TYPE', severity: 'error', blockId: String(block?.id ?? index), message: `El bloque ${String(block?.type ?? 'sin tipo')} no cumple el contrato seguro de tipo.`, fixable: false });
+        } else if (!SUPPORTED_DOCUMENT_BLOCK_TYPES.has(type)) {
+            issues.push({ code: 'CUSTOM_BLOCK_TYPE', severity: 'warning', blockId: String(block?.id ?? index), message: `El bloque semántico ${type} se preservará y se renderizará de forma genérica.`, fixable: false });
         }
     }
 

@@ -1,3 +1,5 @@
+import { isReferenceSemanticBlock } from './semanticBlockType';
+
 export const APA_PAGE_CONTENT_HEIGHT = 864;
 export const APA_WORDS_PER_BODY_PAGE = 330;
 
@@ -30,8 +32,7 @@ export function isBodyPageMetricBlock(block: any): boolean {
         'TableOfContents',
         'TableOfFigures',
         'TableOfTables',
-        'Reference',
-    ].includes(type);
+    ].includes(type) && !isReferenceSemanticBlock(block);
 }
 
 export function estimateBlockPageHeight(block: any): number {
@@ -44,7 +45,7 @@ export function estimateBlockPageHeight(block: any): number {
         const lines = Math.max(1, Math.ceil(String(block?.text ?? '').length / Math.max(1, CHARS_PER_LINE - 4)));
         return lines * LINE_HEIGHT;
     }
-    if (type === 'Reference') {
+    if (isReferenceSemanticBlock(block)) {
         const lines = Math.max(1, Math.ceil(String(block?.text ?? '').length / CHARS_PER_LINE));
         return Math.min(lines, 6) * LINE_HEIGHT;
     }

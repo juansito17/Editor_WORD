@@ -23,6 +23,7 @@ import { classifyEditScopeLLM, classifyTaskTypeLLM, resolveChatModeTaskState } f
 import { getDocumentHeadingSnippets, getDocumentTitle } from './documentContextUtils';
 import { inferLongFormSubagentPlanWithAi } from './longFormPlanning';
 import { createLoopDetectionState } from '@/lib/loopDetection';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export async function buildChatEditRuntimeBootstrap(params: {
     request: any;
@@ -134,7 +135,7 @@ export async function buildChatEditRuntimeBootstrap(params: {
         ...providerGenerationConfig,
     });
 
-    const referenceCount = params.blocks?.filter((b: any) => b.type === 'Reference').length ?? 0;
+    const referenceCount = params.blocks?.filter(isReferenceSemanticBlock).length ?? 0;
     const initialComplexity = classifyTaskComplexity(
         intentMessage,
         hasDocument,

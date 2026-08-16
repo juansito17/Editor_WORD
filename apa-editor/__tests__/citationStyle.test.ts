@@ -3,7 +3,7 @@ import { getCitationStyleProfile, normalizeCitationStyle } from '../src/lib/cita
 import { applyIeeeReferenceNumbering, auditIeeeReferenceConsistency, collectIeeeCitationNumbers, normalizeIeeeCitationText, correctIeeeInTextCitations } from '../src/lib/ieeeReferences';
 import { getAvailableToolDeclarations } from '../src/lib/chat-edit/plannerToolDeclarations';
 import { buildTextToolDescriptions } from '../src/lib/chat-edit/textModeToolCalls';
-import { buildMainEditorPrompt } from '../src/lib/prompts';
+import { buildMainEditorPrompt, buildPlanningPrompt } from '../src/lib/prompts';
 
 describe('citation style profiles', () => {
   it('normaliza estilos desconocidos a APA 7', () => {
@@ -73,21 +73,43 @@ describe('citation style profiles', () => {
     expect(audit.referencesInNumericOrder).toBe(false);
   });
 
-  it('adapta herramientas y skills al estilo IEEE sin publicar skills APA-only', () => {
+  it('mantiene todas las herramientas y skills disponibles en IEEE para que el modelo decida', () => {
     const tools = getAvailableToolDeclarations({ citationStyle: 'ieee' });
     const names = tools.map(tool => tool.name);
     const correctReferences = tools.find(tool => tool.name === 'correct_references');
     const correctCitations = tools.find(tool => tool.name === 'correct_in_text_citations');
     const verifyReference = tools.find(tool => tool.name === 'verify_reference_content_APA7');
 
-    expect(names).not.toContain('enforce_parenthetical_citations');
-    expect(names).not.toContain('skill_Especialista_APA7');
+    expect(names).toContain('enforce_parenthetical_citations');
+    expect(names).toContain('skill_Especialista_APA7');
+    expect(names).toContain('skill_Gestor_de_Referencias_Especializadas');
     expect(names).toContain('skill_Especialista_IEEE');
     expect(correctReferences?.description).toContain('IEEE');
     expect(correctReferences?.description).toContain('References');
     expect(correctReferences?.description).not.toContain('APA 7');
     expect(correctCitations?.description).toContain('[n]');
     expect(verifyReference?.description).toContain('nombre interno conserva APA7 por compatibilidad');
+  });
+
+  it('mantiene las skills cruzadas en el planificador IEEE para que el modelo elija', () => {
+    const prompt = buildPlanningPrompt(
+      'Revisa el documento.',
+      'Documento',
+      '', '', [], [], undefined, undefined, false,
+      [{
+        metadata: {
+          name: 'Especialista_APA7',
+          description: 'Revisa decisiones editoriales y bibliográficas complejas.',
+          plannerHints: 'Úsala cuando una tarea IEEE pueda beneficiarse de la revisión editorial cruzada.',
+        },
+        body: '',
+        path: 'Especialista_APA7.md',
+      }],
+      'ieee',
+    );
+
+    expect(prompt).toContain('Especialista_APA7');
+    expect(prompt).toContain('Úsala cuando una tarea IEEE pueda beneficiarse de la revisión editorial cruzada.');
   });
 
   it('adapta el manual de herramientas de modo texto al estilo IEEE', () => {
@@ -127,9 +149,60 @@ describe('citation style profiles', () => {
     expect(prompt).toContain('Usa heading final "References"');
     expect(prompt).toContain('citas [n]');
     expect(prompt).toContain('correct_references**: corregir SOLO referencias existentes al formato IEEE numerado');
-    expect(prompt).toContain('Reference" en el estilo activo');
+    expect(prompt).toContain('referencia explícitamente declarada y coherente');
     expect(prompt).not.toContain('FORMATO APA 7 de referencias existentes');
     expect(prompt).not.toContain('bloque Reference APA 7');
+  });
+
+  it('deja al modelo decidir la estructura y preserva la intención del usuario', () => {
+    const prompt = buildMainEditorPrompt({
+      webContext: '', verifyContext: '', doiContext: '', skillContext: '',
+      longFormContext: '', longFormDraftContext: '',
+      intentMessage: 'Corrige únicamente una palabra pegada.',
+      effectiveMessage: 'Corrige únicamente una palabra pegada.',
+      hasDocument: true, sectionInfo: null, editScope: 'full', blocksJson: null,
+      blocks: [{ type: 'Paragraph', text: 'Contenido original.' }], agentRole: 'editor',
+      singleLoopMode: true, citationStyle: 'apa7',
+    });
+
+    expect(prompt).toContain('CONTRATO DE AUTONOMÍA Y PRESERVACIÓN');
+    expect(prompt).toContain('no una orden de inventar, eliminar o reordenar contenido');
+    expect(prompt).toContain('Conserva texto, metadatos, comentarios, imágenes y bloques semánticos existentes');
+    expect(prompt).toContain('no conviertas una tarea de contenido en una reestructuración total');
+  });
+
+  it('adapta la creación desde lienzo al estilo activo sin imponer APA', async () => {
+    const { buildDocumentPromptContext } = await import('../src/lib/prompts');
+    const ieee = buildDocumentPromptContext({
+      hasDocument: false, documentCreationRequested: true, sectionInfo: null,
+      editScope: 'full', blocksJson: null, citationStyle: 'ieee',
+    });
+    expect(ieee).toContain('IEEE');
+    expect(ieee).toContain('no impone contenido, secciones ni decisiones');
+    expect(ieee).not.toContain('estructura APA 7 completa');
+
+    const apa = buildDocumentPromptContext({
+      hasDocument: false, documentCreationRequested: true, sectionInfo: null,
+      editScope: 'full', blocksJson: null, citationStyle: 'apa7',
+    });
+    expect(apa).toContain('SRS IEEE 830 o ISO/IEC/IEEE 29148');
+    expect(apa).toContain('aunque el estilo bibliográfico activo sea APA 7');
+    expect(apa).toContain('No añadas una plantilla SRS si no fue solicitada');
+  });
+
+  it('mantiene la guía semántica de portada sin forzarla en el prompt estático', () => {
+    const prompt = buildMainEditorPrompt({
+      webContext: '', verifyContext: '', doiContext: '', skillContext: '',
+      longFormContext: '', longFormDraftContext: '',
+      intentMessage: 'Escribe una nota breve.', effectiveMessage: 'Escribe una nota breve.',
+      hasDocument: false, documentCreationRequested: true, sectionInfo: null,
+      editScope: 'full', blocksJson: null, agentRole: 'writer', citationStyle: 'apa7',
+    });
+
+    expect(prompt).toContain('úsalo cuando el documento o la petición requiera una portada académica');
+    expect(prompt).not.toContain('TitlePage: OBLIGATORIO para la portada de cualquier documento nuevo');
+    expect(prompt).not.toContain('SIEMPRE inicia con un bloque TitlePage');
+    expect(prompt).toContain('no inventes valores faltantes ni obligues una portada');
   });
 
   it('aplica normalizacion local de citas IEEE en una lista de bloques', () => {

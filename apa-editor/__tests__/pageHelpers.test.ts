@@ -43,6 +43,33 @@ describe('paginateBlocksWithHeights', () => {
     expect(pages[2].map(block => block.type)).toEqual(['TableOfTables']);
     expect(pages[3].map(block => block.type)).toEqual(['Heading1']);
   });
+
+  it('mantiene un apéndice en la posición elegida y lo inicia en una página nueva', () => {
+    const blocks = [
+      { type: 'Paragraph', text: 'Contenido previo.' },
+      { type: 'Appendix', text: 'Instrumento de recolección.' },
+      { type: 'Paragraph', text: 'Contenido propio del apéndice.' },
+    ];
+
+    const pages = paginateBlocksWithHeights(blocks, [32, 64, 32]);
+
+    expect(pages.map(page => page.map(block => block.type))).toEqual([
+      ['Paragraph'],
+      ['Appendix', 'Paragraph'],
+    ]);
+  });
+
+  it('no inventa una sección de referencias cuando el modelo no eligió su encabezado', () => {
+    const blocks = [
+      { type: 'Paragraph', text: 'Contenido previo.' },
+      { type: 'Reference', text: 'Autor, A. (2024). Fuente.' },
+    ];
+
+    const pages = paginateBlocksWithHeights(blocks, [32, 32]);
+
+    expect(pages).toHaveLength(1);
+    expect(pages[0].map(block => block.type)).toEqual(['Paragraph', 'Reference']);
+  });
 });
 
 describe('estimateDocumentPageMetrics', () => {

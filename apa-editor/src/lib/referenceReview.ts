@@ -43,7 +43,9 @@ export function getReferenceReviewFlags(reference: ReferenceReviewInput): Refere
         missingAuthor: !reference.author,
         missingYear: !reference.year || reference.year === 'n.d.',
         missingSourceContainer: !isJournalLike && (!reference.publisher && !reference.journal && !reference.url) || /^In\s+/i.test(reference.publisher ?? ''),
-        genericFallbackType: reference.type === 'Book' && !reference.publisher && !reference.journal,
+        // Misc is the neutral export fallback when no model-selected source
+        // type exists. It is reviewable, but never auto-promoted to Book.
+        genericFallbackType: (!reference.type || reference.type === 'Misc') && !reference.publisher && !reference.journal,
         missingUrl: !hasLink,
         suspiciouslyShort: hasLink && (reference as any).text && (reference as any).text.length < 150 && !/\(\d{4}[a-z]?\)/.test((reference as any).text),
         missingTextRender: !(reference as any).text || (reference as any).text.trim().length === 0,

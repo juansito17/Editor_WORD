@@ -1,9 +1,13 @@
 import type { EditScope } from '@/lib/prompts';
+import { isReferenceSemanticBlock, isSemanticBlockType } from '@/lib/semanticBlockType';
 
 const VALID_APA_BLOCK_TYPES = new Set([
-    'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5',
-    'Paragraph', 'Abstract', 'BlockQuote', 'Table', 'Figure', 'Equation', 'Reference', 'ListItem',
-    'HeaderImage',   // imagen en encabezado de todas las páginas
+    'TitlePage', 'AuthorNote', 'Abstract', 'Keywords', 'Title',
+    'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6',
+    'Heading', 'SectionHeader', 'Subheading', 'Paragraph', 'BlockQuote',
+    'Reference', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
+    'Equation', 'Footnote', 'Endnote', 'Appendix', 'Note', 'Header', 'HeaderImage',
+    'Caption', 'TableOfContents', 'TableOfFigures', 'TableOfTables', 'PageBreak',
     'chart-request', // bloque transitorio: el frontend lo convierte en Figure vía /api/generate-chart
 ]);
 
@@ -29,24 +33,43 @@ export function verifyGeneratedBlocks(
 
     // 2. Integridad de sección References
     if (editScope === 'references') {
-        const refCount = finalBlocks.filter((b: any) => b.type === 'Reference').length;
+        const refCount = finalBlocks.filter(isReferenceSemanticBlock).length;
         if (refCount === 0) {
-            checks.push({ name: 'Sección References', result: 'fail', detail: 'No se encontraron bloques Reference en la sección de referencias' });
+            checks.push({ name: 'Sección References', result: 'fail', detail: 'No se encontraron bloques de referencia explícitamente declarados en la sección de referencias' });
         } else {
             checks.push({ name: 'Sección References', result: 'ok', detail: `${refCount} referencias en la lista` });
         }
     }
 
-    // 3. Tipos de bloque APA válidos
-    const invalidBlocks = finalBlocks.filter((b: any) => b.type && !VALID_APA_BLOCK_TYPES.has(b.type));
+    // 3. Tipos de bloque APA válidos. Un tipo desconocido es una advertencia
+    // de política, no un motivo para rechazar ni reemplazar el bloque.
+    const invalidBlocks = finalBlocks.filter((b: any) =>
+        b?.type && (isSemanticBlockType(b.type) && !VALID_APA_BLOCK_TYPES.has(b.type.trim()))
+    );
     if (invalidBlocks.length > 0) {
-        checks.push({ name: 'Tipos de bloque', result: 'warning', detail: `Tipos no reconocidos: ${invalidBlocks.map((b: any) => b.type).join(', ')}` });
+        checks.push({ name: 'Tipos de bloque', result: 'warning', detail: `Tipos no reconocidos (preservados): ${invalidBlocks.map((b: any) => String(b?.type)).join(', ')}` });
     } else {
         checks.push({ name: 'Tipos de bloque', result: 'ok', detail: 'Todos los tipos son APA válidos' });
     }
 
+    const malformedBlocks = finalBlocks.filter((b: any) =>
+        !b || typeof b !== 'object' || Array.isArray(b) ||
+        !isSemanticBlockType(b.type) ||
+        typeof b.text !== 'string' ||
+        !b.metadata || typeof b.metadata !== 'object' || Array.isArray(b.metadata)
+    );
+    if (malformedBlocks.length > 0) {
+        checks.push({
+            name: 'Contrato de bloque',
+            result: 'warning',
+            detail: `${malformedBlocks.length} bloque(s) requieren type, text y metadata con tipos seguros`,
+        });
+    } else {
+        checks.push({ name: 'Contrato de bloque', result: 'ok', detail: 'type, text y metadata tienen tipos seguros' });
+    }
+
     // 4. Bloques sin tipo
-    const nullTypeBlocks = finalBlocks.filter((b: any) => !b.type);
+    const nullTypeBlocks = finalBlocks.filter((b: any) => !b?.type);
     if (nullTypeBlocks.length > 0) {
         checks.push({ name: 'Bloques sin tipo', result: 'warning', detail: `${nullTypeBlocks.length} bloque(s) sin type` });
         corrections.push(`${nullTypeBlocks.length} bloque(s) sin tipo requieren revisión`);
@@ -89,8 +112,8 @@ export function verifyGeneratedBlocks(
         }
     }
 
-    const originalReferenceCount = originalBlocks.filter((block: any) => block?.type === 'Reference').length;
-    const finalReferenceCount = finalBlocks.filter((block: any) => block?.type === 'Reference').length;
+    const originalReferenceCount = originalBlocks.filter(isReferenceSemanticBlock).length;
+    const finalReferenceCount = finalBlocks.filter(isReferenceSemanticBlock).length;
     if (finalReferenceCount > originalReferenceCount) {
         const evidenceText = String(options?.evidenceText ?? '').trim();
         if (evidenceText.length === 0) {
@@ -108,7 +131,9 @@ export function verifyGeneratedBlocks(
         }
     }
 
-    const passed = checks.every(c => c.result === 'ok');
+    // Warnings are advisory. They must not invalidate a syntactically safe
+    // model decision or trigger a coercive retry.
+    const passed = !checks.some(c => c.result === 'fail');
     return { passed, checks, corrections };
 }
 

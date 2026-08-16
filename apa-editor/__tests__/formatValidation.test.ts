@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormatting } from '../src/lib/formatValidation';
 import { applyIeeeReferenceNumbering, formatIeeeReferenceText, normalizeIeeeCitationText } from '../src/lib/ieeeReferences';
+import { isReferenceSemanticBlock } from '../src/lib/semanticBlockType';
 
 describe('deterministic APA/IEEE normalization', () => {
   it('renumbers IEEE references and body/table citations from the same map', () => {
@@ -66,6 +67,31 @@ describe('deterministic APA/IEEE normalization', () => {
     expect(result.issues.some(issue => issue.code === 'IEEE_REFERENCE_NUMBER_MISSING')).toBe(true);
   });
 
+  it('preserves model-defined semantic blocks as a warning rather than an error', () => {
+    const result = validateFormatting([
+      { type: 'RequirementMatrix', text: 'RF-01: El sistema valida credenciales.', metadata: { rows: [{ id: 'RF-01' }] } },
+    ], { citationStyle: 'apa7' });
+
+    expect(result.status).toBe('with-warnings');
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      code: 'CUSTOM_BLOCK_TYPE',
+      severity: 'warning',
+    }));
+  });
+
+  it('requires an explicit bibliographic role for custom semantic blocks', () => {
+    expect(isReferenceSemanticBlock({
+      type: 'RequirementMatrix',
+      text: 'RF-01',
+      metadata: { sourceType: 'integration' },
+    })).toBe(false);
+    expect(isReferenceSemanticBlock({
+      type: 'LegalAuthority',
+      text: 'Example v. Sample.',
+      metadata: { role: 'reference', sourceType: 'Case' },
+    })).toBe(true);
+  });
+
   it('requires a running head in professional APA mode', () => {
     const result = validateFormatting([
       { type: 'TitlePage', metadata: { title: 'Paper' } },
@@ -74,7 +100,32 @@ describe('deterministic APA/IEEE normalization', () => {
     expect(result.issues.some(issue => issue.code === 'APA_RUNNING_HEAD_MISSING')).toBe(true);
   });
 
-  it('marks APA template placeholders and suppresses the redundant introduction heading', () => {
+  it('audits the required student title-page metadata', () => {
+    const result = validateFormatting([
+      { type: 'TitlePage', metadata: { title: 'Paper', author: ['A. Author'] } },
+      { type: 'Paragraph', text: 'Body.' },
+    ], { citationStyle: 'apa7', apaPaperType: 'student' });
+
+    expect(result.issues.map(issue => issue.code)).toEqual(expect.arrayContaining([
+      'APA_AFFILIATION_MISSING',
+      'APA_COURSE_MISSING',
+      'APA_INSTRUCTOR_MISSING',
+      'APA_DATE_MISSING',
+    ]));
+    expect(result.issues.some(issue => issue.code === 'APA_TITLE_MISSING')).toBe(false);
+    expect(result.issues.some(issue => issue.code === 'APA_AUTHOR_MISSING')).toBe(false);
+  });
+
+  it('does not require student-only fields for professional APA papers', () => {
+    const result = validateFormatting([
+      { type: 'TitlePage', metadata: { title: 'Paper', author: 'A. Author', institution: 'University', runningHead: 'PAPER' } },
+      { type: 'Paragraph', text: 'Body.' },
+    ], { citationStyle: 'apa7', apaPaperType: 'professional' });
+
+    expect(result.issues).toEqual([]);
+  });
+
+  it('marks APA template placeholders and warns about a redundant introduction without suppressing it', () => {
     const blocks = [
       { type: 'TitlePage', metadata: { title: 'Trabajo' } },
       { type: 'Abstract', text: '[Escribe aquí un resumen de entre 150 y 250 palabras.]' },
@@ -83,12 +134,12 @@ describe('deterministic APA/IEEE normalization', () => {
     ];
 
     const normalized = normalizeApaLayoutBlocks(blocks, 'apa7');
-    expect(normalized[2].__apaSuppressed).toBe(true);
+    expect(normalized).toBe(blocks);
 
     const validation = validateFormatting(normalized, { citationStyle: 'apa7', apaPaperType: 'student' });
     expect(validation.status).toBe('with-warnings');
     expect(validation.issues.some(issue => issue.code === 'APA_PLACEHOLDER_CONTENT')).toBe(true);
-    expect(validation.issues.some(issue => issue.code === 'APA_INTRODUCTION_HEADING_REDUNDANT')).toBe(false);
+    expect(validation.issues.some(issue => issue.code === 'APA_INTRODUCTION_HEADING_REDUNDANT')).toBe(true);
   });
 
   it('warns when an old APA document still contains an unnormalized introduction heading', () => {

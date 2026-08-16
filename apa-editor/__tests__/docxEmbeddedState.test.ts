@@ -70,9 +70,13 @@ describe('docxEmbeddedState', () => {
         expect(parseEmbeddedEditorStateXml('<apa:blocks />')).toBeNull();
     });
 
-    it('rejects embedded blocks with unknown types or invalid comments', () => {
-        const unknownType = Buffer.from(JSON.stringify({
+    it('round-trips safe model-defined types and rejects malformed metadata/comments', () => {
+        const modelDefinedType = Buffer.from(JSON.stringify({
             blocks: [{ type: 'ExecutableScript', text: 'bad' }],
+            comments: [],
+        })).toString('base64');
+        const invalidType = Buffer.from(JSON.stringify({
+            blocks: [{ type: 'Unsafe\u0000Type', text: 'bad' }],
             comments: [],
         })).toString('base64');
         const invalidComment = Buffer.from(JSON.stringify({
@@ -80,7 +84,11 @@ describe('docxEmbeddedState', () => {
             comments: [{ text: 'bad', selection: '', blockIndices: [99] }],
         })).toString('base64');
 
-        expect(parseEmbeddedEditorStateXml(`<apa:blocks><apa:data>${unknownType}</apa:data></apa:blocks>`)).toBeNull();
+        expect(parseEmbeddedEditorStateXml(`<apa:blocks><apa:data>${modelDefinedType}</apa:data></apa:blocks>`)).toEqual({
+            blocks: [{ type: 'ExecutableScript', text: 'bad' }],
+            comments: [],
+        });
+        expect(parseEmbeddedEditorStateXml(`<apa:blocks><apa:data>${invalidType}</apa:data></apa:blocks>`)).toBeNull();
         expect(parseEmbeddedEditorStateXml(`<apa:blocks><apa:data>${invalidComment}</apa:data></apa:blocks>`)).toBeNull();
     });
 });

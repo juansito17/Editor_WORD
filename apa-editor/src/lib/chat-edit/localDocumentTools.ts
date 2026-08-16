@@ -1,5 +1,6 @@
 import { extractBlockTextForSearch } from '@/lib/document-ops/applyOps';
 import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 type ToolCallLike = {
     args: Record<string, unknown>;
@@ -30,7 +31,9 @@ export function runGrepSearchTool(call: ToolCallLike, blocks: any[]): string {
     const hits: string[] = [];
     for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
-        if (blockType && b.type !== blockType) continue;
+        if (blockType && !(blockType === 'Reference'
+            ? isReferenceSemanticBlock(b)
+            : b.type === blockType)) continue;
 
         const textToSearch = String(typeof b.text === 'string' ? b.text : extractBlockTextForSearch(b));
         const metadataToSearch = b.metadata ? JSON.stringify(b.metadata) : '';
@@ -83,7 +86,9 @@ export function runSearchDocumentTool(
 
     const matchIndices: number[] = [];
     blocks.forEach((b: any, i: number) => {
-        const matchesType = !typeFilter || b.type === typeFilter;
+        const matchesType = !typeFilter || (typeFilter === 'Reference'
+            ? isReferenceSemanticBlock(b)
+            : b.type === typeFilter);
         const matchesQuery = !query || extractDeepBlockText(b).toLowerCase().includes(query);
         if (matchesType && matchesQuery) matchIndices.push(i);
     });
@@ -154,7 +159,7 @@ export function runGetDocumentStatsTool(blocks: any[]): string {
         }
     }
 
-    const referenceCount = typeCounts.get('Reference') ?? 0;
+    const referenceCount = blocks.filter(isReferenceSemanticBlock).length;
     const paragraphCount = typeCounts.get('Paragraph') ?? 0;
     const pageMetrics = estimateDocumentPageMetrics(blocks);
     const typeBreakdown = [...typeCounts.entries()]

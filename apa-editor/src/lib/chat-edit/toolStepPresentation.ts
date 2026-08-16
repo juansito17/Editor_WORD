@@ -40,11 +40,8 @@ export function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
     const contiguous =
         deleteIndexes.length > 0 &&
         deleteIndexes.every((value, idx) => idx === 0 || value === deleteIndexes[idx - 1] + 1);
-    const insertedTypes = new Set(inserts.map(op => op?.block?.type).filter(Boolean));
-    const mostlyReferences = insertedTypes.size === 1 && insertedTypes.has('Reference');
-
-    if (contiguous || mostlyReferences || deletes.length + inserts.length >= Math.max(10, ops.length * 0.8)) {
-        return `Edicion masiva riesgosa detectada: ${deletes.length} delete + ${inserts.length} insert. Para ordenar referencias usa sort_references; para reordenar o corregir otras secciones existentes usa move/modify/patch_text y conserva los bloques originales; no borres y reconstruyas un rango completo.`;
+    if (contiguous || deletes.length + inserts.length >= Math.max(10, ops.length * 0.8)) {
+        return `Edicion masiva riesgosa detectada: ${deletes.length} delete + ${inserts.length} insert. Conserva los bloques existentes cuando sea posible; decide la operacion concreta con el contexto actual y evita borrar y reconstruir un rango completo.`;
     }
     return null;
 }

@@ -164,7 +164,9 @@ export function buildLocalReferenceTextPatchPlanForTest(patch: {
 }): ToolCallLike[] | null {
     const search = typeof patch.search === 'string' ? patch.search : '';
     const replace = typeof patch.replace === 'string' ? patch.replace : '';
-    const blockType = typeof patch.blockType === 'string' ? patch.blockType : 'Reference';
+    const blockType = typeof patch.blockType === 'string' && patch.blockType.trim()
+        ? patch.blockType.trim()
+        : undefined;
     if (!search) return null;
     return [{
         name: 'edit_document',
@@ -173,7 +175,7 @@ export function buildLocalReferenceTextPatchPlanForTest(patch: {
                 op: 'patch_text_all',
                 search,
                 replace,
-                type: blockType,
+                ...(blockType ? { type: blockType } : {}),
             }],
         },
     }];

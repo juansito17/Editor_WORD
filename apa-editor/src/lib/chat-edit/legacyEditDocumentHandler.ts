@@ -44,7 +44,7 @@ export function handleLegacyEditDocument(params: {
         const riskyRewrite = detectRiskyDeleteInsertRewrite(rawOps);
         if (riskyRewrite) {
             params.warn(`[edit_document] ${riskyRewrite}`);
-            editResult = `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con sort_references si quieres ordenar referencias, con operaciones move para reordenar otros bloques existentes, o patch_text/modify para corregir texto puntual. Despues verifica el rango editado con read_blocks.`;
+            editResult = `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con operaciones puntuales sobre los bloques existentes (move, modify o patch_text) y verifica el rango editado con read_blocks.`;
             editFailed = true;
         } else {
             const applyResult = applyOps(params.blocks, rawOps, params.callArgs?.ops_are_sequential === true);

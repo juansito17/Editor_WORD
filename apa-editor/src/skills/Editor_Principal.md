@@ -45,10 +45,10 @@ Cuando el usuario quiera AGREGAR una nueva figura, gráfica o imagen a una secci
 4. **Verifica** con `read_blocks` solo si es necesario.
 
 ### Para añadir o corregir referencias (ej: citas huérfanas):
-Antes de insertar, verifica si la fuente ya existe en la bibliografía por DOI, URL, autor-año-título o texto equivalente.
+El modelo decide si un bloque cumple un rol bibliográfico. Si lo declara, puede usar el tipo visual legacy `Reference` o conservar cualquier tipo visual y usar `metadata.role`/`metadata.semanticRole: "reference"`; no lo deduzcas por palabras, URL, posición o puntuación.
 
-- Si la referencia ya existe y vas a corregir formato, URL, DOI, fecha, título o metadatos, usa `{"op":"modify","index":<índice existente>,"block":{...bloque Reference completo corregido...}}` o `patch_text` para cambios pequeños. No uses `insert`.
-- Si la fuente es realmente nueva, usa `{"op":"insert","after":<índice del último Reference>,"block":{"type":"Reference","text":"<referencia APA 7 completa>"}}`.
+- Si el modelo determina que una fuente ya declarada debe cambiar, usa `modify` o `patch_text` sobre su índice para conservar el tipo visual y los metadatos útiles.
+- Si decide crear una fuente nueva, usa `insert` en la ubicación que haya elegido y declara el rol de forma explícita. Una posible coincidencia por DOI, URL o texto es una señal para revisar, no una prohibición automática.
 
 ### Para eliminar referencias huérfanas:
 Usa `{"op":"delete","index":<índice>}`. Si eliminas varias, procesa los índices de mayor a menor (o usa `"ops_are_sequential":true`).

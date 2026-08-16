@@ -1,6 +1,7 @@
 import { buildApaFromCrossRef, isGeminiSearchCooldownActive, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
 import { warn } from '@/lib/logger';
 import { buildWebSearchContext, performWebSearch } from '@/lib/searchService';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 function scoreReferenceBlockForLookup(block: any): number {
     const metadata = block?.metadata && typeof block.metadata === 'object' ? block.metadata : {};
@@ -16,7 +17,7 @@ function scoreReferenceBlockForLookup(block: any): number {
 }
 
 function selectRelevantReferenceBlocks(_message: string, blocks: any[]): any[] {
-    const references = Array.isArray(blocks) ? blocks.filter(block => block?.type === 'Reference') : [];
+    const references = Array.isArray(blocks) ? blocks.filter(isReferenceSemanticBlock) : [];
     // Priorizar solo las referencias con señales de que realmente necesitan lookup externo.
     return references
         .filter(block => scoreReferenceBlockForLookup(block) >= 4)

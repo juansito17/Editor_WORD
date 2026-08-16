@@ -2,6 +2,7 @@ import { verifyUrls, resolveDoi, buildApaFromCrossRef } from '@/lib/referenceToo
 import { extractRelevantPassages } from '@/lib/searchService';
 import { warn, info } from '@/lib/logger';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 type ToolCallLike = {
     name: string;
@@ -79,7 +80,7 @@ export async function runLinkConnectivityTool(
             'VERIFICACIÓN REAL DE URL/DOI (comprobadas mediante HTTP — distingue activas, inactivas y casos no verificables automáticamente):',
             `ALCANCE: esta herramienta solo confirma conectividad. No valida formato ${styleProfile.label}, metadatos bibliográficos ni que la página corresponda semánticamente con la referencia.`,
             lines.join('\n'),
-            '\nACCIÓN REQUERIDA: Basándote EXCLUSIVAMENTE en estos resultados, elimina o corrige solo las referencias cuya URL/DOI esté marcada con ❌. Si está marcada con ⚠️, NO la reemplaces automáticamente: requiere validación manual o evidencia web adicional. Si necesitas validar autor, fecha, título o contenido, usa verify_reference_content_APA7/fetch_batch_references.',
+            '\nSIGUIENTE DECISIÓN DEL MODELO: la conectividad es evidencia limitada. Una URL/DOI marcada con ❌ o ⚠️ puede revisarse, conservarse, sustituirse o quedar pendiente según el contexto completo; no la elimines ni reclasifiques automáticamente. Para validar autor, fecha, título o contenido, usa verify_reference_content_APA7/fetch_batch_references.',
         ].join('\n');
     } catch (e) {
         await send({ status: 'thinking' });
@@ -111,12 +112,12 @@ export async function runReferenceContentTool(
     const rawLimit = Number(call.args.limit ?? 10);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.floor(rawLimit))) : 10;
 
-    const referenceBlocks = blocks.filter(block => block.type === 'Reference');
+    const referenceBlocks = blocks.filter(isReferenceSemanticBlock);
     const totalReferences = referenceBlocks.length;
 
     if (totalReferences === 0 && !hasExplicitUrls) {
         await send({ status: 'thinking' });
-        return 'No se encontraron bloques de Referencia en el documento actual.';
+        return 'No se encontraron bloques de referencia explícitamente declarados en el documento actual.';
     }
 
     let targetBlocks: any[] = [];
@@ -125,7 +126,7 @@ export async function runReferenceContentTool(
 
     if (call.name === 'verify_reference_content_APA7') {
         if (blockIndices && blockIndices.length > 0) {
-            targetBlocks = blockIndices.map(index => blocks[index]).filter(block => block && block.type === 'Reference');
+            targetBlocks = blockIndices.map(index => blocks[index]).filter(isReferenceSemanticBlock);
             rangeLabel = `bloques [${blockIndices.join(', ')}]`;
         } else if (!hasExplicitUrls) {
             nextIndex = Math.min(startIndex + limit, totalReferences);

@@ -99,7 +99,7 @@ describe('docxGenerator', () => {
         expect(documentXml).toMatch(/<w:ind[^>]*w:left="720"[^>]*w:hanging="720"|<w:ind[^>]*w:hanging="720"[^>]*w:left="720"/);
     });
 
-    it('should keep a single references heading and sort references alphabetically', async () => {
+    it('preserves the model-selected reference order under a single heading', async () => {
         const blocks = [
             { type: 'Heading1', text: 'Referencias' },
             {
@@ -117,7 +117,7 @@ describe('docxGenerator', () => {
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
         expect((documentXml.match(/Referencias/g) ?? [])).toHaveLength(1);
-        expect(documentXml.indexOf('Adams, A. (2020).')).toBeLessThan(documentXml.indexOf('Zimmer, Z. (2021).'));
+        expect(documentXml.indexOf('Zimmer, Z. (2021).')).toBeLessThan(documentXml.indexOf('Adams, A. (2020).'));
     });
 
     it('should avoid duplicating the references heading when an empty paragraph exists before the first reference', async () => {
@@ -160,7 +160,7 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('Esta sección no corresponde a la bibliografía final.');
     });
 
-    it('should move references to the end even if input blocks contain more content after them', async () => {
+    it('preserves content after a model-selected references section', async () => {
         const blocks = [
             { type: 'Heading1', text: 'Marco teórico' },
             { type: 'Paragraph', text: 'Contenido inicial.' },
@@ -182,8 +182,9 @@ describe('docxGenerator', () => {
         const referenceEntryIndex = documentXml.indexOf('Smith, J. (2020).');
 
         expect(methodologyIndex).toBeGreaterThan(-1);
-        expect(referencesHeadingIndex).toBeGreaterThan(methodologyIndex);
+        expect(referencesHeadingIndex).toBeLessThan(methodologyIndex);
         expect(referenceEntryIndex).toBeGreaterThan(referencesHeadingIndex);
+        expect(referenceEntryIndex).toBeLessThan(methodologyIndex);
     });
 
     it('should inject journal metadata fields into bibliography xml', async () => {
@@ -215,12 +216,12 @@ describe('docxGenerator', () => {
         expect(bibliographyXml).toContain('<b:Pages>45-67</b:Pages>');
     });
 
-    it('should export IEEE references as numbered plain paragraphs without APA bibliography fields', async () => {
+    it('exports IEEE references exactly as the model numbered them without APA bibliography fields', async () => {
         const blocks = [
             { type: 'Paragraph', text: 'Evidence appears in prior work [1].' },
             {
                 type: 'Reference',
-                text: 'A. Smith, "Paper title," Journal, 2020.',
+                text: '[1] A. Smith, "Paper title," Journal, 2020.',
                 metadata: { type: 'JournalArticle', author: 'Smith, A.', year: '2020', title: 'Paper title', journal: 'Journal' },
             },
         ];
@@ -229,12 +230,12 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('References');
         expect(documentXml).toContain('[1] A. Smith');
+        expect(documentXml).not.toContain('>References<');
         expect(documentXml).not.toContain('APASeventhEdition.xsl');
     });
 
-    it('should export IEEE references in citation order and append uncited references last', async () => {
+    it('preserves the selected IEEE reference order and labels', async () => {
         const blocks = [
             { type: 'Paragraph', text: 'Second source is cited first [2], then the first source [1].' },
             {
@@ -259,9 +260,9 @@ describe('docxGenerator', () => {
         const documentXml = await zip.file('word/document.xml')!.async('string');
         const contentTypesXml = await zip.file('[Content_Types].xml')!.async('string');
 
-        expect(documentXml).toContain('References');
-        expect(documentXml.indexOf('[1] Z. Zulu')).toBeLessThan(documentXml.indexOf('[2] A. Alpha'));
-        expect(documentXml.indexOf('[2] A. Alpha')).toBeLessThan(documentXml.indexOf('[3] M. Middle'));
+        expect(documentXml.indexOf('[1] A. Alpha')).toBeLessThan(documentXml.indexOf('[2] Z. Zulu'));
+        expect(documentXml.indexOf('[2] Z. Zulu')).toBeLessThan(documentXml.indexOf('M. Middle'));
+        expect(documentXml).toContain('Second source is cited first [2], then the first source [1].');
         expect(documentXml).not.toContain('Bibliography');
         expect(contentTypesXml).not.toContain('bibliography');
         expect(await zip.file('customXml/item1.xml')?.async('string')).toBeUndefined();
@@ -302,6 +303,79 @@ describe('docxGenerator', () => {
         expect(documentXml).toMatch(/<w:sz w:val="16"[\s\S]{0,500}Metric/);
         expect(documentXml).toMatch(/<w:tblBorders>[\s\S]*<w:top w:val="none"[\s\S]*<w:insideH w:val="none"[\s\S]*<w:insideV w:val="none"/);
         expect(documentXml).not.toMatch(/Body text keeps numeric citations[\s\S]{0,900}<w:ind[^>]*w:firstLine="720"/);
+    });
+
+    it('renders a professional APA title page without student-only fields and with its author note', async () => {
+        const buffer = await generateDocxBuffer([
+            {
+                type: 'TitlePage',
+                metadata: {
+                    lang: 'en',
+                    title: 'Professional Paper Title',
+                    author: 'Alex Author',
+                    affiliation: 'Example University',
+                    course: 'Student-only course',
+                    instructor: 'Student-only instructor',
+                    date: 'Student-only date',
+                    runningHead: 'PROFESSIONAL PAPER',
+                    authorNote: 'The author has no conflicts of interest to disclose.',
+                },
+            },
+            { type: 'Paragraph', text: 'Body begins here.' },
+        ], undefined, { citationStyle: 'apa7', apaPaperType: 'professional' });
+
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const headerXml = await zip.file('word/header1.xml')!.async('string');
+
+        expect(headerXml).toContain('PROFESSIONAL PAPER');
+        expect(documentXml).toContain('Professional Paper Title');
+        expect(documentXml).toContain('Author Note');
+        expect(documentXml).toContain('The author has no conflicts of interest to disclose.');
+        expect(documentXml).not.toContain('Student-only course');
+        expect(documentXml).not.toContain('Student-only instructor');
+        expect(documentXml).not.toContain('Student-only date');
+    });
+
+    it('preserves an independent AuthorNote instead of forcing it into or removing it from the title page', async () => {
+        const buffer = await generateDocxBuffer([
+            { type: 'Paragraph', text: 'Before the note.' },
+            { type: 'AuthorNote', text: 'Independent model-selected note.', metadata: { label: 'Author Note' } },
+            { type: 'Paragraph', text: 'After the note.' },
+        ], undefined, { citationStyle: 'apa7', apaPaperType: 'professional' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Before the note.');
+        expect(documentXml).toContain('Independent model-selected note.');
+        expect(documentXml).toContain('After the note.');
+    });
+
+    it('preserves self-contained APA appendices after references and starts them on a new page', async () => {
+        const buffer = await generateApaDocxBuffer([
+            { type: 'Heading1', text: 'Method' },
+            { type: 'Paragraph', text: 'Body content.' },
+            {
+                type: 'Reference',
+                metadata: { type: 'Book', author: 'Smith, J.', year: '2024', title: 'Testing APA output', publisher: 'Press' },
+            },
+            {
+                type: 'Appendix',
+                text: 'The complete collection instrument is reproduced here.',
+                metadata: { title: 'Collection Instrument', lang: 'en' },
+            },
+        ]);
+
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const referenceIndex = documentXml.indexOf('Smith, J. (2024).');
+        const appendixIndex = documentXml.indexOf('Appendix');
+
+        expect(referenceIndex).toBeGreaterThan(-1);
+        expect(appendixIndex).toBeGreaterThan(referenceIndex);
+        expect(documentXml).toContain('Collection Instrument');
+        expect(documentXml).toContain('The complete collection instrument is reproduced here.');
+        expect(documentXml.slice(referenceIndex, appendixIndex)).toContain('<w:br w:type="page"/>');
     });
 
     it('should embed the complete editor JSON state for lossless DOCX re-import', async () => {
@@ -755,6 +829,19 @@ describe('docxGenerator', () => {
         expect(mediaFiles.length).toBeGreaterThan(0); // At least one image should be attached
     });
 
+    it('should keep semantic numbering in Word when table or figure titles are omitted', async () => {
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const buffer = await generateApaDocxBuffer([
+            { type: 'Table', text: '| Metric | Value |\n|---|---|\n| Accuracy | 95 |' },
+            { type: 'Figure', metadata: { src: sampleBase64 } },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Tabla 1');
+        expect(documentXml).toContain('Figura 1');
+    });
+
     it('should place header image and page number in a header table to avoid wrapping in Word Web', async () => {
         const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
         const blocks = [
@@ -806,6 +893,36 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('8 de marzo de 2026');
         expect(documentXml).toContain('Este es el inicio del cuerpo del documento.');
         expect(documentXml).toContain('w:type="page"');
+    });
+
+    it('does not invent missing title-page values during export', async () => {
+        const buffer = await generateApaDocxBuffer([
+            { type: 'TitlePage', metadata: { affiliation: 'Universidad de prueba' } },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Universidad de prueba');
+        expect(documentXml).not.toContain('Sin título');
+        expect(documentXml).not.toContain('Untitled');
+        expect(documentXml).not.toContain('Autor desconocido');
+        expect(documentXml).not.toContain('Unknown Author');
+    });
+
+    it('preserves an explicit PageBreak block between its neighboring content', async () => {
+        const buffer = await generateApaDocxBuffer([
+            { type: 'Paragraph', text: 'Contenido antes del salto.' },
+            { type: 'PageBreak' },
+            { type: 'Paragraph', text: 'Contenido después del salto.' },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const beforeIndex = documentXml.indexOf('Contenido antes del salto.');
+        const afterIndex = documentXml.indexOf('Contenido después del salto.');
+
+        expect(beforeIndex).toBeGreaterThan(-1);
+        expect(afterIndex).toBeGreaterThan(beforeIndex);
+        expect(documentXml.slice(beforeIndex, afterIndex)).toContain('<w:br w:type="page"/>');
     });
 
     it('should render list items with left indent and preserve citation fields', async () => {
@@ -938,7 +1055,7 @@ describe('docxGenerator', () => {
         expect(xml).toMatch(/CITATION Ref\d+[\s\S]*?\\m Ref\d+/);
     });
 
-    it('should strip edition parenthetical from title when exporting references to docx', async () => {
+    it('preserves visible reference text while normalizing bibliography metadata', async () => {
         const blocks = [
             {
                 type: 'Reference',
@@ -959,14 +1076,14 @@ describe('docxGenerator', () => {
         const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        // It should strip the edition from the title, so title is "E-commerce"
+        // The embedded bibliography can normalize metadata without rewriting
+        // the model-selected visible Reference block during export.
         expect(bibliographyXml).toContain('<b:Title>E-commerce</b:Title>');
         expect(documentXml).toContain('E-commerce');
-        expect(documentXml).toContain('(3rd).');
-        expect(documentXml).not.toContain('(3rd) (3rd)');
+        expect(documentXml).toContain('(3rd) (3rd)');
     });
 
-    it('should place TitlePage block at the very beginning of the exported document even if it is not first in the input blocks', async () => {
+    it('preserves a TitlePage at the model-selected position in the exported document', async () => {
         const blocks = [
             { type: 'Heading1', text: 'Introducción' },
             { type: 'Paragraph', text: 'Texto de la introducción.' },
@@ -990,11 +1107,11 @@ describe('docxGenerator', () => {
         expect(titleIndex).toBeGreaterThan(-1);
         expect(introTextIndex).toBeGreaterThan(-1);
 
-        // TitlePage must be placed before the content blocks
-        expect(titleIndex).toBeLessThan(introTextIndex);
-        // APA 7 starts the body under the repeated paper title; it does not
-        // render a redundant first-level heading named "Introducción".
-        expect(documentXml).not.toContain('>Introducción<');
+        // The export preserves the semantic block sequence selected by the model.
+        expect(titleIndex).toBeGreaterThan(introTextIndex);
+        // A selected/legacy APA heading remains visible; compliance is
+        // reported as a warning instead of the exporter silently hiding it.
+        expect(documentXml).toContain('>Introducción<');
     });
 
     it('does not apply the APA introduction suppression marker to IEEE export', async () => {
@@ -1018,6 +1135,72 @@ describe('docxGenerator', () => {
 
         expect(documentXml).toContain('Palabras clave:');
         expect(documentXml).toContain('ciencia, datos');
+    });
+
+    it('exports an explicit model-defined reference role without coercing its block type', async () => {
+        const buffer = await generateApaDocxBuffer([
+            {
+                type: 'LegalAuthority',
+                text: 'Example v. Sample, 123 U.S. 456 (2020).',
+                metadata: {
+                    role: 'reference',
+                    sourceType: 'Case',
+                    title: 'Example v. Sample',
+                    year: '2020',
+                    court: 'Supreme Court',
+                    caseNumber: '123',
+                },
+            },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(bibliographyXml).toContain('<b:SourceType>Case</b:SourceType>');
+        expect(bibliographyXml).toContain('<b:Court>Supreme Court</b:Court>');
+        expect(documentXml).toContain('Example v. Sample, 123 U.S. 456 (2020).');
+        expect(documentXml).toMatch(/<w:ind[^>]*w:left="720"[^>]*w:hanging="720"/);
+    });
+
+    it('exports readable content for a metadata-only custom semantic block and preserves it for round-trip', async () => {
+        const blocks = [{
+            type: 'RequirementMatrix',
+            text: '',
+            metadata: {
+                title: 'Matriz de requisitos',
+                rows: [{ id: 'RF-01', priority: 'high' }],
+            },
+        }];
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const embeddedState = await readEmbeddedEditorState(zip);
+
+        expect(documentXml).toContain('Matriz de requisitos');
+        expect(documentXml).toContain('RF-01 | high');
+        expect(embeddedState).toEqual({ blocks, comments: [] });
+    });
+
+    it('exports arbitrary model-defined metadata as readable Word content', async () => {
+        const buffer = await generateApaDocxBuffer([
+            {
+                type: 'Traceability Map',
+                metadata: {
+                    title: 'Trazabilidad',
+                    approval: { status: 'draft', owner: 'Arquitectura' },
+                    sources: ['RF-01', 'UC-03'],
+                },
+            },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Trazabilidad');
+        expect(documentXml).toContain('Approval: Status: draft; Owner: Arquitectura');
+        expect(documentXml).toContain('Sources: RF-01; UC-03');
+        expect(await readEmbeddedEditorState(zip)).toEqual(expect.objectContaining({
+            blocks: [expect.objectContaining({ type: 'Traceability Map' })],
+        }));
     });
 });
 

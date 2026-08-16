@@ -292,7 +292,10 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   try {
     const [{ JSDOM }, { Readability }] = await Promise.race([
       Promise.all([import('jsdom'), import('@mozilla/readability')]),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Readability import timeout')), 2500)),
+      // Cold jsdom/Readability imports can exceed 2.5s when the full Vitest
+      // suite is loading modules. Keep a bounded fallback, but avoid turning
+      // normal cold-start contention into regex-only extraction.
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Readability import timeout')), 10_000)),
     ]);
     const dom = new JSDOM(sanitizedHtml, { url });
     const doc = dom.window.document;

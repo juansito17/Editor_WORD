@@ -22,20 +22,6 @@ type ReferenceAuthorInput =
     | { given?: string; family?: string; name?: string }
     | Array<string | { given?: string; family?: string; name?: string }>;
 
-function mapCrossRefTypeToWordSourceType(type?: string): string | undefined {
-    switch (type) {
-        case 'book':
-        case 'monograph':
-            return 'Book';
-        case 'journal-article':
-            return 'JournalArticle';
-        case 'report':
-            return 'Report';
-        default:
-            return undefined;
-    }
-}
-
 function normalizeText(value?: string): string {
     return (value ?? '')
         .normalize('NFD')
@@ -163,12 +149,10 @@ function getAuthorScore(author: ReferenceAuthorInput | undefined, item: CrossRef
 }
 
 function shouldAttemptCrossRefLookup(referenceData: any): boolean {
-    if (referenceData?.doi) return true;
-
-    const sourceType = referenceData?.type;
-    if (!sourceType) return true;
-
-    return ['Book', 'JournalArticle', 'ArticleInAPeriodical'].includes(sourceType);
+    // A model-selected semantic type must not determine whether the lookup
+    // tool is available. CrossRef is evidence for any titled work; the model
+    // later decides how, or whether, to map that evidence to a Word type.
+    return Boolean(referenceData?.doi || referenceData?.title);
 }
 
 function selectBestMatch(referenceData: any, items: CrossRefItem[]): CrossRefItem | null {
@@ -226,7 +210,7 @@ export async function enrichReference(referenceData: any): Promise<any> {
             year: enriched.year,
             doi: normalizeDoi(enriched.doi),
         }),
-        'crossref-enrichment-v2'
+        'crossref-enrichment-v3'
     );
     if (shouldUsePersistentCache()) {
         const cached = getFromCache(cacheKey);
@@ -280,11 +264,14 @@ export async function enrichReference(referenceData: any): Promise<any> {
             : selectBestMatch(enriched, items);
 
         if (bestMatch) {
-            const mappedType = mapCrossRefTypeToWordSourceType(bestMatch.type);
             const hasExactDoiMatch = Boolean(normalizedExistingDoi && normalizeDoi(bestMatch.DOI) === normalizedExistingDoi);
 
-            if (mappedType && !enriched.type) {
-                enriched.type = mappedType;
+            // CrossRef's raw work type is useful evidence, but it is not a
+            // decision about the block's semantic type or Word SourceType.
+            // Preserve it separately so the model can evaluate it alongside
+            // the full source without silently changing `metadata.type`.
+            if (bestMatch.type && !enriched.crossrefType) {
+                enriched.crossrefType = bestMatch.type;
             }
 
             if (bestMatch.DOI && (!enriched.doi || hasExactDoiMatch)) {
@@ -304,6 +291,9 @@ export async function enrichReference(referenceData: any): Promise<any> {
             }
 
             if (bestMatch['container-title'] && bestMatch['container-title'].length > 0) {
+                if (!enriched.crossrefContainerTitle) {
+                    enriched.crossrefContainerTitle = bestMatch['container-title'][0];
+                }
                 if (['ArticleInAPeriodical', 'JournalArticle'].includes(enriched.type)) {
                     enriched.journal = enriched.journal || bestMatch['container-title'][0];
                 }

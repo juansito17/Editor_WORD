@@ -65,7 +65,11 @@ describe('classifyTaskTypeLLM', () => {
         expect(blocks).toEqual(expect.arrayContaining([
             expect.objectContaining({ type: 'Heading2', text: 'Introducción' }),
             expect.objectContaining({ type: 'Paragraph', text: expect.stringContaining('datos disponibles') }),
-            expect.objectContaining({ type: 'Reference', text: expect.stringContaining('https://example.com/presidencia') }),
+            expect.objectContaining({
+                type: 'BibliographicSource',
+                text: expect.stringContaining('https://example.com/presidencia'),
+                metadata: expect.objectContaining({ semanticRole: 'reference' }),
+            }),
         ]));
     });
 });

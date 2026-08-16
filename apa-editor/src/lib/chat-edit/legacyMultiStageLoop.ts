@@ -24,6 +24,7 @@ import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citat
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { getSkillComplexity } from '@/lib/taskClassifier';
 import type { CitationStyle } from '@/lib/citationStyle';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export async function runLegacyMultiStageLoop(params: {
     loopCount: number;
@@ -183,7 +184,7 @@ export async function runLegacyMultiStageLoop(params: {
             intentMessage: params.intentMessage,
             selectedText: params.selectedText,
             docTitle: params.docTitle,
-            hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
+            hasReferenceBlocks: Array.isArray(blocks) && blocks.some(isReferenceSemanticBlock),
             hasDocument: params.hasDocument,
             editScope,
             availablePlannerToolNames: params.availablePlannerToolNames,
@@ -224,7 +225,7 @@ export async function runLegacyMultiStageLoop(params: {
             blockCount: blocks?.length,
             availablePlannerToolNames: params.availablePlannerToolNames,
             callModelForSummary: params.callModelForSummary,
-            hasReferenceBlocks: Array.isArray(blocks) && blocks.some((block: any) => block?.type === 'Reference'),
+            hasReferenceBlocks: Array.isArray(blocks) && blocks.some(isReferenceSemanticBlock),
             editScope,
             executedToolNames: params.executedToolNames,
             executedToolKeys: params.executedToolKeys,

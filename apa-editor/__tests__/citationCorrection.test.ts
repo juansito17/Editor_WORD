@@ -552,6 +552,32 @@ describe('findUnusedReferences', () => {
         expect(result.matchedCitations).toBe(1);
         expect(result.unmatchedCitations).toBe(0);
     });
+
+    it('should not resolve an unsuffixed citation to one of several same-year references', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'La organización publicó ambos informes (Data Lab, 2024).',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Data Lab', year: '2024a' },
+                text: 'Data Lab. (2024a). Informe inicial.',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'Data Lab', year: '2024b' },
+                text: 'Data Lab. (2024b). Informe final.',
+            },
+        ];
+
+        const corrected = correctInTextCitations(blocks);
+        const audited = auditInTextCitations(blocks);
+
+        expect(corrected.blocks[0].text).toBe('La organización publicó ambos informes (Data Lab, 2024).');
+        expect(audited.matchedCitations).toBe(0);
+        expect(audited.unmatchedCitations).toBe(1);
+    });
 });
 
 describe('multi-year narrative citation "CCCE (2024, 2025)" — diagnóstico', () => {

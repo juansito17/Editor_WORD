@@ -1,4 +1,5 @@
 import { APA_PAGE_CONTENT_HEIGHT, estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import {
   CODEX_MODEL_OPTIONS,
   DEFAULT_CODEX_MODEL_ID,
@@ -354,7 +355,6 @@ export function paginateBlocksWithHeights(
   const cpl = 76;
   const pages: any[][] = [[]];
   let currentH = 0;
-  let referencesSectionStarted = false;
 
   const isHeadingBlock = (b: any): boolean =>
     ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(b?.type);
@@ -362,7 +362,11 @@ export function paginateBlocksWithHeights(
   const isStandaloneIndexBlock = (b: any): boolean =>
     isStandalonePageBlock(b) && b?.type !== 'PageBreak' && b?.type !== 'TitlePage';
   const isSplittable = (b: any): boolean =>
-    ['Paragraph', 'BlockQuote', 'Abstract', 'Reference', 'Table'].includes(b?.type);
+    ['Paragraph', 'BlockQuote', 'Abstract', 'Table'].includes(b?.type) || isReferenceSemanticBlock(b);
+  const hasMeaningfulContent = (page: any[]): boolean =>
+    page.some(
+      b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()),
+    );
 
   const findNextNonEmptyBlock = (fromIndex: number): any | null => {
     for (let j = fromIndex + 1; j < blocks.length; j++) {
@@ -380,7 +384,7 @@ export function paginateBlocksWithHeights(
 
   const isReferencesHeading = (block: any, index: number): boolean => {
     if (!block || !isHeadingBlock(block)) return false;
-    return findNextNonEmptyBlock(index)?.type === 'Reference';
+    return isReferenceSemanticBlock(findNextNonEmptyBlock(index));
   };
 
   const getH = (block: any, originalIdx: number): number => {
@@ -494,15 +498,23 @@ export function paginateBlocksWithHeights(
 
     if (block?.type === 'PageBreak') {
       const currentPage = pages[pages.length - 1];
-      const hasMeaningful = currentPage.some(
-        b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()),
-      );
-      if (hasMeaningful) {
+      if (hasMeaningfulContent(currentPage)) {
         pages.push([]);
         currentH = 0;
       }
       pages[pages.length - 1].push(block);
       continue;
+    }
+
+    // An Appendix is a semantic section, not a visual heading.  Start its
+    // selected position on a fresh canvas page so that the preview matches the
+    // page break emitted by the DOCX exporter without moving the block.
+    if (block?.type === 'Appendix') {
+      const currentPage = pages[pages.length - 1];
+      if (hasMeaningfulContent(currentPage)) {
+        pages.push([]);
+        currentH = 0;
+      }
     }
 
     if (isStandaloneIndexBlock(block)) {
@@ -520,16 +532,12 @@ export function paginateBlocksWithHeights(
       continue;
     }
 
-    const startsRef =
-      !referencesSectionStarted &&
-      (isReferencesHeading(block, originalIdx) || block?.type === 'Reference');
-    if (startsRef) {
-      referencesSectionStarted = true;
+    // A model-selected references heading carries the usual format-specific
+    // page break. A bare Reference remains at the position the model chose;
+    // the renderer does not synthesize a bibliography section around it.
+    if (isReferencesHeading(block, originalIdx)) {
       const currentPage = pages[pages.length - 1];
-      const hasMeaningful = currentPage.some(
-        b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()),
-      );
-      if (hasMeaningful) {
+      if (hasMeaningfulContent(currentPage)) {
         pages.push([]);
         currentH = 0;
       }

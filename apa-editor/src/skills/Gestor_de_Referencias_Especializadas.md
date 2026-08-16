@@ -28,23 +28,14 @@ Corregir y normalizar referencias de tipos especializados con criterio conservad
 3. Prioriza DOI sobre URL cuando ambos existan. El DOI siempre como URL completa: `https://doi.org/10.xxxx/xxxxx`. Nunca como `doi: 10.xxx` ni formato abreviado.
 4. Mantiene consistencia entre texto visible y metadata estructurada.
 5. Respeta sangria francesa y puntuacion APA en el texto de referencia.
-6. Mapeo obligatorio del campo `metadata.type` segun el tipo de fuente, usando tipos compatibles con Word APA 7 / `APASeventhEdition.xsl`:
-   - Tesis/disertacion -> `"Report"` con `thesisType`, `institution` y `department` si aparecen.
-   - Ponencia/actas de conferencia -> `"ConferenceProceedings"` con `conferenceName` y `pages` si aparecen.
-   - Dataset -> `"ElectronicSource"` con `version`, DOI/URL y `publisher` o `institution` si aparecen.
-   - Software/repositorio -> `"ElectronicSource"` con `version`, DOI/URL y `publisher` si aparecen.
-   - Material audiovisual -> `"Film"`, `"SoundRecording"`, `"Performance"` o `"Interview"` segun corresponda, con `productionCompany`, `broadcaster`, `albumTitle`, `recordingNumber` o `authorRole` si aparecen.
-   - Arte/imagen/museo -> `"Art"` con `medium` e `institution` si aparecen.
-   - Patentes -> `"Patent"` con `patentNumber` y `countryRegion` si aparecen.
-   - Jurisprudencia/casos legales -> `"Case"` con `court`, `caseNumber` y `reporter` si aparecen.
-   - Normativa/legislacion -> `"Report"` si es documento institucional; `"Case"` si corresponde a jurisprudencia; `"Misc"` solo si no encaja.
+6. Selección semántica del campo `metadata.type`: el modelo elige entre los SourceType compatibles con Word APA 7 / `APASeventhEdition.xsl` según toda la evidencia disponible. Las categorías especializadas y sus campos (por ejemplo, `conferenceName`, `version`, `productionCompany`, `medium`, `patentNumber`, `court` o `thesisType`) están disponibles cuando la fuente los sustenta; no son una taxonomía que el runtime deba deducir por palabras clave. Si la evidencia es ambigua, conserva texto y metadata verificables y usa `"Misc"` o `metadata.role:"reference"` sin inventar ni reclasificar.
 
 ## Salida Esperada
 
 Usa el formato estándar del proyecto con operaciones quirúrgicas:
 
 ---JSON---
-{"ops": [{"op": "modify", "index": N, "block": {...bloque Reference completo y corregido...}}], "explanation": "resumen de correcciones"}
+{"ops": [{"op": "modify", "index": N, "block": {...bloque de referencia explícitamente declarado, completo y corregido...}}], "explanation": "resumen de correcciones"}
 ---EXPLICACIÓN---
 
 - Usa `op: "modify"` por cada referencia corregida con su `index` y el bloque completo actualizado.
@@ -52,5 +43,5 @@ Usa el formato estándar del proyecto con operaciones quirúrgicas:
 
 ## Restricciones
 
-- No modificar bloques que no sean Reference.
+- No modificar bloques que no estén explícitamente declarados como referencias.
 - No inventar campos que no puedas inferir del texto original.

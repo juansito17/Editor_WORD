@@ -1,5 +1,6 @@
 import type { EditScope, SectionInfo } from '@/lib/prompts';
 import { normalizeTextForMatching } from '@/lib/chat-edit/textMatchingUtils';
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export function shouldPromoteEditScopeToReferences(
     _currentScope: EditScope,
@@ -14,14 +15,14 @@ export function extractSection(scope: EditScope, blocks: any[]): SectionInfo | n
 
     if (scope === 'references') {
         const start = blocks.findIndex((b, index) => {
-            if (b.type === 'Reference') return true;
+            if (isReferenceSemanticBlock(b)) return true;
             if (!['Heading1', 'Heading2'].includes(b.type)) return false;
 
             for (let j = index + 1; j < blocks.length; j++) {
                 const next = blocks[j];
                 const emptyParagraph = next?.type === 'Paragraph' && String(next?.text ?? '').trim().length === 0;
                 if (emptyParagraph) continue;
-                return next?.type === 'Reference';
+                return isReferenceSemanticBlock(next);
             }
             return false;
         });

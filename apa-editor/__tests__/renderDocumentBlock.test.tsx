@@ -68,7 +68,7 @@ describe('renderDocumentBlock', () => {
     expect((rendered.props as any).style).toMatchObject({ textAlign: 'left', textIndent: '0.5in' });
   });
 
-  it('does not render the normalized redundant APA introduction heading', async () => {
+  it('renders an APA introduction heading even when a legacy marker is present', async () => {
     const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
     const rendered = renderDocumentBlock({
       block: { type: 'Heading1', text: 'Introducción', __apaSuppressed: true },
@@ -77,6 +77,6 @@ describe('renderDocumentBlock', () => {
       blockHeights: [],
     });
 
-    expect(rendered).toBeNull();
+    expect(flattenReactText(rendered)).toContain('Introducción');
   });
 });

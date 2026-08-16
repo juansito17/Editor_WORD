@@ -7,6 +7,7 @@ import { createProvider } from '@/lib/llm/factory';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from './citationStyle';
 import { applyIeeeReferenceNumbering } from './ieeeReferences';
 import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
+import { isReferenceSemanticBlock } from './semanticBlockType';
 
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [...GEMINI_REST_MODEL_OPTIONS];
 
@@ -107,61 +108,6 @@ function normalizeSortKey(value: string): string {
         .toLowerCase();
 }
 
-function getReferenceSortKey(block: any): string {
-    const metadata = block?.metadata && typeof block.metadata === 'object' ? block.metadata : {};
-    const author = typeof metadata.author === 'string' ? metadata.author : '';
-    const year = typeof metadata.year === 'string' ? metadata.year : '';
-    const title = typeof metadata.title === 'string' ? metadata.title : '';
-    const text = String(block?.text ?? '');
-
-    const textYearMatch = text.match(/\(\s*(?:s\.f\.|n\.d\.|\d{4}[a-z]?(?:,\s*[^)]*)?)\s*\)/i);
-    const textAuthor = textYearMatch?.index !== undefined ? text.slice(0, textYearMatch.index) : text;
-    const primary = author || textAuthor;
-    return [
-        normalizeSortKey(primary),
-        normalizeSortKey(year),
-        normalizeSortKey(title),
-        normalizeSortKey(text),
-    ].join('|');
-}
-
-function sortReferenceBlocksAlphabetically(blocks: any[]): { blocks: any[]; movedCount: number } {
-    let movedCount = 0;
-    const nextBlocks = [...blocks];
-
-    let runStart = -1;
-    const flushRun = (endExclusive: number) => {
-        if (runStart < 0 || endExclusive - runStart < 2) {
-            runStart = -1;
-            return;
-        }
-
-        const run = blocks
-            .slice(runStart, endExclusive)
-            .map((block, order) => ({ block, order, sortKey: getReferenceSortKey(block) }));
-        const sortedRun = [...run]
-            .sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'es', { sensitivity: 'base' }) || a.order - b.order);
-
-        sortedRun.forEach((entry, offset) => {
-            const targetIndex = runStart + offset;
-            if (entry.block !== blocks[targetIndex]) movedCount += 1;
-            nextBlocks[targetIndex] = entry.block;
-        });
-        runStart = -1;
-    };
-
-    blocks.forEach((block, index) => {
-        if (block?.type === 'Reference') {
-            if (runStart < 0) runStart = index;
-            return;
-        }
-        flushRun(index);
-    });
-    flushRun(blocks.length);
-
-    return movedCount > 0 ? { blocks: nextBlocks, movedCount } : { blocks, movedCount: 0 };
-}
-
 function isGenericOnlineTitle(text: string): boolean {
     const normalized = normalizeSortKey(text);
     return /\b(documento|articulo|pagina|recurso)\s+en\s+linea\b/i.test(normalized);
@@ -237,7 +183,7 @@ function getReferenceAuthorSegment(text: string): string {
 }
 
 function hasLikelyAuthorEtAlAbbreviation(block: any): boolean {
-    if (block?.type !== 'Reference') return false;
+    if (!isReferenceSemanticBlock(block)) return false;
     const text = String(block?.text ?? '');
     const authorSegment = getReferenceAuthorSegment(text);
     if (!authorSegment || !/\bet\s+al\.?/i.test(authorSegment)) return false;
@@ -282,14 +228,18 @@ function buildReferenceContext(blocks: any[]) {
     // para que la IA pueda verificar formato APA 7 en cada una.
     const references = blocks
         .map((block, index) => ({ block, index }))
-        .filter(({ block }) => block?.type === 'Reference')
+        .filter(({ block }) => isReferenceSemanticBlock(block))
         .map(({ block, index }) => ({
             blockIndex: getOriginalBlockIndex(block, index),
+            visualType: block?.type,
             text: String(block.text ?? ''),
             needsReview: requiresReferenceReview({ ...(block?.metadata ?? {}), text: block.text }),
             // Solo campos necesarios para la corrección — omitir metadata voluminosa
             metadata: block?.metadata && typeof block.metadata === 'object' ? {
                 type: block.metadata.type,
+                sourceType: block.metadata.sourceType,
+                role: block.metadata.role,
+                semanticRole: block.metadata.semanticRole,
                 author: block.metadata.author,
                 year: block.metadata.year,
                 title: block.metadata.title,
@@ -364,6 +314,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
     const styleProfile = getCitationStyleProfile(citationStyle);
     const semanticValidationInstructions = [
         'Cuando el contexto externo incluya contenido recuperado de URLs o resultados web, úsalo para validar semánticamente la referencia: comprueba si el enlace realmente corresponde al autor, título, año, tema o documento que se cita.',
+        'La clasificación semántica y el tipo bibliográfico son decisiones del modelo basadas en la evidencia completa; ninguna heurística del runtime debe convertir texto, dominio o ruta de URL en una categoría.',
         'REGLA CRÍTICA DE VALIDACIÓN SEMÁNTICA: que una URL abra o responda NO significa que la referencia sea correcta. Solo considera validado el destino si el contenido leído coincide con la obra citada.',
         'Si el destino es una portada genérica, categoría, índice, archivo, home, página comercial agregadora o un documento distinto del citado, trátalo como desajuste semántico y no como referencia correcta.',
         'No afirmes coincidencia entre referencia y URL si el contexto externo no aporta contenido suficiente para sostenerla.',
@@ -376,16 +327,16 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'REGLA MÁS IMPORTANTE: Debes revisar TODAS las referencias proporcionadas en el contexto. Para cada una, verifica formato APA 7 completo: puntuación, cursivas, sentence case, orden de elementos, metadatos, conectores entre autores, y consistencia texto/metadata. Si una referencia ya está correcta, no generes update para ella, pero DEBES haberla revisado. Las referencias marcadas needsReview=true son prioritarias.',
         'Debes corregir la lista final de referencias del documento usando APA 7.',
         'Corrige puntuación, orden de elementos, uso de cursivas, capitalización, metadatos y consistencia entre texto y metadata.',
-        'metadata.type debe usar tipos compatibles con Word APA 7 / APASeventhEdition.xsl: Book, BookSection, JournalArticle, ArticleInAPeriodical, ConferenceProceedings, Report, SoundRecording, Performance, Art, DocumentFromInternetSite, InternetSite, Film, Interview, Patent, ElectronicSource, Case o Misc.',
-        'Para fuentes especializadas conserva campos como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, recordingNumber, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version, numberVolumes y authorRole cuando existan o sean inferibles sin inventar datos.',
+        'Cuando sea necesario para Word, metadata.type puede usar: Book, BookSection, JournalArticle, ArticleInAPeriodical, ConferenceProceedings, Report, SoundRecording, Performance, Art, DocumentFromInternetSite, InternetSite, Film, Interview, Patent, ElectronicSource, Case o Misc. El modelo decide la categoría a partir de la evidencia completa; no la deduzcas por palabras clave ni cambies una categoría explícita. Si es ambigua, conserva los datos y usa Misc.',
+        'Para fuentes especializadas conserva campos como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, recordingNumber, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version, numberVolumes y authorRole cuando existan o estén sustentados por evidencia. metadata.crossrefType y metadata.crossrefContainerTitle son observaciones externas opcionales: evalúalas, pero decide tú si aplican al tipo y a los campos finales.',
         'Regla crítica: si metadata.author contiene varios autores personales, devuélvelo en forma canónica para procesamiento interno, por ejemplo "Laudon, K. C., Traver, C. G."; no uses "y" ni "&" dentro de metadata.author.',
-        'No toques bloques que no sean Reference.',
+        'No toques bloques que no estén explícitamente declarados como referencias y conserva su tipo visual.',
         'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
         'Si un bloque ya contiene una URL o DOI visible/válido, consérvalo por defecto. Solo sustitúyelo si el usuario pidió explícitamente cambiarlo o si el contexto externo verificado aporta una URL/DOI exacto para esa misma fuente.',
         'Fix #6 — URL DUPLICADA EN MISMA REFERENCIA: Si una referencia contiene la misma URL apareciendo dos veces (con o sin variaciones menores de espaciado, guiones o capitalización), elimina la segunda ocurrencia y conserva solo la URL canónica correcta al final de la referencia. Ejemplo de error: "...El Colombiano. https://elcolombiano.com/nota-DD 18441130. https://elcolombiano.com/nota-DD18441130" → Corrección: "...El Colombiano. https://elcolombiano.com/nota-DD18441130". Además, corrige cualquier espacio interno dentro de una URL que la rompa (ej. "nota-DD 18441130" → "nota-DD18441130").',
         'Fix #5 — CITAS CON AÑO AMBIGUO: Si una misma fuente (misma organización/autor) aparece en dos referencias con distinto año (ej. CCCE 2024 y CCCE 2025), y el contenido leído de las URLs NO permite determinar a qué año corresponde un dato específico, conserva el año de cada referencia pero indica la ambigüedad en la explicación. No unifiques ni cambies el año sin evidencia del contenido.',
-        'EXCEPCIÓN CRÍTICA PARA URLs SOLITARIAS: Si el texto del bloque es casi exclusivamente una URL (ej. https://who.int/news/...) DEBES construir una cita APA 7 de página web. Para ello, APLICA INFERENCIA LÓGICA LOCAL: extrae el nombre de la organización a partir del dominio (ej. who.int -> World Health Organization) y extrae el título a partir del final de la ruta de la URL. Pon el año como (s.f.) si no es evidente. ¡ESTO ES OBLIGATORIO Y NO SE CONSIDERA "INVENTAR DATOS"! Jamás devuelvas la URL cruda sin intentar esta inferencia.',
+        'Para una URL solitaria, usa una herramienta de consulta si está disponible y solo construye una referencia cuando la evidencia recuperada sustente sus campos. No derives organización, título, fecha ni categoría del dominio o de la ruta. Si faltan datos verificables, conserva la URL y explica qué evidencia falta; el modelo puede usar Misc o metadata.role:"reference" sin inventar una referencia.',
         'Títulos de artículos, capítulos y libros en sentence case (solo primera palabra y nombres propios en mayúscula). Los nombres de revistas sí van en Title Case.',
         'DOIs siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx" ni otro formato abreviado.',
         'Ordena la lista de referencias alfabéticamente por apellido del primer autor. Si coincide autor, ordena por año (más antiguo primero). Si coinciden autor y año, ordena por título.',
@@ -394,7 +345,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
     const ieeeInstructions = [
         'Eres un editor experto en referencias IEEE.',
         'Revisa TODAS las referencias proporcionadas y dales formato IEEE.',
-        'Cada referencia debe empezar con su numero entre corchetes: [1], [2], [3].',
+        'Cada referencia explícitamente declarada debe empezar con su número entre corchetes: [1], [2], [3].',
         'Mantén el orden numerico segun primera aparición de cita en el cuerpo; no conviertas a orden alfabetico.',
         'Formato base: [n] A. Author, "Title," Venue, vol., no., pp., year, doi/url si aplica.',
         'No uses formato APA autor-fecha ni años entre parentesis como elemento principal.',
@@ -408,19 +359,8 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
     ].filter(Boolean).join('\n');
 
     if (disableEnrichment) {
-        const offlineExample = citationStyle === 'ieee'
-            ? '"[n] Amazon Web Services, \\"S3,\\" n.d. https://aws.amazon.com/es/s3/"'
-            : '"Amazon Web Services. (s.f.). *S3*. https://aws.amazon.com/es/s3/"';
-        instructions = `🚫 AVISO CRÍTICO MODO OFFLINE: El enriquecimiento externo (búsqueda web/DOI) está totalmente DESHABILITADO.
-Tu deber OBLIGATORIO es reconstruir CUALQUIER URL SOLITARIA (bare URLs) al formato ${styleProfile.label} usando deducción lógica.
-
-REGLAS DE MODO OFFLINE:
-1. Si el texto del bloque es casi exclusivamente una URL (ej. "https://aws.amazon.com/es/s3/" o "Fuente: https://..."), NO LO IGNORES y NO digas que ya está bien.
-2. Infiere el nombre de la organización (ej. aws.amazon.com -> Amazon Web Services).
-3. Infiere el título de la página (ej. final de la ruta -> S3).
-4. Aplica "s.f." en APA o "n.d." en IEEE si no es evidente.
-5. DEBES generar una actualización (en 'updates') transformando la URL en algo como: ${offlineExample}.
-¡SI DEJAS LAS URLs CRUDAS INTACTAS O DEVUELVES UPDATES VACÍOS, ESTARÁS FALLANDO TU INSTRUCCIÓN PRINCIPAL!
+        instructions = `🚫 MODO OFFLINE: El enriquecimiento externo (búsqueda web/DOI) está deshabilitado.
+No reconstruyas una referencia desde un dominio, una ruta de URL o conocimiento no verificado. Conserva una URL solitaria como evidencia si no hay autor, título, fecha o tipo sustentados; explica la limitación y no inventes campos. Si el bloque ya contiene datos verificables, elige libremente la corrección compatible con ${styleProfile.label}.
 
 ${instructions}`;
     }
@@ -464,61 +404,11 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
     }
 }
 
-function isBareReferenceCandidate(block: any): boolean {
-    const text = String(block?.text ?? '').trim();
-    if (!text || text.length < 5) return false;
-    const hasUrl = /(https?:\/\/|www\.)\S+/i.test(text);
-    if (!hasUrl) return false;
-    if (/^https?:\/\/\S+$/.test(text)) return true;
-    const isShort = text.length < 300;
-    const hasYearPattern = /\(\d{4}[a-z]?\)/.test(text);
-    const isReferenceLikePrompt = /^(fuente|source|enlace|url|link|recuperado|disponible)[:\s]/i.test(text);
-    return isShort && (isReferenceLikePrompt || !hasYearPattern);
-}
-
-function normalizeHeadingLabel(value: unknown): string {
-    return String(value ?? '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .trim()
-        .toLowerCase();
-}
-
-function headingLevel(type: unknown): number | null {
-    const match = /^Heading([1-5])$/.exec(String(type ?? ''));
-    if (match) return Number(match[1]);
-    return type === 'Title' ? 1 : null;
-}
-
 function buildReferenceCandidateIndices(blocks: any[]): Set<number> {
     const indices = new Set<number>();
     blocks.forEach((block, index) => {
-        if (block?.type === 'Reference') indices.add(index);
+        if (isReferenceSemanticBlock(block)) indices.add(index);
     });
-
-    const headingIndex = blocks.findIndex(block => {
-        if (headingLevel(block?.type) === null) return false;
-        return /^(referencias|bibliografia|references|bibliography)$/.test(normalizeHeadingLabel(block?.text));
-    });
-    if (headingIndex === -1) return indices;
-
-    const referenceHeadingLevel = headingLevel(blocks[headingIndex]?.type) ?? 1;
-    let endIndex = blocks.length;
-    for (let index = headingIndex + 1; index < blocks.length; index++) {
-        const level = headingLevel(blocks[index]?.type);
-        if (level !== null && level <= referenceHeadingLevel) {
-            endIndex = index;
-            break;
-        }
-    }
-
-    for (let index = headingIndex + 1; index < endIndex; index++) {
-        const block = blocks[index];
-        if (block?.type === 'ListItem'
-            || (block?.type === 'Paragraph' && isBareReferenceCandidate(block))) {
-            indices.add(index);
-        }
-    }
     return indices;
 }
 
@@ -563,20 +453,15 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
 
 
     if (referencesNeedingReview.length === 0) {
-        return { blocks: input.blocks, explanation: 'No se encontraron bloques de tipo Reference en el documento. Las referencias pueden estar guardadas como párrafos. Intenta reescribir o resubir el documento para que el parser las detecte.', modifiedBlocks: 0, updates: [] };
+        return { blocks: input.blocks, explanation: 'No se encontraron referencias declaradas explícitamente por el modelo o el usuario. El editor conserva los demás bloques sin reclasificarlos.', modifiedBlocks: 0, updates: [] };
     }
 
     const compactBlocks = buildCompactReferenceReviewBlocks(input.blocks, candidateIndices);
 
-    // Temporarily present ListItem blocks as Reference candidates so the AI can classify and correct them.
-    // This keeps the model context small while preserving original block indices for updates.
-    const blocksForAi = compactBlocks.map((b, index) => {
-        const originalIndex = getOriginalBlockIndex(b, index);
-        if (candidateIndices.has(originalIndex) && b?.type !== 'Reference') {
-            return { ...b, originalIndex, type: 'Reference', metadata: b.metadata ?? {} };
-        }
-        return { ...b, originalIndex };
-    });
+    // Preserve each visual block type in the model context. The role is
+    // explicit metadata, so review never reclassifies a paragraph/list item
+    // merely because of its position or text.
+    const blocksForAi = compactBlocks.map((b, index) => ({ ...b, originalIndex: getOriginalBlockIndex(b, index) }));
     const augmentedInput = { ...input, blocks: blocksForAi };
 
     const raw = await invokeReferenceAi(augmentedInput);
@@ -607,10 +492,11 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     let modifiedBlocks = 0;
     let updatedBlocks = input.blocks.map((block, index) => {
         const update = updates.find(item => item.blockIndex === index);
-        const requiresTextRender = block?.type === 'Reference' && (!block.text || block.text.trim().length === 0);
+        const isReference = isReferenceSemanticBlock(block);
+        const requiresTextRender = isReference && (!block.text || block.text.trim().length === 0);
 
         if (!update && !requiresTextRender) return block;
-        if (!update && block?.type !== 'Reference') return block;
+        if (!update && !isReference) return block;
 
         let nextText = update ? (normalizeReferenceTextOutput(update.newText) ?? update.newText) : block.text;
         const nextMetadata = update && update.metadata && typeof update.metadata === 'object'
@@ -641,23 +527,18 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
             }
         }
 
-        const changed = nextText !== block.text || JSON.stringify(nextMetadata ?? {}) !== JSON.stringify(block.metadata ?? {}) || block.type !== 'Reference';
+        const changed = nextText !== block.text || JSON.stringify(nextMetadata ?? {}) !== JSON.stringify(block.metadata ?? {});
         if (!changed) return block;
 
 
         modifiedBlocks += 1;
-        // Promote to Reference if it wasn't already
-        return { ...block, type: 'Reference', text: nextText, metadata: nextMetadata };
+        return { ...block, text: nextText, metadata: nextMetadata };
     });
 
     if (citationStyle === 'ieee') {
         const numberedBlocks = applyIeeeReferenceNumbering(updatedBlocks, citationStyle);
         modifiedBlocks = Math.max(modifiedBlocks, countNetModifiedBlocks(input.blocks, numberedBlocks));
         updatedBlocks = numberedBlocks;
-    } else {
-        const sorted = sortReferenceBlocksAlphabetically(updatedBlocks);
-        updatedBlocks = sorted.blocks;
-        modifiedBlocks += sorted.movedCount;
     }
 
     if (citationStyle === 'apa7' && modifiedBlocks > 0) {

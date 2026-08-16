@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type JSZip from 'jszip';
+import { isSemanticBlockType } from './semanticBlockType';
 
 export type EmbeddedEditorComment = {
     text: string;
@@ -27,11 +28,6 @@ const MAX_EMBEDDED_BLOCKS = 5_000;
 const MAX_EMBEDDED_COMMENTS = 2_000;
 const MAX_EMBEDDED_TEXT_CHARS = 5_000_000;
 const MAX_EMBEDDED_BASE64_CHARS = 14 * 1024 * 1024;
-const ALLOWED_BLOCK_TYPES = new Set([
-    'TitlePage', 'Abstract', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5',
-    'Paragraph', 'BlockQuote', 'Reference', 'ListItem', 'Table', 'Figure', 'Equation', 'PageBreak',
-]);
-
 function escapeXmlText(value: string): string {
     return value
         .replace(/&/g, '&amp;')
@@ -59,7 +55,10 @@ function normalizeEmbeddedState(value: unknown): EmbeddedEditorState | null {
     for (const block of blocks) {
         if (!block || typeof block !== 'object') return null;
         const record = block as Record<string, unknown>;
-        if (typeof record.type !== 'string' || !ALLOWED_BLOCK_TYPES.has(record.type)) return null;
+        // The embedded state is the lossless transport for Canvas blocks. It
+        // must accept any valid model-defined semantic label, not only the
+        // renderer's current built-in vocabulary.
+        if (!isSemanticBlockType(record.type)) return null;
         if (record.text !== undefined && typeof record.text !== 'string') return null;
         textChars += typeof record.text === 'string' ? record.text.length : 0;
         if (textChars > MAX_EMBEDDED_TEXT_CHARS) return null;

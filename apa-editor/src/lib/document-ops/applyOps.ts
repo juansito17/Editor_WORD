@@ -1,7 +1,7 @@
 import { info, warn } from '@/lib/logger';
+import { isReferenceSemanticBlock as isExplicitReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import {
     normalizeDecimalCommaSpacing as normalizeSharedDecimalCommaSpacing,
-    normalizeAllSpacing as normalizeSharedAllSpacing,
     normalizeSpacing as normalizeSharedSpacing,
     buildDecimalCommaFlexibleRegex,
 } from '@/lib/normalizeSpacing';
@@ -60,28 +60,6 @@ export function normalizeSpacing(text: string): string {
 export const normalizeSpacingForTest = normalizeSpacing;
 export const normalizeBlocksSpacingForTest = normalizeBlocksSpacing;
 
-/* spacing normalization is applied generically in normalizeBlocksSpacing. */
-function _unusedSpacingNormalizationOnlyRequest(_message: string): boolean {
-    const lower = '';
-    const asksSpacingNormalization = false
-        || false
-        || false
-        || false
-        || false
-        || false
-        || false
-        || false
-        || false;
-    const forbidsBroaderChanges = lower.includes('no modifiques el contenido')
-        || lower.includes('sin modificar ninguna otra parte')
-        || lower.includes('solo la eliminación del espacio tras la coma')
-        || lower.includes('solo la eliminacion del espacio tras la coma')
-        || lower.includes('solo espacios')
-        || lower.includes('solo corrige espacios')
-        || lower.includes('solo normaliza espacios');
-    return asksSpacingNormalization && forbidsBroaderChanges;
-}
-
 export function normalizeDocumentSpacingText(text: string): string {
     return normalizeSharedDecimalCommaSpacing(text);
 }
@@ -121,38 +99,14 @@ export function isDecimalCommaSpacingPatch(search: string, replace: string): boo
 }
 
 /**
- * Aplica normalizeSpacing a los bloques finales de DeepSeek.
+ * Preserve the model's blocks verbatim at the terminal boundary.
  *
- * Es una heurística de recuperación para salidas de DeepSeek que llegan con
- * espacios omitidos alrededor de números, signos o Markdown. No debe tocar
- * las salidas de otros proveedores: sus textos se conservan tal como fueron
- * generados por el modelo.
+ * Text normalization remains available through the explicit
+ * `normalize_decimal_commas` editing operation. Applying it implicitly based
+ * on a provider would alter content after the model has made its decision.
  */
-export function normalizeBlocksSpacing(blocks: any[], provider?: string): any[] {
-    if (provider !== 'deepseek') return blocks;
-
-    // Campos que NO deben normalizarse (URLs, DOIs, identificadores)
-    const skipKeys = new Set(['url', 'doi', 'href', 'src', 'id', 'chartSpec', 'commentIds', 'type']);
-    function walk(val: unknown, key: string | number | null): unknown {
-        if (typeof val === 'string' && !(typeof key === 'string' && skipKeys.has(key))) {
-            return normalizeSharedAllSpacing(val);
-        }
-        if (Array.isArray(val)) return val.map((v, i) => walk(v, i));
-        if (val && typeof val === 'object') {
-            const out: Record<string, unknown> = {};
-            for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-                out[k] = walk(v, k);
-            }
-            return out;
-        }
-        return val;
-    }
-    return blocks.map((b) => {
-        // Excluir bloques Reference: su formato APA7 no debe ser alterado
-        // por la heurística de espaciado (B2C, 2(1), DOIs, códigos de artículo).
-        if (b?.type === 'Reference') return b;
-        return walk(b, null);
-    });
+export function normalizeBlocksSpacing(blocks: any[], _provider?: string): any[] {
+    return blocks;
 }
 
 
@@ -217,8 +171,10 @@ export function reindexOps(ops: any[]): any[] {
     });
 }
 
+export const isReferenceSemanticBlock = isExplicitReferenceSemanticBlock;
+
 export function findBibliographyStartIndex(blocks: any[]): number {
-    const firstReferenceIndex = blocks.findIndex(block => block?.type === 'Reference');
+    const firstReferenceIndex = blocks.findIndex(isReferenceSemanticBlock);
     if (firstReferenceIndex === -1) return -1;
 
     for (let i = firstReferenceIndex - 1; i >= 0; i--) {
@@ -233,7 +189,7 @@ export function findBibliographyStartIndex(blocks: any[]): number {
 }
 
 export function referenceBlockHasLocator(block: any): boolean {
-    if (!block || block.type !== 'Reference') return true;
+    if (!isReferenceSemanticBlock(block)) return true;
     const text = extractBlockTextForSearch(block);
     return /https?:\/\/\S+/i.test(text)
         || /\bdoi:\s*10\.\d{4,9}\/\S+/i.test(text)
@@ -249,7 +205,7 @@ function normalizeReferenceLocator(value: string): string {
 }
 
 function getReferenceDuplicateKeys(block: any): string[] {
-    if (!block || block.type !== 'Reference') return [];
+    if (!isReferenceSemanticBlock(block)) return [];
     const text = extractBlockTextForSearch(block);
     const keys = new Set<string>();
 
@@ -272,19 +228,19 @@ function getReferenceDuplicateKeys(block: any): string[] {
 }
 
 export function isDuplicateReferenceInsert(blocks: any[], block: any): boolean {
-    if (!block || block.type !== 'Reference') return false;
+    if (!isReferenceSemanticBlock(block)) return false;
     const nextKeys = getReferenceDuplicateKeys(block);
     if (nextKeys.length === 0) return false;
     const existingKeys = new Set(
         blocks
-            .filter(existing => existing?.type === 'Reference')
+            .filter(isReferenceSemanticBlock)
             .flatMap(getReferenceDuplicateKeys),
     );
     return nextKeys.some(key => existingKeys.has(key));
 }
 
 export function wouldRemoveReferenceLocator(originalBlock: any, nextBlock: any): boolean {
-    return originalBlock?.type === 'Reference'
+    return isReferenceSemanticBlock(originalBlock)
         && referenceBlockHasLocator(originalBlock)
         && !referenceBlockHasLocator(nextBlock);
 }
@@ -332,11 +288,6 @@ export function findHeadingIndex(blocks: any[], heading: unknown): number {
     return blocks.findIndex(block => headingLevel(block) !== null && normalizeTextForMatching(String(block?.text ?? '')) === wanted);
 }
 
-export function firstReferenceBoundary(blocks: any[]): number {
-    const bibliographyStart = findBibliographyStartIndex(blocks);
-    return bibliographyStart === -1 ? blocks.length : bibliographyStart;
-}
-
 export type ApplyOpStatus = 'applied' | 'skipped' | 'failed';
 export type ApplyOpResult = {
     op: string;
@@ -375,7 +326,6 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
     const warnings: string[] = [];
     const opResults: ApplyOpResult[] = [];
     let appliedCount = 0;
-    let nonReferenceInsertCursor: number | null = null;
     const rawOps = ops.map(op => {
         // Adaptador para edit_document: convierte la sintaxis simplificada {type, oldText, newText}
         // a patch_text (cirurgia in-place) para NO alterar el tipo del bloque destino.
@@ -406,30 +356,14 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
         record(op, 'skipped', message, affectedBlocks);
     };
 
-    // Auto-promote: convierte cada patch_text/patch_text_all que solo corrige espaciado
-    // decimal (coma+espacio) a normalize_decimal_commas, que usa regex estructural y no
-    // necesita search exacto. Esto evita que el LLM falle al fabricar frases de memoria.
-    for (let i = 0; i < valid.length; i++) {
-        const op = valid[i];
-        if (op.op === 'normalize_decimal_commas') continue;
-        if ((op.op === 'patch_text' || op.op === 'patch_text_all') && isDecimalCommaSpacingPatch(op.search, op.replace)) {
-            valid[i] = {
-                op: 'normalize_decimal_commas',
-                indices: typeof op.index === 'number' && op.index >= 0 ? [op.index] : undefined,
-                type: op.type,
-                required: true,
-            };
-        }
-    }
-
     for (const op of valid) {
         if (op.op === 'sort_references') {
             const referenceIndices = result
-                .map((block, index) => block?.type === 'Reference' ? index : -1)
+                .map((block, index) => isReferenceSemanticBlock(block) ? index : -1)
                 .filter(index => index >= 0);
             if (referenceIndices.length < 2) {
-                record(op, 'skipped', 'No hay suficientes bloques Reference para ordenar.', referenceIndices);
-                warnings.push('Op sort_references: no hay suficientes bloques Reference para ordenar. Op omitida.');
+                record(op, 'skipped', 'No hay suficientes bloques de referencia para ordenar.', referenceIndices);
+                warnings.push('Op sort_references: no hay suficientes bloques de referencia para ordenar. Op omitida.');
                 continue;
             }
             const sortedReferences = referenceIndices
@@ -482,8 +416,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 warnAndRecord(op, w, affected);
                 continue;
             }
-            let insertAt = typeof op.before_heading === 'string' ? rawTarget : rawTarget + 1;
-            insertAt = Math.min(insertAt, firstReferenceBoundary(result));
+            const insertAt = typeof op.before_heading === 'string' ? rawTarget : rawTarget + 1;
             result.splice(insertAt, 0, ...moved);
             appliedCount++;
             record(op, 'applied', `Seccion "${String(op.heading)}" movida.`, affected);
@@ -500,10 +433,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 warnAndRecord(op, w);
                 continue;
             }
-            let insertAt = op.op === 'insert_before_section' ? target.start : target.end + 1;
-            if (blocksToInsert.some((block: any) => block.type !== 'Reference')) {
-                insertAt = Math.min(insertAt, firstReferenceBoundary(result));
-            }
+            const insertAt = op.op === 'insert_before_section' ? target.start : target.end + 1;
             result.splice(insertAt, 0, ...blocksToInsert);
             appliedCount++;
             record(op, 'applied', `${blocksToInsert.length} bloque(s) insertado(s) ${op.op === 'insert_before_section' ? 'antes' : 'despues'} de "${String(op.heading)}".`, Array.from({ length: blocksToInsert.length }, (_, idx) => insertAt + idx));
@@ -552,10 +482,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     const origText = typeof original?.text === 'string' ? original.text : '';
                     const newText = typeof op.block?.text === 'string' ? op.block.text : '';
                     if (wouldRemoveReferenceLocator(original, op.block)) {
-                        const w = `Op modify[${op.index}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                        const w = `Op modify[${op.index}]: la referencia perderá una URL o DOI verificable; se aplica según la decisión del modelo.`;
                         warnings.push(w);
                         warn('applyOps', w);
-                    } else if (origText.length > 100 && newText.length < origText.length * 0.15 && newText.length < 60) {
+                    }
+                    if (origText.length > 100 && newText.length < origText.length * 0.15 && newText.length < 60) {
                         const w = `Op modify[${op.index}]: rechazada por riesgo de pérdida de contenido (original ${origText.length} chars → nuevo ${newText.length} chars).`;
                         warnings.push(w);
                         warn('applyOps', w);
@@ -643,10 +574,11 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 const newTextReplace = typeof op.block?.text === 'string' ? op.block.text : '';
                 // Guard: evitar reemplazo destructivo de contenido textual (opuesto: largo → corto)
                 if (wouldRemoveReferenceLocator(original, op.block)) {
-                    const w = `Op replace_text[${targetIdx}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                    const w = `Op replace_text[${targetIdx}]: la referencia perderá una URL o DOI verificable; se aplica según la decisión del modelo.`;
                     warnings.push(w);
                     warn('applyOps', w);
-                } else if (origTextReplace.length > 100 && newTextReplace.length < origTextReplace.length * 0.15 && newTextReplace.length < 60) {
+                }
+                if (origTextReplace.length > 100 && newTextReplace.length < origTextReplace.length * 0.15 && newTextReplace.length < 60) {
                     const w = `Op replace_text[${targetIdx}]: rechazada por riesgo de pérdida de contenido (original ${origTextReplace.length} chars → nuevo ${newTextReplace.length} chars).`;
                     warnings.push(w);
                     warn('applyOps', w);
@@ -655,10 +587,10 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     const w = `Op replace_text[${targetIdx}]: rechazada por expansión masiva (search ${searchLen} chars → newText ${newTextReplace.length} chars). Para añadir secciones nuevas usa el editor principal con op "insert", no edit_document.`;
                     warnings.push(w);
                     warn('applyOps', w);
-                // Guard: edit_document está diseñado para corregir referencias. Si el bloque destino
-                // no es Reference y el texto nuevo es grande, verificar que sea una edición legítima
+                // Guard: edit_document está diseñado para correcciones acotadas. Si el bloque destino
+                // no es una referencia semántica y el texto nuevo es grande, verificar que sea una edición legítima
                 // (búsqueda sustancial + cambio proporcionado) y no una inserción masiva disfrazada.
-                } else if (origTypeReplace && origTypeReplace !== 'Reference' && newTextReplace.length > 500) {
+                } else if (origTypeReplace && !isReferenceSemanticBlock(original) && newTextReplace.length > 500) {
                     const sizeRatio = newTextReplace.length / Math.max(origTextReplace.length, 1);
                     const isSubstantialSearch = searchLen >= 100;
                     const isProportionalChange = sizeRatio >= 0.4 && sizeRatio <= 2.5;
@@ -672,7 +604,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         };
                         appliedCount++;
                     } else {
-                        const w = `Op replace_text[${targetIdx}]: bloque destino es tipo "${origTypeReplace}" (no Reference) con cambio desproporcionado (search ${searchLen} chars, ratio ${sizeRatio.toFixed(2)}x). Para modificaciones grandes en este tipo de bloque usa "modify" o "insert".`;
+                        const w = `Op replace_text[${targetIdx}]: bloque destino es tipo "${origTypeReplace}" (sin rol de referencia) con cambio desproporcionado (search ${searchLen} chars, ratio ${sizeRatio.toFixed(2)}x). Para modificaciones grandes en este tipo de bloque usa "modify" o "insert".`;
                         warnings.push(w);
                         warn('applyOps', w);
                     }
@@ -751,8 +683,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
 
             for (let i = 0; i < result.length; i++) {
                 const blk = result[i];
-                if (!expectedType && blk?.type === 'Reference') continue;
-                
+
                 // Compatibilidad de tipos flexible para encabezados (incluye 'Header' como sinónimo frecuente de la IA)
                 const isHeading = (t: string) => t && (t.startsWith('Heading') || t.startsWith('Header') || t === 'Title' || t === 'Subtitle');
                 const typesMatch = expectedType === blk?.type || (isHeading(expectedType || '') && isHeading(blk?.type || ''));
@@ -761,10 +692,9 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 const patched = applyPatch(blk) as typeof blk;
                 if (JSON.stringify(patched) !== JSON.stringify(blk)) {
                     if (wouldRemoveReferenceLocator(blk, patched)) {
-                        const w = `Op patch_text_all[${i}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                        const w = `Op patch_text_all[${i}]: la referencia perderá una URL o DOI verificable; se aplica según la decisión del modelo.`;
                         warnings.push(w);
                         warn('applyOps', w);
-                        continue;
                     }
                     result[i] = patched;
                     changed++;
@@ -938,10 +868,9 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     warn('applyOps', w);
                 } else {
                     if (wouldRemoveReferenceLocator(blk, patched)) {
-                        const w = `Op patch_text[${ptIdx}]: bloque Reference rechazado porque eliminaría la URL o DOI verificable existente.`;
+                        const w = `Op patch_text[${ptIdx}]: la referencia perderá una URL o DOI verificable; se aplica según la decisión del modelo.`;
                         warnings.push(w);
                         warn('applyOps', w);
-                        continue;
                     }
                     result[ptIdx] = patched;
                     appliedCount++;
@@ -962,34 +891,17 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 warnAndRecord(op, w);
             }
         } else if (op.op === 'insert' && op.block) {
-            if (op.block.type === 'Reference' && !referenceBlockHasLocator(op.block)) {
-                const w = 'Op insert: bloque Reference rechazado porque no contiene URL http(s) ni DOI verificable.';
-                warnAndRecord(op, w);
-                continue;
+            // Evidence checks stay advisory: a model can intentionally preserve a
+            // print-only source or a repeated entry. The operation itself decides
+            // placement and is never silently relocated by the runtime.
+            if (isReferenceSemanticBlock(op.block) && !referenceBlockHasLocator(op.block)) {
+                warnings.push('Op insert: la fuente no tiene URL o DOI verificable; se conserva según la decisión del modelo.');
             }
-            if (op.block.type === 'Reference' && isDuplicateReferenceInsert(result, op.block)) {
-                const w = 'Op insert: bloque Reference rechazado porque duplica una referencia existente.';
-                warnAndRecord(op, w);
-                continue;
+            if (isReferenceSemanticBlock(op.block) && isDuplicateReferenceInsert(result, op.block)) {
+                warnings.push('Op insert: posible referencia duplicada; se conserva según la decisión del modelo.');
             }
-            // Interceptación estricta: forzar siempre que las Referencias vayan al final del todo,
-            // sin importar el índice que haya calculado la IA, para evitar que queden en medio del texto.
-            let insertAt: number;
-            const bibliographyStartBeforeInsert = findBibliographyStartIndex(result);
-            if (op.block.type === 'Reference' && (typeof op.after !== 'number' || bibliographyStartBeforeInsert !== -1)) {
-                insertAt = result.length;
-            } else {
-                const after = typeof op.after === 'number' ? op.after : result.length - 1;
-                insertAt = Math.min(after + 1, result.length);
-            }
-            if (op.block.type !== 'Reference') {
-                const bibliographyStart = bibliographyStartBeforeInsert;
-                if (bibliographyStart !== -1 && insertAt >= bibliographyStart) {
-                    insertAt = nonReferenceInsertCursor ?? bibliographyStart;
-                    nonReferenceInsertCursor = insertAt + 1;
-                    info('applyOps Op insert: bloque no-Reference reubicado antes de la bibliografia final para preservar Referencias como ultima seccion.');
-                }
-            }
+            const after = typeof op.after === 'number' ? op.after : result.length - 1;
+            const insertAt = Math.min(Math.max(after + 1, 0), result.length);
             result.splice(Math.max(insertAt, 0), 0, op.block);
             appliedCount++;
             record(op, 'applied', `Bloque insertado en índice ${Math.max(insertAt, 0)}.`, [Math.max(insertAt, 0)]);
@@ -1001,16 +913,6 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             if (sourceIndex >= 0 && sourceIndex < result.length) {
                 const [block] = result.splice(sourceIndex, 1);
                 let insertIdx = Math.min(Math.max(op.to, 0), result.length);
-                const bibliographyStart = findBibliographyStartIndex(result);
-                if (bibliographyStart !== -1) {
-                    if (block?.type === 'Reference' && insertIdx < bibliographyStart) {
-                        insertIdx = result.length;
-                        info('applyOps Op move: bloque Reference reubicado dentro de la bibliografia final.');
-                    } else if (block?.type !== 'Reference' && insertIdx >= bibliographyStart) {
-                        insertIdx = bibliographyStart;
-                        info('applyOps Op move: bloque no-Reference reubicado antes de la bibliografia final.');
-                    }
-                }
                 result.splice(insertIdx, 0, block);
                 appliedCount++;
                 record(op, 'applied', `Bloque movido de ${sourceIndex} a ${insertIdx}.`, [sourceIndex, insertIdx]);

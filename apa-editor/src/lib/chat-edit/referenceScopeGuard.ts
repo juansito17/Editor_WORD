@@ -1,3 +1,5 @@
+import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+
 export function analyzeReferenceScopeEdit(
     originalBlocks: any[],
     finalBlocks: any[],
@@ -13,14 +15,12 @@ export function analyzeReferenceScopeEdit(
     for (let i = 0; i < maxLen; i++) {
         if (JSON.stringify(originalBlocks[i] ?? null) === JSON.stringify(finalBlocks[i] ?? null)) continue;
         changedBlocks++;
-        const beforeType = String(originalBlocks[i]?.type ?? '');
-        const afterType = String(finalBlocks[i]?.type ?? '');
-        if (beforeType !== 'Reference' && afterType !== 'Reference') {
+        if (!isReferenceSemanticBlock(originalBlocks[i]) && !isReferenceSemanticBlock(finalBlocks[i])) {
             nonReferenceChanges++;
         }
     }
 
-    const referenceCount = originalBlocks.filter((block: any) => block?.type === 'Reference').length;
+    const referenceCount = originalBlocks.filter(isReferenceSemanticBlock).length;
     const maxReasonableOps = Math.max(referenceCount + 12, 60);
     const tooManyOps = opCount > maxReasonableOps;
     const tooManyNonReferenceChanges = nonReferenceChanges > 8;

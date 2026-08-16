@@ -1,9 +1,10 @@
 import React from 'react';
 import Image from 'next/image';
 import katex from 'katex';
-import type { CitationStyle } from '@/lib/citationStyle';
+import type { ApaPaperType, CitationStyle } from '@/lib/citationStyle';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { isApaLayoutSuppressed } from '@/lib/formatValidation';
+import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock, stringifySemanticMetadata } from '@/lib/semanticBlockType';
 import {
   PAGE_CONTENT_WIDTH,
   paginateBlocksWithHeights,
@@ -18,9 +19,60 @@ interface RenderDocumentBlockArgs {
   blockHeights: number[];
   tableNum?: number;
   figureNum?: number;
-  autoRefHeading?: boolean;
   diffPrevText?: string;
   citationStyle?: CitationStyle;
+  apaPaperType?: ApaPaperType;
+}
+
+const BUILT_IN_BLOCK_TYPES = new Set([
+  'HeaderImage', 'PageBreak', 'TitlePage', 'Title',
+  'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6',
+  'Heading', 'SectionHeader', 'Subheading', 'Abstract', 'Keywords',
+  'TableOfContents', 'TableOfFigures', 'TableOfTables', 'BlockQuote',
+  'AuthorNote', 'Appendix', 'Footnote', 'Endnote', 'Note', 'Unsupported',
+  'Reference', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
+  'Caption', 'Equation', 'Paragraph', 'Header', 'chart-request',
+]);
+
+function getModelDefinedBlockView(block: any): {
+  label: string;
+  text: string;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  metadataEntries: ReturnType<typeof getSemanticMetadataEntries>;
+} {
+  const metadata = block?.metadata && typeof block.metadata === 'object' && !Array.isArray(block.metadata)
+    ? block.metadata as Record<string, unknown>
+    : {};
+  const explicitColumns = Array.isArray(metadata.columns)
+    ? metadata.columns
+        .map(column => typeof column === 'string'
+          ? column.trim()
+          : typeof column === 'object' && column
+            ? String((column as Record<string, unknown>).key ?? (column as Record<string, unknown>).name ?? '').trim()
+            : '')
+        .filter(Boolean)
+    : [];
+  const rows = Array.isArray(metadata.rows)
+    ? metadata.rows
+        .filter(row => row && typeof row === 'object' && !Array.isArray(row))
+        .map(row => row as Record<string, unknown>)
+    : [];
+  const inferredColumns = [...new Set(rows.flatMap(row => Object.keys(row)))];
+  const text = String(
+    block?.text
+    ?? metadata.description
+    ?? metadata.summary
+    ?? metadata.content
+    ?? '',
+  ).trim();
+  return {
+    label: String(metadata.label ?? metadata.title ?? humanizeSemanticLabel(block?.type)).trim(),
+    text,
+    columns: explicitColumns.length > 0 ? explicitColumns : inferredColumns,
+    rows,
+    metadataEntries: getSemanticMetadataEntries(metadata),
+  };
 }
 
 function renderInline(text: string): React.ReactNode {
@@ -178,11 +230,12 @@ export function renderDocumentBlock({
   blockHeights,
   tableNum,
   figureNum,
-  autoRefHeading,
   diffPrevText,
   citationStyle = 'apa7',
+  apaPaperType = 'student',
 }: RenderDocumentBlockArgs): React.ReactNode {
   const isIeee = citationStyle === 'ieee';
+  const isProfessionalApa = !isIeee && apaPaperType === 'professional';
   const ri = (text: string) =>
     diffPrevText !== undefined ? renderInlineWithDiff(text, diffPrevText) : renderInline(text);
 
@@ -203,18 +256,80 @@ export function renderDocumentBlock({
 
   if (!isIeee && isApaLayoutSuppressed(block)) return null;
 
-  switch (block.type) {
+  if (!BUILT_IN_BLOCK_TYPES.has(block.type) && !isReferenceSemanticBlock(block)) {
+    const view = getModelDefinedBlockView(block);
+    return (
+      <section
+        key={index}
+        data-semantic-type={String(block.type)}
+        style={{
+          ...base,
+          border: '1px solid #cbd5e1',
+          borderRadius: '4px',
+          padding: '12px',
+          textIndent: 0,
+        }}
+      >
+        <p style={{ ...base, fontWeight: 'bold', textIndent: 0 }}>{view.label}</p>
+        {view.text ? <p style={{ ...base, textIndent: 0 }}>{ri(view.text)}</p> : null}
+        {view.rows.length > 0 && view.columns.length > 0 ? (
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: base.fontFamily, fontSize: base.fontSize }}>
+            <thead>
+              <tr>
+                {view.columns.map(column => (
+                  <th key={column} style={{ border: '1px solid #94a3b8', padding: '4px', textAlign: 'left' }}>{humanizeSemanticLabel(column)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {view.rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {view.columns.map(column => (
+                    <td key={column} style={{ border: '1px solid #cbd5e1', padding: '4px', verticalAlign: 'top' }}>
+                      {stringifySemanticMetadata(row[column])}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+        {view.metadataEntries.length > 0 ? (
+          <table aria-label={`${view.label} metadata`} style={{ width: '100%', borderCollapse: 'collapse', marginTop: view.rows.length > 0 ? '8px' : 0, fontFamily: base.fontFamily, fontSize: base.fontSize }}>
+            <tbody>
+              {view.metadataEntries.map(entry => (
+                <tr key={entry.key}>
+                  <th scope="row" style={{ border: '1px solid #cbd5e1', padding: '4px', textAlign: 'left', verticalAlign: 'top' }}>{entry.label}</th>
+                  <td style={{ border: '1px solid #cbd5e1', padding: '4px', verticalAlign: 'top', whiteSpace: 'pre-wrap' }}>{entry.value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+      </section>
+    );
+  }
+
+  switch (isReferenceSemanticBlock(block) ? 'Reference' : block.type) {
     case 'HeaderImage':
       return null;
     case 'PageBreak':
       return <div key={index} style={{ height: '0px' }} />;
     case 'TitlePage': {
       const metadata = block.metadata || {};
+      const authorNote = renderTitlePageValue(
+        metadata.authorNote ?? metadata.author_note ?? metadata.note,
+      );
+      const authorNoteLabel = String(
+        metadata.authorNoteLabel
+        ?? metadata.author_note_label
+        ?? (metadata.lang === 'en' ? 'Author Note' : 'Nota del autor'),
+      ).trim();
       if (isIeee) {
         return (
           <div key={index} style={{ ...base, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0 }}>
             <p style={{ ...base, fontSize: '12pt', fontWeight: 'bold', textAlign: 'center', whiteSpace: 'pre-line' }}>
-              {renderTitlePageValue(metadata.title) || 'Untitled'}
+              {renderTitlePageValue(metadata.title) || ''}
             </p>
             <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
               {renderTitlePageValue(metadata.author ?? metadata.authors) || ''}
@@ -238,7 +353,7 @@ export function renderDocumentBlock({
           }}
         >
           <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', whiteSpace: 'pre-line' }}>
-            {renderTitlePageValue(metadata.title) || 'Sin Título'}
+            {renderTitlePageValue(metadata.title) || ''}
           </p>
           <p style={{ ...base, textAlign: 'center' }}>&nbsp;</p>
           <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
@@ -252,20 +367,34 @@ export function renderDocumentBlock({
                 metadata.organization,
             ) || ''}
           </p>
-          <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
-            {renderTitlePageValue(metadata.course ?? metadata.subject ?? metadata.class) || ''}
-          </p>
-          <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
-            {renderTitlePageValue(
-              metadata.instructor ??
-                metadata.teacher ??
-                metadata.professor ??
-                metadata.tutor,
-            ) || ''}
-          </p>
-          <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
-            {renderTitlePageValue(metadata.date ?? metadata.fecha) || ''}
-          </p>
+          {isProfessionalApa ? (
+            authorNote ? (
+              <>
+                <p style={{ ...base, textAlign: 'center' }}>&nbsp;</p>
+                <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{authorNoteLabel}</p>
+                <p style={{ ...base, textAlign: 'left', textIndent: '0.5in', whiteSpace: 'pre-line' }}>
+                  {authorNote}
+                </p>
+              </>
+            ) : null
+          ) : (
+            <>
+              <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
+                {renderTitlePageValue(metadata.course ?? metadata.subject ?? metadata.class) || ''}
+              </p>
+              <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
+                {renderTitlePageValue(
+                  metadata.instructor ??
+                    metadata.teacher ??
+                    metadata.professor ??
+                    metadata.tutor,
+                ) || ''}
+              </p>
+              <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
+                {renderTitlePageValue(metadata.date ?? metadata.fecha) || ''}
+              </p>
+            </>
+          )}
         </div>
       );
     }
@@ -684,12 +813,25 @@ export function renderDocumentBlock({
         </p>
       );
     case 'Appendix':
-      return (
-        <div key={index}>
-          <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{block.metadata?.label || 'Apéndice'}</p>
-          <p style={{ ...base, textAlign: 'left', textIndent: 0 }}>{ri(block.text)}</p>
-        </div>
-      );
+      {
+        const appendixOrdinal = allBlocks
+          .slice(0, index + 1)
+          .filter(candidate => candidate?.type === 'Appendix').length;
+        const appendixCount = allBlocks.filter(candidate => candidate?.type === 'Appendix').length;
+        const appendixBaseLabel = isIeee || block.metadata?.lang === 'en' ? 'Appendix' : 'Apéndice';
+        const generatedAppendixLabel = appendixCount > 1
+          ? `${appendixBaseLabel} ${String.fromCharCode(64 + appendixOrdinal)}`
+          : appendixBaseLabel;
+        const appendixLabel = block.metadata?.label || generatedAppendixLabel;
+        const appendixTitle = String(block.metadata?.title ?? '').trim();
+        return (
+          <div key={index} style={{ breakBefore: 'page' }}>
+            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{appendixLabel}</p>
+            {appendixTitle ? <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{appendixTitle}</p> : null}
+            {block.text ? <p style={{ ...base, textAlign: 'left' }}>{ri(block.text)}</p> : null}
+          </div>
+        );
+      }
     case 'Footnote':
     case 'Endnote':
     case 'Note':
@@ -728,11 +870,6 @@ export function renderDocumentBlock({
 
       return (
         <div key={index}>
-          {autoRefHeading && (
-            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', marginBottom: 0 }}>
-              {isIeee ? 'References' : 'Referencias'}
-            </p>
-          )}
           <p
             style={{
               ...base,
@@ -848,6 +985,9 @@ export function renderDocumentBlock({
         .replace(/\*/g, '')
         .trim();
       const displayTitle = rawTitle ? (isIeee ? rawTitle.toUpperCase() : titleCaseAPA(rawTitle)) : '';
+      const tableLabel = isIeee
+        ? `TABLE ${toRoman(tableNum ?? 1)}`
+        : `${block.metadata?.lang === 'en' ? 'Table' : 'Tabla'} ${tableNum ?? 1}`;
       const specificNotes: Array<{ sup: string; text: string }> = Array.isArray(
         block?.metadata?.specificNotes,
       )
@@ -856,9 +996,9 @@ export function renderDocumentBlock({
 
       return (
         <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
-          {tableNum != null && !block._isContinuation && (
+          {!block._isContinuation && (
             <p style={{ ...base, fontWeight: 'bold', marginBottom: 0, textAlign: isIeee ? 'center' : 'left' }}>
-              {isIeee ? `TABLE ${toRoman(tableNum)}` : `Tabla ${tableNum}`}
+              {tableLabel}
             </p>
           )}
           {displayTitle && (
@@ -973,7 +1113,7 @@ export function renderDocumentBlock({
         metadata.note.startsWith('Error al generar');
       return (
         <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
-          {!isIeee && figureNum != null && <p style={{ ...base, fontWeight: 'bold' }}>Figura {figureNum}</p>}
+          {!isIeee && figureNum != null && <p style={{ ...base, fontWeight: 'bold' }}>{metadata.lang === 'en' ? 'Figure' : 'Figura'} {figureNum}</p>}
           {!isIeee && metadata.title && (
             <p style={{ ...base, fontStyle: 'italic' }}>
               {String(metadata.title).replace(/^Figura\s+\d+[\.:]?\s*/i, '').trim()}
