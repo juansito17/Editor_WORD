@@ -169,6 +169,13 @@ function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult): strin
     if (loopResult.toolWarnings.length > 0) {
         warnings.push(`Advertencias de herramientas:\n${loopResult.toolWarnings.map(warning => `- ${warning}`).join('\n')}`);
     }
+    if (loopResult.nativeWebSearchCitations.length > 0) {
+        const sources = loopResult.nativeWebSearchCitations
+            .slice(0, 8)
+            .map(citation => `- ${citation.title ? `${citation.title}: ` : ''}${citation.url}`)
+            .join('\n');
+        warnings.push(`Fuentes detectadas por búsqueda nativa de Codex (conservadas como evidencia; no se inventaron metadatos):\n${sources}`);
+    }
     return warnings;
 }
 

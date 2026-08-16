@@ -13,7 +13,11 @@
 // Removed OpenAI import to avoid SDK side-effects
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { info, warn } from '@/lib/logger';
-import { CodexAgentToolAccumulator, encodeCodexToolCallChunk } from './codex/agent-transport';
+import {
+    CodexAgentToolAccumulator,
+    encodeCodexToolCallChunk,
+    parseCodexNativeWebSearchEvents,
+} from './codex/agent-transport';
 import { resolveCodexCredential } from './codex/credentials';
 import { DEFAULT_CODEX_MODEL_ID, discoverCodexModels, normalizeCodexModelId } from './codex/models';
 import {
@@ -644,6 +648,13 @@ export class OpenAICodexProvider implements LLMProvider {
                     }
 
                     const type = typeof event.type === 'string' ? event.type : '';
+                    for (const webSearchEvent of parseCodexNativeWebSearchEvents(event)) {
+                        try {
+                            await _options?.onCodexWebSearchEvent?.(webSearchEvent);
+                        } catch (error) {
+                            warn(`[openai-codex] no se pudo publicar evento web_search: ${error instanceof Error ? error.message : String(error)}`);
+                        }
+                    }
                     const toolCall = toolAccumulator.ingest(event);
                     if (toolCall) {
                         info(`[openai-codex] tool_call name=${toolCall.name} id=${toolCall.id}`);

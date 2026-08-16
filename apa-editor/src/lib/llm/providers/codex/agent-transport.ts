@@ -4,6 +4,24 @@ export type CodexAgentToolCall = {
     argumentsJson: string;
 };
 
+export type CodexNativeWebSearchCitation = {
+    url: string;
+    title?: string;
+    startIndex?: number;
+    endIndex?: number;
+};
+
+export type CodexNativeWebSearchEvent =
+    | {
+        kind: 'status';
+        status: 'in_progress' | 'searching' | 'completed';
+        itemId?: string;
+    }
+    | {
+        kind: 'citation';
+        citation: CodexNativeWebSearchCitation;
+    };
+
 export const CODEX_TOOL_CALL_CHUNK_PREFIX = '\x00TOOL_CALL\x00';
 
 type PendingToolCall = {
@@ -73,4 +91,77 @@ export class CodexAgentToolAccumulator {
 
 export function encodeCodexToolCallChunk(call: CodexAgentToolCall): string {
     return `${CODEX_TOOL_CALL_CHUNK_PREFIX}${JSON.stringify(call)}`;
+}
+
+function normalizeCitation(value: unknown): CodexNativeWebSearchCitation | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    const url = typeof record.url === 'string'
+        ? record.url.trim()
+        : typeof record.uri === 'string'
+            ? record.uri.trim()
+            : '';
+    if (!/^https?:\/\//i.test(url)) return null;
+
+    const title = typeof record.title === 'string' && record.title.trim()
+        ? record.title.trim()
+        : undefined;
+    const startIndex = typeof record.start_index === 'number'
+        ? record.start_index
+        : typeof record.start === 'number'
+            ? record.start
+            : undefined;
+    const endIndex = typeof record.end_index === 'number'
+        ? record.end_index
+        : typeof record.end === 'number'
+            ? record.end
+            : undefined;
+
+    return { url, title, startIndex, endIndex };
+}
+
+function citationEventsFromContent(content: unknown): CodexNativeWebSearchEvent[] {
+    if (!Array.isArray(content)) return [];
+    const events: CodexNativeWebSearchEvent[] = [];
+    for (const part of content) {
+        if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
+        const annotations = (part as Record<string, unknown>).annotations;
+        if (!Array.isArray(annotations)) continue;
+        for (const annotation of annotations) {
+            const citation = normalizeCitation(annotation);
+            if (citation) events.push({ kind: 'citation', citation });
+        }
+    }
+    return events;
+}
+
+/**
+ * Convierte eventos SSE de la herramienta hospedada web_search de Codex a un
+ * formato estable para el resto del editor. Los resultados de la búsqueda
+ * siguen siendo propiedad del modelo; aquí conservamos únicamente el estado
+ * y las citas URL que el backend devuelve.
+ */
+export function parseCodexNativeWebSearchEvents(event: Record<string, any>): CodexNativeWebSearchEvent[] {
+    const type = typeof event.type === 'string' ? event.type : '';
+    const statusMatch = type.match(/^response\.web_search_call\.(in_progress|searching|completed)$/);
+    const events: CodexNativeWebSearchEvent[] = [];
+    if (statusMatch) {
+        const itemId = typeof event.item_id === 'string'
+            ? event.item_id
+            : typeof event.item?.id === 'string'
+                ? event.item.id
+                : undefined;
+        events.push({ kind: 'status', status: statusMatch[1] as 'in_progress' | 'searching' | 'completed', itemId });
+    }
+
+    if (type === 'response.output_text.annotation.added') {
+        const citation = normalizeCitation(event.annotation);
+        if (citation) events.push({ kind: 'citation', citation });
+    }
+
+    if (type === 'response.output_item.done') {
+        events.push(...citationEventsFromContent(event.item?.content));
+    }
+
+    return events;
 }

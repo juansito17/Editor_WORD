@@ -2,6 +2,7 @@ import { warn, info } from '@/lib/logger';
 import { jsonrepair } from 'jsonrepair';
 import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '@/lib/llm';
+import type { CodexNativeWebSearchCitation, CodexNativeWebSearchEvent } from '@/lib/llm/providers/codex/agent-transport';
 import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall, ToolDeclaration } from '@/lib/chat-edit/plannerToolDeclarations';
 import { normalizePlannerTextArg } from '@/lib/chat-edit/plannerToolDeclarations';
@@ -25,6 +26,7 @@ export interface RunEditLoopResult {
     exitReason: string;
     blocksModifiedByTools: boolean;
     toolWarnings: string[];
+    nativeWebSearchCitations: CodexNativeWebSearchCitation[];
 }
 
 export interface RunEditLoopParams {
@@ -163,6 +165,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let softLimitNoticeSent = false;
     let finalizationReserved = false;
     const toolWarnings: string[] = [];
+    const nativeWebSearchCitations = new Map<string, CodexNativeWebSearchCitation>();
     let bibliographyRewriteRepairPending = false;
     let warningRepairAttempts = 0;
     const MAX_WARNING_REPAIR_ATTEMPTS = 2;
@@ -273,6 +276,34 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
             : tools;
         const streamOptions: LLMStreamOptions = {
             ...llmOptions,
+            onCodexWebSearchEvent: async (event: CodexNativeWebSearchEvent) => {
+                await llmOptions.onCodexWebSearchEvent?.(event);
+                if (event.kind === 'citation') {
+                    nativeWebSearchCitations.set(event.citation.url, event.citation);
+                    return;
+                }
+
+                const statusLabel = event.status === 'completed'
+                    ? 'Búsqueda nativa de Codex completada'
+                    : event.status === 'searching'
+                        ? 'Codex está buscando en la web'
+                        : 'Codex inició una búsqueda web nativa';
+                try {
+                    await send({
+                        reasoning_step: {
+                            phase: 'execute',
+                            stepIndex: 3000 + loopCount * 10,
+                            label: statusLabel,
+                            detail: event.itemId ? `ID: ${event.itemId}` : 'Herramienta web_search de Codex',
+                            toolName: 'web_search',
+                            status: event.status === 'completed' ? 'completed' : 'running',
+                            outcome: 'ok',
+                        },
+                    });
+                } catch {
+                    // El cierre del stream de progreso no debe cancelar el loop.
+                }
+            },
             ...(isTextMode || forceFinalNoTools
                 ? {} // Text mode: no tools/toolChoice passed to API
                 : {
@@ -1161,7 +1192,16 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
         }
     }
 
-    return { text: cleanText, blocks: normalizeBlocksSpacing(blocks), toolCalls: allToolCalls, loopCount, exitReason, blocksModifiedByTools, toolWarnings };
+    return {
+        text: cleanText,
+        blocks: normalizeBlocksSpacing(blocks),
+        toolCalls: allToolCalls,
+        loopCount,
+        exitReason,
+        blocksModifiedByTools,
+        toolWarnings,
+        nativeWebSearchCitations: [...nativeWebSearchCitations.values()],
+    };
 }
 
 // ── Handler principal ─────────────────────────────────────────────────────────

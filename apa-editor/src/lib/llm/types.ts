@@ -4,7 +4,7 @@
  */
 
 import type { OpenAICodexTextVerbosity } from './providers/openai-codex';
-import type { CodexAgentToolCall } from './providers/codex/agent-transport';
+import type { CodexAgentToolCall, CodexNativeWebSearchEvent } from './providers/codex/agent-transport';
 import type { CodexOAuthCredentials } from './providers/codex/credentials';
 export type {
     OpenAICodexModelId,
@@ -96,6 +96,8 @@ export interface LLMStreamOptions {
     };
     onCodexCredentialsRefreshed?: (credentials: CodexOAuthCredentials) => void;
     onToolCall?: (call: CodexAgentToolCall) => void | Promise<void>;
+    /** Codex: estado y citas URL producidas por la herramienta nativa web_search. */
+    onCodexWebSearchEvent?: (event: CodexNativeWebSearchEvent) => void | Promise<void>;
     /** AbortSignal para cancelar la petición en curso */
     signal?: AbortSignal;
     /**

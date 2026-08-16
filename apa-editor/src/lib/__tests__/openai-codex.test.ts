@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { DEFAULT_CODEX_MODEL, OpenAICodexProvider } from '../llm/providers/openai-codex';
+import type { CodexNativeWebSearchEvent } from '../llm/providers/codex/agent-transport';
 import { clearCodexAuthFileCredentials, resolveCodexCredential } from '../llm/providers/codex/credentials';
 import { ensureCodexAuthFileCredentials } from '../llm/providers/codex/auth-file';
 import { normalizeCodexModelId } from '../llm/providers/codex/models';
@@ -377,6 +378,42 @@ describe('OpenAICodexProvider', () => {
 
         expect(toolCalls).toEqual([{ id: 'call_done', name: 'fetch_batch_references', argumentsJson: '{"startIndex":10,"limit":10}' }]);
         expect(chunks).toEqual(['\x00TOOL_CALL\x00{"id":"call_done","name":"fetch_batch_references","argumentsJson":"{\\"startIndex\\":10,\\"limit\\":10}"}']);
+    });
+
+    it('conserva estados y citas URL de la busqueda web nativa de Codex', async () => {
+        (global.fetch as any).mockResolvedValue(
+            sseResponse([
+                '{"type":"response.web_search_call.in_progress","item_id":"ws_123"}',
+                '{"type":"response.web_search_call.searching","item_id":"ws_123"}',
+                '{"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","url":"https://doi.org/10.1000/example","title":"Fuente de prueba","start_index":4,"end_index":12}}',
+                '{"type":"response.web_search_call.completed","item_id":"ws_123"}',
+                '{"type":"response.output_text.delta","delta":"listo"}',
+                '[DONE]',
+            ]),
+        );
+
+        const provider = new OpenAICodexProvider('token-test', DEFAULT_CODEX_MODEL, 'medium', 'medium', true, 'cached');
+        const events: CodexNativeWebSearchEvent[] = [];
+        await expect(
+            provider.complete('sys', [{ role: 'user', content: 'busca una fuente' }], {
+                onCodexWebSearchEvent: event => { events.push(event); },
+            }),
+        ).resolves.toBe('listo');
+
+        expect(events).toEqual([
+            { kind: 'status', status: 'in_progress', itemId: 'ws_123' },
+            { kind: 'status', status: 'searching', itemId: 'ws_123' },
+            {
+                kind: 'citation',
+                citation: {
+                    url: 'https://doi.org/10.1000/example',
+                    title: 'Fuente de prueba',
+                    startIndex: 4,
+                    endIndex: 12,
+                },
+            },
+            { kind: 'status', status: 'completed', itemId: 'ws_123' },
+        ]);
     });
 
     it('normaliza function tools al formato Responses nativo', async () => {

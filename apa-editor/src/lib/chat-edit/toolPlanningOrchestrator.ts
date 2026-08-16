@@ -138,8 +138,6 @@ export async function planToolCalls(
     const docHeadings = options.docHeadings ?? [];
     const blockCount = options.blockCount;
     const skills = options.skills;
-    const providerCapabilities = options.providerCapabilities ?? getProviderCapabilities(options.provider);
-
     if (options.provider === 'github-copilot' && options.githubToken?.trim()) {
         const plannedCalls = await planToolCallsWithCopilot(
             message, selectedText, docTitle, options.githubToken!, availableTools, options.copilotModel, options.copilotReasoningEffort,
@@ -189,8 +187,11 @@ export async function planToolCalls(
             options.codexToken,
             options.codexModel,
             options.codexReasoningEffort,
-            providerCapabilities.supportsNativeWebSearch && options.codexNativeWebSearchEnabled === true,
-            options.codexNativeWebSearchMode === 'live' ? 'live' : 'cached',
+            // El planificador debe devolver exclusivamente JSON. La búsqueda
+            // nativa queda reservada al loop principal, donde sus eventos y
+            // citas URL sí se pueden conservar y mostrar al usuario.
+            false,
+            'cached',
             availableTools,
             toolContext, memoryContext, executedTools, docHeadings, blockCount,
             Boolean(options.disableEnrichment), skills, options.history, options.citationStyle,
