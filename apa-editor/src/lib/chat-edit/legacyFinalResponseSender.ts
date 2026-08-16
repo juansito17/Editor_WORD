@@ -3,6 +3,7 @@ import { formatReviewReportForChat } from './responseFormatting';
 import { normalizeBlocksSpacing, normalizeSpacing } from '@/lib/document-ops/applyOps';
 
 export async function sendLegacyFinalResponse(params: {
+    provider: string;
     parsed: Record<string, any>;
     finalBlocks: any[] | null;
     explanation: string;
@@ -38,7 +39,7 @@ export async function sendLegacyFinalResponse(params: {
         : normalizeSpacing(appendVerificationLimitations(params.explanation, params.pendingVerificationItems));
 
     await params.send({
-        blocks: params.finalBlocks ? normalizeBlocksSpacing(params.finalBlocks) : null,
+        blocks: params.finalBlocks ? normalizeBlocksSpacing(params.finalBlocks, params.provider) : null,
         explanation: finalExplanation + warningsSuffix,
         ...(resolvedCommentIds.length > 0 ? { resolvedCommentIds } : {}),
         ...(newComments.length > 0 ? { newComments } : {}),

@@ -121,13 +121,16 @@ export function isDecimalCommaSpacingPatch(search: string, replace: string): boo
 }
 
 /**
- * Aplica normalizeSpacing a todos los campos de texto de los bloques,
- * preservando URLs, DOIs y campos técnicos que no deben modificarse.
- * Los bloques de tipo Reference se omiten completamente: tienen notación
- * APA7 técnica (B2C, 2(1), DOIs, códigos de artículo) que la heurística
- * de espaciado corrompería. Esos bloques tienen su propio corrector (correct_references).
+ * Aplica normalizeSpacing a los bloques finales de DeepSeek.
+ *
+ * Es una heurística de recuperación para salidas de DeepSeek que llegan con
+ * espacios omitidos alrededor de números, signos o Markdown. No debe tocar
+ * las salidas de otros proveedores: sus textos se conservan tal como fueron
+ * generados por el modelo.
  */
-export function normalizeBlocksSpacing(blocks: any[]): any[] {
+export function normalizeBlocksSpacing(blocks: any[], provider?: string): any[] {
+    if (provider !== 'deepseek') return blocks;
+
     // Campos que NO deben normalizarse (URLs, DOIs, identificadores)
     const skipKeys = new Set(['url', 'doi', 'href', 'src', 'id', 'chartSpec', 'commentIds', 'type']);
     function walk(val: unknown, key: string | number | null): unknown {

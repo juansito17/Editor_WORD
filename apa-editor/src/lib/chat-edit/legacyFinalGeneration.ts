@@ -310,6 +310,7 @@ export async function runLegacyFinalGeneration(params: {
             send: params.send,
         });
         await sendLegacyFinalResponse({
+            provider: params.provider,
             parsed,
             finalBlocks,
             explanation,

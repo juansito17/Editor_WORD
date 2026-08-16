@@ -30,6 +30,7 @@ export interface RunEditLoopResult {
 }
 
 export interface RunEditLoopParams {
+    provider?: string;
     systemPrompt: string;
     messages: LLMMessage[];
     tools: ToolDeclaration[];
@@ -1219,7 +1220,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
 
     return {
         text: cleanText,
-        blocks: normalizeBlocksSpacing(blocks),
+        blocks: normalizeBlocksSpacing(blocks, params.provider),
         toolCalls: allToolCalls,
         loopCount,
         exitReason,

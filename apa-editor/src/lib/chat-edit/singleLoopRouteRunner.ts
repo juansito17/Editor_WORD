@@ -104,6 +104,7 @@ export async function runSingleLoopRoutePath(params: {
 
     const loopResult = await runAndFinalizeSingleLoop({
         runParams: {
+            provider: params.provider,
             systemPrompt: singleLoopRuntime.systemPrompt,
             messages: singleLoopRuntime.editorMessages,
             tools: singleLoopRuntime.allToolDeclarations,

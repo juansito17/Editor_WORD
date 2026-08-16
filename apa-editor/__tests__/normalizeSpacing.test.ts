@@ -151,6 +151,13 @@ describe('normalizeSpacing', () => {
     expect(result[7].type).toBe('TitlePage');
   });
 
+  it('applies block spacing cleanup only for DeepSeek', () => {
+    const blocks = [{ type: 'Paragraph', text: 'Texto2026a y para2026.' }];
+
+    expect(normalizeBlocksSpacingForTest(blocks, 'deepseek')[0].text).toBe('Texto 2026a y para 2026.');
+    expect(normalizeBlocksSpacingForTest(blocks, 'gemini-api')[0].text).toBe('Texto2026a y para2026.');
+  });
+
   it('preserves block type fields in normalizeDocumentSpacingBlocks', () => {
     const result = normalizeDocumentSpacingBlocksForTest([
       { type: 'Heading1', text: 'Estudio de Mercado' },

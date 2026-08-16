@@ -121,13 +121,14 @@ export async function runAndFinalizeSingleLoop(params: {
                 });
                 if (fallbackBlocks.length > 0) {
                     await params.send({
-                        blocks: normalizeBlocksSpacing(fallbackBlocks),
+                        blocks: normalizeBlocksSpacing(fallbackBlocks, params.runParams.provider),
                         explanation: 'El informe se creó en el documento con una estructura APA 7. La respuesta estructurada del modelo no pudo interpretarse por completo; revisa las advertencias y las fuentes incompletas.',
                     });
                     return loopResult;
                 }
             }
             await sendSingleLoopJsonParseFallback({
+                provider: params.runParams.provider,
                 fallbackBlocks: params.getBlocksModifiedByTools() ? currentBlocks : null,
                 explanationText,
                 finalText,
@@ -165,6 +166,7 @@ export async function runAndFinalizeSingleLoop(params: {
             hasDocument: params.hasDocument,
             taskType: params.taskType,
             sectionInfo: params.sectionInfo,
+            provider: params.runParams.provider,
             sessionId: params.sessionId,
             snapshotMessage: params.snapshotMessage,
             send: params.send,
@@ -180,7 +182,7 @@ export async function runAndFinalizeSingleLoop(params: {
         });
         if (fallbackBlocks.length > 0) {
             await params.send({
-                blocks: normalizeBlocksSpacing(fallbackBlocks),
+                blocks: normalizeBlocksSpacing(fallbackBlocks, params.runParams.provider),
                 explanation: 'El informe se creó en el documento con una estructura APA 7. Las fuentes cuyos datos no pudieron completarse quedaron marcadas para revisión.',
             });
             return loopResult;
@@ -188,6 +190,7 @@ export async function runAndFinalizeSingleLoop(params: {
     }
 
     const plainTextFinal = await sendSingleLoopPlainTextFinal({
+        provider: params.runParams.provider,
         reviewOnly: params.reviewOnly,
         blocks: currentBlocks,
         blocksModifiedByTools: params.getBlocksModifiedByTools(),
@@ -328,6 +331,7 @@ function finalTextReportsPendingWork(text: string): boolean {
 }
 
 export async function handleSingleLoopParsedFinalResponse(params: {
+    provider?: string;
     parsed: any;
     explanationText: string;
     reviewOnly: boolean;
@@ -455,7 +459,7 @@ export async function handleSingleLoopParsedFinalResponse(params: {
     }
 
     await params.send({
-        blocks: finalBlocks ? normalizeBlocksSpacing(finalBlocks) : null,
+        blocks: finalBlocks ? normalizeBlocksSpacing(finalBlocks, params.provider) : null,
         explanation: explanation + warningsSuffix,
         ...(Array.isArray(parsed.resolved_comment_ids) && parsed.resolved_comment_ids.length > 0
             ? { resolvedCommentIds: parsed.resolved_comment_ids } : {}),
@@ -467,19 +471,21 @@ export async function handleSingleLoopParsedFinalResponse(params: {
 }
 
 export async function sendSingleLoopJsonParseFallback(params: {
+    provider?: string;
     fallbackBlocks: any[] | null;
     explanationText: string;
     finalText: string;
     send: (data: object) => Promise<void>;
 }): Promise<void> {
     await params.send({
-        blocks: params.fallbackBlocks ? normalizeBlocksSpacing(params.fallbackBlocks) : null,
+        blocks: params.fallbackBlocks ? normalizeBlocksSpacing(params.fallbackBlocks, params.provider) : null,
         explanation: (params.explanationText || params.finalText.trim() || 'El modelo genero una respuesta que no se pudo interpretar. Revisa los logs para mas detalles.')
             + (params.fallbackBlocks ? '\n\n⚠️ Se devolvieron los bloques modificados por las herramientas; la respuesta textual del modelo fallo.' : ''),
     });
 }
 
 export async function sendSingleLoopPlainTextFinal(params: {
+    provider?: string;
     reviewOnly: boolean;
     blocks: any[] | null | undefined;
     blocksModifiedByTools: boolean;
@@ -522,7 +528,7 @@ export async function sendSingleLoopPlainTextFinal(params: {
         + (fallbackBlocks && !plainExplanationWithUnusedReferences ? '\n\nSe devolvieron los bloques modificados por las herramientas; el texto del modelo llego vacio.' : '');
 
     await params.send({
-        blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks) : null,
+        blocks: fallbackBlocks ? normalizeBlocksSpacing(fallbackBlocks, params.provider) : null,
         explanation: noJsonExplanation,
     });
 

@@ -5,8 +5,8 @@ export function normalizeSpacing(text: string): string {
     const HTML_TAG_REGEX = /<[a-zA-Z\/][^>]*>/g;
     const INLINE_CODE_REGEX = /`[^`\n]+`/g;
     const URL_REGEX = /https?:\/\/[^\s()]+(?:\([\s\S]*?\)|\b)/g;
-    const APA_YEAR_SUFFIX_WITH_SPACING_REGEX = /\b(\d{4})\s+([a-z])\b/gi;
-    const APA_YEAR_SUFFIX_REGEX = /\b\d{4}[a-z]\b/gi;
+    const APA_YEAR_SUFFIX_WITH_SPACING_REGEX = /(?<!\d)(\d{4})\s+([a-z])\b/gi;
+    const APA_YEAR_SUFFIX_REGEX = /(?<!\d)\d{4}[a-z]\b/gi;
 
     const placeholders: string[] = [];
     const mask = (val: string, regex: RegExp): string => {
@@ -30,6 +30,7 @@ export function normalizeSpacing(text: string): string {
     // incorrectamente "2026a" en "2026 a", así que primero normalizamos
     // y luego protegemos estos tokens durante el resto del proceso.
     result = result.replace(APA_YEAR_SUFFIX_WITH_SPACING_REGEX, '$1$2');
+    result = result.replace(/(\p{L})(?=\d{4}[a-z]\b)/gu, '$1 ');
     result = mask(result, APA_YEAR_SUFFIX_REGEX);
 
     const dottedAbbreviationDot = '\uE002';
