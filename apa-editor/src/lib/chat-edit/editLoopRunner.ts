@@ -166,6 +166,10 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
     let finalizationReserved = false;
     const toolWarnings: string[] = [];
     const nativeWebSearchCitations = new Map<string, CodexNativeWebSearchCitation>();
+    const nativeWebSearchStepIndices = new Map<string, number>();
+    const activeNativeWebSearches = new Set<string>();
+    let nextAnonymousNativeWebSearchId = 0;
+    let nextNativeWebSearchStepOffset = 0;
     let bibliographyRewriteRepairPending = false;
     let warningRepairAttempts = 0;
     const MAX_WARNING_REPAIR_ATTEMPTS = 2;
@@ -283,6 +287,22 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     return;
                 }
 
+                const itemId = event.itemId?.trim();
+                const eventKey = itemId || `anonymous-${nextAnonymousNativeWebSearchId++}`;
+                const activeKey = itemId || 'anonymous';
+                if (event.status === 'completed') activeNativeWebSearches.delete(activeKey);
+                else activeNativeWebSearches.add(activeKey);
+
+                // Codex emits several lifecycle events for one search. Reuse the
+                // same step for that item, but allocate a new step for every
+                // different search so the UI keeps the complete search history.
+                const stepKey = `${loopCount}:${eventKey}`;
+                let stepIndex = nativeWebSearchStepIndices.get(stepKey);
+                if (stepIndex === undefined) {
+                    stepIndex = 3000 + loopCount * 100 + nextNativeWebSearchStepOffset++;
+                    nativeWebSearchStepIndices.set(stepKey, stepIndex);
+                }
+
                 const statusLabel = event.status === 'completed'
                     ? 'Búsqueda nativa de Codex completada'
                     : event.status === 'searching'
@@ -292,13 +312,18 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                     await send({
                         reasoning_step: {
                             phase: 'execute',
-                            stepIndex: 3000 + loopCount * 10,
+                            stepIndex,
                             label: statusLabel,
-                            detail: event.itemId ? `ID: ${event.itemId}` : 'Herramienta web_search de Codex',
+                            detail: itemId ? `ID: ${itemId}` : 'Herramienta web_search de Codex',
                             toolName: 'web_search',
                             status: event.status === 'completed' ? 'completed' : 'running',
                             outcome: 'ok',
                         },
+                    });
+                    await send({
+                        status: activeNativeWebSearches.size > 0 ? 'searching' : 'thinking',
+                        webSearchSource: 'codex-native',
+                        webSearchItemId: itemId,
                     });
                 } catch {
                     // El cierre del stream de progreso no debe cancelar el loop.

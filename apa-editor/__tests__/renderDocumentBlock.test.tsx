@@ -55,4 +55,28 @@ describe('renderDocumentBlock', () => {
     expect(text).toContain('Tabla 1');
     expect(text).toContain('Maquinaria y equipo');
   });
+
+  it('renders APA body paragraphs explicitly left-aligned with first-line indentation', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const rendered = renderDocumentBlock({
+      block: { type: 'Paragraph', text: 'Texto del cuerpo.' },
+      index: 0,
+      allBlocks: [],
+      blockHeights: [],
+    }) as React.ReactElement;
+
+    expect((rendered.props as any).style).toMatchObject({ textAlign: 'left', textIndent: '0.5in' });
+  });
+
+  it('does not render the normalized redundant APA introduction heading', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const rendered = renderDocumentBlock({
+      block: { type: 'Heading1', text: 'Introducción', __apaSuppressed: true },
+      index: 0,
+      allBlocks: [],
+      blockHeights: [],
+    });
+
+    expect(rendered).toBeNull();
+  });
 });

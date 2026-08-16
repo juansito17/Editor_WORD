@@ -4,7 +4,7 @@ import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
 import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle, type ApaPaperType, type CitationStyle } from './citationStyle';
 import { applyIeeeReferenceNumbering, formatIeeeReferenceText } from './ieeeReferences';
-import { applyApaReferenceYearSuffixes } from './formatValidation';
+import { applyApaReferenceYearSuffixes, isApaLayoutSuppressed, normalizeApaLayoutBlocks } from './formatValidation';
 
 /** Lee ancho y alto en píxeles de un buffer PNG o JPEG sin dependencias externas. */
 function getImageDimensions(buf: Buffer): { width: number; height: number } | null {
@@ -1776,7 +1776,7 @@ export async function generateDocxBuffer(
         : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
     blocks = citationStyle === 'ieee'
         ? applyIeeeReferenceNumbering(blocks, citationStyle)
-        : applyApaReferenceYearSuffixes(blocks);
+        : applyApaReferenceYearSuffixes(normalizeApaLayoutBlocks(blocks, citationStyle));
     const docLang = detectDocLang(blocks);
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
     const runningHead = citationStyle === 'apa7' && apaPaperType === 'professional'
@@ -1860,6 +1860,7 @@ export async function generateDocxBuffer(
 
     const contentBlocksWithoutTitle = hasReferences
         ? blocks.filter((block: any, index: number) => {
+            if (!isIeee && isApaLayoutSuppressed(block)) return false;
             if (block.type === 'Reference') return false;
             if (block.type === 'HeaderImage') return false;
             if (block.type === 'TitlePage') return false;
@@ -1869,7 +1870,7 @@ export async function generateDocxBuffer(
             }
             return true;
         }).map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }))
-        : blocks.filter((b: any) => b.type !== 'HeaderImage' && b.type !== 'TitlePage').map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }));
+        : blocks.filter((b: any) => (isIeee || !isApaLayoutSuppressed(b)) && b.type !== 'HeaderImage' && b.type !== 'TitlePage').map((block: any) => ({ ...block, __originalIndex: blocks.indexOf(block) }));
 
     const contentBlocks = titlePageBlock
         ? [{ ...titlePageBlock, __originalIndex: blocks.indexOf(titlePageBlock) }, ...contentBlocksWithoutTitle]

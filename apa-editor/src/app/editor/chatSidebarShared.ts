@@ -53,6 +53,7 @@ export interface ChatMessage {
   content: string;
   thoughts?: string[];
   thinkingStream?: string;
+  activityLabel?: string;
   selectionPreview?: string;
   images?: ChatImageAttachment[];
   reasoningSteps?: ReasoningStep[];

@@ -44,7 +44,7 @@ import {
   type ApaPaperType,
   type CitationStyle,
 } from '@/lib/citationStyle';
-import type { FormatIssue } from '@/lib/formatValidation';
+import { normalizeApaLayoutBlocks, validateFormatting, type FormatIssue } from '@/lib/formatValidation';
 import {
   DEFAULT_GITHUB_COPILOT_MODEL,
   DEFAULT_GITHUB_COPILOT_REASONING_EFFORT,
@@ -629,6 +629,15 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (!result?.blocks?.length) {
+      setFormatIssues([]);
+      return;
+    }
+    const validation = validateFormatting(result.blocks, { citationStyle, apaPaperType });
+    setFormatIssues(validation.issues);
+  }, [apaPaperType, citationStyle, result]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     localStorage.setItem('apa-ollama-base-url', ollamaBaseUrl.trim());
   }, [ollamaBaseUrl]);
@@ -645,52 +654,56 @@ export default function Home() {
     setCanvasHistoryIndex(index);
     const activeRevision = index >= 0 ? revisions[index] : null;
     if (activeRevision) {
-      setResult({ blocks: cloneBlocks(activeRevision.blocks) });
+      const activeBlocks = cloneBlocks(activeRevision.blocks);
+      setResult({ blocks: citationStyle === 'apa7' ? normalizeApaLayoutBlocks(activeBlocks, citationStyle) : activeBlocks });
       setComments(JSON.parse(JSON.stringify(activeRevision.comments || [])));
     } else {
       setResult(null);
     }
-  }, []);
+  }, [citationStyle]);
 
   const resetCanvasHistory = (blocks: any[] | null | undefined, commentsInRow: Comment[], source: CanvasRevision['source'], summary: string) => {
     if (!blocks || blocks.length === 0) {
       syncCanvasHistoryState([], -1);
       return;
     }
-    syncCanvasHistoryState([createCanvasRevision(blocks as any[], commentsInRow, source, summary)], 0);
+    const normalizedBlocks = citationStyle === 'apa7' ? normalizeApaLayoutBlocks(blocks as any[], citationStyle) : blocks;
+    syncCanvasHistoryState([createCanvasRevision(normalizedBlocks, commentsInRow, source, summary)], 0);
   };
 
   const pushCanvasRevision = useCallback((blocks: any[], summary: string, commentsOverride?: Comment[]) => {
+    const normalizedBlocks = citationStyle === 'apa7' ? normalizeApaLayoutBlocks(blocks, citationStyle) : blocks;
     const currentRevisions = canvasHistoryRef.current;
     const currentIndex = canvasHistoryIndexRef.current;
     const truncated = currentIndex >= 0 ? currentRevisions.slice(0, currentIndex + 1) : [];
     const currentRevision = truncated[truncated.length - 1];
     const commentsToStore = commentsOverride || commentsRef.current;
 
-    if (currentRevision && areBlocksEqual(currentRevision.blocks, blocks)) {
+    if (currentRevision && areBlocksEqual(currentRevision.blocks, normalizedBlocks)) {
       syncCanvasHistoryState(truncated, truncated.length - 1);
       return;
     }
 
-    const nextRevisions = [...truncated, createCanvasRevision(blocks, commentsToStore, 'chat', summary)];
+    const nextRevisions = [...truncated, createCanvasRevision(normalizedBlocks, commentsToStore, 'chat', summary)];
     syncCanvasHistoryState(nextRevisions, nextRevisions.length - 1);
-  }, [syncCanvasHistoryState]);
+  }, [citationStyle, syncCanvasHistoryState]);
 
   // Reemplaza la revisión actual en lugar de agregar una nueva.
   // Usado por el generador de gráficas para que el undo salte directamente
   // al estado previo al chart-request, sin pasar por el estado intermedio.
   const replaceCurrentRevision = useCallback((blocks: any[], summary: string, commentsOverride?: Comment[]) => {
+    const normalizedBlocks = citationStyle === 'apa7' ? normalizeApaLayoutBlocks(blocks, citationStyle) : blocks;
     const currentRevisions = canvasHistoryRef.current;
     const currentIndex = canvasHistoryIndexRef.current;
     const commentsToStore = commentsOverride || commentsRef.current;
     if (currentIndex < 0) {
-      pushCanvasRevision(blocks, summary, commentsToStore);
+      pushCanvasRevision(normalizedBlocks, summary, commentsToStore);
       return;
     }
     const updated = [...currentRevisions];
-    updated[currentIndex] = createCanvasRevision(blocks, commentsToStore, 'chat', summary);
+    updated[currentIndex] = createCanvasRevision(normalizedBlocks, commentsToStore, 'chat', summary);
     syncCanvasHistoryState(updated, currentIndex);
-  }, [pushCanvasRevision, syncCanvasHistoryState]);
+  }, [citationStyle, pushCanvasRevision, syncCanvasHistoryState]);
 
   const moveCanvasHistory = (direction: 'undo' | 'redo') => {
     const delta = direction === 'undo' ? -1 : 1;
@@ -2288,7 +2301,14 @@ ${baseMsg}` : ''}`
               setChatthread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
-                next[next.length - 1] = { ...last, role: 'assistant', content: '__searching__' };
+                next[next.length - 1] = {
+                  ...last,
+                  role: 'assistant',
+                  content: '__searching__',
+                  activityLabel: payload.webSearchSource === 'codex-native'
+                    ? 'Codex está buscando en la web...'
+                    : 'Buscando en internet...',
+                };
                 return next;
               });
             }
@@ -2299,7 +2319,7 @@ ${baseMsg}` : ''}`
                 const next = [...prev];
                 const last = next[next.length - 1];
                 if (last?.role === 'assistant' && last.content === '__searching__') {
-                  next[next.length - 1] = { ...last, content: '__thinking__' };
+                  next[next.length - 1] = { ...last, content: '__thinking__', activityLabel: undefined };
                 }
                 return next;
               });
@@ -2789,7 +2809,9 @@ ${baseMsg}` : ''}`
       {
         title: 'Crear estructura base',
         description: `Arma un esqueleto completo en formato ${citationStyleProfile.label} para empezar rapido.`,
-        prompt: `Crea la estructura base de un trabajo academico en ${citationStyleProfile.label} con portada, resumen, introduccion, metodologia, resultados, discusion y referencias, dejando marcadores claros donde falte informacion.`,
+        prompt: citationStyle === 'apa7'
+          ? `Crea una estructura base de trabajo académico en APA 7 (${apaPaperType === 'professional' ? 'profesional' : 'estudiante'}) con portada, resumen opcional, cuerpo, método, resultados, discusión y referencias. En APA 7 no crees un Heading1 llamado "Introducción": después de la portada/resumen, inicia el cuerpo con el título del trabajo centrado y en negrita. Usa párrafos del cuerpo alineados a la izquierda con sangría de primera línea de 0.5 pulgadas. Conserva marcadores claros solo donde falte información y no inventes datos.`
+          : `Crea una estructura base de trabajo académico en ${citationStyleProfile.label} con portada, abstract, introducción, metodología, resultados, discusión y referencias. Usa el formato IEEE genérico, cuerpo a dos columnas y citas numéricas, dejando marcadores claros donde falte información y sin inventar datos.`,
       },
       {
         title: 'Definir problema y objetivos',

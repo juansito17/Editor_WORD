@@ -393,7 +393,7 @@ export function AssistantSidebar({
                       <Undo2 className="w-3 h-3 text-neutral-500" />
                     </button>
                   )}
-                  <div className={`max-w-[90%] p-3 rounded-2xl text-sm shadow-sm ${msg.role === 'user'
+                  <div className={`min-w-0 max-w-[90%] overflow-hidden p-3 rounded-2xl text-sm shadow-sm ${msg.role === 'user'
                     ? 'bg-blue-600 text-white rounded-br-none'
                     : 'bg-white border border-neutral-200 text-neutral-800 rounded-bl-none'
                     }`}
@@ -835,7 +835,7 @@ function MessageProcessCard({
         : 'text-neutral-600';
 
   return (
-    <div className="mb-2 overflow-hidden rounded-xl border border-slate-200 bg-white text-xs shadow-sm">
+    <div className="mb-2 min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white text-xs shadow-sm">
       <button
         type="button"
         onClick={() => setExpandedThoughts(prev => {
@@ -1015,7 +1015,7 @@ function MessageProcessCard({
                                     )}
                                     <ChevronDown className="h-3 w-3 shrink-0 text-indigo-300 transition-transform duration-200 group-open:rotate-180" />
                                   </summary>
-                                  <div className="mt-1 max-h-44 overflow-y-auto rounded-md bg-indigo-50/60 px-2 py-1.5 text-[10px] leading-relaxed text-slate-600 whitespace-pre-wrap">
+                                  <div className="mt-1 max-h-44 overflow-y-auto break-words [overflow-wrap:anywhere] rounded-md bg-indigo-50/60 px-2 py-1.5 text-[10px] leading-relaxed text-slate-600 whitespace-pre-wrap">
                                     {safeFullText || safeStepDetail}
                                     {state === 'running' && (
                                       <span className="ml-0.5 inline-block h-3 w-1 bg-indigo-400 align-middle animate-pulse" />
@@ -1023,7 +1023,7 @@ function MessageProcessCard({
                                   </div>
                                 </details>
                               ) : (
-                                <p title={safeStepDetail} className={`mt-0.5 text-[10px] leading-relaxed ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'}`}>
+                                <p title={safeStepDetail} className={`mt-0.5 break-words [overflow-wrap:anywhere] text-[10px] leading-relaxed ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'}`}>
                                   {summarizeProcessText(safeStepDetail, 180)}
                                 </p>
                               )
@@ -1810,9 +1810,9 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
 
   if (msg.content === '__searching__') {
     return (
-      <p className="leading-relaxed flex items-center gap-1.5 text-xs">
+      <p role="status" aria-live="polite" className="leading-relaxed flex items-center gap-1.5 text-xs">
         <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />
-        Buscando en internet...
+        {msg.activityLabel ?? 'Buscando en internet...'}
       </p>
     );
   }

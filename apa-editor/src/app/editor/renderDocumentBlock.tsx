@@ -3,6 +3,7 @@ import Image from 'next/image';
 import katex from 'katex';
 import type { CitationStyle } from '@/lib/citationStyle';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
+import { isApaLayoutSuppressed } from '@/lib/formatValidation';
 import {
   PAGE_CONTENT_WIDTH,
   paginateBlocksWithHeights,
@@ -200,6 +201,8 @@ export function renderDocumentBlock({
     color: '#000',
   };
 
+  if (!isIeee && isApaLayoutSuppressed(block)) return null;
+
   switch (block.type) {
     case 'HeaderImage':
       return null;
@@ -352,9 +355,9 @@ export function renderDocumentBlock({
               {block.metadata?.label || 'Resumen'}
             </p>
           )}
-          <p style={{ ...base }}>{ri(block.text)}</p>
+          <p style={{ ...base, textAlign: 'left', textIndent: 0 }}>{ri(block.text)}</p>
           {!block._isContinuation && keywordString && (
-            <p style={{ ...base }}>
+            <p style={{ ...base, textAlign: 'left', textIndent: 0 }}>
               <em>
                 <strong>Palabras clave:</strong>
               </em>{' '}
@@ -663,7 +666,7 @@ export function renderDocumentBlock({
     }
     case 'BlockQuote':
       return (
-        <p key={index} style={{ ...base, paddingLeft: '0.5in' }}>
+        <p key={index} style={{ ...base, paddingLeft: '0.5in', textAlign: 'left', textIndent: 0 }}>
           {ri(block.text)}
         </p>
       );
@@ -684,7 +687,7 @@ export function renderDocumentBlock({
       return (
         <div key={index}>
           <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{block.metadata?.label || 'Apéndice'}</p>
-          <p style={{ ...base }}>{ri(block.text)}</p>
+          <p style={{ ...base, textAlign: 'left', textIndent: 0 }}>{ri(block.text)}</p>
         </div>
       );
     case 'Footnote':
@@ -1089,7 +1092,7 @@ export function renderDocumentBlock({
       }
 
       return (
-        <p key={index} style={{ ...base, textAlign: isIeee ? 'justify' : undefined, textIndent: isIeee || block._isContinuation ? 0 : '0.5in' }}>
+        <p key={index} style={{ ...base, textAlign: isIeee ? 'justify' : 'left', textIndent: isIeee || block._isContinuation ? 0 : '0.5in' }}>
           {ri(block.text)}
         </p>
       );

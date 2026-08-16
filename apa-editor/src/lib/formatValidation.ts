@@ -21,6 +21,70 @@ export type FormatValidationResult = {
     status: FormatComplianceStatus;
 };
 
+function normalizeApaHeadingText(value: unknown): string {
+    return String(value ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+const APA_STRUCTURAL_BLOCK_TYPES = new Set([
+    'TitlePage',
+    'AuthorNote',
+    'Abstract',
+    'Keywords',
+    'Header',
+    'HeaderImage',
+    'PageBreak',
+    'Title',
+]);
+
+/**
+ * APA 7 no etiqueta la introducción como un encabezado de primer nivel.
+ * Solo se considera redundante cuando es el primer encabezado de contenido,
+ * para no ocultar una sección legítima llamada "Introducción" más adelante.
+ */
+export function isRedundantApaIntroductionHeading(block: any, index: number, blocks: any[]): boolean {
+    if (block?.type !== 'Heading1' || normalizeApaHeadingText(block.text) !== 'introduccion') return false;
+
+    const previousBodyContent = blocks.slice(0, index).some(previous => {
+        if (!previous || previous.__apaSuppressed) return false;
+        if (APA_STRUCTURAL_BLOCK_TYPES.has(previous.type)) return false;
+        if (previous.type === 'Paragraph' && !String(previous.text ?? '').trim()) return false;
+        return true;
+    });
+
+    return !previousBodyContent;
+}
+
+export function isApaLayoutSuppressed(block: any): boolean {
+    return block?.__apaSuppressed === true && normalizeApaHeadingText(block.text) === 'introduccion';
+}
+
+/**
+ * Marca el encabezado redundante sin borrar el bloque de origen. Mantener su
+ * índice conserva la relación con comentarios e historial de ediciones.
+ */
+export function normalizeApaLayoutBlocks(blocks: any[], citationStyle: CitationStyle = 'apa7'): any[] {
+    if (citationStyle !== 'apa7' || !Array.isArray(blocks)) return blocks;
+
+    return blocks.map((block, index) => {
+        const shouldSuppress = isRedundantApaIntroductionHeading(block, index, blocks);
+        let normalizedBlock = block;
+        if (shouldSuppress && !isApaLayoutSuppressed(block)) {
+            normalizedBlock = { ...block, __apaSuppressed: true };
+        }
+        if (!shouldSuppress && block?.__apaSuppressed === true) {
+            const copy = { ...normalizedBlock };
+            delete copy.__apaSuppressed;
+            normalizedBlock = copy;
+        }
+        return normalizedBlock;
+    });
+}
+
 export const SUPPORTED_DOCUMENT_BLOCK_TYPES = new Set([
     'TitlePage', 'AuthorNote', 'Abstract', 'Keywords', 'Title',
     'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6',
@@ -34,6 +98,22 @@ export const SUPPORTED_DOCUMENT_BLOCK_TYPES = new Set([
 const REFERENCE_YEAR_RE = /\((?:s\.?\s*f\.?|n\.?\s*d\.?|\d{4}[a-z]?)\)/i;
 const APA_CITATION_RE = /\(([^()]{1,180}?,\s*(?:\d{4}[a-z]?|s\.?\s*f\.?|n\.?\s*d\.?)(?:\s*,[^()]*)?)\)/gi;
 const IEEE_AUTHOR_DATE_RE = /\(([A-ZÁÉÍÓÚÜÑ][^()\n]{1,100}?,\s*\d{4}[a-z]?)\)/g;
+const BRACKETED_TEXT_RE = /\[([^\]\r\n]{1,1000})\](?!\()/gu;
+
+function containsTemplateMarker(text: string): boolean {
+    BRACKETED_TEXT_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = BRACKETED_TEXT_RE.exec(text)) !== null) {
+        const candidate = match[1].replace(/\s+/g, ' ').trim();
+        if (!candidate || /^\d+(?:\s*[-–—,;]\s*\d+)*$/.test(candidate)) continue;
+        if (/^https?:\/\//i.test(candidate)) continue;
+
+        const wordCount = (candidate.match(/\p{L}[\p{L}\p{M}'’\-]*/gu) ?? []).length;
+        const hasInstructionalShape = candidate.length >= 32 || /[.!?:;]/u.test(candidate);
+        if (wordCount >= 4 && hasInstructionalShape) return true;
+    }
+    return false;
+}
 
 function normalizeKey(value: unknown): string {
     return String(value ?? '')
@@ -152,6 +232,16 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
 
     for (const [index, block] of blocks.entries()) {
         const blockId = String(block?.id ?? index);
+        let blockHasPlaceholder = false;
+        if (isRedundantApaIntroductionHeading(block, index, blocks) && !isApaLayoutSuppressed(block)) {
+            issues.push({
+                code: 'APA_INTRODUCTION_HEADING_REDUNDANT',
+                severity: 'warning',
+                blockId,
+                message: 'APA 7 no requiere un encabezado “Introducción”; el texto debe comenzar bajo el título del trabajo.',
+                fixable: true,
+            });
+        }
         if (block?.type === 'Reference') {
             const author = getReferenceAuthor(block);
             const title = getReferenceTitle(block);
@@ -160,6 +250,16 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
             }
         }
         for (const text of getBlockSearchTexts(block)) {
+            if (!blockHasPlaceholder && block?.type !== 'Reference' && containsTemplateMarker(text)) {
+                issues.push({
+                    code: 'APA_PLACEHOLDER_CONTENT',
+                    severity: 'warning',
+                    blockId,
+                    message: 'El bloque conserva un marcador de plantilla. Completa el contenido antes de declarar el documento conforme a APA 7.',
+                    fixable: false,
+                });
+                blockHasPlaceholder = true;
+            }
             for (const match of text.matchAll(APA_CITATION_RE)) {
                 const citation = match[1] ?? '';
                 if (/["“][^"”]+["”]/.test(text.slice(Math.max(0, (match.index ?? 0) - 160), match.index ?? 0)) && !hasLocator(citation)) {

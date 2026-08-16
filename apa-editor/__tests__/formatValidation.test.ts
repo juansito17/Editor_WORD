@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyApaReferenceYearSuffixes, validateFormatting } from '../src/lib/formatValidation';
+import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormatting } from '../src/lib/formatValidation';
 import { applyIeeeReferenceNumbering, formatIeeeReferenceText, normalizeIeeeCitationText } from '../src/lib/ieeeReferences';
 
 describe('deterministic APA/IEEE normalization', () => {
@@ -72,5 +72,44 @@ describe('deterministic APA/IEEE normalization', () => {
       { type: 'Paragraph', text: 'Body.' },
     ], { citationStyle: 'apa7', apaPaperType: 'professional' });
     expect(result.issues.some(issue => issue.code === 'APA_RUNNING_HEAD_MISSING')).toBe(true);
+  });
+
+  it('marks APA template placeholders and suppresses the redundant introduction heading', () => {
+    const blocks = [
+      { type: 'TitlePage', metadata: { title: 'Trabajo' } },
+      { type: 'Abstract', text: '[Escribe aquí un resumen de entre 150 y 250 palabras.]' },
+      { type: 'Heading1', text: 'Introducción' },
+      { type: 'Paragraph', text: '[Material provisional de esta sección y sus datos aún no están completos.]' },
+    ];
+
+    const normalized = normalizeApaLayoutBlocks(blocks, 'apa7');
+    expect(normalized[2].__apaSuppressed).toBe(true);
+
+    const validation = validateFormatting(normalized, { citationStyle: 'apa7', apaPaperType: 'student' });
+    expect(validation.status).toBe('with-warnings');
+    expect(validation.issues.some(issue => issue.code === 'APA_PLACEHOLDER_CONTENT')).toBe(true);
+    expect(validation.issues.some(issue => issue.code === 'APA_INTRODUCTION_HEADING_REDUNDANT')).toBe(false);
+  });
+
+  it('warns when an old APA document still contains an unnormalized introduction heading', () => {
+    const validation = validateFormatting([
+      { type: 'Heading1', text: 'Introducción' },
+      { type: 'Paragraph', text: 'Contenido.' },
+    ], { citationStyle: 'apa7' });
+
+    expect(validation.issues.some(issue => issue.code === 'APA_INTRODUCTION_HEADING_REDUNDANT')).toBe(true);
+  });
+
+  it('preserves APA keywords while keeping the generic layout normalizer style-aware', () => {
+    const normalized = normalizeApaLayoutBlocks([
+      { type: 'Abstract', text: 'Resumen.', metadata: { label: 'Resumen', keywords: ['ciencia', 'datos'], keywordsLabel: 'Palabras clave:' } },
+      { type: 'Keywords', text: 'ciencia, datos', metadata: {} },
+    ], 'apa7');
+
+    expect(normalized[0].metadata).toEqual({ label: 'Resumen', keywords: ['ciencia', 'datos'], keywordsLabel: 'Palabras clave:' });
+    expect(normalized[1].__apaSuppressed).toBeUndefined();
+    expect(normalizeApaLayoutBlocks([
+      { type: 'Abstract', text: 'Abstract.', metadata: { keywords: ['systems'] } },
+    ], 'ieee')[0].metadata.keywords).toEqual(['systems']);
   });
 });

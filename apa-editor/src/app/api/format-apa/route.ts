@@ -12,7 +12,7 @@ import type { AiProviderId } from '@/lib/llm';
 import { buildGeminiCliOptions } from '@/lib/llm/providers/gemini-cli';
 import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle, type ApaPaperType, type CitationStyle } from '@/lib/citationStyle';
 import { applyIeeeReferenceNumbering } from '@/lib/ieeeReferences';
-import { applyApaReferenceYearSuffixes, validateFormatting } from '@/lib/formatValidation';
+import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormatting } from '@/lib/formatValidation';
 
 const ALLOWED_BLOCK_TYPES = new Set([
     'TitlePage',
@@ -658,6 +658,7 @@ export async function POST(req: Request) {
                 }
 
                 finalBlocks = normalizeApaBlocks(finalBlocks);
+                finalBlocks = normalizeApaLayoutBlocks(finalBlocks, citationStyle);
                 finalBlocks = citationStyle === 'ieee'
                     ? applyIeeeReferenceNumbering(finalBlocks, citationStyle)
                     : applyApaReferenceYearSuffixes(finalBlocks);
@@ -735,6 +736,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                 }
 
                 finalBlocks = normalizeApaBlocks(finalBlocks);
+                finalBlocks = normalizeApaLayoutBlocks(finalBlocks, citationStyle);
                 finalBlocks = citationStyle === 'ieee'
                     ? applyIeeeReferenceNumbering(finalBlocks, citationStyle)
                     : applyApaReferenceYearSuffixes(finalBlocks);

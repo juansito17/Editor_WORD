@@ -958,16 +958,39 @@ describe('docxGenerator', () => {
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
         const titleIndex = documentXml.indexOf('Mi Portada Ordenada');
-        const introHeadingIndex = documentXml.indexOf('Introducción');
         const introTextIndex = documentXml.indexOf('Texto de la introducción');
 
         expect(titleIndex).toBeGreaterThan(-1);
-        expect(introHeadingIndex).toBeGreaterThan(-1);
         expect(introTextIndex).toBeGreaterThan(-1);
 
         // TitlePage must be placed before the content blocks
-        expect(titleIndex).toBeLessThan(introHeadingIndex);
         expect(titleIndex).toBeLessThan(introTextIndex);
+        // APA 7 starts the body under the repeated paper title; it does not
+        // render a redundant first-level heading named "Introducción".
+        expect(documentXml).not.toContain('>Introducción<');
+    });
+
+    it('does not apply the APA introduction suppression marker to IEEE export', async () => {
+        const buffer = await generateDocxBuffer([
+            { type: 'Heading1', text: 'Introducción', __apaSuppressed: true },
+            { type: 'Paragraph', text: 'Contenido IEEE.' },
+        ], undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('>Introducción<');
+    });
+
+    it('exports APA keywords and a Keywords block', async () => {
+        const buffer = await generateApaDocxBuffer([
+            { type: 'Abstract', text: 'Resumen.', metadata: { keywords: ['ciencia', 'datos'] } },
+            { type: 'Keywords', text: 'ciencia, datos', metadata: {} },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('Palabras clave:');
+        expect(documentXml).toContain('ciencia, datos');
     });
 });
 
