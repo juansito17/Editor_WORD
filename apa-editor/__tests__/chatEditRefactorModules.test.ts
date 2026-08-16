@@ -33,7 +33,9 @@ describe('chat-edit refactor modules', () => {
         expect(parsed.blocks).toHaveLength(1);
         expect(parsed.bodyApiKey).toBe('body-key');
         expect(parsed.githubToken).toBe('github-env-token');
-        expect(parsed.codexToken).toBe('codex-env-token');
+        // La variable de entorno se resuelve server-side por el proveedor; no se
+        // copia al payload como override manual en cada solicitud.
+        expect(parsed.codexToken).toBeUndefined();
         expect(parsed.cliFallbackToApiEnabled).toBe(false);
         expect(parsed.streaming).toBe(true);
         expect(parsed.disableEnrichment).toBe(false);

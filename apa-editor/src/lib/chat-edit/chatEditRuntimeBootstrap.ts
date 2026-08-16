@@ -102,13 +102,14 @@ export async function buildChatEditRuntimeBootstrap(params: {
         planOnly,
         intentMessage,
     } = resolveChatModeTaskState({ chatMode: request.chatMode, classifiedTaskType, intentMessageBase });
+    const documentCreationRequested = !hasDocument && !planOnly && taskType === 'simple_edit';
     info(`[task] type=${taskType} requestedMode=${requestedChatMode} editScope=${editScope} hasDocument=${hasDocument}`);
     const planStep = addStep(chain, {
         phase: 'plan',
         label: 'Analizando solicitud',
         detail: hasDocument
             ? editScope !== 'full' ? `Enfocado en: ${editScope}` : ''
-            : 'Sin documento, modo consulta',
+            : documentCreationRequested ? 'Sin documento, modo creación documental' : 'Sin documento, modo consulta',
     });
     await params.send({ reasoning_step: planStep });
 
@@ -163,6 +164,7 @@ export async function buildChatEditRuntimeBootstrap(params: {
         userMessage,
         effectiveMessage,
         hasDocument,
+        documentCreationRequested,
         focalIndices,
         editScope,
         sectionInfo,

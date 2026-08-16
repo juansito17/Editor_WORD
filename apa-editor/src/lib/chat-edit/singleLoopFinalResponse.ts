@@ -8,6 +8,7 @@ import { snapshotVersion } from '@/lib/documentVersionStore';
 import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 import type { SectionInfo } from '@/lib/prompts';
 import type { TaskType } from '@/lib/taskClassifier';
+import type { CodexNativeWebSearchCitation } from '@/lib/llm/providers/codex/agent-transport';
 import { extractJsonObject, robustJsonParse } from '@/lib/jsonUtils';
 import { recoverJsonFromFinalText, splitFinalResponse } from './finalResponseParsing';
 import { runEditLoop, type RunEditLoopParams, type RunEditLoopResult } from './editLoopRunner';
@@ -67,6 +68,7 @@ export async function runAndFinalizeSingleLoop(params: {
     markBlocksModifiedByTools: () => void;
     reviewOnly: boolean;
     hasDocument: boolean;
+    documentCreationRequested?: boolean;
     taskType: TaskType;
     sectionInfo?: SectionInfo | null;
     sessionId?: string;
@@ -81,8 +83,12 @@ export async function runAndFinalizeSingleLoop(params: {
         params.markBlocksModifiedByTools();
     }
     const currentBlocks = params.getBlocks();
+    const nativeWebSearchCitations = Array.isArray(loopResult.nativeWebSearchCitations)
+        ? loopResult.nativeWebSearchCitations
+        : [];
 
-    const loopCompletionWarnings = buildSingleLoopCompletionWarnings(loopResult);
+    const documentCreationRequested = params.documentCreationRequested === true;
+    const loopCompletionWarnings = buildSingleLoopCompletionWarnings(loopResult, documentCreationRequested);
     const loopCompletionWarningSuffix = loopCompletionWarnings.length > 0
         ? `\n\n⚠️ ${loopCompletionWarnings.join('\n\n')}`
         : '';
@@ -107,6 +113,20 @@ export async function runAndFinalizeSingleLoop(params: {
             parsed = robustJsonParse(jsonToParse, jsonrepair);
         } catch (parseErr: any) {
             warn(`[single-loop] JSON parse error: ${parseErr.message}`);
+            if (documentCreationRequested) {
+                const fallbackBlocks = buildCreationFallbackBlocks({
+                    text: explanationText || finalText,
+                    request: params.snapshotMessage,
+                    citations: nativeWebSearchCitations,
+                });
+                if (fallbackBlocks.length > 0) {
+                    await params.send({
+                        blocks: normalizeBlocksSpacing(fallbackBlocks),
+                        explanation: 'El informe se creó en el documento con una estructura APA 7. La respuesta estructurada del modelo no pudo interpretarse por completo; revisa las advertencias y las fuentes incompletas.',
+                    });
+                    return loopResult;
+                }
+            }
             await sendSingleLoopJsonParseFallback({
                 fallbackBlocks: params.getBlocksModifiedByTools() ? currentBlocks : null,
                 explanationText,
@@ -114,6 +134,21 @@ export async function runAndFinalizeSingleLoop(params: {
                 send: params.send,
             });
             return loopResult;
+        }
+
+        if (documentCreationRequested
+            && (!Array.isArray(parsed.blocks) || parsed.blocks.length === 0)
+            && (!Array.isArray(parsed.ops) || parsed.ops.length === 0)) {
+            const fallbackBlocks = buildCreationFallbackBlocks({
+                text: explanationText || parsed.explanation || finalText,
+                request: params.snapshotMessage,
+                citations: nativeWebSearchCitations,
+            });
+            if (fallbackBlocks.length > 0) {
+                parsed.blocks = fallbackBlocks;
+                parsed.explanation = 'El informe se creó en el documento con una estructura APA 7. Las fuentes cuyos datos no pudieron completarse quedaron marcadas para revisión.';
+                explanationText = parsed.explanation;
+            }
         }
 
         await handleSingleLoopParsedFinalResponse({
@@ -137,6 +172,21 @@ export async function runAndFinalizeSingleLoop(params: {
         return loopResult;
     }
 
+    if (documentCreationRequested) {
+        const fallbackBlocks = buildCreationFallbackBlocks({
+            text: explanationText || finalText,
+            request: params.snapshotMessage,
+            citations: nativeWebSearchCitations,
+        });
+        if (fallbackBlocks.length > 0) {
+            await params.send({
+                blocks: normalizeBlocksSpacing(fallbackBlocks),
+                explanation: 'El informe se creó en el documento con una estructura APA 7. Las fuentes cuyos datos no pudieron completarse quedaron marcadas para revisión.',
+            });
+            return loopResult;
+        }
+    }
+
     const plainTextFinal = await sendSingleLoopPlainTextFinal({
         reviewOnly: params.reviewOnly,
         blocks: currentBlocks,
@@ -155,8 +205,11 @@ export async function runAndFinalizeSingleLoop(params: {
     return loopResult;
 }
 
-function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult): string[] {
+function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult, documentCreationRequested = false): string[] {
     const warnings: string[] = [];
+    const nativeWebSearchCitations = Array.isArray(loopResult.nativeWebSearchCitations)
+        ? loopResult.nativeWebSearchCitations
+        : [];
     if (loopResult.exitReason === 'max_loops') {
         warnings.push('Se alcanzo el limite de iteraciones antes de una finalizacion normal; trata la ejecucion como incompleta hasta verificar los puntos pendientes.');
     }
@@ -169,14 +222,98 @@ function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult): strin
     if (loopResult.toolWarnings.length > 0) {
         warnings.push(`Advertencias de herramientas:\n${loopResult.toolWarnings.map(warning => `- ${warning}`).join('\n')}`);
     }
-    if (loopResult.nativeWebSearchCitations.length > 0) {
-        const sources = loopResult.nativeWebSearchCitations
+    if (!documentCreationRequested && nativeWebSearchCitations.length > 0) {
+        const sources = nativeWebSearchCitations
             .slice(0, 8)
             .map(citation => `- ${citation.title ? `${citation.title}: ` : ''}${citation.url}`)
             .join('\n');
         warnings.push(`Fuentes detectadas por búsqueda nativa de Codex (conservadas como evidencia; no se inventaron metadatos):\n${sources}`);
     }
     return warnings;
+}
+
+export function buildCreationFallbackBlocks(params: {
+    text: string;
+    request: string;
+    citations: CodexNativeWebSearchCitation[];
+}): any[] {
+    const cleanText = stripInternalToolOutput(params.text)
+        .replace(/---(?:JSON|EXPLICACI[ÓO]N)---/gi, '')
+        .trim();
+    const firstLine = cleanText.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
+    const requestTitle = params.request
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 140);
+    const title = (firstLine || requestTitle || 'Informe académico')
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^\*{1,2}|\*{1,2}$/g, '')
+        .trim()
+        .slice(0, 140) || 'Informe académico';
+
+    const blocks: any[] = [{
+        type: 'TitlePage',
+        metadata: {
+            lang: 'es',
+            title,
+        },
+    }, {
+        type: 'Heading1',
+        text: title,
+    }];
+
+    const bodyLines = cleanText
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(line => line && line !== title && line.replace(/^#{1,6}\s+/, '').trim() !== title);
+    let paragraphLines: string[] = [];
+    const flushParagraph = () => {
+        const text = paragraphLines.join(' ').replace(/\s+/g, ' ').trim();
+        if (text) blocks.push({ type: 'Paragraph', text });
+        paragraphLines = [];
+    };
+
+    for (const line of bodyLines) {
+        const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
+        const boldHeadingMatch = line.match(/^\*\*(.+?)\*\*$/);
+        if (headingMatch || boldHeadingMatch) {
+            flushParagraph();
+            const headingText = (headingMatch?.[2] ?? boldHeadingMatch?.[1] ?? '').trim();
+            if (headingText && headingText !== title) {
+                const level = Math.min(3, Math.max(1, headingMatch?.[1].length ?? 2));
+                blocks.push({ type: `Heading${level}`, text: headingText });
+            }
+            continue;
+        }
+        paragraphLines.push(line);
+    }
+    flushParagraph();
+
+    const uniqueCitations = Array.from(new Map(
+        params.citations
+            .filter(citation => /^https?:\/\//i.test(citation.url))
+            .map(citation => [citation.url, citation]),
+    ).values());
+    if (uniqueCitations.length > 0) {
+        blocks.push({ type: 'Heading1', text: 'Referencias' });
+        for (const citation of uniqueCitations) {
+            const citationTitle = citation.title?.trim() || '';
+            blocks.push({
+                type: 'Reference',
+                text: `${citationTitle || 'Fuente web sin título'}. (s. f.). ${citation.url}`,
+                metadata: {
+                    lang: 'es',
+                    title: citationTitle || undefined,
+                    year: 's.f.',
+                    url: citation.url,
+                    incomplete: true,
+                    source: 'codex-native',
+                },
+            });
+        }
+    }
+
+    return blocks.length > 2 ? blocks : [];
 }
 
 function finalTextReportsPendingWork(text: string): boolean {

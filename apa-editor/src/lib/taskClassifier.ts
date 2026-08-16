@@ -140,6 +140,8 @@ export function buildVisibleTaskSteps(
         steps.push(`Emitir informe sin modificar el documento`);
     } else if (hasDocument) {
         steps.push(`Aplicar cambios al documento`);
+    } else if (taskType === 'simple_edit') {
+        steps.push(`Redactar y estructurar el documento solicitado`);
     } else {
         steps.push(`Responder a la consulta`);
     }

@@ -1,5 +1,5 @@
 import type { EditScope } from '@/lib/prompts';
-import { classifyTaskType, type TaskType } from '@/lib/taskClassifier';
+import type { TaskType } from '@/lib/taskClassifier';
 import { CLASSIFY_SCOPE_TIMEOUT_MS } from '@/lib/chat-edit/plannerRuntimeUtils';
 
 /**
@@ -58,28 +58,37 @@ export async function classifyTaskTypeLLM(
     hasDocument: boolean,
     callModel: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>,
 ): Promise<TaskType> {
-    if (!hasDocument) return 'general_query';
-
     const VALID_TYPES: TaskType[] = ['simple_edit', 'document_review', 'general_query'];
     const systemPrompt = [
         'Eres un clasificador semantico de intencion para un editor de documentos.',
         'Responde UNICAMENTE con una de estas etiquetas: simple_edit, document_review, general_query.',
         '',
-        'document_review: el usuario quiere leer, evaluar, auditar, analizar, resumir o comparar el documento y recibir un informe, sin pedir que el documento sea modificado.',
-        'simple_edit: el usuario pide cambiar, corregir, reemplazar, agregar, eliminar, reescribir o formatear contenido del documento.',
-        'general_query: no hay una tarea sobre el documento cargado.',
+        hasDocument
+            ? 'document_review: el usuario quiere leer, evaluar, auditar, analizar, resumir o comparar el documento y recibir un informe, sin pedir que el documento sea modificado.'
+            : 'document_review: el usuario pide evaluar un documento existente, pero no hay documento cargado; en ese caso usa general_query.',
+        hasDocument
+            ? 'simple_edit: el usuario pide cambiar, corregir, reemplazar, agregar, eliminar, reescribir o formatear contenido del documento.'
+            : 'simple_edit: el usuario pide crear/redactar un informe, reporte, ensayo, artículo, monografía o documento desde el lienzo en blanco, aunque no use literalmente la palabra "crear".',
+        'general_query: el usuario solo quiere una respuesta factual, una explicación o resultados de búsqueda en el chat, sin pedir que se redacte un documento.',
         '',
-        'Si el usuario pide solo un informe o analisis, elige document_review aunque el documento este cargado.',
-        'Si hay duda entre revisar y editar, elige document_review salvo que haya una orden clara de modificar el documento.',
+        hasDocument
+            ? 'Si el usuario pide solo un informe o analisis sobre el documento cargado, elige document_review.'
+            : 'En un lienzo en blanco, "informe sobre X", "reporte de X" o una petición de investigar y redactar contenido académico es simple_edit: debe producir bloques para el documento, no solo texto de chat.',
+        hasDocument
+            ? 'Si hay duda entre revisar y editar, elige document_review salvo que haya una orden clara de modificar el documento.'
+            : 'Si pide "quién es X" o "qué es X" sin pedir informe/documento, elige general_query.',
     ].join('\n');
     const prompt = `Mensaje completo del usuario:\n${message}\n\nQue tipo de tarea es? Responde una sola etiqueta.`;
 
     try {
         const result = await callModel(systemPrompt, prompt, AbortSignal.timeout(CLASSIFY_SCOPE_TIMEOUT_MS));
         const clean = result.trim().toLowerCase().replace(/[^a-z_]/g, '') as TaskType;
-        return VALID_TYPES.includes(clean) ? clean : classifyTaskType(message, 'full', false, hasDocument);
+        // La intención la decide el clasificador LLM. Si su respuesta no es
+        // válida o no responde, usamos una salida conservadora sin heurísticas
+        // basadas en palabras del mensaje.
+        return VALID_TYPES.includes(clean) ? clean : 'general_query';
     } catch {
-        return classifyTaskType(message, 'full', false, hasDocument);
+        return 'general_query';
     }
 }
 

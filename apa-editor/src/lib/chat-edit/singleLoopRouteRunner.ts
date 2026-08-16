@@ -14,6 +14,7 @@ export async function runSingleLoopRoutePath(params: {
     intentMessage: string;
     message: string;
     hasDocument: boolean;
+    documentCreationRequested: boolean;
     sectionInfo: SectionInfo | null;
     editScope: EditScope;
     blocks: any[] | null | undefined;
@@ -61,6 +62,7 @@ export async function runSingleLoopRoutePath(params: {
         sessionId: params.sessionId,
         intentMessage: params.intentMessage,
         hasDocument: params.hasDocument,
+        documentCreationRequested: params.documentCreationRequested,
         sectionInfo: params.sectionInfo,
         editScope: params.editScope,
         blocks: params.blocks,
@@ -126,6 +128,7 @@ export async function runSingleLoopRoutePath(params: {
         markBlocksModifiedByTools: () => { blocksModifiedByTools = true; },
         reviewOnly: params.reviewOnly,
         hasDocument: params.hasDocument,
+        documentCreationRequested: params.documentCreationRequested,
         taskType: params.taskType,
         sectionInfo: params.sectionInfo,
         sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,

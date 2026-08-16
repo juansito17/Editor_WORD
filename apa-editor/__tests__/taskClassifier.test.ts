@@ -143,6 +143,11 @@ describe('buildVisibleTaskSteps - pasos visibles del plan', () => {
         expect(steps[0]).toContain('Analizar');
     });
 
+    it('muestra redacción documental cuando el lienzo está vacío y la tarea es simple_edit', () => {
+        const steps = buildVisibleTaskSteps('simple_edit', 'simple', [], [], 'full', false);
+        expect(steps.some(s => s.includes('Redactar y estructurar'))).toBe(true);
+    });
+
     it('termina con verificacion de bloques generados', () => {
         const steps = buildVisibleTaskSteps('simple_edit', 'simple', [], [], 'full', true);
         expect(steps[steps.length - 1]).toContain('Verificar');

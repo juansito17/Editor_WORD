@@ -54,6 +54,7 @@ export function buildSingleLoopRuntime(params: {
     sessionId: unknown;
     intentMessage: string;
     hasDocument: boolean;
+    documentCreationRequested: boolean;
     sectionInfo?: SectionInfo | null;
     editScope: EditScope;
     blocks: any[] | null | undefined;
@@ -95,6 +96,7 @@ export function buildSingleLoopRuntime(params: {
         intentMessage: params.intentMessage,
         effectiveMessage: params.intentMessage,
         hasDocument: params.hasDocument,
+        documentCreationRequested: params.documentCreationRequested,
         sectionInfo: params.sectionInfo ?? null,
         editScope: params.editScope,
         blocksJson: null,

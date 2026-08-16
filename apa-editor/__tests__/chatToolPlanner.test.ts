@@ -1087,10 +1087,27 @@ describe('chat tool planner', () => {
 
         expect(context).toContain('consulta general, factual, de actualidad o pide una búsqueda en internet');
         expect(context).toContain('respóndela normalmente con blocks=null');
-        expect(instructions).toContain('C) CONSULTA GENERAL O BÚSQUEDA WEB');
+        expect(instructions).toContain('D) CONSULTA GENERAL O BÚSQUEDA WEB');
         expect(instructions).toContain('NO digas que falta un documento');
         expect(instructions).toContain('NO digas que "no dispones de información actualizada"');
         expect(instructions).toContain('Solo incluye listas de referencias');
+    });
+
+    it('should force APA blocks when the blank canvas request is a document creation', async () => {
+        const { buildDocumentPromptContext } = await import('../src/lib/prompts');
+
+        const context = buildDocumentPromptContext({
+            hasDocument: false,
+            documentCreationRequested: true,
+            sectionInfo: null,
+            editScope: 'full',
+            blocksJson: null,
+        });
+
+        expect(context).toContain('No respondas solo en el chat');
+        expect(context).toContain('campo "blocks"');
+        expect(context).toContain('TitlePage');
+        expect(context).not.toContain('respóndela normalmente con blocks=null');
     });
 
     it('should keep editorial guidance for document edits', async () => {
@@ -1098,7 +1115,7 @@ describe('chat tool planner', () => {
 
         const instructions = buildTaskInstructions({ section: [], start: 0, end: 0 }, 'references');
 
-        expect(instructions).toContain('B) ACCIÓN EDITORIAL');
+        expect(instructions).toContain('C) ACCIÓN EDITORIAL');
         expect(instructions).toContain('SOLO los bloques de esa sección');
         expect(instructions).toContain('sección "references"');
     });

@@ -150,6 +150,7 @@ export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<
 
 export function buildDocumentPromptContext(params: {
     hasDocument: boolean;
+    documentCreationRequested?: boolean;
     sectionInfo: SectionInfo | null;
     editScope: EditScope;
     blocksJson: string | null;
@@ -157,7 +158,7 @@ export function buildDocumentPromptContext(params: {
     focalIndices?: Set<number>;
     charBudget?: number;
 }): string {
-    const { hasDocument, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget } = params;
+    const { hasDocument, documentCreationRequested = false, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget } = params;
     if (hasDocument) {
         const metricsSection = blocks && blocks.length > 0
             ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks))}\n`
@@ -225,6 +226,10 @@ export function buildDocumentPromptContext(params: {
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
 
+    if (documentCreationRequested) {
+        return 'LIENZO EN BLANCO — el usuario solicito crear un documento académico desde cero. No respondas solo en el chat. Redacta y devuelve bloques completos para el documento en el campo "blocks". Usa la estructura APA 7 completa: primero TitlePage (portada en página separada), luego Abstract si aplica, después el cuerpo con Heading1/Heading2/Paragraph y al final los bloques Reference. NUNCA uses Paragraph o Heading1 para representar la portada. Si existe contexto web, usa sus fuentes en citas y bloques Reference con URL/DOI verificable.';
+    }
+
     return 'No hay documento cargado aún (lienzo en blanco). IMPORTANTE: No hay restricciones temáticas — el usuario puede pedir cualquier tarea: escribir un informe, buscar información, hacer consultas sobre cualquier tema. Si el usuario hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Nunca te niegues a responder basándote en contexto de sesiones anteriores. Solo genera bloques si el usuario pide crear o editar un documento desde cero.\nCUANDO CREES UN DOCUMENTO DESDE CERO: usa la estructura APA 7 completa — primero un bloque TitlePage (portada en página separada), luego Abstract si aplica, luego el cuerpo con Heading1/Heading2/Paragraph, y al final los bloques Reference. NUNCA uses Paragraph o Heading1 para representar la portada.';
 }
 
@@ -285,7 +290,10 @@ TAREAS PRINCIPALES:
       Ejemplos: "resumen del documento", "¿de qué trata?", "¿cuántas secciones tiene?".
       → Responde en el chat con la respuesta. Devuelve "blocks": null (no toques el documento).
 
-   B) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
+   B) CREACIÓN DESDE LIENZO EN BLANCO: no hay documento cargado y el usuario pide un informe, reporte, ensayo, artículo, monografía o documento académico sobre un tema. Aunque diga "averigua" o "busca sus datos", la salida debe ser un documento redactado en bloques APA 7, con citas y referencias cuando haya evidencia.
+      → Devuelve un array no vacío en "blocks". No respondas solo en el chat y no devuelvas "blocks": null.
+
+   C) ACCIÓN EDITORIAL: el usuario quiere modificar, agregar o eliminar contenido del documento.
       Ejemplos: "agrega un resumen", "añade abstract", "crea una introducción", "mejora el tono", "corrige la norma APA", "busca la URL de esa referencia", "actualiza ese dato", "agrega la fuente".
       ${sectionInfo
         ? `→ El servidor ya aisló la sección "${editScope}" (mostrada arriba). Ejecuta la modificación y devuelve SOLO los bloques de esa sección en el array "blocks". NO copies bloques de otras secciones.`
@@ -329,14 +337,14 @@ TAREAS PRINCIPALES:
 
          ⛔ CIRUGIA SEGURA (patch_text): Si necesitas usar patch_text sobre un parrafo, el parametro "search" DEBE tener al menos 20 caracteres de longitud y contener texto LITERAL copiado del bloque. NUNCA uses searchs cortos (<20 chars) — pueden hacer match parcial y corromper el texto. Si no puedes construir un search de 20+ caracteres, NO uses patch_text.`}
 
-   C) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
+   D) CONSULTA GENERAL O BÚSQUEDA WEB: el usuario pide información factual, de actualidad o de internet sin editar el documento.
       Ejemplos: "busca en internet", "¿qué dice APA 7?", "dame fuentes reales".
       → Responde directamente la consulta. Devuelve "blocks": null.
         → NO digas que falta un documento.
         → NO digas que "no dispones de información actualizada" si tienes contexto factual o de búsqueda.
         → Si el usuario pide fuentes o referencias, Solo incluye listas de referencias cuando aporte valor real a la respuesta.
 
-   D) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
+   E) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
       → Pregunta qué quiere hacer. Devuelve "blocks": null.
 
 2. Mantén estrictamente las normas APA 7 para bloques (HeadingX, Paragraph, Reference):
@@ -612,6 +620,8 @@ export function buildMainEditorPrompt(params: {
     /** Tarea de solo revisión/auditoría: debe responder en chat sin editar bloques. */
     reviewOnly?: boolean;
     planOnly?: boolean;
+    /** El lienzo está vacío y la intención ya fue clasificada como creación documental. */
+    documentCreationRequested?: boolean;
     citationStyle?: CitationStyle;
 }): string {
     const {
@@ -624,6 +634,7 @@ export function buildMainEditorPrompt(params: {
         singleLoopMode,
         reviewOnly,
         planOnly,
+        documentCreationRequested = false,
         citationStyle = 'apa7',
     } = params;
     const styleProfile = getCitationStyleProfile(citationStyle);
@@ -649,10 +660,13 @@ export function buildMainEditorPrompt(params: {
     const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
     const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget);
 
-    const docSection = buildDocumentPromptContext({ hasDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget });
+    const shouldCreateDocument = !hasDocument && documentCreationRequested;
+    const docSection = buildDocumentPromptContext({ hasDocument, documentCreationRequested: shouldCreateDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget });
     const taskModeLabel = planOnly
         ? 'Planificar una edicion del documento para aprobacion sin modificarlo'
-        : reviewOnly ? 'Revisar el documento y responder sin modificarlo' : `Editar documento ${styleProfile.label} usando herramientas disponibles`;
+        : reviewOnly ? 'Revisar el documento y responder sin modificarlo'
+            : shouldCreateDocument ? `Crear documento ${styleProfile.label} desde el lienzo en blanco usando herramientas disponibles`
+                : `Editar documento ${styleProfile.label} usando herramientas disponibles`;
     const readOnlyToolUseLine = planOnly
         ? 'En modo Plan puedes usar herramientas de lectura e investigacion para preparar una propuesta. NO uses herramientas de edicion ni modifiques bloques.\n'
         : 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edicion ni modifiques bloques.\n';
@@ -660,12 +674,16 @@ export function buildMainEditorPrompt(params: {
         ? '1. Interpreta la intencion del usuario como una edicion pendiente de aprobacion: investiga, lee el documento y disena el plan, pero no apliques cambios.\n'
         : reviewOnly
             ? '1. Interpreta la intencion del usuario como revision/auditoria sin edicion.\n'
-            : '1. Interpreta la intencion del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limitate a eso.\n';
+            : shouldCreateDocument
+                ? '1. La petición es una creación documental. Investiga lo necesario y redacta directamente los bloques completos del documento; no limites la respuesta al chat.\n'
+                : '1. Interpreta la intencion del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limitate a eso.\n';
     const finalizationLine = planOnly
         ? '5. Cuando termines de leer e investigar lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega un plan de edicion pendiente de aprobacion. No uses ops.\n'
         : reviewOnly
             ? '5. Cuando termines de leer lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega el informe solicitado. No uses ops.\n'
-            : '5. Cuando termines de aplicar cambios, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---. IMPORTANTE: Si vas a editar el documento y NO usaste la herramienta edit_document, OBLIGATORIAMENTE debes incluir tus operaciones en el campo "ops" del JSON.\n';
+            : shouldCreateDocument
+                ? '5. Cuando termines de investigar y redactar, genera ---JSON--- con {"blocks":[...]} y en ---EXPLICACIÓN--- un resumen breve. En creación desde lienzo en blanco NO uses ops y NO devuelvas blocks:null.\n'
+                : '5. Cuando termines de aplicar cambios, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---. IMPORTANTE: Si vas a editar el documento y NO usaste la herramienta edit_document, OBLIGATORIAMENTE debes incluir tus operaciones en el campo "ops" del JSON.\n';
     const reviewOrPlanFormatRules = planOnly
         ? [
             '- Formato obligatorio del plan en chat:',
@@ -768,7 +786,9 @@ export function buildMainEditorPrompt(params: {
                     + (reviewOnly
                         ? '- En informes de solo revision, puedes usar una tabla Markdown con pipes SOLO para el resumen final.\n'
                         : '- No uses tablas markdown con pipes (|). Para datos tabulares usa listas con **negritas**.\n')
-                    + '- No devuelvas respuestas vacías. Si no hay cambios, devuelve {"ops": []} en el JSON.'
+                     + (shouldCreateDocument
+                         ? '- No devuelvas respuestas vacías. En creación documental debes devolver un array no vacío en "blocks"; si faltan datos, conserva marcadores y advertencias sin inventar.'
+                         : '- No devuelvas respuestas vacías. Si no hay cambios, devuelve {"ops": []} en el JSON.')
                     : ''),
             priority: 1,
         },
