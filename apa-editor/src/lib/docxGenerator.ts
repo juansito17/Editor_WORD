@@ -830,7 +830,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
     const doi = getDoiFromReferenceText(clean);
     const withoutUrl = clean.replace(/\s*https?:\/\/\S+/g, '').trim();
 
-    const articlePattern = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?)|\d{4}[a-z]?(?:,\s*[^)]+)?)\)\.\s*(.+?)\.\s*(.+)$/i);
+    const articlePattern = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?)|\d{4}\s*[a-z]?(?:,\s*[^)]+)?)\)\.\s*(.+?)\.\s*(.+)$/i);
     if (articlePattern) {
         const author = cleanAuthorSegment(articlePattern[1]);
         const year = articlePattern[2].trim();
@@ -912,7 +912,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
     }
 
     // Patrón: "Autor, A. B. (Año). Título. Editorial."
-    const m = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?)|\d{4}[a-z]?(?:,\s*[^)]+)?)\)\.\s*(.+?)\s*\.\s*([^\.]+)\.?\s*$/i);
+    const m = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?)|\d{4}\s*[a-z]?(?:,\s*[^)]+)?)\)\.\s*(.+?)\s*\.\s*([^\.]+)\.?\s*$/i);
     if (m) {
         const author = cleanAuthorSegment(m[1]);
         const year = m[2].trim();
@@ -943,7 +943,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
     }
 
     // Fallback: al menos extraer autor y año
-    const m2 = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?)|\d{4}[a-z]?(?:,\s*[^)]+)?)\)\.\s*(.+)/i);
+    const m2 = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?)|\d{4}\s*[a-z]?(?:,\s*[^)]+)?)\)\.\s*(.+)/i);
     if (m2) {
         const author = cleanAuthorSegment(m2[1]);
         const year = m2[2].trim();
@@ -1009,6 +1009,10 @@ function parseCitationRuns(
     tagMap: Map<string, string>,  // "García_2023" → "Ref1"
     runProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string }
 ): (TextRun | SimpleField)[] {
+    // APA 7 une el sufijo de año a la fecha (2026a). Normalizar aquí también
+    // protege exportaciones directas que no pasaron por normalizeBlocksSpacing.
+    text = text.replace(/\b(\d{4})\s+([a-z])\b/gi, '$1$2');
+
     interface CiteMatch { start: number; end: number; fullText: string; instr: string; isNarrative?: boolean; authorText?: string; yearText?: string; }
 
     function getAuthorCueCandidates(authorCue: string): string[] {
@@ -1101,7 +1105,7 @@ function parseCitationRuns(
         const parts = inner.split(';').map(s => s.trim());
         const tags: string[] = [];
         for (const part of parts) {
-            const yearM = part.match(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?=[\s,);:\.\]>]|$)/i);
+            const yearM = part.match(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?=[\s,);:\.\]>]|$)/i);
             const year = yearM?.[1] ?? '';
             const authorCue = (year ? part.slice(0, part.lastIndexOf(year)) : part).replace(/,?\s*$/, '').trim();
             const rTags = resolveCitationTags(authorCue, year ? [year] : []);
@@ -1118,7 +1122,7 @@ function parseCitationRuns(
 
     // Patrón 1 — Cita parentética: (García, 2023) / (García & López, 2023) / (García, 2023; López, 2021)
     // Permite siglas entre paréntesis dentro del nombre: (American Society of Hematology (ASH), 2018)
-    const PAREN_RE = /\((["“”]?[A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
+    const PAREN_RE = /\((["“”]?[A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?:[,;][^)]+)?)\)/g;
     let m: RegExpExecArray | null;
     while ((m = PAREN_RE.exec(text)) !== null) {
         const instr = buildInstr(m[1]);
@@ -1129,13 +1133,13 @@ function parseCitationRuns(
     // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
     const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
     // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words. Added / for institutional names.
-    const NARR_RE = /(["“”]?(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*["“”]?)\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)[^)]*\))/g;
+    const NARR_RE = /(["“”]?(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*["“”]?)\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)[^)]*\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
         if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
 
         // Extraer todos los años posibles de los paréntesis para soporte multi-referencia narrativo
-        const yearsMatches = m[2].matchAll(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?=[\s,);:\.\]>]|$)/gi);
+        const yearsMatches = m[2].matchAll(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?=[\s,);:\.\]>]|$)/gi);
         const years = Array.from(yearsMatches).map(ym => ym[1]);
         if (years.length === 0) continue;
 
@@ -1156,11 +1160,11 @@ function parseCitationRuns(
 
     // Patrón 3 — Cita narrativa con sigla entre corchetes: "Nombre Largo [SIGLA] (año)"
     // Cubre casos como "Comisión Económica para América Latina y el Caribe [CEPAL] (s.f.)"
-    const BRACKET_NARR_RE = /([A-ZÁ-ÚÑa-zá-úñ][^[\]().]{2,120}\[[A-ZÁÉÍÓÜÑA-Z]{1,15}\])\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)[^)]*\))/g;
+    const BRACKET_NARR_RE = /([A-ZÁ-ÚÑa-zá-úñ][^[\]().]{2,120}\[[A-ZÁÉÍÓÜÑA-Z]{1,15}\])\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)[^)]*\))/g;
     while ((m = BRACKET_NARR_RE.exec(text)) !== null) {
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
         
-        const yearsMatches = m[2].matchAll(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?=[\s,);:\.\]>]|$)/gi);
+        const yearsMatches = m[2].matchAll(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?=[\s,);:\.\]>]|$)/gi);
         const years = Array.from(yearsMatches).map(ym => ym[1]);
         if (years.length === 0) continue;
 

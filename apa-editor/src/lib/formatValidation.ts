@@ -95,9 +95,9 @@ export const SUPPORTED_DOCUMENT_BLOCK_TYPES = new Set([
     'HeaderImage', 'chart-request',
 ]);
 
-const REFERENCE_YEAR_RE = /\((?:s\.?\s*f\.?|n\.?\s*d\.?|\d{4}[a-z]?)\)/i;
-const APA_CITATION_RE = /\(([^()]{1,180}?,\s*(?:\d{4}[a-z]?|s\.?\s*f\.?|n\.?\s*d\.?)(?:\s*,[^()]*)?)\)/gi;
-const IEEE_AUTHOR_DATE_RE = /\(([A-ZÁÉÍÓÚÜÑ][^()\n]{1,100}?,\s*\d{4}[a-z]?)\)/g;
+const REFERENCE_YEAR_RE = /\((?:s\.?\s*f\.?|n\.?\s*d\.?|\d{4}\s*[a-z]?)\)/i;
+const APA_CITATION_RE = /\(([^()]{1,180}?,\s*(?:\d{4}\s*[a-z]?|s\.?\s*f\.?|n\.?\s*d\.?)(?:\s*,[^()]*)?)\)/gi;
+const IEEE_AUTHOR_DATE_RE = /\(([A-ZÁÉÍÓÚÜÑ][^()\n]{1,100}?,\s*\d{4}\s*[a-z]?)\)/g;
 const BRACKETED_TEXT_RE = /\[([^\]\r\n]{1,1000})\](?!\()/gu;
 
 function containsTemplateMarker(text: string): boolean {

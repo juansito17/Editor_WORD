@@ -524,6 +524,33 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('DPL News, 2022');
     });
 
+    it('should convert parenthetical citations with a spaced APA year suffix into Word citation fields', async () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Nariño (El País, 2026 a).',
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'InternetSite',
+                    author: 'El País',
+                    year: '2026a',
+                    title: 'Noticias de Nariño',
+                    url: 'https://example.com/narino',
+                },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('El País, 2026a');
+        expect(documentXml).not.toContain('El País, 2026 a');
+    });
+
     it('should keep consecutive list items together across page boundaries', async () => {
         const blocks = [
             { type: 'Heading1', text: 'Resultados' },

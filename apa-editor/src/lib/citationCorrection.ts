@@ -38,10 +38,10 @@ export type CitationAuditResult = {
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6', 'Title', 'Table', 'Figure']);
 const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table', 'Paragraph']);
 const NO_DATE_PATTERN = 's[./]?\\s*f\\.?(?:-[a-z])?|n[./]?\\s*d\\.?(?:-[a-z])?';
-const REFERENCE_DATE_PAREN_RE = new RegExp(`\\(\\s*(${NO_DATE_PATTERN}|\\d{4}[a-z]?)(?:\\s*,[^)]*)?\\s*\\)`, 'i');
+const REFERENCE_DATE_PAREN_RE = new RegExp(`\\(\\s*(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)(?:\\s*,[^)]*)?\\s*\\)`, 'i');
 // Sync with docxGenerator: more robust patterns
-const PARENTHETICAL_CITATION_RE = /\((["“”]?[A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}[a-z]?)(?:[,;][^)]+)?)\)/g;
-const CITATION_YEAR_RE = new RegExp(`^(${NO_DATE_PATTERN}|\\d{4}[a-z]?)(.*)$`, 'i');
+const PARENTHETICAL_CITATION_RE = /\((["“”]?[A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?:[,;][^)]+)?)\)/g;
+const CITATION_YEAR_RE = new RegExp(`^(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)(.*)$`, 'i');
 
 function cloneRegex(regex: RegExp): RegExp {
     return new RegExp(regex.source, regex.flags);
@@ -74,7 +74,7 @@ function parseNarrativeCandidateInner(inner: string): { year: string; locator: s
     if (!trimmed) return null;
 
     // Detectar "2024, 2025" o "2024a, 2025b" — cita narrativa con dos años
-    const multiYearMatch = trimmed.match(/^(\d{4}[a-z]?),\s*(\d{4}[a-z]?)(.*)$/i);
+    const multiYearMatch = trimmed.match(/^(\d{4}\s*[a-z]?),\s*(\d{4}\s*[a-z]?)(.*)$/i);
     if (multiYearMatch) {
         const rest = multiYearMatch[3] ?? '';
         return {
@@ -315,7 +315,7 @@ function buildReferenceIndex(blocks: any[]): Map<string, CitationReference> {
             if (!author && typeof block.text === 'string' && block.text.trim()) {
                 // Tomar hasta que encuentre el primer paréntesis de año o las primeras 5-7 palabras
                 const cleanText = block.text.trim().replace(/^\s*\[.*?\]\s*/, '');
-                const yearPos = cleanText.search(/\(\d{4}[a-z]?\)/);
+                const yearPos = cleanText.search(/\(\d{4}\s*[a-z]?\)/);
                 const rawTitle = yearPos > 5 ? cleanText.slice(0, yearPos).trim() : cleanText.split(/\s+/).slice(0, 6).join(' ');
                 author = rawTitle.replace(/[.,:;]$/, '');
             }
@@ -615,7 +615,7 @@ function correctParentheticalCitations(text: string, index: Map<string, Citation
 
         const sortableParts: Array<{ part: string; sortKey: string; originalIndex: number; resolved: boolean }> = [];
         const correctedParts = parts.map((part, originalIndex) => {
-            const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
+            const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)`, 'i'));
             if (!yearMatch) {
                 sortableParts.push({ part, sortKey: normalizeCitationKey(part), originalIndex, resolved: false });
                 return part;
@@ -685,7 +685,7 @@ function correctBlockText(text: string, index: Map<string, CitationReference>, s
     const parenthetical = correctParentheticalCitations(text, index, seenCorporate);
     const narrative = correctNarrativeCitations(parenthetical.text, index, seenCorporate);
     const normalizedText = narrative.text
-        .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'gi'), ', $1')
+        .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)`, 'gi'), ', $1')
         .replace(/;\s+/g, '; ')
         .replace(/\(\s+/g, '(')
         .replace(/\s+\)/g, ')');
@@ -694,7 +694,7 @@ function correctBlockText(text: string, index: Map<string, CitationReference>, s
 
 function normalizeCitationWhitespace(text: string): string {
     return text
-        .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'gi'), ', $1')
+        .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)`, 'gi'), ', $1')
         .replace(/;\s+/g, '; ')
         .replace(/\(\s+/g, '(')
         .replace(/\s+\)/g, ')')
@@ -761,7 +761,7 @@ function auditParentheticalCitations(
         const orderParts: Array<{ part: string; sortKey: string; resolved: boolean }> = [];
 
         for (const part of parts) {
-            const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
+            const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)`, 'i'));
             if (!yearMatch) continue;
 
             const yearText = yearMatch[1];
@@ -1042,7 +1042,7 @@ export function findUnusedReferences(blocks: any[]): UnusedReferencesResult {
                 const parts = String(inner).split(';').map((p: string) => p.trim()).filter(Boolean);
 
                 for (const part of parts) {
-                    const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}[a-z]?)`, 'i'));
+                    const yearMatch = part.match(new RegExp(`(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)`, 'i'));
                     if (!yearMatch) continue;
 
                     const yearText = yearMatch[1];

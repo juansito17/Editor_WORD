@@ -19,6 +19,11 @@ describe('normalizeSpacing', () => {
     expect(normalizeSpacingForTest('216encuestas')).toBe('216 encuestas');
   });
 
+  it('keeps APA year suffixes attached to the year', () => {
+    expect(normalizeSpacingForTest('(El País, 2026a).')).toBe('(El País, 2026a).');
+    expect(normalizeSpacingForTest('(El País, 2026 a).')).toBe('(El País, 2026a).');
+  });
+
   it('adds spaces after punctuation when followed by text or digits', () => {
     expect(normalizeSpacingForTest('Apartadó,2025')).toBe('Apartadó, 2025');
     expect(normalizeSpacingForTest('Objetivo:Definir mercado')).toBe('Objetivo: Definir mercado');

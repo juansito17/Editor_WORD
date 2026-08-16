@@ -97,7 +97,7 @@ const TEXT_BLOCK_TYPES = new Set([
     'TableCaption', 'FigureCaption', 'Note',
 ]);
 
-const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:s\.f\.|n\.d\.|\d{4}[a-z]?)[^()]*)\)/gi;
+const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:s\.f\.|n\.d\.|\d{4}\s*[a-z]?)[^()]*)\)/gi;
 
 export function requiresCitationReview(blocks: any[]): boolean {
     const { textBlocks, references } = buildCitationContext(blocks);
@@ -105,7 +105,7 @@ export function requiresCitationReview(blocks: any[]): boolean {
     const allText = textBlocks.map((b: any) => b.text).join('\n');
     const matches = [...allText.matchAll(PARENTHETICAL_CITATION_RE_LOCAL)];
     if (matches.length === 0) return false;
-    const badPatternRe = /\(\s*\d{4}[a-z]?\s*\)|\(\s*,|\s{2,}/;
+    const badPatternRe = /\(\s*\d{4}\s*[a-z]?\s*\)|\(\s*,|\s{2,}/;
     return matches.some(m => badPatternRe.test(m[0]));
 }
 

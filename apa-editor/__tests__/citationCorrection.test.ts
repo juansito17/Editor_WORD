@@ -532,6 +532,26 @@ describe('findUnusedReferences', () => {
             year: '2024b',
         });
     });
+
+    it('should audit parenthetical citations with a spaced APA year suffix', () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Nariño (El País, 2026 a).',
+            },
+            {
+                type: 'Reference',
+                metadata: { author: 'El País', year: '2026a' },
+                text: 'El País. (2026a). Noticias de Nariño. https://example.com/narino',
+            },
+        ];
+
+        const result = auditInTextCitations(blocks);
+
+        expect(result.totalCitations).toBe(1);
+        expect(result.matchedCitations).toBe(1);
+        expect(result.unmatchedCitations).toBe(0);
+    });
 });
 
 describe('multi-year narrative citation "CCCE (2024, 2025)" — diagnóstico', () => {
