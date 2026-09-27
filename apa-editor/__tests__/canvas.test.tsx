@@ -98,6 +98,45 @@ describe('canvas workspace', () => {
     expect(html).toContain('Revisar cita');
   });
 
+  it('declares the model-selected document language and header-image alternative text', () => {
+    const html = renderToStaticMarkup(
+      <DocumentPages
+        result={{
+          blocks: [
+            {
+              type: 'HeaderImage',
+              metadata: {
+                src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==',
+                presentation: { altText: { description: 'ヘッダーの識別画像' } },
+              },
+            },
+            {
+              type: 'Paragraph',
+              text: '本文',
+              metadata: { documentPresentation: { locale: 'ja-JP' } },
+            },
+          ],
+        }}
+        blockHeights={[32, 32]}
+        blockMeasureRefs={createMeasureRef()}
+        comments={[]}
+        selectedCommentId={null}
+        highlightedBlocks={new Set()}
+        focusedReferenceWarningBlockIndex={null}
+        changedBlockTexts={new Map()}
+        autoResolvedIds={new Set()}
+        renderBlock={block => <p>{block.text}</p>}
+        onSelectComment={() => {}}
+        onSolveComment={() => {}}
+        onCompleteComment={() => {}}
+      />,
+    );
+
+    expect(html).toContain('lang="ja-JP"');
+    expect(html).toContain('alt="ヘッダーの識別画像"');
+    expect(html).not.toContain('Logo encabezado');
+  });
+
   it('resuelve comentarios por ids embebidos y por indices heredados', () => {
     expect(getCommentsForBlock({ commentIds: ['c1'] }, 9, comments).map(comment => comment.id)).toEqual(['c1']);
     expect(getCommentsForBlock({}, 2, comments).map(comment => comment.id)).toEqual(['c2']);
@@ -210,7 +249,7 @@ describe('canvas workspace', () => {
       highlightedBlocks: new Set<number>(),
       focusedReferenceWarningBlockIndex: null,
       changedBlockTexts: new Map<number, string>(),
-      autoResolvedIds: new Set<number>(),
+      autoResolvedIds: new Set<string>(),
       citationStyleLabel: 'APA 7',
       apaPaperType: 'professional' as const,
       renderBlock: () => null,
@@ -457,6 +496,104 @@ describe('canvas workspace', () => {
     expect(html).toContain('評価結果');
     expect(html).not.toContain('Tabla');
     expect(html).not.toContain('Table');
+  });
+
+  it('uses model-declared Unicode alternative text for images in Canvas', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const block = {
+      type: 'Figure',
+      metadata: {
+        src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==',
+        presentation: { altText: { description: '多言語の代替テキスト' } },
+      },
+    };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [],
+      citationStyle: 'apa7',
+    })}</>);
+
+    expect(html).toContain('alt="多言語の代替テキスト"');
+  });
+
+  it('renders a model-declared inline heading without assuming a period separator', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const block = {
+      type: 'Heading4',
+      text: 'legacy text is not the presentation source',
+      metadata: {
+        presentation: {
+          inlineHeading: {
+            heading: '検証項目：',
+            separator: '　',
+            text: '本文はモデルが決定した文字列。',
+          },
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [],
+      citationStyle: 'apa7',
+    })}</>);
+
+    expect(html).toContain('検証項目：');
+    expect(html).toContain('　本文はモデルが決定した文字列。');
+    expect(html).not.toContain('legacy text is not the presentation source');
+  });
+
+  it('uses an inline-heading JSON literal in the Canvas table of contents', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const blocks = [
+      { type: 'TableOfContents', metadata: { presentation: { tableOfContents: { title: '目次' } } } },
+      {
+        type: 'Heading4',
+        text: '',
+        metadata: {
+          presentation: {
+            inlineHeading: { heading: '検証：', separator: ' ', text: '相互運用性' },
+          },
+        },
+      },
+    ];
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block: blocks[0],
+      index: 0,
+      allBlocks: blocks,
+      blockHeights: [],
+      citationStyle: 'apa7',
+    })}</>);
+
+    expect(html).toContain('目次');
+    expect(html).toContain('検証： 相互運用性');
+  });
+
+  it('keeps an explicit citation literal unchanged while Word receives its source link', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const visibleCitation = '〔١〕';
+    const block = {
+      type: 'Paragraph',
+      text: `تؤكد الدراسة ${visibleCitation} النتيجة.`,
+      metadata: {
+        presentation: {
+          citations: [{ text: visibleCitation, sourceIds: ['arabic-study'] }],
+        },
+      },
+    };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [],
+      citationStyle: 'ieee',
+    })}</>);
+
+    expect(html).toContain(visibleCitation);
+    expect(html).not.toContain('[1]');
   });
 
   it('conserva una AuthorNote independiente en el cuerpo cuando el modelo no creó TitlePage', async () => {

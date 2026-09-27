@@ -11,6 +11,7 @@ export type ReferenceReviewInput = {
     url?: string;
     doi?: string;
     volume?: string;
+    sourceId?: string;
     text?: string;
 };
 

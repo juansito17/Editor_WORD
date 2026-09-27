@@ -5,6 +5,7 @@ import {
     type CitationStyle,
 } from './citationStyle';
 import { auditIeeeReferenceConsistency } from './ieeeReferences';
+import { resolveCitationPresentation, resolveDocumentPresentation } from './modelPresentation';
 import { isReferenceSemanticBlock, isSemanticBlockType } from './semanticBlockType';
 
 export type FormatIssue = {
@@ -200,6 +201,10 @@ function replaceReferenceYear(text: string, oldYear: string, newYear: string): s
  */
 export function applyApaReferenceYearSuffixes(blocks: any[]): any[] {
     if (!Array.isArray(blocks)) return blocks;
+    const numbering = resolveDocumentPresentation(blocks).numbering;
+    if (numbering.referenceYearSuffix !== 'auto' && numbering.referenceSuffix !== 'auto') {
+        return blocks;
+    }
     const references = blocks.filter(isReferenceSemanticBlock);
     const groups = new Map<string, any[]>();
 
@@ -348,29 +353,129 @@ function collectSameAuthorYearGroups(blocks: any[]): Map<string, { baseYear: str
 
 function validateIeee(blocks: any[], issues: FormatIssue[]): void {
     const audit = auditIeeeReferenceConsistency(blocks);
-    if (audit.missingReferences.length > 0) {
+    const declaredSourceIds = new Set(
+        blocks
+            .filter(isReferenceSemanticBlock)
+            .map(block => typeof block?.metadata?.sourceId === 'string' ? block.metadata.sourceId.trim() : '')
+            .filter(Boolean),
+    );
+    const citedSourceIds = new Set(
+        blocks.flatMap(block => resolveCitationPresentation(block).citations.flatMap(citation => citation.sourceIds)),
+    );
+    const hasExplicitSourceContract = declaredSourceIds.size > 0 || citedSourceIds.size > 0;
+
+    if (hasExplicitSourceContract) {
+        const missingSourceIds = [...citedSourceIds].filter(sourceId => !declaredSourceIds.has(sourceId));
+        if (missingSourceIds.length > 0) {
+            issues.push({
+                code: 'IEEE_CITATION_SOURCE_MISSING',
+                severity: 'warning',
+                message: `Hay citas declaradas que no enlazan una referencia sourceId: ${missingSourceIds.join(', ')}.`,
+                fixable: false,
+            });
+        }
+    }
+
+    if (!hasExplicitSourceContract && audit.missingReferences.length > 0) {
         issues.push({ code: 'IEEE_MISSING_REFERENCE', severity: 'warning', message: `Faltan referencias para las citas [${audit.missingReferences.join(', ')}].`, fixable: false });
     }
-    if (audit.uncitedReferences.length > 0) {
+    if (!hasExplicitSourceContract && audit.uncitedReferences.length > 0) {
         issues.push({ code: 'IEEE_UNCITED_REFERENCE', severity: 'warning', message: `Hay referencias no citadas: [${audit.uncitedReferences.join(', ')}].`, fixable: false });
     }
-    if (audit.duplicateReferenceNumbers.length > 0) {
+    if (!hasExplicitSourceContract && audit.duplicateReferenceNumbers.length > 0) {
         issues.push({ code: 'IEEE_DUPLICATE_REFERENCE_NUMBER', severity: 'error', message: `Hay números IEEE duplicados: [${audit.duplicateReferenceNumbers.join(', ')}].`, fixable: true });
     }
     for (const [index, block] of blocks.entries()) {
         const blockId = String(block?.id ?? index);
+        const citationPresentation = resolveCitationPresentation(block);
         for (const text of getBlockSearchTexts(block)) {
-            if (/\[\s*\d+\s*\]\s*[-–—]\s*\[\s*\d+\s*\]/.test(text) || /\[\s*\d+\s*[-–—]\s*\d+/.test(text)) {
+            if (!citationPresentation.declared && (/\[\s*\d+\s*\]\s*[-–—]\s*\[\s*\d+\s*\]/.test(text) || /\[\s*\d+\s*[-–—]\s*\d+/.test(text))) {
                 issues.push({ code: 'IEEE_RANGE_NOT_EXPANDED', severity: 'warning', blockId, message: 'La cita IEEE usa un rango compacto; debe expandirse en números individuales.', fixable: true });
             }
-            if (IEEE_AUTHOR_DATE_RE.test(text)) {
+            if (!citationPresentation.declared && IEEE_AUTHOR_DATE_RE.test(text)) {
                 IEEE_AUTHOR_DATE_RE.lastIndex = 0;
                 issues.push({ code: 'IEEE_AUTHOR_DATE_CITATION', severity: 'warning', blockId, message: 'El documento IEEE contiene una cita autor-fecha; solo se convierte si existe una coincidencia inequívoca.', fixable: true });
             }
         }
-        if (isReferenceSemanticBlock(block) && !/^\s*\[\d+\]\s+/.test(String(block.text ?? ''))) {
+        const sourceId = typeof block?.metadata?.sourceId === 'string' ? block.metadata.sourceId.trim() : '';
+        if (isReferenceSemanticBlock(block) && !sourceId && !/^\s*\[\d+\]\s+/.test(String(block.text ?? ''))) {
             issues.push({ code: 'IEEE_REFERENCE_NUMBER_MISSING', severity: 'warning', blockId, message: 'La referencia IEEE no empieza con un número entre corchetes.', fixable: true });
         }
+    }
+}
+
+function validateExplicitCitationContracts(blocks: any[], issues: FormatIssue[]): void {
+    const sourceIdCounts = new Map<string, number>();
+    for (const block of blocks.filter(isReferenceSemanticBlock)) {
+        const sourceId = typeof block?.metadata?.sourceId === 'string' ? block.metadata.sourceId.trim() : '';
+        if (sourceId) sourceIdCounts.set(sourceId, (sourceIdCounts.get(sourceId) ?? 0) + 1);
+    }
+    for (const [sourceId, count] of sourceIdCounts) {
+        if (count > 1) {
+            issues.push({
+                code: 'CITATION_SOURCE_ID_DUPLICATE',
+                severity: 'error',
+                message: `El sourceId "${sourceId}" está declarado en ${count} referencias; una cita nativa no puede resolverse de forma inequívoca.`,
+                fixable: false,
+            });
+        }
+    }
+
+    for (const [index, block] of blocks.entries()) {
+        const presentation = block?.metadata?.presentation;
+        if (!presentation || typeof presentation !== 'object' || Array.isArray(presentation)
+            || !Object.prototype.hasOwnProperty.call(presentation, 'citations')) continue;
+        const rawCitations = (presentation as Record<string, unknown>).citations;
+        const blockId = String(block?.id ?? index);
+        if (!Array.isArray(rawCitations)) {
+            issues.push({ code: 'CITATION_CONTRACT_INVALID', severity: 'error', blockId, message: 'metadata.presentation.citations debe ser un arreglo.', fixable: false });
+            continue;
+        }
+        const searchableTexts = getBlockSearchTexts(block);
+        rawCitations.forEach((rawCitation, citationIndex) => {
+            if (!rawCitation || typeof rawCitation !== 'object' || Array.isArray(rawCitation)) {
+                issues.push({ code: 'CITATION_CONTRACT_INVALID', severity: 'error', blockId, message: `La cita declarada ${citationIndex + 1} no es un objeto.`, fixable: false });
+                return;
+            }
+            const citation = rawCitation as Record<string, unknown>;
+            const literal = typeof citation.text === 'string' ? citation.text : '';
+            const sourceIds = [
+                ...(Array.isArray(citation.sourceIds) ? citation.sourceIds : []),
+                citation.sourceId,
+            ].map(value => typeof value === 'string' ? value.trim() : '').filter(Boolean);
+            if (!literal || sourceIds.length === 0) {
+                issues.push({ code: 'CITATION_CONTRACT_INVALID', severity: 'error', blockId, message: `La cita declarada ${citationIndex + 1} requiere text y al menos un sourceId.`, fixable: false });
+                return;
+            }
+            for (const sourceId of new Set(sourceIds)) {
+                if ((sourceIdCounts.get(sourceId) ?? 0) !== 1) {
+                    issues.push({ code: 'CITATION_SOURCE_MISSING', severity: 'error', blockId, message: `La cita "${literal}" no enlaza exactamente una referencia con sourceId "${sourceId}".`, fixable: false });
+                }
+            }
+
+            const start = citation.start;
+            if (start !== undefined) {
+                const text = typeof block?.text === 'string' ? block.text : '';
+                if (!Number.isSafeInteger(start) || Number(start) < 0 || text.slice(Number(start), Number(start) + literal.length) !== literal) {
+                    issues.push({ code: 'CITATION_SPAN_INVALID', severity: 'error', blockId, message: `El start de la cita "${literal}" no coincide con el texto literal del bloque.`, fixable: false });
+                }
+                return;
+            }
+            const occurrences = searchableTexts.reduce((count, text) => {
+                let cursor = 0;
+                let total = count;
+                while (literal && (cursor = text.indexOf(literal, cursor)) !== -1) {
+                    total += 1;
+                    cursor += literal.length;
+                }
+                return total;
+            }, 0);
+            if (occurrences === 0) {
+                issues.push({ code: 'CITATION_LITERAL_MISSING', severity: 'error', blockId, message: `La cita declarada "${literal}" no aparece en el contenido visible del bloque.`, fixable: false });
+            } else if (occurrences > 1) {
+                issues.push({ code: 'CITATION_SPAN_AMBIGUOUS', severity: 'warning', blockId, message: `La cita "${literal}" aparece varias veces; declara start para seleccionar la ocurrencia exacta.`, fixable: true });
+            }
+        });
     }
 }
 
@@ -379,7 +484,11 @@ export function validateFormatting(
     options: { citationStyle?: CitationStyle; apaPaperType?: ApaPaperType } = {},
 ): FormatValidationResult {
     const citationStyle = normalizeCitationStyle(options.citationStyle);
-    const paperType = normalizeApaPaperType(options.apaPaperType);
+    const declaredPaperType = (Array.isArray(blocks) ? blocks : [])
+        .find(block => block?.type === 'TitlePage')?.metadata?.paperType;
+    const paperType = declaredPaperType === 'student' || declaredPaperType === 'professional'
+        ? declaredPaperType
+        : normalizeApaPaperType(options.apaPaperType);
     const issues: FormatIssue[] = [];
 
     for (const [index, block] of (Array.isArray(blocks) ? blocks : []).entries()) {
@@ -390,6 +499,8 @@ export function validateFormatting(
             issues.push({ code: 'CUSTOM_BLOCK_TYPE', severity: 'warning', blockId: String(block?.id ?? index), message: `El bloque semántico ${type} se preservará y se renderizará de forma genérica.`, fixable: false });
         }
     }
+
+    validateExplicitCitationContracts(Array.isArray(blocks) ? blocks : [], issues);
 
     if (citationStyle === 'ieee') validateIeee(blocks, issues);
     else validateApa(blocks, paperType, issues);

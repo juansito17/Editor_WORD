@@ -5,6 +5,7 @@ import {
     isGeminiQuotaExceededError,
     publicReferenceSearch,
     webSearch,
+    searchViaGeminiCli,
     type WebSearchModelId,
 } from './referenceTools';
 
@@ -39,7 +40,7 @@ export type SearchProgressEvent =
     | { type: 'enriching'; url: string }
     | { type: 'provider_fallback'; from: string; to: string };
 
-export type WebSearchBackend = 'auto' | 'gemini' | 'zai';
+export type WebSearchBackend = 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
 export type WebSearchMode = 'google' | 'public' | 'zai' | 'disabled';
 
 // ── Domain tier policy ────────────────────────────────────────────────────────
@@ -404,7 +405,28 @@ export async function performWebSearch(
         } catch (error) { warn('performWebSearch: ZAI failed', error); }
     }
 
-    if (hasGeminiKey) {
+    // Gemini CLI OAuth search (100% gratuito)
+    if (backend === 'gemini-cli' || (backend === 'auto' && !hasGeminiKey)) {
+        try {
+            const settled = await Promise.allSettled(queries.map(async (query, i) => {
+                onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
+                const result = await searchViaGeminiCli(query, preferredModel);
+                onProgress?.({ type: 'query_done', query, index: i, sources: result.sources.length });
+                return { query, result };
+            }));
+            const entries = settled.filter((s): s is PromiseFulfilledResult<{ query: string; result: SearchContextResult }> => s.status === 'fulfilled').map(s => s.value);
+            if (entries.length > 0) {
+                info(`performWebSearch: mode=gemini-cli - retrieved ${entries.length} results`);
+                const enrichedResult = await enrichWebSearchResult(mergeWebSearchResults(entries), entries[0].query, apiKey, onProgress);
+                return { result: enrichedResult, mode: 'google' };
+            }
+        } catch (err) {
+            warn('performWebSearch: Gemini CLI search failed, continuing fallback', err);
+        }
+    }
+
+    // Gemini API REST (Google AI Studio con API Key)
+    if (backend === 'gemini-api' || (backend === 'auto' && hasGeminiKey) || (backend === 'gemini' && hasGeminiKey)) {
         const settled = await Promise.allSettled(queries.map(async (query, i) => {
             onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
             const result = await webSearch(query, apiKey, preferredModel);

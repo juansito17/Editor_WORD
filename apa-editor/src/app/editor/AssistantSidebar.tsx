@@ -701,7 +701,7 @@ export function AssistantSidebar({
                       title="Modelo"
                     >
                       {(aiProvider === 'openai-codex' ? CODEX_MODEL_OPTIONS
-                        : aiProvider === 'gemini-api' ? GEMINI_REST_MODEL_OPTIONS
+                        : aiProvider === 'gemini-api' ? Array.from(new Set([getGeminiApiPrimaryModel(), ...GEMINI_REST_MODEL_OPTIONS]))
                           : aiProvider === 'gemini-cli' ? GEMINI_CLI_MODEL_OPTIONS
                             : aiProvider === 'github-copilot' ? GITHUB_COPILOT_MODEL_OPTIONS
                               : aiProvider === 'claude-code' ? CLAUDE_CODE_MODEL_OPTIONS

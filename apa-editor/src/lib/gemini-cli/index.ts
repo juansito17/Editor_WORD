@@ -242,7 +242,15 @@ export class GeminiCliClient {
 		await this.oauthManager.initializeAuth()
 		const projectId = await this.projectDiscovery.discoverProjectId(this.options.geminiCliProjectId)
 
-		const contents = messages.map(convertAnthropicMessageToGemini)
+		const contents = messages.map((m: any) => {
+			if (m.parts && Array.isArray(m.parts) && m.parts.length > 0) {
+				return {
+					role: m.role === "assistant" || m.role === "model" ? "model" : "user",
+					parts: m.parts,
+				}
+			}
+			return convertAnthropicMessageToGemini(m)
+		})
 		const { id: modelId, info: modelInfo } = getModel(modelOverride || this.options.apiModelId)
 
 		const generationConfig: any = {
@@ -273,7 +281,7 @@ export class GeminiCliClient {
 			googleTools.push({ googleSearch: {} })
 		}
 
-		const fullSystemPrompt = `${getGeminiSystemPrompt()}\n\n${systemPrompt}`
+		const fullSystemPrompt = systemPrompt || getGeminiSystemPrompt()
 		const streamRequest: any = {
 			model: modelId,
 			project: projectId,
@@ -286,6 +294,7 @@ export class GeminiCliClient {
 
 		if (googleTools.length > 0) {
 			streamRequest.request.tools = googleTools
+			streamRequest.request.toolConfig = { functionCallingConfig: { mode: 'AUTO' } }
 		}
 
 		let promptTokens = 0

@@ -63,12 +63,12 @@ describe('referenceAiTools', () => {
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[1].text).toContain('Pearson.');
-        expect(result.blocks[1].metadata.author).toBe('Laudon, K. C., Traver, C. G.');
+        expect(result.blocks[1].metadata.author).toBe('Laudon, K. C., y Traver, C. G.');
         expect(result.blocks[1].metadata.publisher).toBe('Pearson');
         expect(result.explanation.toLowerCase()).toContain('corr');
     });
 
-    it('should normalize visible reference text to APA english joiners for two authors', async () => {
+    it('preserves the model-selected literal reference text and author metadata', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'La IA corrigio la referencia.',
             updates: [
@@ -95,8 +95,39 @@ describe('referenceAiTools', () => {
             userMessage: 'corrige las referencias',
         });
 
-        expect(result.blocks[1].text).toContain('Laudon, K. C., & Traver, C. G. (2021).');
-        expect(result.blocks[1].metadata.author).toBe('Laudon, K. C., Traver, C. G.');
+        expect(result.blocks[1].text).toContain('Laudon, K. C., y Traver, C. G. (2021).');
+        expect(result.blocks[1].metadata.author).toBe('Laudon, K. C., y Traver, C. G.');
+    });
+
+    it('keeps a reference literal in any script instead of rebuilding it from metadata', async () => {
+        const literalReference = '[1] 山田 太郎、佐藤 花子、「多言語の検証」、学術誌、2026年。';
+        createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
+            explanation: 'Literal reference retained.',
+            updates: [{
+                blockIndex: 1,
+                newText: literalReference,
+                metadata: {
+                    author: '山田 太郎、佐藤 花子',
+                    year: '2026年',
+                    title: '多言語の検証',
+                    formattedText: literalReference,
+                },
+            }],
+        })));
+
+        const result = await runReferenceCorrectionWithAi({
+            blocks: [
+                { type: 'Paragraph', text: '本文。' },
+                { type: 'Reference', text: '旧形式', metadata: { author: '山田 太郎' } },
+            ],
+            provider: 'gemini-cli',
+            citationStyle: 'ieee',
+            userMessage: '参考文献を修正',
+        });
+
+        expect(result.blocks[1].text).toBe(literalReference);
+        expect(result.blocks[1].metadata.author).toBe('山田 太郎、佐藤 花子');
+        expect(result.blocks[1].metadata.formattedText).toBe(literalReference);
     });
 
     it('should repair a non-JSON Gemini CLI response with a second structured pass', async () => {

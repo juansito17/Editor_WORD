@@ -28,6 +28,12 @@ detalles literales: `caption`, `note`, `appendix`, títulos de índices y
 No traduzcas, capitalices, recortes, ni numeres texto visible porque el runtime
 no lo hará por ti. Cualquier idioma y script Unicode son válidos.
 
+Para citas interoperables con Word, declara `metadata.sourceId` único en cada
+referencia y `metadata.presentation.citations` en cada bloque que las use:
+`[{"text":"literal visible","sourceIds":["sourceId"]}]`. Esto enlaza el
+literal a la fuente sin clasificar autores, fechas, corchetes ni idioma. Si
+el literal se repite, declara además `start` (posición UTF-16).
+
 ## Reglas Críticas APA 7:
 
 1. **PORTADA (TitlePage):**
@@ -58,13 +64,12 @@ no lo hará por ti. Cualquier idioma y script Unicode son válidos.
    - Nivel 4 ("Heading4"): Sangría 0.5", negrita y continuación inline.
    - Nivel 5 ("Heading5"): Sangría 0.5", negrita cursiva y continuación inline.
    - Decide la capitalización, puntuación y script según el documento; no impongas Title Case ni un punto propios de otro idioma.
-   - **CRÍTICO para H4 y H5:** El bloque `text` DEBE contener tanto el título del encabezado como el texto del párrafo que le sigue, separados por `". "` (punto + espacio). Si no hay párrafo después del encabezado, incluye solo el título terminando en punto. **No** crees un bloque H4/H5 y luego un bloque Paragraph separado con su texto — deben fusionarse en un solo bloque.
+   - **H4 y H5 inline:** Conserva encabezado y continuación en un solo bloque. Si la separación no es literalmente `". "`, declara `metadata.presentation.inlineHeading:{"heading":"…","separator":"…","text":"…"}`. No agregues punto, espacio ni otra puntuación por defecto; cada cadena es literal.
 
 4. **CITAS:**
-   - Formato por defecto: parentéticas `... (Autor, Año)`.
-   - Usa narrativa `Autor (Año)` solo si el usuario lo pide de forma explícita.
-   - En citas parentéticas de dos autores usa `&`.
-   - Para tres o más autores usa `et al.` desde la primera cita.
+   - Aplica la convención APA autor-fecha que corresponda a la fuente, la lengua y la decisión explícita del modelo; conserva su literal en lugar de convertir conectores, paréntesis o marcadores de fecha por una regla fija.
+   - Usa narrativa solo si el usuario o la estructura del documento lo pide.
+   - Para tres o más autores, usa la abreviación que corresponda a la guía/lengua elegida y conserva el literal verificado.
    - Si la referencia de una cita no puede validarse con confianza, no la reescribas agresivamente.
    - Cuando el año no está disponible, conserva o declara el marcador literal apropiado para la lengua y guía elegidas; no sustituyas uno por defecto.
    - Citas largas (40+ palabras): usa bloque `"BlockQuote"`. La cita parentética va DESPUÉS del punto final del bloque, en la misma línea: `...texto final. (Autor, Año, p. X)`.

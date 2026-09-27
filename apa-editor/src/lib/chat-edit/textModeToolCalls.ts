@@ -39,8 +39,8 @@ export function buildTextToolDescriptions(tools: ToolDeclaration[], citationStyl
         ? '- Si el usuario pide ubicar citas de referencias en el cuerpo, identifica el numero IEEE [n] y verifica los bloques relacionados con search_document/read_blocks antes del informe final.'
         : '- Si el usuario pide ubicar citas de referencias en el cuerpo, identifica autor/ano y verifica los bloques relacionados con search_document/read_blocks antes del informe final.';
     const sortReferenceRule = style === 'ieee'
-        ? '- Si necesitas ordenar referencias IEEE, respeta primera aparicion de cita; no uses orden alfabetico.'
-        : '- Si necesitas ordenar alfabeticamente la bibliografia/referencias, usa edit_document con una sola op: {"op":"sort_references"}. No borres ni reconstruyas referencias.';
+        ? '- Si decides reordenar referencias IEEE, calcula el orden por primera aparicion y declaralo completo: {"op":"sort_references","sourceIds":["id-primero","id-segundo"]}. El runtime solo aplica esa secuencia; no la calcula ni la completa.'
+        : '- Si decides reordenar referencias APA 7, declara el orden completo que elegiste: {"op":"sort_references","sourceIds":["id-primero","id-segundo"]}. Si faltan sourceIds, usa "indices" con todos los indices de referencias. El runtime no ordena ni completa la secuencia.';
     const lines = tools.map(t => {
         const params = t.parameters?.properties
             ? Object.entries(t.parameters.properties as Record<string, any>)

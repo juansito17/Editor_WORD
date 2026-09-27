@@ -6,10 +6,10 @@ import {
   PAGE_CONTENT_WIDTH,
   estimateBlockHeight,
   paginateBlocksWithHeights,
-  parsePipeTableRows,
   type Comment,
 } from './pageHelpers';
 import type { ApaPaperType } from '@/lib/citationStyle';
+import { resolveDocumentPresentation, resolveImageAlternativeText } from '@/lib/modelPresentation';
 
 interface DocumentPagesProps {
   result: { blocks: any[] } | null;
@@ -73,9 +73,35 @@ export function DocumentPages({
   onCompleteComment,
 }: DocumentPagesProps) {
   const isIeee = citationStyleLabel.toLowerCase() === 'ieee';
+  const documentPresentation = resolveDocumentPresentation(result?.blocks ?? []);
+  const documentLanguage = documentPresentation.locale || undefined;
+  const declaredColumns = Number(documentPresentation.layout.columns ?? documentPresentation.word.columns);
+  const columnCount = Number.isSafeInteger(declaredColumns) && declaredColumns >= 1 && declaredColumns <= 4
+    ? declaredColumns
+    : 1;
+  const declaredColumnGap = Number(documentPresentation.layout.columnGapInches ?? documentPresentation.word.columnGapInches);
+  const columnGapInches = Number.isFinite(declaredColumnGap) && declaredColumnGap >= 0 && declaredColumnGap <= 2
+    ? declaredColumnGap
+    : 0.24;
+  const declaredMargin = Number(documentPresentation.layout.marginInches ?? documentPresentation.word.marginInches);
+  const marginInches = Number.isFinite(declaredMargin) && declaredMargin >= 0.2 && declaredMargin <= 3
+    ? declaredMargin
+    : 1;
+  const declaredFontSize = Number(documentPresentation.typography.fontSizePt ?? documentPresentation.word.fontSizePt);
+  const fontSizePt = Number.isFinite(declaredFontSize) && declaredFontSize >= 6 && declaredFontSize <= 72
+    ? declaredFontSize
+    : (isIeee ? 10 : 12);
+  const declaredLineHeight = Number(documentPresentation.typography.lineHeight ?? documentPresentation.word.lineHeight);
+  const lineHeight = Number.isFinite(declaredLineHeight) && declaredLineHeight >= 0.8 && declaredLineHeight <= 4
+    ? declaredLineHeight
+    : (isIeee ? 1.2 : 2);
+  const declaredFontFamily = documentPresentation.typography.fontFamily ?? documentPresentation.word.fontFamily;
+  const fontFamily = typeof declaredFontFamily === 'string' && declaredFontFamily.trim().length > 0
+    ? declaredFontFamily
+    : "'Times New Roman', 'Times', serif";
   const titlePageMetadata = result?.blocks?.find((block: any) => block.type === 'TitlePage')?.metadata ?? {};
   const runningHead = !isIeee && apaPaperType === 'professional'
-    ? String(titlePageMetadata.runningHead ?? '').trim().toUpperCase().slice(0, 50)
+    ? String(titlePageMetadata.runningHead ?? '')
     : '';
   if (!result?.blocks) {
     return (
@@ -105,7 +131,7 @@ export function DocumentPages({
 
   for (let index = 0; index < result.blocks.length; index += 1) {
     const block = result.blocks[index];
-    if (block.type === 'Table' || (block.type === 'Paragraph' && parsePipeTableRows(String(block.text ?? '')))) {
+    if (block.type === 'Table') {
       tableCount += 1;
       tableNumByIdx.set(index, tableCount);
     }
@@ -117,6 +143,7 @@ export function DocumentPages({
 
   const headerBlock = result.blocks.find((block: any) => block.type === 'HeaderImage');
   const headerSrc = headerBlock?.metadata?.src;
+  const headerAlternativeText = resolveImageAlternativeText(headerBlock);
   const pages = paginateBlocksWithHeights(result.blocks, blockHeights);
 
   return (
@@ -129,12 +156,13 @@ export function DocumentPages({
           visibility: 'hidden',
           pointerEvents: 'none',
           width: `${PAGE_CONTENT_WIDTH}px`,
-          fontFamily: "'Times New Roman', 'Times', serif",
-          fontSize: '12pt',
-          lineHeight: '2',
+          fontFamily,
+          fontSize: `${fontSizePt}pt`,
+          lineHeight,
           color: '#000',
         }}
         aria-hidden="true"
+        lang={documentLanguage}
       >
         {result.blocks.map((block, index) => (
           <div
@@ -148,7 +176,7 @@ export function DocumentPages({
         ))}
       </div>
 
-      <div className="flex w-full flex-col items-center gap-10 pb-16" data-testid="document-pages">
+      <div className="flex w-full flex-col items-center gap-10 pb-16" data-testid="document-pages" lang={documentLanguage}>
       {pages.map((pageBlocks: any[], pageIndex: number) => (
         <div
           key={pageIndex}
@@ -166,21 +194,21 @@ export function DocumentPages({
             </div>
           <div
             className="relative min-h-264 w-204 shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)]"
-            style={{ padding: '1in' }}
+            style={{ padding: `${marginInches}in` }}
           >
             {headerSrc &&
               !headerSrc.startsWith('__') &&
               !(pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) && (
                 <Image
                   src={headerSrc}
-                  alt="Logo encabezado"
+                  alt={headerAlternativeText.description}
                   width={96}
                   height={46}
                   unoptimized
                   style={{
                     position: 'absolute',
                     top: '0.35in',
-                    left: '1in',
+                    left: `${marginInches}in`,
                     height: '0.48in',
                     width: 'auto',
                     objectFit: 'contain',
@@ -193,9 +221,9 @@ export function DocumentPages({
                 style={{
                   position: 'absolute',
                   top: '0.5in',
-                  left: '1in',
-                  fontFamily: "'Times New Roman', serif",
-                  fontSize: '12pt',
+                  left: `${marginInches}in`,
+                  fontFamily,
+                  fontSize: `${fontSizePt}pt`,
                   lineHeight: '1',
                   color: '#000',
                 }}
@@ -208,9 +236,9 @@ export function DocumentPages({
               style={{
                 position: 'absolute',
                 top: '0.5in',
-                right: '1in',
-                fontFamily: "'Times New Roman', serif",
-                fontSize: '12pt',
+                right: `${marginInches}in`,
+                fontFamily,
+                fontSize: `${fontSizePt}pt`,
                 lineHeight: '1',
                 color: '#000',
               }}
@@ -221,8 +249,8 @@ export function DocumentPages({
             <div className="w-full text-neutral-800 relative">
               <div
                 className="space-y-0"
-                data-layout={isIeee ? 'ieee-two-column' : 'single-column'}
-                style={isIeee ? { columnCount: 2, columnGap: '0.24in' } : undefined}
+                data-layout={columnCount > 1 ? `${columnCount}-column` : 'single-column'}
+                style={columnCount > 1 ? { columnCount, columnGap: `${columnGapInches}in` } : undefined}
               >
                 {pageBlocks.map((block, index) => {
                   const globalIdx = resolveRenderedBlockIndex(block, pageBlocks, result.blocks);
@@ -268,7 +296,9 @@ export function DocumentPages({
                     <div
                       key={`blk-container-${pageIndex}-${index}`}
                       className="relative group"
-                      style={isIeee && ['TitlePage', 'Abstract'].includes(block.type) ? { breakAfter: 'avoid', breakInside: 'avoid', columnSpan: 'all' as any } : undefined}
+                      style={block?.metadata?.presentation?.columnSpan === 'all'
+                        ? { breakAfter: 'avoid', breakInside: 'avoid', columnSpan: 'all' as any }
+                        : undefined}
                     >
                       {commentsInBlock.length > 0 && (
                         <div className="absolute -left-12 top-2 flex flex-col gap-1 z-20">

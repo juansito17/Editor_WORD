@@ -55,13 +55,33 @@ const WORD_APA_REFERENCE_TYPES = [
 
 const REFERENCE_TYPE_INSTRUCTIONS = `Para cada referencia declarada explícitamente por el modelo (type:"Reference" o metadata.role/semanticRole:"reference") conserva texto, tipo visual y metadata que el modelo haya decidido. Cuando necesite interoperabilidad bibliográfica con Word APA 7 / APASeventhEdition.xsl, puede elegir metadata.type entre los SourceType disponibles: ${WORD_APA_REFERENCE_TYPES}. La categoría se decide por la evidencia completa de la fuente, no por una lista de palabras, URL, puntuación o heurística del runtime. Si no puede determinarla con seguridad, conserva los datos y usa "Misc" junto con metadata.role:"reference"; Word lo exportará sin reinterpretarlo. Conserva metadata específica como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version y numberVolumes solo cuando el modelo disponga de esos datos.`;
 
-const PRESENTATION_JSON_INSTRUCTIONS = `Para toda etiqueta visible y particularidad APA/IEEE, usa JSON explícito en metadata en lugar de deducir idioma por palabras: documentPresentation (global, con locale BCP-47, labels, numbering y opcionalmente word:{citationLcid:"…"}) y presentation (por bloque). Ejemplo: {"presentation":{"caption":{"label":"表","number":"auto","title":"結果","text":"表 1","tocEntry":"表 1 結果","position":"above"},"note":{"label":"注.","text":"…"}}}. Para Abstract, Appendix y listas/índices declara sus etiquetas/títulos exactos. El runtime preserva Unicode y renderiza esos valores tanto en Canvas como Word; no traduce, completa ni recorta etiquetas ausentes. Declara metadata.role:"reference-heading" para un encabezado bibliográfico, sin inferirlo por su idioma. Para una referencia metadata-only, proporciona formattedText o presentation.reference.text si su redacción debe ser literal.`;
+const PRESENTATION_JSON_INSTRUCTIONS = `Para toda etiqueta visible y particularidad del estilo activo, usa JSON explícito en metadata en lugar de deducir idioma por palabras: documentPresentation (global, con locale BCP-47, labels, numbering y opcionalmente word:{citationLcid:"…"}) y presentation (por bloque). Ejemplo: {"presentation":{"caption":{"label":"表","number":"auto","title":"結果","text":"表 1","tocEntry":"表 1 結果","position":"above"},"note":{"label":"注.","text":"…"}}}. Para Abstract, Appendix y listas/índices declara sus etiquetas/títulos exactos. El runtime preserva Unicode y renderiza esos valores tanto en Canvas como Word; no traduce, completa ni recorta etiquetas ausentes. Declara metadata.role:"reference-heading" para un encabezado bibliográfico, sin inferirlo por su idioma. Para una referencia metadata-only, proporciona formattedText o presentation.reference.text si su redacción debe ser literal.`;
+
+const IEEE_STYLE_INSTRUCTIONS = [
+    'El estilo bibliográfico activo es IEEE.',
+    'Usa citas numéricas y conserva exactamente el literal visible decidido por el modelo.',
+    'Declara cada vínculo cita-fuente con metadata.sourceId en la referencia y metadata.presentation.citations en el bloque que contiene la cita.',
+    'Ordena las referencias por primera aparición de su cita; conserva al final, en su orden actual, las fuentes no citadas.',
+    'No ordenes las referencias alfabéticamente ni inventes autores, títulos, fechas, DOI, URL u otros datos.',
+    'Declara el encabezado bibliográfico literal con type:"ReferenceHeading" o metadata.role:"reference-heading".',
+].join('\n');
+
+const IEEE_STRUCTURER_INSTRUCTIONS = `# Editor Estructural IEEE (Actor)
+
+Convierte el documento en un objeto JSON {"blocks":[...]} listo para el renderizador. Detecta la estructura académica real y conserva todo el contenido sustantivo, los bloques semánticos y sus campos. Los tipos habituales (TitlePage, Abstract, Heading1-Heading5, Paragraph, BlockQuote, ListItem, Table, Figure, Reference y PageBreak) no son un enum cerrado: conserva tipos personalizados seguros para JSON. No recategorices ni elimines contenido por palabras, URL, posición, puntuación o apariencia aislada.
+
+Cuando la entrada ya sea estructurada, conserva todos los bloques y todos sus campos, incluidos id, commentIds, metadata, presentation, sourceId y spec. Solo realiza cambios respaldados por el estilo IEEE o por la evidencia del documento. Usa metadata.role/semanticRole:"reference" para declarar explícitamente una fuente y metadata.role:"reference-heading" para su encabezado; no deduzcas esos roles mediante patrones. Para citas interoperables, usa metadata.sourceId único y metadata.presentation.citations con el texto literal y sus sourceIds.
+
+Devuelve estrictamente un único objeto JSON con la forma {"blocks":[{"type":"...","text":"...","metadata":{}}]}. No agregues explicaciones, prólogos ni cercas Markdown.`;
+
+const IEEE_EVALUATOR_INSTRUCTIONS = `Eres un verificador estructural IEEE. Audita el JSON del actor sin cambiar de estilo. Comprueba la integridad de todos los bloques y campos, los vínculos explícitos metadata.sourceId/metadata.presentation.citations, las citas numéricas y el orden de referencias por primera aparición. Conserva contenido sustantivo y tipos semánticos personalizados; no elimines, fusiones, reclasifiques ni reordenes por coincidencias superficiales. No inventes datos bibliográficos. Devuelve estrictamente el objeto JSON completo {"blocks":[...]} y nada más.`;
 
 type ApaBlock = {
     type: string;
     text: string;
     metadata: Record<string, unknown>;
     commentIds?: string[];
+    [key: string]: unknown;
 };
 
 type PendingComment = {
@@ -77,6 +97,8 @@ type CommentApplyResult = {
 
 type FormatApaRequest = {
     text?: string;
+    /** Existing structured canvas document.  When present it is authoritative. */
+    blocks?: unknown[];
     provider?: AiProviderId;
     apiKey?: string;
     githubToken?: string;
@@ -300,14 +322,9 @@ function normalizeBlockType(rawType: unknown, _text: string): string {
 }
 
 function normalizeBlockText(_type: string, text: string): string {
-    const normalized = text
-        .replace(/\r\n/g, '\n')
-        .replace(/<\/?(?:i|em|b|strong|u)\b[^>]*>/gi, '')
-        .replace(/[\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
-        .replace(/[ \t]+\n/g, '\n')
-        .trim();
-
-    return normalized;
+    // The model/user owns the literal.  This boundary validates transport
+    // shape only; it must not strip markup, Unicode spacing or edge whitespace.
+    return text;
 }
 
 function normalizeApaBlocks(blocks: unknown[]): ApaBlock[] {
@@ -334,7 +351,12 @@ function normalizeApaBlocks(blocks: unknown[]): ApaBlock[] {
         // por no tener text si el modelo proporcionó metadata estructurada.
         if (!text && !BLOCK_TYPES_ALLOWED_WITHOUT_TEXT.has(type) && !hasMetadataObject) continue;
 
-        normalizedBlocks.push({ type, text, metadata });
+        normalizedBlocks.push({
+            ...blockRecord,
+            type,
+            text,
+            metadata,
+        } as ApaBlock);
     }
 
     return normalizedBlocks;
@@ -346,6 +368,21 @@ function getReviewedBlocks(review: unknown): ApaBlock[] | null {
     }
 
     return normalizeApaBlocks((review as { blocks: unknown[] }).blocks);
+}
+
+function assertStructuredBlockPreservation(original: ApaBlock[], candidate: ApaBlock[], stage: string): void {
+    if (candidate.length < original.length) {
+        throw new Error(`${stage} omitió ${original.length - candidate.length} bloque(s) del documento estructurado.`);
+    }
+    const originalIds = original
+        .map(block => typeof block.id === 'string' ? block.id : '')
+        .filter(Boolean);
+    if (originalIds.length === 0) return;
+    const candidateIds = new Set(candidate.map(block => typeof block.id === 'string' ? block.id : '').filter(Boolean));
+    const missingIds = originalIds.filter(id => !candidateIds.has(id));
+    if (missingIds.length > 0) {
+        throw new Error(`${stage} perdió ${missingIds.length} id(s) de bloque; se rechazó la salida para evitar pérdida de contenido.`);
+    }
 }
 
 function _actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
@@ -365,6 +402,7 @@ function _actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
 export async function POST(req: Request) {
     const {
         text,
+        blocks: rawBlocks,
         provider = 'gemini-cli',
         apiKey,
         githubToken,
@@ -408,8 +446,9 @@ export async function POST(req: Request) {
     const aiReviewTimeoutMs = parsePositiveIntEnv('FORMAT_APA_AI_REVIEW_TIMEOUT_MS', 90_000);
     const crossrefTimeoutMs = parsePositiveIntEnv('FORMAT_APA_CROSSREF_TIMEOUT_MS', 20_000);
 
-    if (!text) {
-        return NextResponse.json({ error: 'Text is required' }, { status: 400 });
+    const structuredInputBlocks = Array.isArray(rawBlocks) ? normalizeApaBlocks(rawBlocks) : null;
+    if ((!text || !String(text).trim()) && (!structuredInputBlocks || structuredInputBlocks.length === 0)) {
+        return NextResponse.json({ error: 'Text or blocks are required' }, { status: 400 });
     }
 
     const stream = new ReadableStream({
@@ -420,16 +459,33 @@ export async function POST(req: Request) {
             };
 
             try {
-                sendEvent({ status: "Cortando documento en pedazos seguros..." });
+                sendEvent({ status: structuredInputBlocks
+                    ? 'Revisando el documento estructurado sin perder sus bloques...'
+                    : 'Cortando documento en pedazos seguros...' });
                 const effectiveChunkSize = (chunkSize === 3000 || chunkSize === 5000 || chunkSize === 7000) ? chunkSize : 3500;
-                const chunks = chunkText(normalizeListItems(text), effectiveChunkSize);
+                const chunks = structuredInputBlocks
+                    ? [JSON.stringify({ blocks: structuredInputBlocks })]
+                    : chunkText(normalizeListItems(String(text ?? '')), effectiveChunkSize);
                 let allBlocks: ApaBlock[] = [];
 
                 for (let i = 0; i < chunks.length; i++) {
                     const currentTextChunk = chunks[i];
 
                     // Generate hash for this specific chunk and the APA rules
-                    const chunkHash = generateHash(currentTextChunk, `${citationStyle}-actor-evaluator-v2`);
+                    const cacheContract = JSON.stringify({
+                        version: 'model-authoritative-v3',
+                        citationStyle,
+                        apaPaperType,
+                        evaluator: !disableEvaluator,
+                        provider,
+                        copilotModel,
+                        claudeCodeModel,
+                        codexModel,
+                        ollamaModelId,
+                        deepseekModel,
+                        structured: Boolean(structuredInputBlocks),
+                    });
+                    const chunkHash = generateHash(currentTextChunk, cacheContract);
                     const cachedResult = getFromCache(chunkHash);
 
                     if (Array.isArray(cachedResult)) {
@@ -440,17 +496,24 @@ export async function POST(req: Request) {
 
                     sendEvent({ status: `Analizando (Actor) parte ${i + 1} de ${chunks.length}...` });
 
-                    const actorSkill = findSkill('internal_structurer_actor');
+                    const activeStyleInstructions = citationStyle === 'apa7'
+                        ? citationStyleProfile.promptRules
+                        : IEEE_STYLE_INSTRUCTIONS;
+                    const actorInstructions = citationStyle === 'apa7'
+                        ? (findSkill('internal_structurer_actor')?.body ?? `Actúa como un editor experto en estilo ${citationStyleProfile.promptLabel}.`)
+                        : IEEE_STRUCTURER_INSTRUCTIONS;
                     const prompt = [
                         `Estilo bibliográfico activo: ${citationStyleProfile.label}`,
                         citationStyle === 'apa7' ? `Tipo de trabajo APA activo: ${apaPaperType === 'professional' ? 'profesional' : 'estudiante'}. Conserva o crea metadata.paperType con ese valor.` : '',
-                        citationStyleProfile.promptRules,
-                        actorSkill?.body ?? `Actúa como un editor experto en estilo ${citationStyleProfile.promptLabel}.`,
-                        `TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):` + '\n' + currentTextChunk,
+                        activeStyleInstructions,
+                        actorInstructions,
+                        structuredInputBlocks
+                            ? `DOCUMENTO ESTRUCTURADO AUTORITATIVO (PARTE ${i + 1} DE ${chunks.length}):\nConserva todos los bloques y todos sus campos (incluidos id, commentIds, metadata, presentation, sourceId, spec y tipos personalizados) salvo cambios que tú decidas necesarios para el estilo activo. No reconstruyas el documento desde texto plano.\n${currentTextChunk}`
+                            : `TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):\n${currentTextChunk}`,
                     ].join('\n\n');
 
                     const rawActorResult = await invokeModel(
-                        `Eres un editor estructural experto en estilo ${citationStyleProfile.promptLabel}. ${citationStyleProfile.promptRules} Detecta la estructura académica real del documento, pero conserva índices, tablas de contenido y cualquier otro contenido sustantivo salvo que el usuario pida retirarlos. No devuelvas HTML residual ni encabezados duplicados; responde estrictamente y solamente con un objeto JSON. No reescribas, resumas, elimines ni reordenes el cuerpo del documento salvo limpieza mínima de ruido inequívoco o la corrección específica solicitada; tu trabajo es separar la estructura y preservar el contenido y sus metadatos. Si existe portada, conserva todos sus datos visibles dentro de un único TitlePage cuando ese bloque sea semánticamente adecuado; no inventes campos ni clasifiques al docente como autor. ${PRESENTATION_JSON_INSTRUCTIONS} ${citationStyle === 'apa7' ? REFERENCE_TYPE_INSTRUCTIONS : 'Para IEEE, cuando el modelo haya declarado referencias explícitas, usa citas numéricas [n] y presentación numerada si corresponde. Una referencia puede conservar cualquier tipo visual con metadata.role/semanticRole:"reference"; no la reetiquetes por palabras, URL, posición o puntuación.'}`,
+                        `Eres un editor estructural experto en estilo ${citationStyleProfile.promptLabel}. ${activeStyleInstructions} Detecta la estructura académica real del documento, pero conserva índices, tablas de contenido y cualquier otro contenido sustantivo salvo que el usuario pida retirarlos. No devuelvas HTML residual ni encabezados duplicados; responde estrictamente y solamente con un objeto JSON. No reescribas, resumas, elimines ni reordenes el cuerpo del documento salvo limpieza mínima de ruido inequívoco o la corrección específica solicitada; tu trabajo es separar la estructura y preservar el contenido y sus metadatos. Si existe portada, conserva todos sus datos visibles dentro de un único TitlePage cuando ese bloque sea semánticamente adecuado; no inventes campos ni clasifiques al docente como autor. ${PRESENTATION_JSON_INSTRUCTIONS} ${citationStyle === 'apa7' ? REFERENCE_TYPE_INSTRUCTIONS : 'Cuando el modelo haya declarado referencias explícitas, usa citas numéricas y presentación numerada si corresponde. Una referencia puede conservar cualquier tipo visual con metadata.role/semanticRole:"reference"; no la reetiquetes por palabras, URL, posición o puntuación.'}`,
                         prompt,
                         provider,
                         apiKey,
@@ -478,12 +541,15 @@ export async function POST(req: Request) {
                     let actorBlocks = null;
                     try {
                         actorBlocks = parseBlocksJson(rawActorResult);
+                        if (structuredInputBlocks) {
+                            assertStructuredBlockPreservation(structuredInputBlocks, actorBlocks, 'El actor');
+                        }
                     } catch (e) {
                         console.error("Failed to parse Actor JSON at chunk " + i, {
                             error: e instanceof Error ? e.message : String(e),
                             preview: rawActorResult.slice(0, 400),
                         });
-                        continue;
+                        throw new Error(`El modelo no devolvió JSON válido para la parte ${i + 1}; no se aplicó ningún resultado parcial.`);
                     }
 
                     if (actorBlocks) {
@@ -492,15 +558,17 @@ export async function POST(req: Request) {
                         if (shouldRunEvaluator) {
                             sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
                             try {
-                                const evaluatorSkill = findSkill('internal_structurer_evaluator');
+                                const evaluatorSkill = citationStyle === 'apa7'
+                                    ? findSkill('internal_structurer_evaluator')
+                                    : undefined;
                                 const verificationPrompt = `${citationStyle === 'apa7'
                                     ? (evaluatorSkill?.body ?? 'Eres un verificador estricto de APA 7.')
-                                    : 'Eres un verificador estricto de IEEE genérico. Comprueba bloques, citas numéricas entre corchetes y referencias en orden de primera aparición. No apliques reglas APA.'}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
+                                    : IEEE_EVALUATOR_INSTRUCTIONS}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
                                 const verificationResult = await invokeModel(
                                     citationStyle === 'apa7'
                                         ? `Eres un Agente Verificador APA cuidadoso. Corrige solo ruido estructural inequívoco, HTML residual o duplicados exactos; conserva índices, tablas de contenido y todo contenido sustantivo. Responde solamente con el objeto JSON auditado. No reescribas, resumas, elimines ni reordenes el cuerpo salvo para la corrección específica solicitada. Si hay TitlePage, verifica sus datos sin inventar campos. Para cada referencia explícitamente declarada, conserva el tipo visual y verifica metadata.type compatible con Word APA 7 solo cuando exista. ${PRESENTATION_JSON_INSTRUCTIONS} ${REFERENCE_TYPE_INSTRUCTIONS}`
-                                        : 'Eres un Agente Verificador IEEE cuidadoso. Corrige solo ruido estructural inequívoco, HTML residual o duplicados exactos; conserva índices, tablas de contenido y todo contenido sustantivo. Responde solamente con el objeto JSON auditado. No reescribas, resumas, elimines ni reordenes el cuerpo salvo para la corrección solicitada. Usa citas numéricas [n] y referencias numeradas solo cuando el documento y la petición lo requieran. No conviertas el documento a APA ni ordenes referencias alfabéticamente.',
+                                        : IEEE_EVALUATOR_INSTRUCTIONS,
                                     verificationPrompt,
                                     provider,
                                     apiKey,
@@ -524,8 +592,9 @@ export async function POST(req: Request) {
                                     ollamaModelId,
                                     deepseekModel,
                                 );
-
-                                verifiedBlocksForChunk = parseBlocksJson(verificationResult);
+                                const evaluatedBlocks = parseBlocksJson(verificationResult);
+                                assertStructuredBlockPreservation(actorBlocks, evaluatedBlocks, 'El evaluador');
+                                verifiedBlocksForChunk = evaluatedBlocks;
                             } catch (e) {
                                 // Fallback to actor blocks if verification fails
                                 warn('Failed to parse Evaluator JSON during format-apa, using actor blocks:', e);
@@ -548,21 +617,33 @@ export async function POST(req: Request) {
 
                 const referencesCount = allBlocks.filter(isReferenceSemanticBlock).length;
                 let finalBlocks = allBlocks;
+                let referenceLookupContext = '';
 
                 if (referencesCount > 0) {
                     if (!disableEnrichment) {
-                        sendEvent({ status: `Enriqueciendo ${referencesCount} citas con CrossRef...` });
-                        finalBlocks = await withTimeout(
-                            () => Promise.all(allBlocks.map(async (block) => {
-                                if (isReferenceSemanticBlock(block) && block.metadata) {
-                                    return { ...block, metadata: await enrichReference(block.metadata) };
-                                }
-                                return block;
-                            })),
-                            crossrefTimeoutMs,
-                            'Enriquecimiento CrossRef',
-                        );
-                        finalBlocks = normalizeApaBlocks(finalBlocks);
+                        sendEvent({ status: `Consultando CrossRef como evidencia para ${referencesCount} referencias...` });
+                        try {
+                            const evidence = await withTimeout(
+                                () => Promise.all(finalBlocks.map(async (block, blockIndex) => {
+                                    if (!isReferenceSemanticBlock(block) || !block.metadata) return null;
+                                    const suggestedMetadata = await enrichReference(block.metadata);
+                                    return {
+                                        blockIndex,
+                                        originalMetadata: block.metadata,
+                                        suggestedMetadata,
+                                    };
+                                })),
+                                crossrefTimeoutMs,
+                                'Consulta CrossRef',
+                            );
+                            referenceLookupContext = [
+                                'EVIDENCIA EXTERNA CANDIDATA DE CROSSREF (NO APLICADA POR EL RUNTIME):',
+                                'Evalúa cada sugerencia y úsala solo si coincide semánticamente con la referencia original.',
+                                JSON.stringify(evidence.filter(Boolean)),
+                            ].join('\n');
+                        } catch (crossrefError) {
+                            warn('CrossRef evidence lookup failed during format-apa; original metadata preserved:', crossrefError);
+                        }
                     } else {
                         log('Skipping CrossRef enrichment as requested (disableEnrichment: true)');
                     }
@@ -595,6 +676,7 @@ export async function POST(req: Request) {
                                     deepseekModel,
                                     citationStyle,
                                     signal,
+                                    lookupContext: referenceLookupContext,
                                     userMessage: (disableEnrichment ? 'REGLA CRÃTICA: NO busques en internet ni en CrossRef; usa SOLO el texto proporcionado para corregir. ' : '') +
                                         `Revisa y corrige la lista final de referencias del documento para que quede consistente con ${citationStyleProfile.label} y con metadatos internos confiables.`,
                                 }),
@@ -718,7 +800,9 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                         if (start !== -1 && end > start) {
                             const parsed = JSON.parse(jsonrepair(cleaned.slice(start, end + 1))) as CommentApplyResult;
                             if (Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
-                                finalBlocks = normalizeApaBlocks(parsed.blocks);
+                                const commentBlocks = normalizeApaBlocks(parsed.blocks);
+                                assertStructuredBlockPreservation(finalBlocks, commentBlocks, 'La corrección de comentarios');
+                                finalBlocks = commentBlocks;
                             }
                             if (Array.isArray(parsed.resolved_comment_ids)) {
                                 resolvedCommentIds = parsed.resolved_comment_ids.map(String);

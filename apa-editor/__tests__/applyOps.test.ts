@@ -651,11 +651,11 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
         expect(result.blocks[2].text).toBe('Referencias');
     });
 
-    it('sort_references ordena alfabeticamente la bibliografia conservando los bloques originales', async () => {
+    it('sort_references aplica literalmente el orden completo de sourceIds elegido por el modelo', async () => {
         const { applyOps } = await import('../src/app/api/chat-edit/route');
-        const zeta = { type: 'Reference', text: 'Zapata, A. (2024). Fuente Z. https://example.com/z' };
-        const camara = { type: 'Reference', text: 'Cámara de Comercio. (2023). Informe. https://example.com/c' };
-        const alvarez = { type: 'Reference', text: 'Álvarez, B. (2022). Fuente A. https://example.com/a' };
+        const zeta = { type: 'Reference', text: 'Zapata, A. (2024). Fuente Z.', metadata: { sourceId: 'zeta' } };
+        const camara = { type: 'Reference', text: 'Cámara de Comercio. (2023). Informe.', metadata: { sourceId: 'camara' } };
+        const alvarez = { type: 'Reference', text: 'Álvarez, B. (2022). Fuente A.', metadata: { sourceId: 'alvarez' } };
         const original = [
             { type: 'Heading1', text: 'Referencias' },
             zeta,
@@ -663,14 +663,78 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
             alvarez,
         ];
 
-        const result = applyOps(original, [{ op: 'sort_references' }]);
+        // Deliberadamente no es un orden alfabetico: el runtime debe interpretar,
+        // no reemplazar, la decision expresa del modelo.
+        const result = applyOps(original, [{
+            op: 'sort_references',
+            sourceIds: ['camara', 'zeta', 'alvarez'],
+        }]);
 
         expect(result.appliedCount).toBe(1);
         expect(result.results[0]).toMatchObject({ op: 'sort_references', status: 'applied' });
-        expect(result.blocks.slice(1)).toEqual([alvarez, camara, zeta]);
-        expect(result.blocks[1]).toBe(alvarez);
-        expect(result.blocks[2]).toBe(camara);
-        expect(result.blocks[3]).toBe(zeta);
+        expect(result.blocks.slice(1)).toEqual([camara, zeta, alvarez]);
+        expect(result.blocks[1]).toBe(camara);
+        expect(result.blocks[2]).toBe(zeta);
+        expect(result.blocks[3]).toBe(alvarez);
+    });
+
+    it('sort_references acepta una permutacion completa de indices sin inferir otra regla', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const first = { type: 'Reference', text: '[9] Referencia Z.' };
+        const middle = { type: 'Reference', text: '[2] Referencia A.' };
+        const last = { type: 'Reference', text: '[7] Referencia M.' };
+        const original = [
+            { type: 'Heading1', text: 'Sources' },
+            first,
+            { type: 'Paragraph', text: 'Separador declarado por el modelo.' },
+            middle,
+            last,
+        ];
+
+        const result = applyOps(original, [{ op: 'sort_references', indices: [4, 1, 3] }]);
+
+        expect(result.appliedCount).toBe(1);
+        expect(result.blocks[1]).toBe(last);
+        expect(result.blocks[2]).toBe(original[2]);
+        expect(result.blocks[3]).toBe(first);
+        expect(result.blocks[4]).toBe(middle);
+    });
+
+    it('sort_references legacy sin orden explicito falla cerrado y conserva el documento', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Reference', text: 'Z.' },
+            { type: 'Reference', text: 'A.' },
+        ];
+
+        const result = applyOps(original, [{ op: 'sort_references' }]);
+
+        expect(result.blocks).toEqual(original);
+        expect(result.appliedCount).toBe(0);
+        expect(result.results[0]).toMatchObject({ op: 'sort_references', status: 'failed' });
+        expect(result.results[0].message).toContain('exactamente uno de sourceIds o indices');
+    });
+
+    it('sort_references rechaza ordenes parciales, duplicadas o desconocidas', async () => {
+        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const original = [
+            { type: 'Reference', text: 'Uno.', metadata: { sourceId: 'one' } },
+            { type: 'Reference', text: 'Dos.', metadata: { sourceId: 'two' } },
+            { type: 'Reference', text: 'Tres.', metadata: { sourceId: 'three' } },
+        ];
+
+        for (const op of [
+            { op: 'sort_references', sourceIds: ['two', 'one'] },
+            { op: 'sort_references', sourceIds: ['two', 'two', 'three'] },
+            { op: 'sort_references', sourceIds: ['two', 'unknown', 'one'] },
+            { op: 'sort_references', indices: [2, 2, 0] },
+            { op: 'sort_references', sourceIds: ['three', 'two', 'one'], indices: [2, 1, 0] },
+        ]) {
+            const result = applyOps(original, [op]);
+            expect(result.blocks).toEqual(original);
+            expect(result.appliedCount).toBe(0);
+            expect(result.results[0]?.status).toBe('failed');
+        }
     });
 
     it('move_section mueve una sección completa antes de otro heading', async () => {

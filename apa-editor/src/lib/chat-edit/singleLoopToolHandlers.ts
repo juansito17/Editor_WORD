@@ -22,6 +22,7 @@ import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { resolveOpsAreSequential } from './opsContract';
 
 export type SingleLoopEditDocumentResult = {
     blocks: any[];
@@ -76,7 +77,7 @@ export function handleSingleLoopEditDocument(params: {
         };
     }
 
-    const applyResult = applyOps(params.blocks, rawOps, params.callArgs?.ops_are_sequential === true);
+    const applyResult = applyOps(params.blocks, rawOps, resolveOpsAreSequential(params.callArgs));
     const changedUnits = applyResult.appliedCount ?? 0;
     const appliedOps = countAppliedOpsForDisplay(rawOps.length, changedUnits, applyResult.warnings);
     const structuredResults = formatApplyOpResults(applyResult.results);

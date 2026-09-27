@@ -5,6 +5,7 @@ import { applyOps } from '@/lib/document-ops/applyOps';
 import { isDangerouslyPartialLegacyBlocks } from './responseFormatting';
 import { detectRiskyDeleteInsertRewrite } from './toolStepPresentation';
 import { resolveImageTokens } from './blockImageTokens';
+import { resolveOpsAreSequential } from './opsContract';
 
 export type LegacyFinalBlocksHandlingResult =
     | { action: 'retry'; retryGenContext: string }
@@ -107,7 +108,7 @@ export async function handleLegacyFinalBlocks(params: {
         if (params.sessionId && Array.isArray(params.blocks) && params.blocks.length > 0) {
             snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
         }
-        const opsResult = applyOps(params.blocks ?? [], params.parsed.ops, params.parsed.ops_are_sequential === true);
+        const opsResult = applyOps(params.blocks ?? [], params.parsed.ops, resolveOpsAreSequential(params.parsed));
         finalBlocks = opsResult.blocks;
         opsWarnings = opsResult.warnings;
 

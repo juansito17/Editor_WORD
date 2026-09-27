@@ -12,6 +12,7 @@ import type { CodexNativeWebSearchCitation } from '@/lib/llm/providers/codex/age
 import { extractJsonObject, robustJsonParse } from '@/lib/jsonUtils';
 import { recoverJsonFromFinalText, splitFinalResponse } from './finalResponseParsing';
 import { runEditLoop, type RunEditLoopParams, type RunEditLoopResult } from './editLoopRunner';
+import { resolveOpsAreSequential } from './opsContract';
 
 export function formatSingleLoopExplanationText(explanationText: string, reviewOnly: boolean): string {
     if (!explanationText) return explanationText;
@@ -331,6 +332,26 @@ function finalTextReportsPendingWork(text: string): boolean {
     }
 }
 
+export function replaceSectionInDocument(
+    documentBlocks: any[],
+    sectionInfo: SectionInfo,
+    replacementBlocks: any[],
+): any[] | null {
+    const { start, end } = sectionInfo;
+    const validRange = Number.isInteger(start)
+        && Number.isInteger(end)
+        && start >= 0
+        && end >= start
+        && end < documentBlocks.length;
+    if (!validRange) return null;
+
+    return [
+        ...documentBlocks.slice(0, start),
+        ...replacementBlocks,
+        ...documentBlocks.slice(end + 1),
+    ];
+}
+
 export async function handleSingleLoopParsedFinalResponse(params: {
     provider?: string;
     parsed: any;
@@ -379,7 +400,7 @@ export async function handleSingleLoopParsedFinalResponse(params: {
     let opsWarnings: string[] = [];
     let appliedOpsCount = 0;
 
-    if (Array.isArray(parsed.ops) && parsed.ops.length > 0 && !params.sectionInfo) {
+    if (Array.isArray(parsed.ops) && parsed.ops.length > 0) {
         const riskyRewrite = detectRiskyDeleteInsertRewrite(parsed.ops);
         if (riskyRewrite) {
             opsWarnings.push(riskyRewrite);
@@ -387,26 +408,50 @@ export async function handleSingleLoopParsedFinalResponse(params: {
             if (params.sessionId && Array.isArray(params.blocks) && params.blocks.length > 0) {
                 snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
             }
-            const opsResult = applyOps(params.blocks, parsed.ops, parsed.ops_are_sequential === true);
-            finalBlocks = opsResult.blocks;
+            // A section prompt exposes only sectionInfo.section. Therefore any
+            // terminal ops are interpreted against that local snapshot, never
+            // against coincidentally matching indices in the full document.
+            const operationBase = params.sectionInfo?.section ?? params.blocks;
+            const opsResult = applyOps(operationBase, parsed.ops, resolveOpsAreSequential(parsed));
             opsWarnings = opsResult.warnings;
-            appliedOpsCount = opsResult.appliedCount ?? 0;
+            if (params.sectionInfo) {
+                const mergedBlocks = replaceSectionInDocument(params.blocks, params.sectionInfo, opsResult.blocks);
+                if (mergedBlocks) {
+                    finalBlocks = mergedBlocks;
+                    appliedOpsCount = opsResult.appliedCount ?? 0;
+                } else {
+                    finalBlocks = params.blocks;
+                    opsWarnings.push('No se aplicaron las ops de sección porque el rango aislado ya no es válido.');
+                }
+            } else {
+                finalBlocks = opsResult.blocks;
+                appliedOpsCount = opsResult.appliedCount ?? 0;
+            }
             if (opsWarnings.length > 0) {
                 warn(`[single-loop] ops warnings: ${opsWarnings.join('; ')}`);
                 params.loopCompletionWarnings.push(`Ops no aplicadas:\n${opsWarnings.map((warning: string) => `- ${warning}`).join('\n')}`);
             }
         }
     } else if (Array.isArray(parsed.blocks)) {
-        const dangerouslyPartial = params.hasDocument
-            && !params.sectionInfo
-            && isDangerouslyPartialLegacyBlocks(params.blocks, parsed.blocks, parsed.replace_document);
-        if (dangerouslyPartial) {
-            finalBlocks = params.blocks;
-            params.loopCompletionWarnings.push(
-                `Salida parcial bloqueada: el modelo devolvio ${parsed.blocks.length}/${params.blocks.length} bloques sin replace_document:true.`,
-            );
+        if (params.sectionInfo) {
+            const mergedBlocks = replaceSectionInDocument(params.blocks, params.sectionInfo, parsed.blocks);
+            if (mergedBlocks) {
+                finalBlocks = mergedBlocks;
+            } else {
+                finalBlocks = params.blocks;
+                params.loopCompletionWarnings.push('Salida de sección bloqueada: el rango aislado ya no es válido.');
+            }
         } else {
-            finalBlocks = parsed.blocks;
+            const dangerouslyPartial = params.hasDocument
+                && isDangerouslyPartialLegacyBlocks(params.blocks, parsed.blocks, parsed.replace_document);
+            if (dangerouslyPartial) {
+                finalBlocks = params.blocks;
+                params.loopCompletionWarnings.push(
+                    `Salida parcial bloqueada: el modelo devolvio ${parsed.blocks.length}/${params.blocks.length} bloques sin replace_document:true.`,
+                );
+            } else {
+                finalBlocks = parsed.blocks;
+            }
         }
     } else if ((params.hasDocument || params.blocksModifiedByTools) && (params.blocksModifiedByTools || params.reviewOnly)) {
         finalBlocks = params.blocks;

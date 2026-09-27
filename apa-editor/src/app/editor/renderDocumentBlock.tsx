@@ -9,6 +9,8 @@ import {
   resolveAppendixPresentation,
   resolveCaptionPresentation,
   resolveDocumentPresentation,
+  resolveImageAlternativeText,
+  resolveInlineHeadingPresentation,
   resolveNavigationInstruction,
   resolveNavigationTitle,
   resolveNotePresentation,
@@ -234,13 +236,25 @@ export function renderDocumentBlock({
   const isIeee = citationStyle === 'ieee';
   const isProfessionalApa = !isIeee && apaPaperType === 'professional';
   const presentationContext = resolveDocumentPresentation(allBlocks);
+  const declaredFontFamily = presentationContext.typography.fontFamily ?? presentationContext.word.fontFamily;
+  const fontFamily = typeof declaredFontFamily === 'string' && declaredFontFamily.trim().length > 0
+    ? declaredFontFamily
+    : "'Times New Roman', 'Times', serif";
+  const declaredFontSize = Number(presentationContext.typography.fontSizePt ?? presentationContext.word.fontSizePt);
+  const fontSizePt = Number.isFinite(declaredFontSize) && declaredFontSize >= 6 && declaredFontSize <= 72
+    ? declaredFontSize
+    : (isIeee ? 10 : 12);
+  const declaredLineHeight = Number(presentationContext.typography.lineHeight ?? presentationContext.word.lineHeight);
+  const lineHeight = Number.isFinite(declaredLineHeight) && declaredLineHeight >= 0.8 && declaredLineHeight <= 4
+    ? declaredLineHeight
+    : (isIeee ? 1.2 : 2);
   const ri = (text: string) =>
     diffPrevText !== undefined ? renderInlineWithDiff(text, diffPrevText) : renderInline(text);
 
   const base: React.CSSProperties = {
-    fontFamily: "'Times New Roman', 'Times', serif",
-    fontSize: isIeee ? '10pt' : '12pt',
-    lineHeight: isIeee ? '1.2' : '2',
+    fontFamily,
+    fontSize: `${fontSizePt}pt`,
+    lineHeight,
     marginTop: 0,
     marginRight: 0,
     marginBottom: 0,
@@ -420,6 +434,15 @@ export function renderDocumentBlock({
         </p>
       );
     case 'Heading4': {
+      const inlineHeading = resolveInlineHeadingPresentation(block);
+      if (inlineHeading.declared) {
+        return (
+          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
+            <span style={{ fontWeight: 'bold' }}>{ri(inlineHeading.heading)}</span>
+            {ri(`${inlineHeading.separator}${inlineHeading.text}`)}
+          </p>
+        );
+      }
       const dot = block.text?.indexOf('. ');
       if (dot > -1) {
         return (
@@ -436,6 +459,17 @@ export function renderDocumentBlock({
       );
     }
     case 'Heading5': {
+      const inlineHeading = resolveInlineHeadingPresentation(block);
+      if (inlineHeading.declared) {
+        return (
+          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
+            <span style={{ fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic' }}>
+              {ri(inlineHeading.heading)}
+            </span>
+            {ri(`${inlineHeading.separator}${inlineHeading.text}`)}
+          </p>
+        );
+      }
       const dot = block.text?.indexOf('. ');
       if (dot > -1) {
         return (
@@ -501,9 +535,15 @@ export function renderDocumentBlock({
       const tocLabel = resolveNavigationTitle(block, presentationContext, 'tableOfContents');
       const tocInstruction = resolveNavigationInstruction(block, 'tableOfContents');
       const headingTypes = ['Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'];
+      const getTocEntryText = (entry: any): string => {
+        const inlineHeading = resolveInlineHeadingPresentation(entry);
+        return inlineHeading.declared
+          ? `${inlineHeading.heading}${inlineHeading.separator}${inlineHeading.text}`
+          : String(entry?.text ?? '');
+      };
       const tocEntries = allBlocks
-        .map((entry, entryIdx) => ({ block: entry, idx: entryIdx }))
-        .filter(({ block: entry }) => headingTypes.includes(entry?.type) && entry?.text?.trim());
+        .map((entry, entryIdx) => ({ block: entry, idx: entryIdx, text: getTocEntryText(entry) }))
+        .filter(({ block: entry, text: entryText }) => headingTypes.includes(entry?.type) && entryText.trim());
 
       const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
       const blockToPage: Record<number, number> = {};
@@ -540,7 +580,7 @@ export function renderDocumentBlock({
               {tocInstruction}
             </p>
           ) : tocEntries.length > 0 ? (
-            tocEntries.map(({ block: entry, idx: entryIdx }, entryIndex) => {
+            tocEntries.map(({ block: entry, idx: entryIdx, text: entryText }, entryIndex) => {
               const pageNum = blockToPage[entryIdx];
               const leftPad = indentPx[entry.type] ?? 0;
               return (
@@ -587,7 +627,7 @@ export function renderDocumentBlock({
                       paddingRight: '2px',
                     }}
                   >
-                    {entry.text.trim()}
+                    {entryText.trim()}
                   </span>
                 </div>
               );
@@ -834,8 +874,8 @@ export function renderDocumentBlock({
         </div>
       );
     case 'Reference': {
-      const referenceWarnings = getReferenceCanvasWarnings({ ...(block.metadata ?? {}), text: block.text }, citationStyle);
       const displayText = resolveReferencePresentationText(block);
+      const referenceWarnings = getReferenceCanvasWarnings({ ...(block.metadata ?? {}), text: displayText }, citationStyle);
 
       return (
         <div key={index}>
@@ -1050,6 +1090,7 @@ export function renderDocumentBlock({
         .filter(candidate => candidate?.type === 'Figure').length;
       const caption = resolveCaptionPresentation(block, presentationContext, 'figure', figureOrdinal);
       const note = resolveNotePresentation(block, presentationContext);
+      const alternativeText = resolveImageAlternativeText(block);
       const errorText = String(metadata.error ?? metadata.presentation?.errorText ?? '').trim();
       const isErrorFigure = metadata.src == null && Boolean(errorText);
       const captionPosition = caption.position === 'below' ? 'below' : 'above';
@@ -1065,7 +1106,7 @@ export function renderDocumentBlock({
           {metadata.src ? (
             <Image
               src={metadata.src}
-              alt={String(metadata.altText ?? caption.title ?? '')}
+              alt={alternativeText.description || alternativeText.title || caption.title || ''}
               width={PAGE_CONTENT_WIDTH}
               height={351}
               unoptimized
@@ -1138,34 +1179,6 @@ export function renderDocumentBlock({
     }
     case 'Paragraph':
     default: {
-      const parsedTable = parsePipeTableRows(String(block.text ?? ''));
-      if (parsedTable) {
-        return renderDocumentBlock({
-          block: { ...block, type: 'Table', text: String(block.text ?? '') },
-          index,
-          allBlocks,
-          blockHeights,
-          tableNum,
-          citationStyle,
-        });
-      }
-
-      const inlineBullets = block.text
-        ?.split(/\s*•s*/)
-        .filter((item: string) => item.trim());
-      if (inlineBullets && inlineBullets.length > 1) {
-        return (
-          <div key={index}>
-            {inlineBullets.map((item: string, itemIndex: number) => (
-              <div key={itemIndex} style={{ ...base, display: 'flex', paddingLeft: '0.5in' }}>
-                <span style={{ marginRight: '0.3em', flexShrink: 0 }}>&bull;</span>
-                <span>{item}</span>
-              </div>
-            ))}
-          </div>
-        );
-      }
-
       return (
         <p key={index} style={{ ...base, textAlign: isIeee ? 'justify' : 'left', textIndent: isIeee || block._isContinuation ? 0 : '0.5in' }}>
           {ri(block.text)}

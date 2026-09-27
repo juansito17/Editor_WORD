@@ -266,7 +266,7 @@
     },
     {
         "name": "edit_document",
-        "description": "Herramienta principal para aplicar cambios estructurados a cualquier tipo visual de bloque elegido por el modelo. El contrato acepta tipos semánticos personalizados y metadata arbitraria segura; el runtime no infiere el rol de un bloque por sus palabras, URL, posición o puntuación. Si el modelo decide que un bloque es bibliográfico, puede usar el tipo legacy \"Reference\" o declarar metadata.role/metadata.semanticRole:\"reference\" sin cambiar su tipo visual.\n\nOPERACIONES DISPONIBLES:\n1. INSERTAR: {\"op\":\"insert\",\"after\":<índice>,\"block\":{\"type\":\"<tipo>\",\"text\":\"<contenido>\",\"metadata\":{...}}}; after=-1 inserta al inicio.\n2. ELIMINAR: {\"op\":\"delete\",\"index\":<índice>}.\n3. MODIFICAR: {\"op\":\"modify\",\"index\":<índice>,\"block\":{...bloque completo...}}.\n4. REEMPLAZAR BLOQUE: {\"op\":\"replace_text\",\"search\":\"frase exacta\",\"block\":{...}}.\n5. PARCHE: {\"op\":\"patch_text\",\"index\":<índice>,\"search\":\"frase exacta\",\"replace\":\"texto\"}.\n6. PARCHE POR TIPO VISUAL: {\"op\":\"patch_text_all\",\"type\":\"<tipo>\",\"search\":\"frase exacta\",\"replace\":\"texto\"}.\n7. MOVER: {\"op\":\"move\",\"from\":<índice>,\"to\":<índice>}.\n8. ORDENAR REFERENCIAS DECLARADAS: {\"op\":\"sort_references\"}; úsala solo si el modelo decide que el orden debe cambiar según el formato activo o la solicitud.\n9. SECCIONES: move_section, delete_section, insert_before_section e insert_after_section usan el texto exacto del heading y respetan la ubicación explícita decidida por el modelo.\n\nREGLAS TÉCNICAS: los índices son 0-based; agrupa operaciones relacionadas; usa ops_are_sequential:true si una operación depende de otra; copia texto exacto con read_blocks antes de usar search/oldText. Una posible duplicación o ausencia de URL/DOI es una advertencia para revisar, no una prohibición automática.",
+        "description": "Herramienta principal para aplicar cambios estructurados a cualquier tipo visual de bloque elegido por el modelo. El contrato acepta tipos semánticos personalizados y metadata arbitraria segura; el runtime no infiere el rol de un bloque por sus palabras, URL, posición o puntuación. Si el modelo decide que un bloque es bibliográfico, puede usar el tipo legacy \"Reference\" o declarar metadata.role/metadata.semanticRole:\"reference\" sin cambiar su tipo visual.\n\nOPERACIONES DISPONIBLES:\n1. INSERTAR: {\"op\":\"insert\",\"after\":<índice>,\"block\":{\"type\":\"<tipo>\",\"text\":\"<contenido>\",\"metadata\":{...}}}; after=-1 inserta al inicio.\n2. ELIMINAR: {\"op\":\"delete\",\"index\":<índice>}.\n3. MODIFICAR: {\"op\":\"modify\",\"index\":<índice>,\"block\":{...bloque completo...}}.\n4. REEMPLAZAR BLOQUE: {\"op\":\"replace_text\",\"search\":\"frase exacta\",\"block\":{...}}.\n5. PARCHE: {\"op\":\"patch_text\",\"index\":<índice>,\"search\":\"frase exacta\",\"replace\":\"texto\"}.\n6. PARCHE POR TIPO VISUAL: {\"op\":\"patch_text_all\",\"type\":\"<tipo>\",\"search\":\"frase exacta\",\"replace\":\"texto\"}.\n7. MOVER: {\"op\":\"move\",\"from\":<índice>,\"to\":<índice>}.\n8. ORDENAR REFERENCIAS DECLARADAS: el modelo debe enviar el orden completo y literal mediante exactamente uno de {\"op\":\"sort_references\",\"sourceIds\":[\"id-2\",\"id-1\"]} o {\"op\":\"sort_references\",\"indices\":[5,4]}. Los valores deben ser una permutación exacta de todas las referencias declaradas; el runtime nunca calcula orden alfabético, numérico ni por primera aparición. Una llamada sin orden explícito falla sin cambiar el documento.\n9. SECCIONES: move_section, delete_section, insert_before_section e insert_after_section usan el texto exacto del heading y respetan la ubicación explícita decidida por el modelo.\n\nREGLAS TÉCNICAS: los índices son 0-based; agrupa operaciones relacionadas; usa el campo raíz ops_are_sequential:true si una operación depende de otra; copia texto exacto con read_blocks antes de usar search/oldText. Una posible duplicación o ausencia de URL/DOI es una advertencia para revisar, no una prohibición automática.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -284,6 +284,16 @@
                             "after": { "type": "integer", "description": "Índice después del cual insertar. -1 para inicio." },
                             "from": { "type": "integer", "description": "Índice origen para move" },
                             "to": { "type": "integer", "description": "Índice destino para move" },
+                            "sourceIds": {
+                                "type": "array",
+                                "description": "Orden completo y literal para sort_references usando metadata.sourceId. Debe contener una permutación exacta, sin faltantes ni duplicados, de todas las referencias declaradas.",
+                                "items": { "type": "string" }
+                            },
+                            "indices": {
+                                "type": "array",
+                                "description": "Orden completo y literal para sort_references usando índices 0-based. Debe contener una permutación exacta, sin faltantes ni duplicados, de todos los índices de referencia. También delimita el alcance de normalize_decimal_commas cuando esa operación lo declara.",
+                                "items": { "type": "integer" }
+                            },
                             "search": { "type": "string", "description": "Texto exacto a buscar en el bloque (para replace_text/patch_text/patch_text_all)" },
                             "replace": { "type": "string", "description": "Texto de reemplazo (para patch_text/patch_text_all)" },
                             "type": { "type": "string", "description": "Tipo de bloque (para patch_text_all)" },
@@ -309,10 +319,13 @@
                             },
                             "oldText": { "type": "string", "description": "Alias para search (replace_text legacy)" },
                             "newText": { "type": "string", "description": "Alias para replace (replace_text legacy)" },
-                            "ops_are_sequential": { "type": "boolean", "description": "Poner true si las operaciones dependen del orden (ej: delete+moves)." },
                             "expect_type": { "type": "string", "description": "Tipo esperado del bloque (modify). Si no coincide, se omite." }
                         }
                     }
+                },
+                "ops_are_sequential": {
+                    "type": "boolean",
+                    "description": "Poner true cuando los índices de una operación se calculan sobre el resultado de las operaciones anteriores. Si se omite, todos los índices se interpretan contra el snapshot original leído por el modelo."
                 }
             },
             "required": ["ops"]

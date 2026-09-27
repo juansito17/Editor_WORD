@@ -1,12 +1,11 @@
 import { jsonrepair } from 'jsonrepair';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { findSkill } from '@/lib/skills';
-import { correctInTextCitations } from '@/lib/citationCorrection';
-import { convertUnambiguousAuthorDateCitations, correctIeeeInTextCitations } from '@/lib/ieeeReferences';
 import { createProvider } from '@/lib/llm/factory';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
 import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { resolveCitationPresentation } from '@/lib/modelPresentation';
 
 export const GEMINI_MODEL_OPTIONS: GeminiRestModelId[] = [...GEMINI_REST_MODEL_OPTIONS];
 
@@ -16,6 +15,9 @@ type CitationTextBlock = {
     blockIndex: number;
     type: string;
     text: string;
+    editable: boolean;
+    supplementalText?: Array<{ path: string; text: string }>;
+    citationPresentation: ReturnType<typeof resolveCitationPresentation>;
 };
 
 type CitationReferenceBlock = {
@@ -117,6 +119,26 @@ function removesApaYearSuffix(previousText: string, nextText: string): boolean {
     });
 }
 
+/**
+ * A declared citation presentation is an explicit model contract. Citation
+ * correction only returns a replacement string, so it cannot also repair
+ * stale spans. Accept the replacement only when that contract remains valid;
+ * an explicit empty array deliberately protects the whole literal block from
+ * citation guessing or rewriting.
+ */
+function preservesDeclaredCitationPresentation(block: any, nextText: string): boolean {
+    const presentation = resolveCitationPresentation(block);
+    if (!presentation.declared) return true;
+    if (presentation.citations.length === 0) return nextText === block.text;
+
+    return presentation.citations.every(citation => {
+        if (citation.start !== undefined) {
+            return nextText.slice(citation.start, citation.start + citation.text.length) === citation.text;
+        }
+        return nextText.includes(citation.text);
+    });
+}
+
 type InvokeCitationAiInput = {
     blocks: any[];
     provider?: string;
@@ -149,19 +171,66 @@ type InternalInvokeCitationAiInput = InvokeCitationAiInput & {
     mode: CitationToolMode;
 };
 
-const TEXT_BLOCK_TYPES = new Set([
-    'Paragraph', 'Abstract', 'BlockQuote', 'ListItem',
-    // Also scan headings and captions — citations can appear there too
-    'Heading', 'SectionHeader', 'Caption', 'Header', 'Subheading',
-    'TableCaption', 'FigureCaption', 'Note',
+const NON_CITATION_TEXT_BLOCK_TYPES = new Set([
+    'TitlePage', 'HeaderImage', 'PageBreak', 'ReferenceHeading',
+    'TableOfContents', 'TableOfFigures', 'TableOfTables',
+    'Equation', 'chart-request',
 ]);
+const SUPPLEMENTAL_CITATION_TEXT_BLOCK_TYPES = new Set(['Table', 'Figure']);
+
+/**
+ * Textual semantic block labels are model-defined and therefore cannot be
+ * represented by a closed allow-list. Exclude only structural/generated
+ * blocks and bibliography entries; every other literal `text` field is valid
+ * citation-review context and can receive a literal model update.
+ */
+function isCitationTextBlock(block: any): boolean {
+    return Boolean(block)
+        && typeof block.text === 'string'
+        && !isReferenceSemanticBlock(block)
+        && !NON_CITATION_TEXT_BLOCK_TYPES.has(block.type);
+}
+
+function getSupplementalCitationText(block: any): Array<{ path: string; text: string }> {
+    const metadata = block?.metadata && typeof block.metadata === 'object' ? block.metadata : {};
+    const presentation = metadata.presentation && typeof metadata.presentation === 'object'
+        ? metadata.presentation
+        : {};
+    const notePresentation = presentation.note && typeof presentation.note === 'object'
+        ? presentation.note
+        : {};
+    const captionPresentation = presentation.caption && typeof presentation.caption === 'object'
+        ? presentation.caption
+        : {};
+    const values: Array<[string, unknown]> = [
+        ['metadata.note', metadata.note],
+        ['metadata.caption', metadata.caption],
+        ['metadata.title', metadata.title],
+        ['metadata.presentation.note', typeof presentation.note === 'string' ? presentation.note : notePresentation.text],
+        ['metadata.presentation.caption', typeof presentation.caption === 'string' ? presentation.caption : captionPresentation.text],
+        ['metadata.presentation.caption.title', captionPresentation.title],
+    ];
+
+    if (Array.isArray(metadata.specificNotes)) {
+        metadata.specificNotes.forEach((note: any, index: number) => {
+            values.push([`metadata.specificNotes[${index}].text`, note?.text]);
+        });
+    }
+
+    const seen = new Set<string>();
+    return values.flatMap(([path, value]) => {
+        if (typeof value !== 'string' || value.length === 0 || seen.has(value)) return [];
+        seen.add(value);
+        return [{ path, text: value }];
+    });
+}
 
 const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:s\.f\.|n\.d\.|\d{4}\s*[a-z]?)[^()]*)\)/gi;
 
 export function requiresCitationReview(blocks: any[]): boolean {
     const { textBlocks, references } = buildCitationContext(blocks);
     if (textBlocks.length === 0 || references.length === 0) return false;
-    const allText = textBlocks.map((b: any) => b.text).join('\n');
+    const allText = textBlocks.map(getCitationSearchText).filter(Boolean).join('\n');
     const matches = [...allText.matchAll(PARENTHETICAL_CITATION_RE_LOCAL)];
     if (matches.length === 0) return false;
     const badPatternRe = /\(\s*\d{4}\s*[a-z]?\s*\)|\(\s*,|\s{2,}/;
@@ -171,24 +240,34 @@ export function requiresCitationReview(blocks: any[]): boolean {
 export function requiresCitationAudit(blocks: any[]): boolean {
     const { textBlocks, references } = buildCitationContext(blocks);
     if (textBlocks.length === 0 || references.length === 0) return false;
-    const allText = textBlocks.map((b: any) => b.text).join('\n');
-    return PARENTHETICAL_CITATION_RE_LOCAL.test(allText);
+    const allText = textBlocks.map(getCitationSearchText).filter(Boolean).join('\n');
+    return [...allText.matchAll(PARENTHETICAL_CITATION_RE_LOCAL)].length > 0;
 }
 
-const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table']);
+function getCitationSearchText(block: CitationTextBlock): string {
+    if (!block.citationPresentation.declared) {
+        return [block.text, ...(block.supplementalText ?? []).map(item => item.text)].filter(Boolean).join('\n');
+    }
+    return block.citationPresentation.citations.map(citation => citation.text).join('\n');
+}
 
 function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[]; references: CitationReferenceBlock[] } {
     const textBlocks = blocks
-        .map((block, index) => ({ block, index }))
-        .filter(({ block }) =>
-            (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') ||
-            (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string')
-        )
-        .map(({ block, index }) => ({
-            blockIndex: index,
-            type: String(block.type),
-            text: TEXT_BLOCK_TYPES.has(block?.type) ? String(block.text) : String(block.metadata.note),
-        }));
+        .flatMap((block, index) => {
+            const editable = isCitationTextBlock(block);
+            const supplementalText = SUPPLEMENTAL_CITATION_TEXT_BLOCK_TYPES.has(block?.type)
+                ? getSupplementalCitationText(block)
+                : [];
+            if (!editable && supplementalText.length === 0) return [];
+            return [{
+                blockIndex: index,
+                type: String(block.type),
+                text: editable ? String(block.text) : '',
+                editable,
+                ...(supplementalText.length > 0 ? { supplementalText } : {}),
+                citationPresentation: resolveCitationPresentation(block),
+            }];
+        });
 
     const references = blocks
         .map((block, index) => ({ block, index }))
@@ -374,77 +453,81 @@ async function parseCitationAiResponse<T>(raw: string, input: InternalInvokeCita
 }
 
 export async function runCitationCorrectionWithAi(input: InvokeCitationAiInput): Promise<CitationAiCorrectionResult> {
-    // Always run the pure structural pass (first-mention rule, whitespace normalisation, etc.)
-    // regardless of whether the AI model needs to run.
     const citationStyle = normalizeCitationStyle(input.citationStyle);
-    const pureResult = citationStyle === 'apa7'
-        ? correctInTextCitations(input.blocks)
-        : citationStyle === 'ieee'
-            ? (() => {
-                const normalized = correctIeeeInTextCitations(input.blocks);
-                return { ...normalized, blocks: convertUnambiguousAuthorDateCitations(normalized.blocks) };
-            })()
-            : { blocks: input.blocks };
-
-    const internalInput: InternalInvokeCitationAiInput = { ...input, blocks: pureResult.blocks, mode: 'correct' };
+    const internalInput: InternalInvokeCitationAiInput = { ...input, blocks: input.blocks, mode: 'correct' };
     let parsed: { explanation?: string; updates?: CitationAiUpdate[] };
     try {
         const raw = await invokeCitationAi(internalInput);
         parsed = await parseCitationAiResponse<{ explanation?: string; updates?: CitationAiUpdate[] }>(raw, internalInput);
     } catch (err: any) {
-        const netModifiedBlocks = countNetModifiedBlocks(input.blocks, pureResult.blocks);
         const detail = err?.message ? ` Detalle tecnico: ${String(err.message).slice(0, 240)}` : '';
         return {
-            blocks: pureResult.blocks,
-            explanation: [
-                netModifiedBlocks > 0
-                    ? `Se aplico la correccion estructural local de citas en ${netModifiedBlocks} bloque${netModifiedBlocks === 1 ? '' : 's'}.`
-                    : 'La correccion estructural local de citas no detecto cambios seguros para aplicar.',
-                `La revision IA complementaria de citas fallo, por lo que queda pendiente una verificacion profunda de citas intratextuales.${detail}`,
-            ].join(' '),
-            modifiedBlocks: netModifiedBlocks,
+            blocks: input.blocks,
+            explanation: `La revision IA de citas fallo; no se aplicaron cambios y los bloques originales permanecen intactos.${detail}`,
+            modifiedBlocks: 0,
             updates: [],
         };
     }
-    const updates = Array.isArray(parsed.updates)
-        ? parsed.updates.filter(update => Number.isInteger(update?.blockIndex) && typeof update?.newText === 'string')
-        : [];
 
-    const safeUpdates = updates.filter(update => {
-        const baselineBlock = pureResult.blocks[update.blockIndex];
-        if (!TEXT_BLOCK_TYPES.has(baselineBlock?.type) || typeof baselineBlock?.text !== 'string') return true;
-        return !removesApaYearSuffix(baselineBlock.text, update.newText);
+    const candidateUpdates = Array.isArray(parsed.updates) ? parsed.updates : [];
+    const safeUpdates: CitationAiUpdate[] = [];
+    const seenBlockIndices = new Set<number>();
+    let rejectedSuffixUpdates = 0;
+    let rejectedStructuralUpdates = 0;
+    let rejectedPresentationUpdates = 0;
+
+    for (const update of candidateUpdates) {
+        if (
+            !Number.isInteger(update?.blockIndex)
+            || update.blockIndex < 0
+            || update.blockIndex >= input.blocks.length
+            || typeof update?.newText !== 'string'
+            || seenBlockIndices.has(update.blockIndex)
+        ) {
+            rejectedStructuralUpdates += 1;
+            continue;
+        }
+
+        const block = input.blocks[update.blockIndex];
+        if (!isCitationTextBlock(block)) {
+            rejectedStructuralUpdates += 1;
+            continue;
+        }
+
+        seenBlockIndices.add(update.blockIndex);
+        if (citationStyle === 'apa7' && removesApaYearSuffix(block.text, update.newText)) {
+            rejectedSuffixUpdates += 1;
+            continue;
+        }
+        if (!preservesDeclaredCitationPresentation(block, update.newText)) {
+            rejectedPresentationUpdates += 1;
+            continue;
+        }
+        if (update.newText === block.text) continue;
+        safeUpdates.push(update);
+    }
+
+    const updatesByBlockIndex = new Map(safeUpdates.map(update => [update.blockIndex, update]));
+    const updatedBlocks = input.blocks.map((block, index) => {
+        const update = updatesByBlockIndex.get(index);
+        return update ? { ...block, text: update.newText } : block;
     });
-    const rejectedSuffixUpdates = updates.length - safeUpdates.length;
-
-    const updatedBlocks = pureResult.blocks.map((block, index) => {
-        const update = safeUpdates.find(item => item.blockIndex === index);
-        if (!update) return block;
-        if (!TEXT_BLOCK_TYPES.has(block?.type) || typeof block?.text !== 'string') return block;
-        if (update.newText === block.text) return block;
-        return { ...block, text: update.newText };
-    });
-
-    // Run the pure pass on top of AI changes to normalise first-mention rule or IEEE brackets
-    const normalized = citationStyle === 'apa7'
-        ? correctInTextCitations(updatedBlocks)
-        : citationStyle === 'ieee'
-            ? (() => {
-                const normalizedIeee = correctIeeeInTextCitations(updatedBlocks);
-                return { ...normalizedIeee, blocks: convertUnambiguousAuthorDateCitations(normalizedIeee.blocks) };
-            })()
-            : { blocks: updatedBlocks };
-
-    const netModifiedBlocks = countNetModifiedBlocks(input.blocks, normalized.blocks);
+    const netModifiedBlocks = countNetModifiedBlocks(input.blocks, updatedBlocks);
 
     return {
-        blocks: normalized.blocks,
+        blocks: updatedBlocks,
         explanation: [
             parsed.explanation?.trim() || (netModifiedBlocks > 0
                 ? `La IA revisó las citas intratextuales y aplicó cambios en ${netModifiedBlocks} bloque${netModifiedBlocks === 1 ? '' : 's'}.`
                 : 'La IA revisó las citas intratextuales y no detectó cambios seguros para aplicar.'),
             rejectedSuffixUpdates > 0
                 ? `Se descartó ${rejectedSuffixUpdates} cambio de IA porque eliminaba un sufijo APA necesario del año.`
+                : '',
+            rejectedPresentationUpdates > 0
+                ? `Se descartó ${rejectedPresentationUpdates} cambio de IA porque invalidaba citas declaradas explícitamente en la presentación del bloque.`
+                : '',
+            rejectedStructuralUpdates > 0
+                ? `Se descartó ${rejectedStructuralUpdates} cambio de IA por tener un índice o bloque de destino no válido.`
                 : '',
         ].filter(Boolean).join(' '),
         modifiedBlocks: netModifiedBlocks,

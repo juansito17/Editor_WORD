@@ -12,7 +12,7 @@ export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
 } {
     const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter(Boolean);
     const normalized: GeminiCliModelId[] =
-        cliSupported.length > 0 ? cliSupported : ['gemini-3.7-flash', 'gemini-2.5-flash'];
+        cliSupported.length > 0 ? cliSupported : ['gemini-2.5-flash', 'gemini-2.5-pro'];
     return { apiModelId: normalized[0], fallbackModelIds: normalized.slice(1) };
 }
 
@@ -54,17 +54,41 @@ export class GeminiCliProvider implements LLMProvider {
         });
 
         try {
-            // Pasar el historial completo al cliente CLI como array nativo
             const cliMessages = messages.map(m => ({
                 role: m.role as 'user' | 'assistant',
                 content: m.content,
+                ...(m.parts && m.parts.length > 0 ? { parts: m.parts } : {}),
             }));
+
+            const cliTools = Array.isArray(options?.tools) && options.tools.length > 0
+                ? options.tools.map((t: any) => ({
+                    name: t.name,
+                    description: t.description || '',
+                    parameters: t.parameters || t.parametersJsonSchema || { type: 'object', properties: {} },
+                }))
+                : undefined;
+
             if (typeof (client as any).createMessage === 'function') {
-                for await (const chunk of (client as any).createMessage(system, cliMessages)) {
-                    if (chunk.type === 'text' && chunk.text) yield chunk.text;
+                for await (const chunk of (client as any).createMessage(system, cliMessages, cliTools, options?.signal)) {
+                    if (chunk.type === 'reasoning' && chunk.reasoning && options?.includeThoughts !== false) {
+                        yield `\x00THOUGHT\x00${chunk.reasoning}`;
+                    } else if (chunk.type === 'text' && chunk.text) {
+                        yield chunk.text;
+                    } else if (chunk.type === 'tool_calls' && chunk.tool_call) {
+                        const rawCall = chunk.tool_call;
+                        const fn = rawCall?.function || rawCall;
+                        const name = fn?.name || '';
+                        let args: any = fn?.args ?? fn?.arguments ?? fn?.input ?? {};
+                        if (typeof args === 'string') {
+                            try { args = JSON.parse(args); } catch { args = {}; }
+                        }
+                        if (name) {
+                            yield `\x00TOOL_CALL\x00${JSON.stringify({ name, args })}`;
+                        }
+                    }
                 }
             } else if (typeof (client as any).generateContent === 'function') {
-                const result = await (client as any).generateContent(system, cliMessages);
+                const result = await (client as any).generateContent(system, cliMessages, cliTools, options?.signal);
                 if (typeof result?.text === 'string') yield result.text;
             } else {
                 throw new Error('Gemini CLI client does not expose createMessage or generateContent');

@@ -557,7 +557,7 @@ describe('format-apa route', () => {
         });
     });
 
-    it('preserves model-selected semantic blocks without converting them to a template', async () => {
+    it('uses IEEE-only actor and evaluator instructions while preserving model-selected semantic blocks', async () => {
         const blocks = [
             { type: 'TitlePage', metadata: { title: 'Documento' } },
             { type: 'PageBreak' },
@@ -566,7 +566,9 @@ describe('format-apa route', () => {
             { type: 'Appendix', text: 'Instrumento.' },
             { type: 'TableOfContents' },
         ];
-        generateContentMock.mockResolvedValueOnce({ text: JSON.stringify({ blocks }) });
+        generateContentMock
+            .mockResolvedValueOnce({ text: JSON.stringify({ blocks }) })
+            .mockResolvedValueOnce({ text: JSON.stringify({ blocks }) });
 
         const { POST } = await import('../src/app/api/format-apa/route');
         const req = new Request('http://localhost/api/format-apa', {
@@ -575,7 +577,6 @@ describe('format-apa route', () => {
             body: JSON.stringify({
                 text: 'Conserva los bloques semánticos.',
                 citationStyle: 'ieee',
-                disableEvaluator: true,
                 disableEnrichment: true,
                 disableRefCorrection: true,
                 disableCitationCorrection: true,
@@ -585,8 +586,18 @@ describe('format-apa route', () => {
         const response = await POST(req);
         const payloads = extractSsePayloads(await response.text());
         const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+        const modelPrompts = generateContentMock.mock.calls
+            .flatMap(call => [String(call[0] ?? ''), String(call[1]?.[0]?.content ?? '')])
+            .join('\n');
 
         expect(response.status).toBe(200);
+        expect(generateContentMock).toHaveBeenCalledTimes(2);
+        expect(modelPrompts).toContain('# Editor Estructural IEEE (Actor)');
+        expect(modelPrompts).toContain('metadata.sourceId/metadata.presentation.citations');
+        expect(modelPrompts).toContain('orden de referencias por primera aparición');
+        expect(modelPrompts).not.toMatch(/\bAPA(?:\s*7)?\b/i);
+        expect(modelPrompts).not.toContain('Motor_de_Estructuracion_Actor');
+        expect(modelPrompts).not.toContain('APASeventhEdition.xsl');
         expect(finalPayload.blocks.map((block: any) => block.type)).toEqual([
             'TitlePage', 'PageBreak', 'AuthorNote', 'RequirementMatrix', 'Appendix', 'TableOfContents',
         ]);

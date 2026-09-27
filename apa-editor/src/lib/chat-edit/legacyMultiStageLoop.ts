@@ -86,7 +86,7 @@ export async function runLegacyMultiStageLoop(params: {
     loopDetectionState: unknown;
     webSearchPrimaryModel?: WebSearchModelId;
     provider: string;
-    webSearchBackend: 'zai' | 'auto';
+    webSearchBackend: 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
     solvingComment: unknown;
     compressedComments: unknown;
     consecutiveEmptyRounds: number;

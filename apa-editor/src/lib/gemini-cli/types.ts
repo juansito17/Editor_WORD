@@ -1,7 +1,13 @@
-// Gemini CLI acepta los identificadores publicados por el servicio OAuth.
-// Se mantiene como string para no bloquear modelos nuevos antes de publicar
-// una versión del editor.
-export type GeminiCliModelId = string
+export type GeminiCliModelId =
+	| "auto"
+	| "flash-lite"
+	| "flash"
+	| "pro"
+	| "gemini-3.1-flash-lite"
+	| "gemini-2.5-flash"
+	| "gemini-2.5-pro"
+	| "gemini-2.0-flash"
+	| (string & {})
 
 export interface ModelInfo {
 	name?: string
@@ -15,15 +21,30 @@ export interface ModelInfo {
 	thinkingConfig?: {
 		thinkingBudget?: number
 		supportsThinking?: boolean
+		supportsThinkingLevel?: boolean
 	}
 	description?: string
 }
 
-export const geminiCliDefaultModelId: GeminiCliModelId = "gemini-2.5-flash"
+export const geminiCliDefaultModelId: GeminiCliModelId = "auto"
 
-export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
-	"gemini-2.5-flash-lite": {
-		maxTokens: 8192,
+export const geminiCliModels: Record<string, ModelInfo> = {
+	"auto": {
+		maxTokens: 65536,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		inputPrice: 0,
+		outputPrice: 0,
+		thinkingConfig: {
+			thinkingBudget: 8192,
+			supportsThinking: true,
+		},
+		description: "Auto (Gemini CLI Default)",
+	},
+	"flash-lite": {
+		maxTokens: 65536,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
@@ -33,11 +54,55 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		thinkingConfig: {
 			thinkingBudget: 4096,
 			supportsThinking: true,
+			supportsThinkingLevel: true,
 		},
-		description: "Gemini 2.5 Flash Lite",
+		description: "Gemini Flash Lite (Alias)",
+	},
+	"flash": {
+		maxTokens: 65536,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		inputPrice: 0,
+		outputPrice: 0,
+		thinkingConfig: {
+			thinkingBudget: 8192,
+			supportsThinking: true,
+		},
+		description: "Gemini Flash (Alias)",
+	},
+	"pro": {
+		maxTokens: 65536,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		inputPrice: 0,
+		outputPrice: 0,
+		thinkingConfig: {
+			thinkingBudget: 16384,
+			supportsThinking: true,
+		},
+		description: "Gemini Pro (Alias)",
+	},
+	"gemini-3.1-flash-lite": {
+		maxTokens: 65536,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		inputPrice: 0,
+		outputPrice: 0,
+		thinkingConfig: {
+			thinkingBudget: 4096,
+			supportsThinking: true,
+			supportsThinkingLevel: true,
+		},
+		description: "Gemini 3.1 Flash Lite",
 	},
 	"gemini-2.5-flash": {
-		maxTokens: 8192,
+		maxTokens: 65536,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
@@ -51,7 +116,7 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		description: "Gemini 2.5 Flash",
 	},
 	"gemini-2.5-pro": {
-		maxTokens: 8192,
+		maxTokens: 65536,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
@@ -64,62 +129,15 @@ export const geminiCliModels: Record<GeminiCliModelId, ModelInfo> = {
 		},
 		description: "Gemini 2.5 Pro",
 	},
-
-	"gemini-3.5-flash": {
+	"gemini-2.0-flash": {
 		maxTokens: 8192,
 		contextWindow: 1_048_576,
 		supportsImages: true,
 		supportsPromptCache: true,
-		supportsReasoning: true,
+		supportsReasoning: false,
 		inputPrice: 0,
 		outputPrice: 0,
-		thinkingConfig: {
-			thinkingBudget: 8192,
-			supportsThinking: true,
-		},
-		description: "Gemini 3.5 Flash",
-	},
-	"gemini-3.5-pro": {
-		maxTokens: 8192,
-		contextWindow: 1_048_576,
-		supportsImages: true,
-		supportsPromptCache: true,
-		supportsReasoning: true,
-		inputPrice: 0,
-		outputPrice: 0,
-		thinkingConfig: {
-			thinkingBudget: 16384,
-			supportsThinking: true,
-		},
-		description: "Gemini 3.5 Pro",
-	},
-	"gemini-3.1-pro": {
-		maxTokens: 8192,
-		contextWindow: 1_048_576,
-		supportsImages: true,
-		supportsPromptCache: true,
-		supportsReasoning: true,
-		inputPrice: 0,
-		outputPrice: 0,
-		thinkingConfig: {
-			thinkingBudget: 16384,
-			supportsThinking: true,
-		},
-		description: "Gemini 3.1 Pro",
-	},
-	"gemini-3.1-flash-lite": {
-		maxTokens: 8192,
-		contextWindow: 1_048_576,
-		supportsImages: true,
-		supportsPromptCache: true,
-		supportsReasoning: true,
-		inputPrice: 0,
-		outputPrice: 0,
-		thinkingConfig: {
-			thinkingBudget: 4096,
-			supportsThinking: true,
-		},
-		description: "Gemini 3.1 Flash Lite",
+		description: "Gemini 2.0 Flash",
 	},
 }
 

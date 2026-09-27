@@ -66,60 +66,26 @@ function getOriginalBlockIndex(block: any, fallbackIndex: number): number {
     return typeof block?.originalIndex === 'number' ? block.originalIndex : fallbackIndex;
 }
 
-function normalizeReferenceAuthorMetadata(author?: string): string | undefined {
-    if (!author) return author;
-    return author
-        .replace(/\s+&\s+/g, ', ')
-        .replace(/\s+y\s+/gi, ', ')
-        .replace(/\s+and\s+/gi, ', ')
-        .replace(/\s*,\s*,+/g, ', ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/,\s*$/, '');
-}
-
-function normalizeReferenceTextOutput(text?: string): string | undefined {
-    if (!text) return text;
-
-    const yearMatch = text.match(/\(\s*(?:n\.d\.|\d{4}[a-z]?)\s*\)/i);
-    if (!yearMatch || yearMatch.index === undefined) {
-        return text.replace(/\s+/g, ' ').trim();
-    }
-
-    const authorSegment = text.slice(0, yearMatch.index)
-        .replace(/,\s*y\s+/gi, ', & ')
-        .replace(/,\s*and\s+/gi, ', & ')
-        .replace(/\s*&\s*/g, ' & ')
-        .replace(/\s+/g, ' ')
-        .trimEnd();
-    const remainder = text.slice(yearMatch.index).replace(/\s+/g, ' ').trimStart();
-
-    return `${authorSegment} ${remainder}`.trim();
-}
-
-function normalizeSortKey(value: string): string {
+function normalizeComparableText(value: string): string {
     return value
-        .normalize('NFD')
+        .normalize('NFKC')
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/^\s*["'“”‘’]+/, '')
-        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .toLowerCase();
 }
 
-function isGenericOnlineTitle(text: string): boolean {
-    const normalized = normalizeSortKey(text);
-    return /\b(documento|articulo|pagina|recurso)\s+en\s+linea\b/i.test(normalized);
-}
-
-function removesSpecificDate(originalText: string, nextText: string): boolean {
-    const originalDate = originalText.match(/\(\s*\d{4}\s*,\s*[^)]{3,}\)/);
-    if (!originalDate) return false;
-    const originalYear = originalDate[0].match(/\d{4}/)?.[0];
-    if (!originalYear) return false;
-    const nextDate = nextText.match(/\(\s*(?:s\.f\.|n\.d\.|\d{4}(?:\s*,\s*[^)]{3,})?)\s*\)/i)?.[0] ?? '';
-    return nextDate === `(${originalYear})` || /s\.f\.|n\.d\./i.test(nextDate);
+function isMateriallyLessSpecific(original: string, next: string): boolean {
+    const originalComparable = normalizeComparableText(original);
+    const nextComparable = normalizeComparableText(next);
+    if (!originalComparable || !nextComparable) return false;
+    const originalTerms = originalComparable.split(' ').filter(Boolean);
+    const nextTerms = nextComparable.split(' ').filter(Boolean);
+    return originalComparable.length >= 24
+        && nextComparable.length * 2 < originalComparable.length
+        && nextTerms.length < originalTerms.length;
 }
 
 function getMetadataString(metadata: Record<string, unknown>, key: string): string {
@@ -128,7 +94,7 @@ function getMetadataString(metadata: Record<string, unknown>, key: string): stri
 }
 
 function hasSpecificYear(value: string): boolean {
-    return /^\d{4}[a-z]?$/i.test(value.trim());
+    return /^\d{4}(?:\p{L})?$/u.test(value.trim());
 }
 
 function degradesReferenceMetadata(originalBlock: any, update: ReferenceAiUpdate): boolean {
@@ -141,19 +107,19 @@ function degradesReferenceMetadata(originalBlock: any, update: ReferenceAiUpdate
 
     const originalTitle = getMetadataString(originalMetadata, 'title');
     const nextTitle = getMetadataString(nextMetadata, 'title');
-    if (originalTitle && nextTitle && !isGenericOnlineTitle(originalTitle) && isGenericOnlineTitle(nextTitle)) {
+    if (originalTitle && nextTitle && isMateriallyLessSpecific(originalTitle, nextTitle)) {
         return true;
     }
 
     const originalYear = getMetadataString(originalMetadata, 'year');
     const nextYear = getMetadataString(nextMetadata, 'year');
-    if (hasSpecificYear(originalYear) && /^(s\.f\.|n\.d\.)$/i.test(nextYear)) {
+    if (hasSpecificYear(originalYear) && nextYear && !hasSpecificYear(nextYear)) {
         return true;
     }
 
     const originalAuthor = getMetadataString(originalMetadata, 'author');
     const nextAuthor = getMetadataString(nextMetadata, 'author');
-    if (originalAuthor && nextAuthor && !normalizeSortKey(nextAuthor)) {
+    if (originalAuthor && nextAuthor && !normalizeComparableText(nextAuthor)) {
         return true;
     }
 
@@ -164,10 +130,6 @@ function shouldSkipReferenceUpdate(originalBlock: any, update: ReferenceAiUpdate
     const originalText = String(originalBlock?.text ?? '').trim();
     const nextText = String(update.newText ?? '').trim();
     if (!originalText || !nextText) return false;
-
-    const originalHasUsefulTitle = !isGenericOnlineTitle(originalText) && originalText.length > 40;
-    if (originalHasUsefulTitle && isGenericOnlineTitle(nextText)) return true;
-    if (removesSpecificDate(originalText, nextText)) return true;
 
     const originalUrl = originalText.match(/https?:\/\/\S+/i)?.[0]?.replace(/[).,;]+$/, '');
     if (originalUrl && !nextText.includes(originalUrl)) return true;
@@ -240,9 +202,13 @@ function buildReferenceContext(blocks: any[]) {
                 sourceType: block.metadata.sourceType,
                 role: block.metadata.role,
                 semanticRole: block.metadata.semanticRole,
+                sourceId: block.metadata.sourceId,
                 author: block.metadata.author,
                 year: block.metadata.year,
                 title: block.metadata.title,
+                formattedText: block.metadata.formattedText,
+                presentation: block.metadata.presentation,
+                authors: block.metadata.authors,
                 publisher: block.metadata.publisher,
                 journal: block.metadata.journal,
                 url: block.metadata.url,
@@ -284,13 +250,13 @@ function parseAiJson<T>(raw: string): T {
 function buildExpectedJsonShape(): string {
     return [
         '{',
-        '  "explanation": "resumen breve en español",',
+        '  "explanation": "concise explanation in the response language",',
         '  "updates": [',
         '    {',
         '      "blockIndex": 10,',
-        '      "newText": "Apellido, A. A. (2023). Título. Editorial.",',
-        '      "metadata": { "type": "Book", "author": "Apellido, A. A.", "year": "2023", "title": "Título", "publisher": "Editorial" },',
-        '      "reason": "qué corregiste"',
+        '      "newText": "literal formatted reference selected from evidence",',
+        '      "metadata": { "type": "model-selected Word-compatible type", "sourceId": "preserve-or-declare-only-when-needed" },',
+        '      "reason": "concise correction reason"',
         '    }',
         '  ]',
         '}',
@@ -329,7 +295,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'Corrige puntuación, orden de elementos, uso de cursivas, capitalización, metadatos y consistencia entre texto y metadata.',
         'Cuando sea necesario para Word, metadata.type puede usar: Book, BookSection, JournalArticle, ArticleInAPeriodical, ConferenceProceedings, Report, SoundRecording, Performance, Art, DocumentFromInternetSite, InternetSite, Film, Interview, Patent, ElectronicSource, Case o Misc. El modelo decide la categoría a partir de la evidencia completa; no la deduzcas por palabras clave ni cambies una categoría explícita. Si es ambigua, conserva los datos y usa Misc.',
         'Para fuentes especializadas conserva campos como conferenceName, thesisType, institution, department, medium, productionCompany, broadcaster, albumTitle, recordingNumber, theater, court, caseNumber, reporter, patentNumber, countryRegion, distributor, version, numberVolumes y authorRole cuando existan o estén sustentados por evidencia. metadata.crossrefType y metadata.crossrefContainerTitle son observaciones externas opcionales: evalúalas, pero decide tú si aplican al tipo y a los campos finales.',
-        'Regla crítica: si metadata.author contiene varios autores personales, devuélvelo en forma canónica para procesamiento interno, por ejemplo "Laudon, K. C., Traver, C. G."; no uses "y" ni "&" dentro de metadata.author.',
+        'Para interoperabilidad Word, conserva metadata.author como literal si existe y, cuando necesites separar personas sin analizar su idioma, declara metadata.authors con objetos {last,first} o {corporate}. No reemplaces conectores visibles ni fuerces una forma canónica a partir de texto.',
         'No toques bloques que no estén explícitamente declarados como referencias y conserva su tipo visual.',
         'No elimines ni vacíes referencias que todavía estén citadas en el texto del documento.',
         'No inventes URLs, DOIs, autores ni años que no estén sustentados por el propio bloque o sus metadatos.',
@@ -337,7 +303,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'Fix #6 — URL DUPLICADA EN MISMA REFERENCIA: Si una referencia contiene la misma URL apareciendo dos veces (con o sin variaciones menores de espaciado, guiones o capitalización), elimina la segunda ocurrencia y conserva solo la URL canónica correcta al final de la referencia. Ejemplo de error: "...El Colombiano. https://elcolombiano.com/nota-DD 18441130. https://elcolombiano.com/nota-DD18441130" → Corrección: "...El Colombiano. https://elcolombiano.com/nota-DD18441130". Además, corrige cualquier espacio interno dentro de una URL que la rompa (ej. "nota-DD 18441130" → "nota-DD18441130").',
         'Fix #5 — CITAS CON AÑO AMBIGUO: Si una misma fuente (misma organización/autor) aparece en dos referencias con distinto año (ej. CCCE 2024 y CCCE 2025), y el contenido leído de las URLs NO permite determinar a qué año corresponde un dato específico, conserva el año de cada referencia pero indica la ambigüedad en la explicación. No unifiques ni cambies el año sin evidencia del contenido.',
         'Para una URL solitaria, usa una herramienta de consulta si está disponible y solo construye una referencia cuando la evidencia recuperada sustente sus campos. No derives organización, título, fecha ni categoría del dominio o de la ruta. Si faltan datos verificables, conserva la URL y explica qué evidencia falta; el modelo puede usar Misc o metadata.role:"reference" sin inventar una referencia.',
-        'Títulos de artículos, capítulos y libros en sentence case (solo primera palabra y nombres propios en mayúscula). Los nombres de revistas sí van en Title Case.',
+        'Aplica las convenciones APA de mayúsculas que correspondan al idioma de la fuente; conserva el título literal respaldado por la evidencia y no lo traduzcas ni lo conviertas con una regla fija.',
         'DOIs siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx" ni otro formato abreviado.',
         'Ordena la lista de referencias alfabéticamente por apellido del primer autor. Si coincide autor, ordena por año (más antiguo primero). Si coinciden autor y año, ordena por título.',
     ].join('\n');
@@ -347,7 +313,8 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
         'Revisa TODAS las referencias proporcionadas y dales formato IEEE.',
         'Cada referencia explícitamente declarada debe empezar con su número entre corchetes: [1], [2], [3].',
         'Mantén el orden numerico segun primera aparición de cita en el cuerpo; no conviertas a orden alfabetico.',
-        'Formato base: [n] A. Author, "Title," Venue, vol., no., pp., year, doi/url si aplica.',
+        'El orden de autores, título, contenedor, volumen, número, páginas, fecha e identificador se decide con la evidencia disponible y la guía IEEE; no traduzcas ni insertes conectores, abreviaturas o etiquetas visibles de una plantilla inglesa.',
+        'Para que Canvas y Word conserven una referencia literal, entrega su texto final en newText y, si utilizas una representación metadata-only, en metadata.formattedText o metadata.presentation.reference.text.',
         'No uses formato APA autor-fecha ni años entre parentesis como elemento principal.',
         'No inventes URLs, DOIs, autores ni años sin evidencia.',
     ].join('\n');
@@ -355,6 +322,7 @@ function buildReferenceCorrectionPrompt(blocks: any[], userMessage?: string, loo
     let instructions = [
         `Estilo activo: ${styleProfile.label}\n${styleProfile.promptRules}`,
         citationStyle === 'ieee' ? ieeeInstructions : (skill?.body ?? fallbackInstructions),
+        'El texto final visible de cada referencia pertenece al modelo: devuelve el literal elegido en newText y no dependas de que el runtime traduzca, reconstruya o normalice conectores, fechas o capitalización.',
         semanticValidationInstructions,
     ].filter(Boolean).join('\n');
 
@@ -492,40 +460,18 @@ export async function runReferenceCorrectionWithAi(input: InvokeReferenceAiInput
     let modifiedBlocks = 0;
     let updatedBlocks = input.blocks.map((block, index) => {
         const update = updates.find(item => item.blockIndex === index);
-        const isReference = isReferenceSemanticBlock(block);
-        const requiresTextRender = isReference && (!block.text || block.text.trim().length === 0);
+        if (!update) return block;
 
-        if (!update && !requiresTextRender) return block;
-        if (!update && !isReference) return block;
-
-        let nextText = update ? (normalizeReferenceTextOutput(update.newText) ?? update.newText) : block.text;
+        // `newText` is the model's literal presentation decision.  Do not
+        // normalize author joiners, missing-date markers, capitalization, or
+        // whitespace through an English/Spanish parser.
+        const nextText = update.newText;
         const nextMetadata = update && update.metadata && typeof update.metadata === 'object'
             ? {
                 ...(block.metadata ?? {}),
                 ...update.metadata,
-                author: normalizeReferenceAuthorMetadata(String((update.metadata as Record<string, unknown>).author ?? (block.metadata ?? {}).author ?? '')),
             }
             : block.metadata;
-
-        // Auto-rebuild valid reference text from metadata if missing (e.g. lost in previous session)
-        if ((!nextText || nextText.trim().length === 0) && nextMetadata) {
-            const m = nextMetadata as any;
-            if (m.author || m.title || m.year) {
-                if (citationStyle === 'ieee') {
-                    const authorStr = m.author ? `${m.author}, ` : '';
-                    const titleStr = m.title ? `"${m.title}," ` : '';
-                    const yearStr = m.year ? `${m.year}. ` : 'n.d. ';
-                    const urlStr = m.url ? `${m.url}` : '';
-                    nextText = `${authorStr}${titleStr}${yearStr}${urlStr}`.trim();
-                } else {
-                    const authorStr = m.author ? `${m.author}. ` : '';
-                    const yearStr = m.year ? `(${m.year}). ` : '(s.f.). ';
-                    const titleStr = m.title ? `${m.type === 'Book' || m.type === 'book' ? `*${m.title}*` : m.title}. ` : '';
-                    const urlStr = m.url ? `${m.url}` : '';
-                    nextText = `${authorStr}${yearStr}${titleStr}${urlStr}`.trim();
-                }
-            }
-        }
 
         const changed = nextText !== block.text || JSON.stringify(nextMetadata ?? {}) !== JSON.stringify(block.metadata ?? {});
         if (!changed) return block;

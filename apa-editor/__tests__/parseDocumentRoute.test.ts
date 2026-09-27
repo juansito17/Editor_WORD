@@ -153,6 +153,19 @@ describe('parse-document route', () => {
         expect(repairMojibake('Texto normal')).toBe('Texto normal');
     });
 
+    it('preserves note prefixes literally instead of inferring their language', async () => {
+        const { normalizeMetadataStrings } = await import('../src/app/api/parse-document/route');
+        expect(normalizeMetadataStrings({
+            note: '注. モデルが選択した注記',
+            french: 'Note. Texte choisi',
+            arabic: 'ملاحظة. نص اختاره المستخدم',
+        })).toEqual({
+            note: '注. モデルが選択した注記',
+            french: 'Note. Texte choisi',
+            arabic: 'ملاحظة. نص اختاره المستخدم',
+        });
+    });
+
     it('should preserve formatting (bold, italic) and convert bullet paragraphs to ListItems', async () => {
         const JSZip = await import('jszip');
         const zip = {
@@ -192,7 +205,7 @@ describe('parse-document route', () => {
         ]);
     });
 
-    it('should parse math equations/formulas from img altText to Equation blocks', async () => {
+    it('preserves image alt text without guessing whether it is an equation in a particular language', async () => {
         const JSZip = await import('jszip');
         const zip = {
             file: vi.fn((path: string) => path === 'word/document.xml'
@@ -225,9 +238,9 @@ describe('parse-document route', () => {
         expect(response.status).toBe(200);
         expect(payload.blocks).toEqual([
             { type: 'Paragraph', text: 'Some text' },
-            { type: 'Equation', text: 'CPTP = 250 * 3.000 USD = 750.000 USD' },
-            { type: 'Equation', text: 'E = mc^2', metadata: { number: '1' } },
-            { type: 'Figure', text: '', metadata: { src: 'data:image/png;base64,ghi', title: 'standard figure description' } }
+            { type: 'Figure', text: '', metadata: { src: 'data:image/png;base64,abc', altText: 'CPTP = 250 * 3.000 USD = 750.000 USD' } },
+            { type: 'Figure', text: '', metadata: { src: 'data:image/png;base64,def', altText: 'E = mc^2 (1)' } },
+            { type: 'Figure', text: '', metadata: { src: 'data:image/png;base64,ghi', altText: 'standard figure description' } }
         ]);
     });
 

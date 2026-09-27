@@ -27,6 +27,20 @@ Para que Canvas y Word interpreten la misma decisión, declara en
 condiciones por idioma ni esperes que el runtime invente etiquetas, números o
 traducciones ausentes.
 
+Para que Word entienda una cita sin deducir su idioma o sintaxis, declara un
+`metadata.sourceId` único en cada referencia y, en el bloque textual,
+`metadata.presentation.citations` como
+`[{"text":"literal visible","sourceIds":["sourceId"]}]`. El literal se
+conserva igual en Canvas; Word recibe el vínculo bibliográfico. Si el literal
+se repite, añade `start` con su posición UTF-16. Para Heading4/Heading5 que no
+usen punto y espacio, usa `presentation.inlineHeading` con `heading`,
+`separator` y `text` literales.
+
+La renumeración visible también es una decisión de JSON: usa
+`documentPresentation.numbering.reference:"auto"` para IEEE y
+`referenceYearSuffix:"auto"` para sufijos APA. Si se omiten, conserva el
+literal existente en lugar de numerar o sufijar por defecto.
+
 ## Índices y listas de elementos
 Cuando el usuario pida una tabla de contenido, lista de figuras o lista de tablas, inserta respectivamente `TableOfContents`, `TableOfFigures` o `TableOfTables` y declara el título/instrucción literales en `metadata.presentation` (por ejemplo `tableOfContents.title`, `tableOfFigures.title` o `tableOfTables.title`). No deduzcas ni traduzcas esas cadenas a partir de `lang`; Word genera los números de página desde los encabezados y campos declarados. Conserva la posición semántica elegida por el modelo y no listes manualmente las entradas.
 

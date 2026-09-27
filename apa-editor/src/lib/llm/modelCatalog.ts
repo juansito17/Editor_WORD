@@ -11,51 +11,58 @@
  */
 
 export const GEMINI_REST_MODEL_OPTIONS = [
-    'gemini-3.6-flash',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+    'gemini-2.0-flash-lite',
+    'gemini-2.0-pro-exp-02-05',
+    'gemini-1.5-pro',
+    'gemini-1.5-flash',
+    'gemini-1.5-flash-8b',
     'gemini-3.7-flash',
+    'gemini-3.6-flash',
     'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
     'gemini-3.1-pro-preview',
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
+    'gemini-exp-1206',
 ] as const;
 
-export type GeminiRestModelId = typeof GEMINI_REST_MODEL_OPTIONS[number];
+export type GeminiRestModelId = typeof GEMINI_REST_MODEL_OPTIONS[number] | (string & {});
 
-export const GEMINI_CLI_MODEL_OPTIONS = GEMINI_REST_MODEL_OPTIONS;
+export const GEMINI_CLI_MODEL_OPTIONS = [
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-3.1-flash-lite',
+] as const;
 
 export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-3.6-flash',
-    'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
     'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
-    'gemini-3.1-pro-preview',
     'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-2.0-flash',
 ];
 
 export const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
-    ...DEFAULT_GEMINI_REST_FALLBACK_MODELS,
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-3.1-flash-lite',
 ];
 
 /** Modelos de texto disponibles para la búsqueda auxiliar con Gemini. */
 export const WEB_SEARCH_MODEL_OPTIONS = [
-    'gemini-3.6-flash',
-    'gemini-3.7-flash',
-    'gemini-3.5-flash',
-    'gemini-3.1-pro-preview',
     'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
     'gemini-2.5-pro',
+    'gemini-3.1-flash-lite',
+    'gemini-2.0-flash',
+    'gemini-1.5-flash',
 ] as const;
 
 export type WebSearchModelId = typeof WEB_SEARCH_MODEL_OPTIONS[number];
-export const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-3.6-flash';
+export const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
 
 const GEMINI_MODEL_ALIASES: Record<string, GeminiRestModelId> = {
     'gemini-3.5-pro': 'gemini-3.1-pro-preview',
@@ -69,7 +76,7 @@ export function normalizeGeminiRestModelId(input: unknown): GeminiRestModelId {
     if (alias) return alias;
     return (GEMINI_REST_MODEL_OPTIONS as readonly string[]).includes(value)
         ? value as GeminiRestModelId
-        : GEMINI_REST_MODEL_OPTIONS[0];
+        : value || GEMINI_REST_MODEL_OPTIONS[0];
 }
 
 export function normalizeGeminiRestFallbackModels(input?: unknown): GeminiRestModelId[] {

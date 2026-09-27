@@ -167,6 +167,14 @@ export function reindexOps(ops: any[]): any[] {
             appliedMoves.push({ from: adjustedFrom, to: adjustedTo });
             return { ...op, from: adjustedFrom, to: adjustedTo, originalFrom: op.from };
         }
+        if (op.op === 'sort_references' && Array.isArray(op.indices)) {
+            return {
+                ...op,
+                indices: op.indices.map((idx: unknown) => (
+                    typeof idx === 'number' ? transformIndex(idx + offset) : idx
+                )),
+            };
+        }
         return op;
     });
 }
@@ -355,35 +363,114 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
         warn('applyOps', message);
         record(op, 'skipped', message, affectedBlocks);
     };
+    const failClosedAndRecord = (op: any, message: string, affectedBlocks: number[] = []) => {
+        warnings.push(message);
+        warn('applyOps', message);
+        record(op, 'failed', message, affectedBlocks);
+    };
 
     for (const op of valid) {
         if (op.op === 'sort_references') {
             const referenceIndices = result
                 .map((block, index) => isReferenceSemanticBlock(block) ? index : -1)
                 .filter(index => index >= 0);
+
+            const declaresSourceIds = Object.prototype.hasOwnProperty.call(op, 'sourceIds');
+            const declaresIndices = Object.prototype.hasOwnProperty.call(op, 'indices');
+            if (declaresSourceIds === declaresIndices) {
+                failClosedAndRecord(
+                    op,
+                    'Op sort_references: declara exactamente uno de sourceIds o indices con el orden completo decidido por el modelo. Documento conservado.',
+                    referenceIndices,
+                );
+                continue;
+            }
             if (referenceIndices.length < 2) {
                 record(op, 'skipped', 'No hay suficientes bloques de referencia para ordenar.', referenceIndices);
                 warnings.push('Op sort_references: no hay suficientes bloques de referencia para ordenar. Op omitida.');
                 continue;
             }
-            const sortedReferences = referenceIndices
-                .map((index, originalOrder) => ({ block: result[index], originalOrder }))
-                .sort((a, b) => {
-                    const cmp = getReferenceSortKey(a.block).localeCompare(getReferenceSortKey(b.block), 'es', { sensitivity: 'base' });
-                    return cmp !== 0 ? cmp : a.originalOrder - b.originalOrder;
-                })
-                .map(item => item.block);
-            const changed = referenceIndices.some((index, position) => result[index] !== sortedReferences[position]);
+
+            let explicitlyOrderedReferences: any[] | null = null;
+            if (declaresSourceIds) {
+                if (!Array.isArray(op.sourceIds)
+                    || op.sourceIds.length !== referenceIndices.length
+                    || op.sourceIds.some((sourceId: unknown) => typeof sourceId !== 'string' || !sourceId.trim())) {
+                    failClosedAndRecord(
+                        op,
+                        `Op sort_references: sourceIds debe contener ${referenceIndices.length} identificadores no vacios. Documento conservado.`,
+                        referenceIndices,
+                    );
+                    continue;
+                }
+
+                const requestedSourceIds = op.sourceIds.map((sourceId: string) => sourceId.trim());
+                const sourceEntries = referenceIndices.map(index => ({
+                    index,
+                    block: result[index],
+                    sourceId: typeof result[index]?.metadata?.sourceId === 'string'
+                        ? result[index].metadata.sourceId.trim()
+                        : '',
+                }));
+                const declaredSourceIds = sourceEntries.map(entry => entry.sourceId);
+                const requestedUnique = new Set(requestedSourceIds);
+                const declaredUnique = new Set(declaredSourceIds);
+                const isExactPermutation = requestedUnique.size === referenceIndices.length
+                    && declaredUnique.size === referenceIndices.length
+                    && !declaredSourceIds.includes('')
+                    && requestedSourceIds.every((sourceId: string) => declaredUnique.has(sourceId));
+                if (!isExactPermutation) {
+                    failClosedAndRecord(
+                        op,
+                        'Op sort_references: sourceIds debe ser una permutacion exacta de los metadata.sourceId unicos de todas las referencias. Documento conservado.',
+                        referenceIndices,
+                    );
+                    continue;
+                }
+                const blockBySourceId = new Map(sourceEntries.map(entry => [entry.sourceId, entry.block]));
+                explicitlyOrderedReferences = requestedSourceIds.map((sourceId: string) => blockBySourceId.get(sourceId));
+            } else {
+                if (!Array.isArray(op.indices)
+                    || op.indices.length !== referenceIndices.length
+                    || op.indices.some((index: unknown) => !Number.isSafeInteger(index))) {
+                    failClosedAndRecord(
+                        op,
+                        `Op sort_references: indices debe contener ${referenceIndices.length} indices enteros. Documento conservado.`,
+                        referenceIndices,
+                    );
+                    continue;
+                }
+                const requestedIndices = op.indices as number[];
+                const referenceIndexSet = new Set(referenceIndices);
+                const isExactPermutation = new Set(requestedIndices).size === referenceIndices.length
+                    && requestedIndices.every(index => referenceIndexSet.has(index));
+                if (!isExactPermutation) {
+                    failClosedAndRecord(
+                        op,
+                        'Op sort_references: indices debe ser una permutacion exacta de los indices actuales de todas las referencias. Documento conservado.',
+                        referenceIndices,
+                    );
+                    continue;
+                }
+                explicitlyOrderedReferences = requestedIndices.map(index => result[index]);
+            }
+
+            const orderedReferences = explicitlyOrderedReferences;
+            if (!orderedReferences) {
+                failClosedAndRecord(op, 'Op sort_references: no se pudo resolver el orden explicito. Documento conservado.', referenceIndices);
+                continue;
+            }
+            const changed = referenceIndices.some((index, position) => result[index] !== orderedReferences[position]);
             if (!changed) {
-                record(op, 'skipped', 'Las referencias ya estaban en orden alfabetico.', referenceIndices);
-                warnings.push('Op sort_references: las referencias ya estaban en orden alfabetico. Op omitida.');
+                record(op, 'skipped', 'Las referencias ya coinciden con el orden explicito solicitado.', referenceIndices);
+                warnings.push('Op sort_references: las referencias ya coinciden con el orden explicito solicitado. Op omitida.');
                 continue;
             }
             referenceIndices.forEach((index, position) => {
-                result[index] = sortedReferences[position];
+                result[index] = orderedReferences[position];
             });
             appliedCount++;
-            record(op, 'applied', `Referencias ordenadas alfabeticamente (${referenceIndices.length}).`, referenceIndices);
+            record(op, 'applied', `Orden explicito de referencias aplicado (${referenceIndices.length}).`, referenceIndices);
         } else if (op.op === 'delete_section') {
             const section = findSectionByHeading(result, op.heading);
             if (!section) {

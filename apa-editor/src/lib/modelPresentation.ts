@@ -16,6 +16,10 @@ export type PresentationContext = {
     locale: string;
     labels: Record<string, string>;
     numbering: Record<string, unknown>;
+    /** Page/column geometry selected by the model or user. */
+    layout: Record<string, unknown>;
+    /** Font and spacing values selected by the model or user. */
+    typography: Record<string, unknown>;
     /**
      * Word-specific interoperable values chosen by the model/user.  This is
      * deliberately data rather than a locale-to-LCID lookup: a locale does
@@ -38,6 +42,44 @@ export type NotePresentation = {
     text: string;
 };
 
+/**
+ * Text alternatives are presentation data too.  Keeping a structured form
+ * lets Canvas use the description while DOCX exports its native accessibility
+ * properties without deriving one from a caption or a language heuristic.
+ */
+export type ImageAlternativeText = {
+    name: string;
+    description: string;
+    title: string;
+};
+
+/**
+ * A citation is an explicit association between literal visible text and the
+ * bibliography source IDs selected by the model.  It avoids making a renderer
+ * recognize an author, a date marker, or a language before it can create a
+ * native Word CITATION field.
+ */
+export type CitationPresentation = {
+    text: string;
+    sourceIds: string[];
+    /** Optional UTF-16 offset in the block text when the literal is repeated. */
+    start?: number;
+};
+
+export type CitationPresentationResolution = {
+    /** True whenever the JSON intentionally provides the citations key. */
+    declared: boolean;
+    citations: CitationPresentation[];
+};
+
+/** A model-declared inline heading avoids treating one punctuation mark as syntax. */
+export type InlineHeadingPresentation = {
+    declared: boolean;
+    heading: string;
+    separator: string;
+    text: string;
+};
+
 function asRecord(value: unknown): UnknownRecord {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? value as UnknownRecord
@@ -45,7 +87,7 @@ function asRecord(value: unknown): UnknownRecord {
 }
 
 function asText(value: unknown): string {
-    return typeof value === 'string' ? value.trim() : '';
+    return typeof value === 'string' ? value : '';
 }
 
 function asNumberText(value: unknown, automaticValue: number): string {
@@ -57,9 +99,15 @@ function asNumberText(value: unknown, automaticValue: number): string {
 function firstText(...values: unknown[]): string {
     for (const value of values) {
         const text = asText(value);
-        if (text) return text;
+        if (text.trim()) return text;
     }
     return '';
+}
+
+function asNonNegativeInteger(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+        ? value
+        : undefined;
 }
 
 function metadataOf(block: unknown): UnknownRecord {
@@ -112,6 +160,8 @@ export function resolveDocumentPresentation(blocks: unknown[]): PresentationCont
         locale,
         labels,
         numbering: asRecord(documentPresentation.numbering),
+        layout: asRecord(documentPresentation.layout),
+        typography: asRecord(documentPresentation.typography),
         word: asRecord(documentPresentation.word),
     };
 }
@@ -189,6 +239,74 @@ export function resolveNotePresentation(
     };
 }
 
+/** Resolve literal image accessibility text from per-block JSON. */
+export function resolveImageAlternativeText(block: unknown): ImageAlternativeText {
+    const metadata = metadataOf(block);
+    const presentation = getBlockPresentation(block);
+    const declared = presentation.altText ?? metadata.altText;
+    const altText = asRecord(declared);
+    const literalDescription = typeof declared === 'string' ? declared : '';
+    return {
+        name: firstText(altText.name),
+        description: firstText(altText.description, altText.text, literalDescription),
+        title: firstText(altText.title),
+    };
+}
+
+/**
+ * Reads model-declared citation spans.  `metadata.presentation.citations` is
+ * deliberately opt-in: declaring an empty array means that the text should
+ * stay literal and no parser may guess citation syntax for that block.
+ */
+export function resolveCitationPresentation(block: unknown): CitationPresentationResolution {
+    const presentation = getBlockPresentation(block);
+    if (!Object.prototype.hasOwnProperty.call(presentation, 'citations')) {
+        return { declared: false, citations: [] };
+    }
+
+    const rawCitations = presentation.citations;
+    if (!Array.isArray(rawCitations)) return { declared: true, citations: [] };
+
+    const citations = rawCitations.flatMap(item => {
+        const citation = asRecord(item);
+        const text = asText(citation.text);
+        const sourceIds = [
+            ...(Array.isArray(citation.sourceIds) ? citation.sourceIds : []),
+            citation.sourceId,
+        ]
+            .map(value => asText(value).trim())
+            .filter(Boolean);
+        if (!text || sourceIds.length === 0) return [];
+
+        const start = asNonNegativeInteger(citation.start);
+        return [{
+            text,
+            sourceIds: Array.from(new Set(sourceIds)),
+            ...(start === undefined ? {} : { start }),
+        }];
+    });
+
+    return { declared: true, citations };
+}
+
+/**
+ * Heading levels 4 and 5 can express their bold inline portion structurally.
+ * `heading`, `separator`, and `text` are all literal; neither Canvas nor Word
+ * adds a period, a space, or a translated connector.
+ */
+export function resolveInlineHeadingPresentation(block: unknown): InlineHeadingPresentation {
+    const presentation = getBlockPresentation(block);
+    const inlineHeading = asRecord(presentation.inlineHeading);
+    const declared = Object.keys(inlineHeading).length > 0;
+    if (!declared) return { declared: false, heading: '', separator: '', text: '' };
+    return {
+        declared: true,
+        heading: asText(inlineHeading.heading),
+        separator: asText(inlineHeading.separator),
+        text: asText(inlineHeading.text),
+    };
+}
+
 /** Read a model-declared title/label for navigation blocks such as TOC/TOF. */
 export function resolveNavigationTitle(
     block: unknown,
@@ -232,7 +350,7 @@ export function resolveWordCitationLcid(context: PresentationContext): string {
     const value = context.word.citationLcid ?? context.word.lcid;
     const candidate = typeof value === 'number' && Number.isFinite(value)
         ? String(Math.trunc(value))
-        : asText(value);
+        : asText(value).trim();
     return /^\d+$/.test(candidate) ? candidate : '';
 }
 

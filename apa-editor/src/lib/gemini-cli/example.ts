@@ -1,46 +1,43 @@
 import { GeminiCliClient } from "./index"
 
 /**
- * Basic example of how to use the standalone Gemini CLI client
+ * Basic example of how to use the Gemini CLI client
  */
 async function main() {
-	// Configure the client
-	// It will automatically look for ~/.gemini/oauth_creds.json
+	const modelId = process.argv[2] || "auto"
+	console.log(`--- Starting Gemini CLI Stream with model: ${modelId} ---\n`)
+
 	const client = new GeminiCliClient({
-		apiModelId: "gemini-3-flash-preview", // Or "gemini-2.5-pro", "gemini-3-flash-preview", "gemini-3-pro-preview"
+		apiModelId: modelId,
 		temperature: 1.0,
 	})
 
-	console.log("--- Starting Gemini CLI Stream ---\n")
-
 	try {
 		const stream = client.createMessage(
-			"You are an expert programmer. Answer concisely.",
+			"You are an expert assistant. Answer clearly and concisely in Spanish.",
 			[
 				{
 					role: "user",
-					content: "Can you explain the difference between a Promise and an Observable?"
+					content: "Explica brevemente la diferencia entre un Promise y un Observable en JavaScript."
 				}
 			]
 		)
 
 		for await (const chunk of stream) {
 			if (chunk.type === "reasoning") {
-				// Show thinking process if the model supports it
 				process.stdout.write(`\n[Thinking]: ${chunk.reasoning}`)
 			} else if (chunk.type === "text") {
 				process.stdout.write(chunk.text || "")
 			} else if (chunk.type === "usage") {
-				console.log(`\n\n--- Usage Statistics ---`)
-				console.log(`Input tokens: ${chunk.inputTokens}`)
-				console.log(`Output tokens: ${chunk.outputTokens}`)
+				console.log(`\n\n--- Estadísticas de Uso ---`)
+				console.log(`Tokens de entrada: ${chunk.inputTokens}`)
+				console.log(`Tokens de salida: ${chunk.outputTokens}`)
 			}
 		}
 
-		console.log("\n\n--- Stream Complete ---")
-
+		console.log("\n\n--- Stream Completado con Éxito ---")
 	} catch (error) {
-		console.error("\n\nAn error occurred:", error)
+		console.error("\n\nError durante la ejecución:", error)
 	}
 }
 

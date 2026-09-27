@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormatting } from '../src/lib/formatValidation';
-import { applyIeeeReferenceNumbering, formatIeeeReferenceText, normalizeIeeeCitationText } from '../src/lib/ieeeReferences';
+import {
+  applyIeeeReferenceNumbering,
+  collectIeeeCitationNumbers,
+  correctIeeeInTextCitations,
+  formatIeeeReferenceText,
+  normalizeIeeeCitationText,
+} from '../src/lib/ieeeReferences';
 import { isReferenceSemanticBlock } from '../src/lib/semanticBlockType';
 
 describe('deterministic APA/IEEE normalization', () => {
   it('renumbers IEEE references and body/table citations from the same map', () => {
     const blocks = [
-      { type: 'Paragraph', text: 'El método fue validado [2].' },
+      { type: 'Paragraph', text: 'El método fue validado [2].', metadata: { documentPresentation: { numbering: { reference: 'auto' } } } },
       { type: 'Table', text: '| Campo | Valor |', metadata: { note: 'Fuente: [2]-[3]' } },
       { type: 'Reference', text: '[1] A. Author, "First," 2020.', metadata: { ieeeNumber: 1, title: 'First' } },
       { type: 'Reference', text: '[2] B. Author, "Second," 2021.', metadata: { ieeeNumber: 2, title: 'Second' } },
@@ -25,9 +31,105 @@ describe('deterministic APA/IEEE normalization', () => {
     expect(normalizeIeeeCitationText('Véanse [1]-[3] y [5, 4].')).toBe('Véanse [1], [2], [3] y [4], [5].');
   });
 
+  it('leaves oversized IEEE ranges literal and bounded', () => {
+    const text = 'No expandir [1-999999999] ni [1]-[999999999].';
+
+    expect(normalizeIeeeCitationText(text)).toBe(text);
+    expect(collectIeeeCitationNumbers([{ type: 'Paragraph', text }])).toEqual([]);
+  });
+
+  it('normalizes only declared citation spans and keeps their offsets and source IDs synchronized', () => {
+    const result = correctIeeeInTextCitations([{
+      type: 'Paragraph',
+      text: 'A [3-1]; B [5]. Extra [8-9].',
+      metadata: {
+        presentation: {
+          citations: [
+            { text: '[3-1]', start: 2, sourceIds: ['range-source'] },
+            { text: '[5]', start: 11, sourceIds: ['single-source'] },
+          ],
+        },
+      },
+    }]);
+
+    expect(result.blocks[0].text).toBe('A [1], [2], [3]; B [5]. Extra [8-9].');
+    expect(result.blocks[0].metadata.presentation.citations).toEqual([
+      { text: '[1], [2], [3]', start: 2, sourceIds: ['range-source'] },
+      { text: '[5]', start: 19, sourceIds: ['single-source'] },
+    ]);
+    expect(result.modifiedBlocks).toBe(1);
+    expect(result.modifiedCitations).toBe(1);
+  });
+
+  it('treats an explicitly empty citation contract as an opt-out from regex normalization', () => {
+    const blocks = [{
+      type: 'Paragraph',
+      text: 'Una matriz [3-1] que no es una cita declarada.',
+      metadata: { presentation: { citations: [] } },
+    }];
+
+    expect(correctIeeeInTextCitations(blocks)).toEqual({
+      blocks,
+      modifiedBlocks: 0,
+      modifiedCitations: 0,
+    });
+    expect(collectIeeeCitationNumbers(blocks)).toEqual([]);
+  });
+
+  it('renumbers visible IEEE literals and their explicit citation contract atomically', () => {
+    const normalized = applyIeeeReferenceNumbering([
+      {
+        type: 'Paragraph',
+        text: 'Prior [2], then [1]. Matrix [9-10].',
+        metadata: {
+          documentPresentation: { numbering: { reference: 'auto' } },
+          presentation: {
+            citations: [
+              { text: '[2]', start: 6, sourceIds: ['source-b'] },
+              { text: '[1]', start: 16, sourceIds: ['source-a'] },
+            ],
+          },
+        },
+      },
+      { type: 'Reference', text: '[1] A. Author.', metadata: { sourceId: 'source-a' } },
+      { type: 'Reference', text: '[2] B. Author.', metadata: { sourceId: 'source-b' } },
+    ], 'ieee');
+
+    expect(normalized[0].text).toBe('Prior [1], then [2]. Matrix [9-10].');
+    expect(normalized[0].metadata.presentation.citations).toEqual([
+      { text: '[1]', start: 6, sourceIds: ['source-b'] },
+      { text: '[2]', start: 16, sourceIds: ['source-a'] },
+    ]);
+    expect(normalized[1]).toMatchObject({ text: '[1] B. Author.', metadata: { sourceId: 'source-b', ieeeNumber: 1 } });
+    expect(normalized[2]).toMatchObject({ text: '[2] A. Author.', metadata: { sourceId: 'source-a', ieeeNumber: 2 } });
+  });
+
+  it('synchronizes a declared citation rendered from nested presentation metadata', () => {
+    const normalized = applyIeeeReferenceNumbering([
+      {
+        type: 'Table',
+        text: '| Metric | Value |',
+        metadata: {
+          documentPresentation: { numbering: { reference: 'auto' } },
+          presentation: {
+            caption: { text: 'Evidence [2]' },
+            citations: [{ text: '[2]', sourceIds: ['source-b'] }],
+          },
+        },
+      },
+      { type: 'Reference', text: '[1] A. Author.', metadata: { sourceId: 'source-a' } },
+      { type: 'Reference', text: '[2] B. Author.', metadata: { sourceId: 'source-b' } },
+    ], 'ieee');
+
+    expect(normalized[0].metadata.presentation.caption.text).toBe('Evidence [1]');
+    expect(normalized[0].metadata.presentation.citations).toEqual([
+      { text: '[1]', sourceIds: ['source-b'] },
+    ]);
+  });
+
   it('converts an unambiguous author-date citation to IEEE', () => {
     const normalized = applyIeeeReferenceNumbering([
-      { type: 'Paragraph', text: 'La evidencia coincide con (Smith, 2023).' },
+      { type: 'Paragraph', text: 'La evidencia coincide con (Smith, 2023).', metadata: { documentPresentation: { numbering: { reference: 'auto' } } } },
       { type: 'Reference', text: '[1] J. Smith, "Evidence," 2023.', metadata: { ieeeNumber: 1, author: 'Smith, J.', year: '2023', title: 'Evidence' } },
     ], 'ieee');
     expect(normalized[0].text).toBe('La evidencia coincide con [1].');
@@ -45,7 +147,7 @@ describe('deterministic APA/IEEE normalization', () => {
 
   it('synchronizes numbered model literals so Canvas and DOCX see the same IEEE reference', () => {
     const normalized = applyIeeeReferenceNumbering([
-      { type: 'Paragraph', text: 'La evidencia está documentada [2].' },
+      { type: 'Paragraph', text: 'La evidencia está documentada [2].', metadata: { documentPresentation: { numbering: { reference: 'auto' } } } },
       {
         type: 'Reference',
         text: '',
@@ -64,13 +166,28 @@ describe('deterministic APA/IEEE normalization', () => {
 
   it('adds APA same-author/year suffixes to references', () => {
     const normalized = applyApaReferenceYearSuffixes([
-      { type: 'Reference', text: 'Smith, J. (2023). Zeta.', metadata: { author: 'Smith, J.', year: '2023', title: 'Zeta' } },
+      { type: 'Reference', text: 'Smith, J. (2023). Zeta.', metadata: { author: 'Smith, J.', year: '2023', title: 'Zeta', documentPresentation: { numbering: { referenceYearSuffix: 'auto' } } } },
       { type: 'Reference', text: 'Smith, J. (2023). Alpha.', metadata: { author: 'Smith, J.', year: '2023', title: 'Alpha' } },
     ]);
     expect(normalized[0].metadata.year).toBe('2023b');
     expect(normalized[1].metadata.year).toBe('2023a');
     expect(normalized[0].text).toContain('(2023b)');
     expect(normalized[1].text).toContain('(2023a)');
+  });
+
+  it('preserves IEEE numbers and APA year literals when automatic numbering is not declared', () => {
+    const ieee = applyIeeeReferenceNumbering([
+      { type: 'Paragraph', text: 'Modelo [2].' },
+      { type: 'Reference', text: '[2] Fuente literal.', metadata: { ieeeNumber: 2 } },
+    ], 'ieee');
+    const apa = applyApaReferenceYearSuffixes([
+      { type: 'Reference', text: 'Smith, J. (2023). A.', metadata: { author: 'Smith, J.', year: '2023', title: 'A' } },
+      { type: 'Reference', text: 'Smith, J. (2023). B.', metadata: { author: 'Smith, J.', year: '2023', title: 'B' } },
+    ]);
+
+    expect(ieee[0].text).toBe('Modelo [2].');
+    expect(ieee[1].text).toBe('[2] Fuente literal.');
+    expect(apa.map(block => block.metadata.year)).toEqual(['2023', '2023']);
   });
 
   it('returns warnings without deleting incomplete or unmatched data', () => {
@@ -81,6 +198,27 @@ describe('deterministic APA/IEEE normalization', () => {
     expect(result.status).toBe('with-warnings');
     expect(result.issues.some(issue => issue.code === 'IEEE_MISSING_REFERENCE')).toBe(true);
     expect(result.issues.some(issue => issue.code === 'IEEE_REFERENCE_NUMBER_MISSING')).toBe(true);
+  });
+
+  it('validates explicit Unicode citation-source links without requiring ASCII IEEE brackets', () => {
+    const result = validateFormatting([
+      {
+        type: 'Paragraph',
+        text: 'تؤكد الدراسة 〔١〕 النتيجة.',
+        metadata: { presentation: { citations: [{ text: '〔١〕', sourceIds: ['arabic-study'] }] } },
+      },
+      {
+        type: 'Reference',
+        metadata: {
+          sourceId: 'arabic-study',
+          formattedText: '〔١〕 أحمد علي، «مرجع يختاره النموذج»، ٢٠٢٦.',
+        },
+      },
+    ], { citationStyle: 'ieee' });
+
+    expect(result.issues.some(issue => issue.code === 'IEEE_REFERENCE_NUMBER_MISSING')).toBe(false);
+    expect(result.issues.some(issue => issue.code === 'IEEE_CITATION_SOURCE_MISSING')).toBe(false);
+    expect(result.issues.some(issue => issue.code === 'IEEE_AUTHOR_DATE_CITATION')).toBe(false);
   });
 
   it('preserves model-defined semantic blocks as a warning rather than an error', () => {

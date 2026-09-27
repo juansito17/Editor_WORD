@@ -37,17 +37,18 @@ export function repairMojibake(text: string): string {
     return countMojibakeSignals(repaired) < suspiciousScore ? repaired : text;
 }
 
-function normalizeApaNote(value: string): string {
-    return repairMojibake(value).replace(/^(?:Nota|Note)\.?\s*/i, '').trim();
-}
-
-function normalizeMetadataStrings(metadata?: Record<string, unknown>): Record<string, unknown> | undefined {
+/**
+ * The importer may repair a damaged byte sequence, but must not reinterpret
+ * visible strings.  In particular, a note prefix belongs to the source
+ * document/model JSON and cannot be identified safely from a language list.
+ */
+export function normalizeMetadataStrings(metadata?: Record<string, unknown>): Record<string, unknown> | undefined {
     if (!metadata) return metadata;
 
     return Object.fromEntries(
         Object.entries(metadata).map(([key, value]) => {
             if (typeof value !== 'string') return [key, value];
-            return [key, key === 'note' ? normalizeApaNote(value) : repairMojibake(value)];
+            return [key, repairMojibake(value)];
         })
     );
 }
@@ -79,52 +80,6 @@ function cleanContent(htmlContent: string): string {
     text = decodeHtmlEntities(text);
 
     return text.trim();
-}
-
-function isMathEquation(altText: string): boolean {
-    if (!altText) return false;
-    const trimmed = altText.trim();
-
-    // If it looks like a file name (e.g. image.png, photo.jpg), it's not an equation
-    if (/\.(png|jpg|jpeg|gif|svg|webp|bmp|tiff|wmf|emf)$/i.test(trimmed)) {
-        return false;
-    }
-
-    // If it starts with common image labels, it's probably a figure description, not an equation
-    if (/^(figura|figure|fig\.|imagen|image|photo|foto|gráfica|grafica|chart|diagrama|mapa|canvas)/i.test(trimmed)) {
-        return false;
-    }
-
-    // 1. Check for LaTeX-like math indicators (e.g. \frac, \sqrt, \alpha, \beta, etc.)
-    if (/\\(frac|sqrt|alpha|beta|gamma|delta|theta|sigma|mu|pi|lambda|phi|omega|sum|int|times|cdot|approx|leq|geq|mathbf|math)/i.test(trimmed)) {
-        return true;
-    }
-
-    // 2. Contains subscript/superscript patterns like x^2, x_i, or x_1
-    if (/\w[\^_]\{?\d+\}?/i.test(trimmed)) {
-        return true;
-    }
-    if (/\w[\^_]\w/i.test(trimmed)) {
-        return true;
-    }
-
-    // 3. Contains standard math operators and numbers/variables (e.g. "CPTP = 250 * 3.000 USD = 750.000 USD")
-    // Check if there is an equal sign and mathematical operators/numbers
-    const hasEqual = trimmed.includes('=');
-    const hasDigits = /\d/.test(trimmed);
-    const hasMathChars = /[\+\-\*\/÷±×•\^]/.test(trimmed);
-
-    // If it has '=', some numbers, and is short/typical equation structure
-    if (hasEqual && (hasDigits || hasMathChars) && trimmed.length < 150) {
-        return true;
-    }
-
-    // 4. Case where there is no '=' but it's a clear mathematical expression (e.g., "2 + 2" or "a^2 + b^2")
-    if (hasMathChars && hasDigits && trimmed.length < 50) {
-        return true;
-    }
-
-    return false;
 }
 
 function createBlock(tag: string, content: string): ParsedBlock {
@@ -207,27 +162,22 @@ function parseMammothHtmlToBlocks(html: string): ParsedBlock[] {
             const altMatch = content.match(/alt="([^"]*)"/i);
             const altText = altMatch?.[1] ? decodeHtmlEntities(altMatch[1]).trim() : '';
 
-            if (altText && isMathEquation(altText)) {
-                // Extract optional equation number like (1) or (1.2) at the end
-                const numMatch = altText.match(/\s*\((\d+(?:\.\d+)?)\)\s*$/);
-                let equationText = altText;
-                let number: string | undefined = undefined;
-                if (numMatch) {
-                    number = numMatch[1];
-                    equationText = altText.slice(0, numMatch.index).trim();
-                }
-                blocks.push({
-                    type: 'Equation',
-                    text: equationText,
-                    metadata: number ? { number } : undefined,
-                });
-            } else {
-                let captionText = cleanContent(content.replace(/<img\s[^>]*\/?>/gi, ''));
-                if (!captionText && altText) {
-                    captionText = altText;
-                }
-                blocks.push({ type: 'Figure', text: '', metadata: { src: imgTagMatch[1], title: captionText } });
-            }
+            // An alt text can describe an equation, a figure, or something else
+            // in any language. Preserve it as source data instead of making a
+            // language-dependent semantic decision during import. The model can
+            // later choose Equation/Figure presentation from this JSON.
+            const surroundingText = cleanContent(content.replace(/<img\s[^>]*\/?>/gi, ''));
+            blocks.push({
+                type: 'Figure',
+                text: '',
+                metadata: {
+                    src: imgTagMatch[1],
+                    ...(altText ? { altText } : {}),
+                },
+            });
+            // Text alongside an image is retained as ordinary document content,
+            // rather than being silently promoted to a localized caption.
+            if (surroundingText) blocks.push(createBlock(tag, surroundingText));
             continue;
         }
 

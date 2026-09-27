@@ -96,4 +96,92 @@ describe('singleLoopFinalResponse', () => {
         expect(finalPayload.blocks).toHaveLength(2);
         expect(finalPayload.explanation).not.toContain('Salida parcial bloqueada');
     });
+
+    it('reinsertar parsed.blocks de una sección conserva el resto del documento', async () => {
+        const sent: any[] = [];
+        const original = [
+            { type: 'TitlePage', metadata: { title: 'Documento' } },
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Paragraph', text: 'Texto anterior.' },
+            { type: 'Heading1', text: 'Método' },
+            { type: 'Paragraph', text: 'Método intacto.' },
+        ];
+        const sectionInfo = { section: original.slice(1, 3), start: 1, end: 2 };
+
+        await handleSingleLoopParsedFinalResponse({
+            parsed: {
+                blocks: [
+                    { type: 'Heading1', text: 'Introducción' },
+                    { type: 'Paragraph', text: 'Texto corregido por el modelo.' },
+                ],
+            },
+            explanationText: 'Se corrigió la introducción.',
+            reviewOnly: false,
+            loopCompletionWarningSuffix: '',
+            loopCompletionWarnings: [],
+            furSummary: null,
+            chain: createThinkingChain(),
+            loopCount: 1,
+            blocks: original,
+            blocksModifiedByTools: false,
+            hasDocument: true,
+            taskType: 'simple_edit',
+            sectionInfo,
+            snapshotMessage: 'corrige la introducción',
+            send: async data => { sent.push(data); },
+        });
+
+        const finalPayload = sent.find(item => Object.prototype.hasOwnProperty.call(item, 'explanation'));
+        expect(finalPayload.blocks).toEqual([
+            original[0],
+            { type: 'Heading1', text: 'Introducción' },
+            { type: 'Paragraph', text: 'Texto corregido por el modelo.' },
+            original[3],
+            original[4],
+        ]);
+    });
+
+    it('aplica ops finales con índices locales a la sección y conserva los bloques externos', async () => {
+        const sent: any[] = [];
+        const original = [
+            { type: 'Paragraph', text: 'Prefacio intacto.' },
+            { type: 'Heading1', text: 'Conclusión' },
+            { type: 'Paragraph', text: 'Conclusión anterior.' },
+            { type: 'ReferenceHeading', text: 'Referencias' },
+        ];
+        const sectionInfo = { section: original.slice(1, 3), start: 1, end: 2 };
+
+        await handleSingleLoopParsedFinalResponse({
+            parsed: {
+                ops: [{
+                    op: 'modify',
+                    index: 1,
+                    expect_type: 'Paragraph',
+                    block: { type: 'Paragraph', text: 'Conclusión corregida.' },
+                }],
+            },
+            explanationText: 'Se corrigió la conclusión.',
+            reviewOnly: false,
+            loopCompletionWarningSuffix: '',
+            loopCompletionWarnings: [],
+            furSummary: null,
+            chain: createThinkingChain(),
+            loopCount: 1,
+            blocks: original,
+            blocksModifiedByTools: false,
+            hasDocument: true,
+            taskType: 'simple_edit',
+            sectionInfo,
+            snapshotMessage: 'corrige la conclusión',
+            send: async data => { sent.push(data); },
+        });
+
+        const finalPayload = sent.find(item => Object.prototype.hasOwnProperty.call(item, 'explanation'));
+        expect(finalPayload.blocks).toEqual([
+            original[0],
+            original[1],
+            { type: 'Paragraph', text: 'Conclusión corregida.' },
+            original[3],
+        ]);
+    });
 });

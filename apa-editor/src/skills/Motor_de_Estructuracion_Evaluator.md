@@ -18,6 +18,12 @@ caption, note, numbering, índices, apéndices, referencias y
 `word.citationLcid`). No generes, traduzcas, capitalices ni completes etiquetas
 a partir de `lang`, palabras del texto o suposiciones sobre el idioma.
 
+Conserva también `metadata.sourceId` y
+`metadata.presentation.citations`: son el enlace explícito entre el literal
+visible y la fuente nativa de Word. No reemplaces ese enlace por una deducción
+de autor/año ni por patrones de un idioma. Para H4/H5, respeta
+`presentation.inlineHeading` (`heading`, `separator`, `text`) cuando exista.
+
 ## Tus Tareas:
 1. **Auditoría de Citas:** Verifica que las citas intratextuales tengan el formato APA correcto (Ej: (Pérez, 2023)).
 2. **Integridad:** Asegura que no se hayan inventado referencias bibliográficas.

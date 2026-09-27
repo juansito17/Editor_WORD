@@ -9,6 +9,7 @@ import {
 import type { ToolCall } from './plannerToolDeclarations';
 import type { ReasoningStep } from '@/lib/thinkingChain';
 import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import { resolveOpsAreSequential } from './opsContract';
 
 export type LegacyEditDocumentResult = {
     blocks: any[];
@@ -47,7 +48,7 @@ export function handleLegacyEditDocument(params: {
             editResult = `ERROR DE SEGURIDAD: ${riskyRewrite} Reintenta con operaciones puntuales sobre los bloques existentes (move, modify o patch_text) y verifica el rango editado con read_blocks.`;
             editFailed = true;
         } else {
-            const applyResult = applyOps(params.blocks, rawOps, params.callArgs?.ops_are_sequential === true);
+            const applyResult = applyOps(params.blocks, rawOps, resolveOpsAreSequential(params.callArgs));
             nextBlocks = applyResult.blocks;
             changedUnits = applyResult.appliedCount ?? 0;
             appliedCount = countAppliedOpsForDisplay(opsCount, changedUnits, applyResult.warnings);

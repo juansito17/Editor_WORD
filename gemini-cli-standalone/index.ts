@@ -1,5 +1,7 @@
 import { Readable } from "stream"
+import * as crypto from "crypto"
 import { GeminiCliModelId, ModelInfo, ClineStorageMessage, ClineTool, ApiStreamChunk } from "./types"
+import { sanitizeGeminiSchema } from "./schemaSanitizer"
 import {
 	OAuthManager,
 	CodeAssistClient,
@@ -22,6 +24,8 @@ export interface GeminiCliClientOptions {
 	temperature?: number
 	maxOutputTokens?: number
 	thinkingBudget?: number
+	thinkingLevel?: string
+	enableGoogleSearch?: boolean
 }
 
 interface InternalStreamChunk {
@@ -106,7 +110,12 @@ export class GeminiCliClient {
 			maxOutputTokens: this.options.maxOutputTokens ?? modelInfo.maxTokens ?? 8192,
 		}
 
-		if (modelInfo.thinkingConfig?.supportsThinking) {
+		if (modelId.startsWith("gemini-3") && this.options.thinkingLevel) {
+			generationConfig.thinkingConfig = {
+				thinkingLevel: this.options.thinkingLevel,
+				includeThoughts: true,
+			}
+		} else if (modelInfo.thinkingConfig?.supportsThinking) {
 			generationConfig.thinkingConfig = {
 				thinkingBudget: this.options.thinkingBudget ?? modelInfo.thinkingConfig.thinkingBudget ?? 8192,
 				includeThoughts: true,
@@ -114,21 +123,28 @@ export class GeminiCliClient {
 		}
 
 		const googleTools: any[] = []
+
 		if (tools && tools.length > 0) {
 			googleTools.push({
 				functionDeclarations: tools.map((tool) => ({
 					name: tool.name,
 					description: tool.description,
-					parameters: tool.parametersJsonSchema || tool.parameters,
+					parameters: sanitizeGeminiSchema(tool.parametersJsonSchema || tool.parameters),
 				})),
 			})
 		}
-		googleTools.push({ googleSearch: {} })
+
+		if (this.options.enableGoogleSearch) {
+			googleTools.push({ googleSearch: {} })
+		}
 
 		const fullSystemPrompt = `${getGeminiSystemPrompt()}\n\n${systemPrompt}`
+		const promptId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
 		const streamRequest: any = {
 			model: modelId,
 			project: projectId,
+			user_prompt_id: promptId,
+			enabled_credit_types: ["GOOGLE_ONE_AI"],
 			request: {
 				systemInstruction: { parts: [{ text: fullSystemPrompt }] },
 				contents: [...contents],
@@ -145,7 +161,7 @@ export class GeminiCliClient {
 		let lastUsageMetadata: any = null
 
 		try {
-			const response = await this._makeStreamingRequest(streamRequest, signal)
+			const response = await this._makeStreamingRequest(streamRequest, modelId, signal)
 			const stream = this._processStreamResponse(response.data as Readable) as AsyncGenerator<InternalStreamChunk>
 
 			for await (const chunk of stream) {
@@ -176,16 +192,21 @@ export class GeminiCliClient {
 				}
 			}
 		} catch (error: any) {
+			error.requestedModel = modelId
 			handleApiError(error)
 		}
 	}
 
-	private async _makeStreamingRequest(streamRequest: any, signal?: AbortSignal) {
+	private async _makeStreamingRequest(streamRequest: any, modelId?: string, signal?: AbortSignal) {
+		const headers: Record<string, string> = {
+			"Content-Type": "application/json",
+			"User-Agent": `GeminiCLI/0.56.0/${modelId || "gemini-2.5-pro"} (${process.platform}; ${process.arch}; cli)`,
+		}
 		return this.oauthManager.getAuthClient().request({
 			url: `${CODE_ASSIST_ENDPOINT}/${CODE_ASSIST_API_VERSION}:streamGenerateContent`,
 			method: "POST",
 			params: { alt: "sse" },
-			headers: { "Content-Type": "application/json" },
+			headers,
 			responseType: "stream",
 			body: JSON.stringify(streamRequest),
 			signal,
@@ -195,7 +216,7 @@ export class GeminiCliClient {
 	private async *_processStreamResponse(readableStream: Readable): AsyncGenerator<InternalStreamChunk> {
 		for await (const jsonData of parseSSEStream(readableStream)) {
 			const candidate = jsonData.response?.candidates?.[0]
-			const usageMetadata = jsonData.response?.usageMetadata || null
+			const usageMetadata = jsonData.response?.usageMetadata || jsonData.usageMetadata || null
 			const finishReason = candidate?.finishReason || null
 
 			if (candidate?.content?.parts) {
@@ -281,7 +302,7 @@ export class GeminiCliClient {
 			} else if (block && typeof block === "object") {
 				try {
 					return total + JSON.stringify(block).length
-				} catch (e) {
+				} catch {
 					return total
 				}
 			}

@@ -213,16 +213,11 @@ export async function planLegacyToolCallsForRound(params: {
         referenceCorrectionDone: Boolean(params.referenceCorrectionResult),
         correctInTextCitationRequested,
         auditInTextCitationRequested,
-        citationCorrectionDone: Boolean(params.citationCorrectionResult),
-        citationAuditResult: params.citationAuditResult as any,
         availableToolNames: params.availablePlannerToolNames,
         executedToolNames: params.executedToolNames,
     });
     callsToRun = inTextCitationCalls.calls;
     correctInTextCitationRequested = inTextCitationCalls.correctInTextCitationRequested;
-    if (inTextCitationCalls.forcedCorrection) {
-        params.info('[loop] Auditoria encontro issues - agregando correct_in_text_citations');
-    }
 
     callsToRun = sortLegacyToolCalls(callsToRun);
     const beforeDroppingEmptyEdits = callsToRun.length;

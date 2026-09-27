@@ -30,6 +30,13 @@ export async function POST(req: Request) {
         }
 
         const validation = validateFormatting(blocks, { citationStyle, apaPaperType });
+        if (validation.status === 'invalid') {
+            return NextResponse.json({
+                error: 'Document has invalid structured formatting data',
+                citationStyle,
+                issues: validation.issues,
+            }, { status: 422 });
+        }
         const buffer = Array.isArray(comments)
             ? await generateDocxBuffer(blocks, comments, { citationStyle, apaPaperType })
             : await generateDocxBuffer(blocks, undefined, { citationStyle, apaPaperType });

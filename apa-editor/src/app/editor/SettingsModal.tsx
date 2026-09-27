@@ -93,6 +93,8 @@ interface SettingsModalProps {
   zaiApiKeyInput: string;
   setZaiApiKeyInput: StringSetter;
   zaiWebSearchBackend: ZaiWebSearchBackend;
+  webSearchBackend: "auto" | "gemini-cli" | "gemini-api" | "gemini" | "zai";
+  setWebSearchBackend: React.Dispatch<React.SetStateAction<"auto" | "gemini-cli" | "gemini-api" | "gemini" | "zai">>;
   setZaiWebSearchBackend: React.Dispatch<React.SetStateAction<ZaiWebSearchBackend>>;
   deepseekModel: DeepSeekModelId;
   setDeepseekModel: React.Dispatch<React.SetStateAction<DeepSeekModelId>>;
@@ -173,11 +175,90 @@ function ToggleRow({
         <p className="text-xs text-neutral-500">{detail}</p>
       </div>
       <button
+        type="button"
         onClick={onToggle}
         className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${value ? activeClass : 'bg-neutral-300'}`}
       >
         <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${value ? 'translate-x-5' : 'translate-x-0'}`} />
       </button>
+    </div>
+  );
+}
+
+function AuxiliaryWebSearchFields({
+  apiKeyInput,
+  setApiKeyInput,
+  webSearchBackend,
+  setWebSearchBackend,
+  webSearchPrimaryModel,
+  setWebSearchPrimaryModel,
+  hideBackendSelector = false,
+  apiKeyLabel = 'API Key para búsqueda web (Google AI Studio)',
+}: {
+  apiKeyInput: string;
+  setApiKeyInput: React.Dispatch<React.SetStateAction<string>>;
+  webSearchBackend: 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
+  setWebSearchBackend: React.Dispatch<React.SetStateAction<'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai'>>;
+  webSearchPrimaryModel: WebSearchModelId;
+  setWebSearchPrimaryModel: React.Dispatch<React.SetStateAction<WebSearchModelId>>;
+  hideBackendSelector?: boolean;
+  apiKeyLabel?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-2.5">
+      {!hideBackendSelector && (
+        <div className="flex flex-col gap-1.5">
+          <label className="text-xs font-medium text-neutral-700" htmlFor="web-search-backend">
+            Motor de búsqueda web (Internet)
+          </label>
+          <select
+            id="web-search-backend"
+            value={webSearchBackend}
+            onChange={e => {
+              const val = e.target.value as any;
+              setWebSearchBackend(val);
+              localStorage.setItem('apa-web-search-backend', val);
+            }}
+            className="w-full border border-neutral-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+          >
+            <option value="auto">Automático (Gemini CLI si disponible / API Key)</option>
+            <option value="gemini-cli">Gemini CLI (OAuth Gratuito con Google Search)</option>
+            <option value="gemini-api">Gemini API (Google AI Studio con API Key)</option>
+            <option value="zai">ZAI Web Search (GLM / Zhipu)</option>
+          </select>
+          <p className="text-[11px] text-neutral-500">
+            Selecciona si deseas realizar búsquedas con Gemini CLI OAuth (gratuito) o tu API Key de pago.
+          </p>
+        </div>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <label className="text-xs font-medium text-neutral-700" htmlFor="api-key-input">
+          {apiKeyLabel}
+        </label>
+        <input
+          id="api-key-input"
+          type="password"
+          value={apiKeyInput}
+          onChange={e => setApiKeyInput(e.target.value)}
+          placeholder="AIzaSy..."
+          className="w-full border border-neutral-300 rounded-lg px-2.5 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label className="text-xs font-medium text-neutral-700" htmlFor="web-search-primary-model">
+          Modelo auxiliar para búsquedas web (Google)
+        </label>
+        <select
+          id="web-search-primary-model"
+          value={webSearchPrimaryModel}
+          onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
+          className="w-full border border-neutral-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+        >
+          {WEB_SEARCH_MODEL_OPTIONS.map(model => (
+            <option key={model} value={model}>{model}</option>
+          ))}
+        </select>
+      </div>
     </div>
   );
 }
@@ -224,6 +305,8 @@ export function SettingsModal(props: SettingsModalProps) {
     setZaiApiKeyInput,
     zaiWebSearchBackend,
     setZaiWebSearchBackend,
+    webSearchBackend,
+    setWebSearchBackend,
     deepseekModel,
     setDeepseekModel,
     deepseekApiKeyInput,
@@ -306,6 +389,46 @@ export function SettingsModal(props: SettingsModalProps) {
   const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
   const [codexDiscoveredModels, setCodexDiscoveredModels] = useState<string[]>([]);
   const codexModelOptions = Array.from(new Set([codexModelInput, ...codexDiscoveredModels, ...CODEX_MODEL_OPTIONS].filter(Boolean)));
+  const [geminiDiscoveredModels, setGeminiDiscoveredModels] = useState<string[]>([]);
+  const [geminiDiscovering, setGeminiDiscovering] = useState(false);
+  const [geminiDiscoverWarning, setGeminiDiscoverWarning] = useState<string | null>(null);
+
+  const discoverGeminiModels = useCallback(async () => {
+    const key = apiKeyInput.trim();
+    if (!key) return;
+    setGeminiDiscovering(true);
+    setGeminiDiscoverWarning(null);
+    try {
+      const res = await fetch('/api/gemini-models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: key }),
+      });
+      const data = (await res.json()) as { models?: string[]; warning?: string };
+      if (Array.isArray(data.models) && data.models.length > 0) {
+        setGeminiDiscoveredModels(data.models);
+      }
+      if (data.warning) {
+        setGeminiDiscoverWarning(data.warning);
+      }
+    } catch {
+      // Conservar los modelos estáticos si la consulta falla
+    } finally {
+      setGeminiDiscovering(false);
+    }
+  }, [apiKeyInput]);
+
+  useEffect(() => {
+    if (!isOpen || aiProvider !== 'gemini-api') return;
+    if (apiKeyInput.trim()) {
+      void discoverGeminiModels();
+    }
+  }, [aiProvider, apiKeyInput, discoverGeminiModels, isOpen]);
+
+  const currentGeminiApiPrimaryModel = getGeminiApiPrimaryModel();
+  const geminiModelOptions = Array.from(
+    new Set([currentGeminiApiPrimaryModel, ...geminiDiscoveredModels, ...GEMINI_REST_MODEL_OPTIONS].filter(Boolean))
+  );
   const [codexAuthStatus, setCodexAuthStatus] = useState<CodexAuthStatus | null>(null);
   const [codexAuthStatusLoading, setCodexAuthStatusLoading] = useState(false);
   const [codexAuthCheckedAt, setCodexAuthCheckedAt] = useState<number | null>(null);
@@ -471,6 +594,161 @@ export function SettingsModal(props: SettingsModalProps) {
               </button>
               {settingsSectionsOpen.access && (
                 <div className="px-4 pb-4 flex flex-col gap-3 border-t border-neutral-100">
+                  {aiProvider === 'gemini-api' && (
+                    <>
+                      <div className="flex flex-col gap-1.5 mt-3">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">
+                          API Key (Google AI Studio)
+                        </label>
+                        <input
+                          id="api-key-input"
+                          type="password"
+                          value={apiKeyInput}
+                          onChange={e => setApiKeyInput(e.target.value)}
+                          placeholder="AIzaSy..."
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="gemini-api-primary-model">
+                            Modelo principal de Gemini API (global)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => void discoverGeminiModels()}
+                            disabled={geminiDiscovering || !apiKeyInput.trim()}
+                            className="text-xs text-blue-600 hover:text-blue-800 disabled:opacity-40 font-medium transition-colors cursor-pointer"
+                          >
+                            {geminiDiscovering ? 'Consultando modelos…' : '🔄 Detectar modelos'}
+                          </button>
+                        </div>
+                        <select
+                          id="gemini-api-primary-model"
+                          value={currentGeminiApiPrimaryModel}
+                          onChange={e => setGeminiApiPrimaryModel(e.target.value as GeminiRestModelId)}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        >
+                          {geminiModelOptions.map(model => (
+                            <option key={model} value={model}>{model}</option>
+                          ))}
+                        </select>
+                        {geminiDiscoverWarning && (
+                          <p className="text-xs text-amber-600 mt-0.5">{geminiDiscoverWarning}</p>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {aiProvider === 'gemini-cli' && (
+                    <div className="mt-3 flex flex-col gap-4">
+                      {/* 1. Modelo principal de Gemini CLI */}
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="gemini-cli-primary-model">
+                          Modelo principal de Gemini CLI (OAuth local)
+                        </label>
+                        <select
+                          id="gemini-cli-primary-model"
+                          value={getGeminiCliPrimaryModel()}
+                          onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        >
+                          {GEMINI_CLI_MODEL_OPTIONS.map(model => (
+                            <option key={model} value={model}>{model}</option>
+                          ))}
+                        </select>
+                        <p className="text-xs text-neutral-500">
+                          Utiliza tu sesión local de Gemini CLI iniciada en la terminal. Las respuestas del chat son directas y 100% gratuitas.
+                        </p>
+                      </div>
+
+                      {/* 2. Configuración de Búsqueda Web para Gemini CLI */}
+                      <div className="rounded-xl border border-neutral-200 p-3.5 flex flex-col gap-3 bg-neutral-50/60">
+                        <div className="flex flex-col gap-1">
+                          <label className="text-sm font-medium text-neutral-800" htmlFor="gemini-cli-web-search-source">
+                            Motor de Búsqueda Web
+                          </label>
+                          <p className="text-xs text-neutral-500">
+                            Define cómo busca información en internet Gemini CLI cuando se solicita una búsqueda web.
+                          </p>
+                        </div>
+                        <select
+                          id="gemini-cli-web-search-source"
+                          value={cliUseApiForWebTools || webSearchBackend === 'gemini-api' ? 'gemini-api' : 'gemini-cli'}
+                          onChange={e => {
+                            const val = e.target.value as 'gemini-cli' | 'gemini-api';
+                            setCliUseApiForWebTools(val === 'gemini-api');
+                            setWebSearchBackend(val);
+                          }}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        >
+                          <option value="gemini-cli">🌐 Búsqueda web por Gemini CLI (OAuth - Gratuita, sin API Key)</option>
+                          <option value="gemini-api">🔑 Búsqueda web por Gemini API oficial (Google AI Studio con API Key)</option>
+                        </select>
+
+                        {/* Opciones cuando se elige búsqueda por Gemini API */}
+                        {(cliUseApiForWebTools || webSearchBackend === 'gemini-api') && (
+                          <div className="flex flex-col gap-3 pt-2.5 border-t border-neutral-200">
+                            <div className="flex flex-col gap-1.5">
+                              <label className="text-xs font-medium text-neutral-700" htmlFor="cli-web-search-api-key">
+                                API Key para búsqueda web (Google AI Studio)
+                              </label>
+                              <input
+                                id="cli-web-search-api-key"
+                                type="password"
+                                value={apiKeyInput}
+                                onChange={e => setApiKeyInput(e.target.value)}
+                                placeholder="AIzaSy..."
+                                className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                              />
+                            </div>
+                            <div className="flex flex-col gap-1.5">
+                              <label className="text-xs font-medium text-neutral-700" htmlFor="cli-web-search-model">
+                                Modelo auxiliar para búsqueda web (Google)
+                              </label>
+                              <select
+                                id="cli-web-search-model"
+                                value={webSearchPrimaryModel}
+                                onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
+                                className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                              >
+                                {WEB_SEARCH_MODEL_OPTIONS.map(model => (
+                                  <option key={model} value={model}>{model}</option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 3. Fallback de contingencia ante límites de cuota */}
+                      <div className="rounded-xl border border-neutral-200 p-3.5 flex flex-col gap-3">
+                        <ToggleRow
+                          title="Respaldo de emergencia con Gemini API"
+                          detail="Si todos los modelos de Gemini CLI agotan su cuota OAuth temporalmente, continuar la respuesta por Gemini API."
+                          value={cliFallbackToApiEnabled}
+                          onToggle={() => setCliFallbackToApiEnabled(v => !v)}
+                          className="p-0"
+                        />
+                        {cliFallbackToApiEnabled && !(cliUseApiForWebTools || webSearchBackend === 'gemini-api') && (
+                          <div className="flex flex-col gap-1.5 pt-2 border-t border-neutral-100">
+                            <label className="text-xs font-medium text-neutral-700" htmlFor="cli-fallback-api-key">
+                              API Key para respaldo (Google AI Studio)
+                            </label>
+                            <input
+                              id="cli-fallback-api-key"
+                              type="password"
+                              value={apiKeyInput}
+                              onChange={e => setApiKeyInput(e.target.value)}
+                              placeholder="AIzaSy..."
+                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {aiProvider === 'github-copilot' && (
                     <>
                       <div className="flex flex-col gap-1.5 mt-3">
@@ -532,6 +810,17 @@ export function SettingsModal(props: SettingsModalProps) {
                           <p className="text-xs text-neutral-500">Solo aparece en modelos de Copilot con razonamiento configurable.</p>
                         </div>
                       )}
+                      <div className="mt-2 pt-3 border-t border-neutral-100">
+                        <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
+                        <AuxiliaryWebSearchFields
+                          apiKeyInput={apiKeyInput}
+                          setApiKeyInput={setApiKeyInput}
+                          webSearchBackend={webSearchBackend}
+                          setWebSearchBackend={setWebSearchBackend}
+                          webSearchPrimaryModel={webSearchPrimaryModel}
+                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
+                        />
+                      </div>
                     </>
                   )}
 
@@ -540,13 +829,17 @@ export function SettingsModal(props: SettingsModalProps) {
                       <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-path-input">Ruta al ejecutable <span className="font-mono bg-neutral-100 px-1 rounded">claude</span></label><input id="claude-code-path-input" type="text" value={claudeCodePath} onChange={e => setClaudeCodePath(e.target.value)} placeholder="Dejar vacío para usar 'claude' del PATH" className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-model-input">Modelo Claude Code</label><select id="claude-code-model-input" value={claudeCodeModel} onChange={e => setClaudeCodeModel(e.target.value as ClaudeCodeModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{CLAUDE_CODE_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-effort-level-input">Nivel de esfuerzo</label><select id="claude-effort-level-input" value={claudeEffortLevel} onChange={e => setClaudeEffortLevel(e.target.value as 'low' | 'normal' | 'high')} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo (más barato)</option><option value="normal">Normal</option><option value="high">Alto (más costoso)</option></select></div>
-                    </>
-                  )}
-
-                  {aiProvider === 'gemini-cli' && (
-                    <>
-                      <ToggleRow title="Usar API auxiliar para herramientas web" detail="Permite que Gemini CLI use tu API key solo para búsqueda en internet y herramientas REST." value={cliUseApiForWebTools} onToggle={() => setCliUseApiForWebTools(v => !v)} className="mt-3 rounded-xl border border-neutral-200" />
-                      <ToggleRow title="Usar Gemini API si Gemini CLI falla" detail="Si todos los modelos OAuth fallan por límite o indisponibilidad, hace un úúltimo intento por Gemini API." value={cliFallbackToApiEnabled} onToggle={() => setCliFallbackToApiEnabled(v => !v)} className="rounded-xl border border-neutral-200" />
+                      <div className="mt-2 pt-3 border-t border-neutral-100">
+                        <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
+                        <AuxiliaryWebSearchFields
+                          apiKeyInput={apiKeyInput}
+                          setApiKeyInput={setApiKeyInput}
+                          webSearchBackend={webSearchBackend}
+                          setWebSearchBackend={setWebSearchBackend}
+                          webSearchPrimaryModel={webSearchPrimaryModel}
+                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
+                        />
+                      </div>
                     </>
                   )}
 
@@ -571,6 +864,19 @@ export function SettingsModal(props: SettingsModalProps) {
                         </select>
                         <p className="text-xs text-neutral-500">Elige si la herramienta <code className="bg-neutral-100 px-1 rounded">web_search</code> usa el buscador nativo de Z.AI o el backend auxiliar de Gemini.</p>
                       </div>
+                      {zaiWebSearchBackend === 'gemini' && (
+                        <div className="pl-3 border-l-2 border-blue-400 py-1 mt-1">
+                          <AuxiliaryWebSearchFields
+                            apiKeyInput={apiKeyInput}
+                            setApiKeyInput={setApiKeyInput}
+                            webSearchBackend={webSearchBackend}
+                            setWebSearchBackend={setWebSearchBackend}
+                            webSearchPrimaryModel={webSearchPrimaryModel}
+                            setWebSearchPrimaryModel={setWebSearchPrimaryModel}
+                            hideBackendSelector={true}
+                          />
+                        </div>
+                      )}
                     </>
                   )}
 
@@ -638,6 +944,17 @@ export function SettingsModal(props: SettingsModalProps) {
                       <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-xs text-blue-800">
                         Sin API key — cualquier valor sirve. Asegúrate de que <code className="font-mono">ollama serve</code> esté corriendo.
                       </div>
+                      <div className="mt-2 pt-3 border-t border-neutral-100">
+                        <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
+                        <AuxiliaryWebSearchFields
+                          apiKeyInput={apiKeyInput}
+                          setApiKeyInput={setApiKeyInput}
+                          webSearchBackend={webSearchBackend}
+                          setWebSearchBackend={setWebSearchBackend}
+                          webSearchPrimaryModel={webSearchPrimaryModel}
+                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
+                        />
+                      </div>
                     </>
                   )}
 
@@ -678,14 +995,62 @@ export function SettingsModal(props: SettingsModalProps) {
                       <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2 text-xs text-blue-800">
                         API key en <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer" className="underline">platform.deepseek.com</a>. Las sesiones antiguas con deepseek-chat/deepseek-reasoner se migran a V4 Flash.
                       </div>
+                      <div className="mt-2 pt-3 border-t border-neutral-100">
+                        <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
+                        <AuxiliaryWebSearchFields
+                          apiKeyInput={apiKeyInput}
+                          setApiKeyInput={setApiKeyInput}
+                          webSearchBackend={webSearchBackend}
+                          setWebSearchBackend={setWebSearchBackend}
+                          webSearchPrimaryModel={webSearchPrimaryModel}
+                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
+                        />
+                      </div>
                     </>
                   )}
 
                   {aiProvider === 'openai-codex' && (
                     <>
-                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">Modelo Codex</label><select id="codex-model-input" value={codexModelInput} onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{codexModelOptions.map(model => <option key={model} value={model}>{model}</option>)}</select></div>
-                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-reasoning-effort-input">Nivel de razonamiento</label><select id="codex-reasoning-effort-input" value={codexReasoningEffort} onChange={e => { const value = e.target.value as CodexReasoningEffort; setCodexReasoningEffort(value); localStorage.setItem('apa-codex-reasoning-effort', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo</option><option value="medium">Medio</option><option value="high">Alto</option><option value="xhigh">Extremadamente alto</option></select></div>
-                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-text-verbosity-input">Nivel de detalle</label><select id="codex-text-verbosity-input" value={codexTextVerbosity} onChange={e => { const value = e.target.value as CodexTextVerbosity; setCodexTextVerbosity(value); localStorage.setItem('apa-codex-text-verbosity', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo</option><option value="medium">Medio</option><option value="high">Alto</option></select></div>
+                      <div className="flex flex-col gap-1.5 mt-3">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="codex-model-input">Modelo Codex</label>
+                        <select
+                          id="codex-model-input"
+                          value={codexModelInput}
+                          onChange={e => { setCodexModelInput(e.target.value); localStorage.setItem('apa-codex-model', e.target.value); }}
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                        >
+                          {codexModelOptions.map(model => <option key={model} value={model}>{model}</option>)}
+                        </select>
+                      </div>
+                      <div className="flex gap-3">
+                        <div className="flex-1 flex flex-col gap-1.5">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="codex-reasoning-effort-input">Razonamiento</label>
+                          <select
+                            id="codex-reasoning-effort-input"
+                            value={codexReasoningEffort}
+                            onChange={e => { const value = e.target.value as CodexReasoningEffort; setCodexReasoningEffort(value); localStorage.setItem('apa-codex-reasoning-effort', value); }}
+                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                          >
+                            <option value="low">Bajo</option>
+                            <option value="medium">Medio</option>
+                            <option value="high">Alto</option>
+                            <option value="xhigh">Extra</option>
+                          </select>
+                        </div>
+                        <div className="flex-1 flex flex-col gap-1.5">
+                          <label className="text-sm font-medium text-neutral-700" htmlFor="codex-text-verbosity-input">Detalle</label>
+                          <select
+                            id="codex-text-verbosity-input"
+                            value={codexTextVerbosity}
+                            onChange={e => { const value = e.target.value as CodexTextVerbosity; setCodexTextVerbosity(value); localStorage.setItem('apa-codex-text-verbosity', value); }}
+                            className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
+                          >
+                            <option value="low">Bajo</option>
+                            <option value="medium">Medio</option>
+                            <option value="high">Alto</option>
+                          </select>
+                        </div>
+                      </div>
                       <div className={`rounded-xl border p-3 ${codexAuthStatus?.authenticated ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
                         <div className="flex items-start justify-between gap-3">
                           <div>
@@ -696,7 +1061,12 @@ export function SettingsModal(props: SettingsModalProps) {
                                 : 'No se detectó una sesión local. Ejecuta codex login una sola vez y vuelve a revisar.'}
                             </p>
                           </div>
-                          <button type="button" onClick={() => void checkCodexAuth()} disabled={codexAuthStatusLoading} className="inline-flex items-center gap-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-60">
+                          <button
+                            type="button"
+                            onClick={() => void checkCodexAuth()}
+                            disabled={codexAuthStatusLoading}
+                            className="inline-flex items-center gap-1 rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-60"
+                          >
                             {codexAuthStatusLoading && <Loader2 size={13} className="animate-spin" />}
                             {codexAuthStatusLoading ? 'Comprobando…' : 'Revisar'}
                           </button>
@@ -707,23 +1077,107 @@ export function SettingsModal(props: SettingsModalProps) {
                         {codexAuthStatus?.error && <p className="mt-2 text-xs text-red-700">{codexAuthStatus.error}</p>}
                         {!codexAuthStatus?.authenticated && <a href="https://developers.openai.com/codex/auth/" target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs text-blue-700 underline">Ver cómo iniciar sesión con Codex</a>}
                       </div>
-                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-token-input">Token OAuth manual (opcional)</label><input id="codex-token-input" type="password" value={codexTokenInput} onChange={e => setCodexTokenInput(e.target.value)} placeholder="Déjalo vacío para usar la sesión de codex login" autoComplete="off" className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /><p className="text-xs text-neutral-500">El token escrito aquí solo se usa como override temporal y no se guarda en el navegador.</p></div>
-                      <ToggleRow title="Búsqueda web gestionada (Editor)" detail="Permite usar la herramienta web_search del editor (Google/CrossRef) cuando Codex la pida." value={codexManagedWebSearchEnabled} onToggle={() => setCodexManagedWebSearchEnabled(v => !v)} className="rounded-xl border border-neutral-200" />
-                      <ToggleRow title="Búsqueda web nativa (Codex)" detail="Inyecta el tool nativo web_search en el payload de Codex usando el modo configurado." value={codexNativeWebSearchEnabled} onToggle={() => setCodexNativeWebSearchEnabled(v => !v)} className="rounded-xl border border-neutral-200" />
-                      <div className={codexNativeWebSearchEnabled ? 'grid gap-3' : 'grid gap-3 opacity-50 pointer-events-none'}>
-                        <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-native-web-search-mode">Modo de búsqueda nativa</label><select id="codex-native-web-search-mode" value={codexNativeWebSearchMode} onChange={e => { const value = e.target.value as CodexNativeWebSearchMode; setCodexNativeWebSearchMode(value); localStorage.setItem('apa-codex-native-web-search-mode', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="cached">Cached</option><option value="live">Live</option></select></div>
-                        <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-native-web-search-context-size">Contexto de búsqueda</label><select id="codex-native-web-search-context-size" value={codexNativeWebSearchContextSize} onChange={e => { const value = e.target.value as CodexNativeWebSearchContextSize; setCodexNativeWebSearchContextSize(value); localStorage.setItem('apa-codex-native-web-search-context-size', value); }} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo</option><option value="medium">Medio</option><option value="high">Alto</option></select></div>
-                        <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="codex-native-web-search-domains">Dominios permitidos</label><textarea id="codex-native-web-search-domains" value={codexNativeWebSearchAllowedDomainsInput} onChange={e => { setCodexNativeWebSearchAllowedDomainsInput(e.target.value); localStorage.setItem('apa-codex-native-web-search-domains', e.target.value); }} placeholder="scholar.google.com, crossref.org, apa.org" rows={3} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400 resize-y" /></div>
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-sm font-medium text-neutral-700" htmlFor="codex-token-input">Token OAuth manual (opcional)</label>
+                        <input
+                          id="codex-token-input"
+                          type="password"
+                          value={codexTokenInput}
+                          onChange={e => setCodexTokenInput(e.target.value)}
+                          placeholder="Déjalo vacío para usar la sesión de codex login"
+                          autoComplete="off"
+                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
+                        />
+                        <p className="text-xs text-neutral-500">El token escrito aquí solo se usa como override temporal y no se guarda en el navegador.</p>
                       </div>
-                    </>
-                  )}
 
-                  {(aiProvider === 'gemini-api' || aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || aiProvider === 'deepseek' || (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) || (aiProvider === 'zai' && zaiWebSearchBackend === 'gemini')) && (
-                    <>
-                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="api-key-input">{aiProvider === 'gemini-api' ? 'API Key (Google AI Studio)' : 'API Key para búsqueda web (Google AI Studio)'}</label><input id="api-key-input" type="password" value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} placeholder="AIzaSy..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
-                      {(aiProvider === 'github-copilot' || aiProvider === 'claude-code' || aiProvider === 'zai' || aiProvider === 'openai-codex' || aiProvider === 'ollama' || aiProvider === 'deepseek') && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="web-search-primary-model">Modelo auxiliar para búsquedas web (Google)</label><select id="web-search-primary-model" value={webSearchPrimaryModel} onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{WEB_SEARCH_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
-                      {aiProvider === 'gemini-api' && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="gemini-api-primary-model">Modelo principal de Gemini API (global)</label><select id="gemini-api-primary-model" value={getGeminiApiPrimaryModel()} onChange={e => setGeminiApiPrimaryModel(e.target.value as GeminiRestModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{GEMINI_REST_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
-                      {aiProvider === 'gemini-cli' && <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="gemini-cli-primary-model">Modelo principal de Gemini CLI (global)</label><select id="gemini-cli-primary-model" value={getGeminiCliPrimaryModel()} onChange={e => setGeminiCliPrimaryModel(e.target.value as GeminiRestModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400">{GEMINI_CLI_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>}
+                      {/* Búsqueda Web Gestionada (Editor) */}
+                      <div className="flex flex-col gap-2">
+                        <ToggleRow
+                          title="Búsqueda web gestionada (Editor)"
+                          detail="Usa web_search del editor (Google/CrossRef) cuando Codex la pida."
+                          value={codexManagedWebSearchEnabled}
+                          onToggle={() => {
+                            const next = !codexManagedWebSearchEnabled;
+                            setCodexManagedWebSearchEnabled(next);
+                            if (next) {
+                              setCodexNativeWebSearchEnabled(false);
+                            }
+                          }}
+                          className="rounded-xl border border-neutral-200"
+                        />
+                        {codexManagedWebSearchEnabled && (
+                          <div className="pl-3 border-l-2 border-blue-400 py-1">
+                            <AuxiliaryWebSearchFields
+                              apiKeyInput={apiKeyInput}
+                              setApiKeyInput={setApiKeyInput}
+                              webSearchBackend={webSearchBackend}
+                              setWebSearchBackend={setWebSearchBackend}
+                              webSearchPrimaryModel={webSearchPrimaryModel}
+                              setWebSearchPrimaryModel={setWebSearchPrimaryModel}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Búsqueda Web Nativa (Codex) */}
+                      <div className="flex flex-col gap-2">
+                        <ToggleRow
+                          title="Búsqueda web nativa (Codex)"
+                          detail="Inyecta web_search nativo en el payload de Codex."
+                          value={codexNativeWebSearchEnabled}
+                          onToggle={() => {
+                            const next = !codexNativeWebSearchEnabled;
+                            setCodexNativeWebSearchEnabled(next);
+                            if (next) {
+                              setCodexManagedWebSearchEnabled(false);
+                            }
+                          }}
+                          className="rounded-xl border border-neutral-200"
+                        />
+                        {codexNativeWebSearchEnabled && (
+                          <div className="grid gap-2 pl-3 border-l-2 border-blue-400 py-1">
+                            <div className="flex gap-3">
+                              <div className="flex-1 flex flex-col gap-1">
+                                <label className="text-xs font-medium text-neutral-600" htmlFor="codex-native-web-search-mode">Modo</label>
+                                <select
+                                  id="codex-native-web-search-mode"
+                                  value={codexNativeWebSearchMode}
+                                  onChange={e => { const value = e.target.value as CodexNativeWebSearchMode; setCodexNativeWebSearchMode(value); localStorage.setItem('apa-codex-native-web-search-mode', value); }}
+                                  className="w-full border border-neutral-300 rounded-lg px-2 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                                >
+                                  <option value="cached">Cached</option>
+                                  <option value="live">Live</option>
+                                </select>
+                              </div>
+                              <div className="flex-1 flex flex-col gap-1">
+                                <label className="text-xs font-medium text-neutral-600" htmlFor="codex-native-web-search-context-size">Contexto</label>
+                                <select
+                                  id="codex-native-web-search-context-size"
+                                  value={codexNativeWebSearchContextSize}
+                                  onChange={e => { const value = e.target.value as CodexNativeWebSearchContextSize; setCodexNativeWebSearchContextSize(value); localStorage.setItem('apa-codex-native-web-search-context-size', value); }}
+                                  className="w-full border border-neutral-300 rounded-lg px-2 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+                                >
+                                  <option value="low">Bajo</option>
+                                  <option value="medium">Medio</option>
+                                  <option value="high">Alto</option>
+                                </select>
+                              </div>
+                            </div>
+                            <div className="flex flex-col gap-1">
+                              <label className="text-xs font-medium text-neutral-600" htmlFor="codex-native-web-search-domains">Dominios permitidos</label>
+                              <textarea
+                                id="codex-native-web-search-domains"
+                                value={codexNativeWebSearchAllowedDomainsInput}
+                                onChange={e => { setCodexNativeWebSearchAllowedDomainsInput(e.target.value); localStorage.setItem('apa-codex-native-web-search-domains', e.target.value); }}
+                                placeholder="scholar.google.com, crossref.org"
+                                rows={2}
+                                className="w-full border border-neutral-300 rounded-lg px-2 py-1.5 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 resize-y"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     </>
                   )}
                 </div>

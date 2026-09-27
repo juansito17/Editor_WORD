@@ -1,3 +1,4 @@
+import { GeminiCliClient } from './gemini-cli';
 /**
  * referenceTools.ts
  * Extracción de texto de PDFs y resolución de DOIs/URLs para generar referencias APA 7.
@@ -399,6 +400,37 @@ const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [
   'gemini-3.1-flash-lite',
 ];
 let geminiSearchCooldownUntil = 0;
+
+export async function searchViaGeminiCli(query: string, preferredModel?: string): Promise<WebSearchResult> {
+  const client = new GeminiCliClient({
+    apiModelId: preferredModel || 'gemini-2.5-flash',
+    enableGoogleSearch: true,
+  });
+
+  const stream = client.createMessage(
+    'Eres un asistente de búsqueda e investigación. Responde con información precisa, actualizada y menciona las fuentes o enlaces si los hay.',
+    [{ role: 'user', content: query }],
+  );
+
+  let text = '';
+  for await (const chunk of stream) {
+    if (chunk.type === 'text') {
+      text += chunk.text || '';
+    }
+  }
+
+  const urlRegex = /https?:\/\/[^\s\)\],"]+/g;
+  const urls = Array.from(new Set(text.match(urlRegex) || []));
+  const sources = urls.slice(0, 8).map(uri => {
+    try {
+      return { title: new URL(uri).hostname, uri };
+    } catch {
+      return { title: uri, uri };
+    }
+  });
+
+  return { text, sources };
+}
 
 export async function webSearch(query: string, userApiKey?: string, preferredModel?: WebSearchModelId): Promise<WebSearchResult> {
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');

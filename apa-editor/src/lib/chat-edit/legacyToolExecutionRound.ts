@@ -74,7 +74,7 @@ export async function runLegacyToolExecutionRound(params: {
     provider: string;
     codexManagedWebSearchEnabled: boolean;
     sessionId?: string;
-    webSearchBackend: 'zai' | 'auto';
+    webSearchBackend: 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
     zaiApiKey?: string;
     citationStyle: CitationStyle;
     send: (data: object) => Promise<void>;

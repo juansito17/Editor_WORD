@@ -213,9 +213,9 @@ Campos opcionales más usados:
 1. **Título**: En cursiva, sentence case. Descriptivo y específico.
    - Correcto: "Puntajes medios de ansiedad por condición experimental"
    - Incorrecto: "Gráfica de barras" / "Resultados"
-2. **Numeración**: No incluyas "Figura N" en el título — el sistema asigna el número automáticamente.
+2. **Numeración**: No incluyas una etiqueta de figura dentro del título. Si la figura debe llevar número, decláralo de forma explícita en `metadata.presentation.caption.number` (`"auto"` o un valor literal); si lo omites, el sistema no inventa ninguno.
 3. **Ejes**: Etiquetas descriptivas con unidades entre paréntesis: `"Tiempo de reacción (ms)"`.
-4. **Nota de figura**: Empieza con "Nota." (cursiva). Cita la fuente de datos, explica abreviaturas o indica significancia estadística (*, p < .05).
+4. **Nota de figura**: Cuando corresponda, declara `metadata.presentation.note.label` y `metadata.presentation.note.text` literalmente en el idioma/script elegido. Puede citar la fuente de datos, explicar abreviaturas o indicar significancia estadística (*, p < .05); no presupongas una etiqueta concreta.
 5. **Colores**: Escala de grises por defecto. Solo usa color si el usuario lo pide explícitamente.
 6. **Sin título dentro de la imagen**: El título va en el bloque Figure, no en la gráfica. No lo incluyas en el spec.
 7. **Simplicidad**: Sin gridlines decorativas, sin fondos de color, sin bordes 3D.
@@ -239,7 +239,7 @@ Solo si después de todas estas búsquedas no hay datos numéricos, el editor pr
 
 Cuando el usuario pide "quita/elimina/reemplaza la figura X y rehazla" o "actualiza la figura":
 
-1. Usa `search_document(query="Figura", type="Figure")` para localizar el índice exacto del bloque Figure a eliminar.
+1. Usa `search_document(query="", type="Figure")` para localizar el índice exacto del bloque Figure a eliminar; el tipo semántico, no una palabra localizada, identifica la figura.
 2. Lee las tablas del documento para obtener los datos (ver sección anterior).
 3. Emite ops con `delete` primero, luego `insert`. El índice en `after` debe ser `INDEX_FIGURA - 1` (el bloque anterior a la figura eliminada):
 

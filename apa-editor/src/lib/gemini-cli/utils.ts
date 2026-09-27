@@ -53,15 +53,27 @@ export function getGeminiSystemPrompt(): string {
 
 // ─── Model Config ────────────────────────────────────────────────────────────
 
+const MODEL_ALIASES: Record<string, GeminiCliModelId> = {
+	"auto": "gemini-2.5-flash",
+	"flash": "gemini-2.5-flash",
+	"flash-lite": "gemini-3.1-flash-lite",
+	"pro": "gemini-2.5-pro",
+	"gemini-3-flash-preview": "gemini-3.1-flash-lite",
+	"gemini-3-pro-preview": "gemini-2.5-pro",
+	"gemini-3.5-flash": "gemini-2.5-flash",
+	"gemini-3.5-pro": "gemini-2.5-pro",
+	"gemini-3.7-flash": "gemini-2.5-flash",
+	"gemini-3.1-pro": "gemini-2.5-pro",
+	"gemini-3.1-pro-preview": "gemini-2.5-pro",
+	"gemini-2.5-flash-lite": "gemini-3.1-flash-lite",
+}
+
 export function getModel(apiModelId?: string): { id: GeminiCliModelId; info: ModelInfo } {
-	const modelId = apiModelId || geminiCliDefaultModelId
-	const knownInfo = geminiCliModels[modelId as GeminiCliModelId]
-	if (knownInfo) {
-		return { id: modelId as GeminiCliModelId, info: knownInfo }
-	}
-	// Un modelo nuevo conserva su ID real; solo reutilizamos límites seguros
-	// hasta que el catálogo local conozca sus metadatos específicos.
-	return { id: modelId as GeminiCliModelId, info: geminiCliModels[geminiCliDefaultModelId] }
+	let requestedId = apiModelId || geminiCliDefaultModelId
+	const normalized = String(requestedId).trim().toLowerCase()
+	const targetId = MODEL_ALIASES[normalized] || (geminiCliModels[requestedId] ? requestedId : "gemini-2.5-flash")
+	const info = geminiCliModels[requestedId] || geminiCliModels[targetId] || geminiCliModels["gemini-2.5-flash"]
+	return { id: targetId as GeminiCliModelId, info }
 }
 
 // ─── OAuth Manager ───────────────────────────────────────────────────────────

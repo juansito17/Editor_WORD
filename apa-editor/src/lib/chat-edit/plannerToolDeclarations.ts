@@ -87,7 +87,7 @@ function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: Cita
         edit_document: [
             'Aplica operaciones estructuradas sobre bloques del documento.',
             'En IEEE, presenta como [n] los bloques que el modelo haya declarado explícitamente como referencias; no ordenes alfabéticamente.',
-            'Si el modelo decide reordenar referencias, respeta la primera aparición de citas en el cuerpo.',
+            'Si decides reordenar referencias, calcula el orden por primera aparición y envíalo completo en sort_references.sourceIds (o sort_references.indices). El runtime aplica literalmente esa permutación y nunca calcula el orden.',
         ].join(' '),
     };
 

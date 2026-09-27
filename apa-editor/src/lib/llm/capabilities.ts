@@ -63,9 +63,11 @@ const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
         toolMode: 'text',
     },
     'gemini-cli': {
-        ...DEFAULT_CAPABILITIES,
-        toolMode: 'text',
+        toolMode: 'native',
+        supportsParallelToolCalls: true,
+        reasoningReplay: 'none',
         defaultThinkingLevel: 'medium',
+        supportsNativeWebSearch: false,
     },
 };
 

@@ -31,7 +31,7 @@ describe('citation style profiles', () => {
 
   it('numera referencias IEEE y conserva referencias no citadas al final', () => {
     const blocks = [
-      { type: 'Paragraph', text: 'Texto con cita [2].' },
+      { type: 'Paragraph', text: 'Texto con cita [2].', metadata: { documentPresentation: { numbering: { reference: 'auto' } } } },
       { type: 'Reference', text: '[2] B. Autor, "Segundo," 2024.', metadata: { title: 'Segundo' } },
       { type: 'Reference', text: 'Referencia sin cita.', metadata: { title: 'Sin cita' } },
     ];
@@ -118,12 +118,13 @@ describe('citation style profiles', () => {
 
     expect(textModePrompt).toContain('Estilo bibliografico activo: IEEE');
     expect(textModePrompt).toContain('citas numericas [n]');
-    expect(textModePrompt).toContain('respeta primera aparicion de cita');
+    expect(textModePrompt).toContain('calcula el orden por primera aparicion');
+    expect(textModePrompt).toContain('El runtime solo aplica esa secuencia');
     expect(textModePrompt).not.toContain('normas APA');
     expect(textModePrompt).not.toContain('ordenar alfabeticamente la bibliografia');
   });
 
-  it('construye prompt principal IEEE sin reglas operativas APA-only en herramientas', () => {
+  it('construye un contrato IEEE nativo sin heredar el manual estático APA', () => {
     const prompt = buildMainEditorPrompt({
       webContext: 'Fuente verificada con URL.',
       verifyContext: '',
@@ -145,13 +146,61 @@ describe('citation style profiles', () => {
 
     expect(prompt).toContain('Estilo bibliográfico activo: IEEE');
     expect(prompt).toContain('ESTILO BIBLIOGRAFICO ACTIVO: IEEE');
-    expect(prompt).toContain('Si cualquier regla legacy de este prompt menciona APA');
+    expect(prompt).toContain('Este contrato IEEE es la única fuente de reglas bibliográficas');
+    expect(prompt).toContain('REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE');
+    expect(prompt).toContain('El JSON del modelo es la fuente de verdad');
+    expect(prompt).toContain('metadata.documentPresentation.layout.columns');
+    expect(prompt).toContain('typography.fontFamily');
+    expect(prompt).toContain('typography.fontSizePt');
+    expect(prompt).toContain('typography.lineHeight');
+    expect(prompt).toContain('word.columns');
+    expect(prompt).toContain('IEEE no implica automáticamente dos columnas');
+    expect(prompt).not.toContain('"columns":2');
     expect(prompt).toContain('declara su encabezado literal con type:"ReferenceHeading"');
     expect(prompt).toContain('citas [n]');
     expect(prompt).toContain('correct_references**: corregir SOLO referencias existentes al formato IEEE numerado');
     expect(prompt).toContain('referencia explícitamente declarada y coherente');
+    expect(prompt).not.toContain('Reglas de bloques APA 7:');
+    expect(prompt).not.toContain('REGLAS CRÍTICAS para referencias (APA 7)');
+    expect(prompt).not.toContain('APASeventhEdition.xsl');
+    expect(prompt).not.toContain('ORDEN ALFABÉTICO:');
+    expect(prompt).not.toContain('Citas intratextuales por defecto: formato parentético');
     expect(prompt).not.toContain('FORMATO APA 7 de referencias existentes');
     expect(prompt).not.toContain('bloque Reference APA 7');
+  });
+
+  it('deja al modelo elegir citas APA narrativas o parentéticas y mantiene contratos separados', () => {
+    const base = {
+      webContext: '', verifyContext: '', doiContext: '', skillContext: '',
+      longFormContext: '', longFormDraftContext: '',
+      intentMessage: 'Revisa únicamente las citas.',
+      effectiveMessage: 'Revisa únicamente las citas.',
+      hasDocument: true, sectionInfo: null, editScope: 'full' as const,
+      blocksJson: null,
+      blocks: [{ type: 'Paragraph', text: 'La evidencia disponible requiere revisión.' }],
+      agentRole: 'editor', singleLoopMode: true,
+    };
+
+    // Construir ambos en el mismo proceso cubre también que la caché no mezcle estilos.
+    const ieee = buildMainEditorPrompt({ ...base, citationStyle: 'ieee' });
+    const apa = buildMainEditorPrompt({ ...base, citationStyle: 'apa7' });
+
+    expect(apa).toContain('Reglas de bloques APA 7:');
+    expect(apa).toContain('El modelo decide si cada cita autor-fecha es narrativa, parentética o combinada');
+    expect(apa).toContain('El modelo elige y escribe literalmente la forma narrativa, parentética o combinada');
+    expect(apa).toContain('metadata.documentPresentation.layout.columns');
+    expect(apa).toContain('typography.fontFamily');
+    expect(apa).toContain('typography.fontSizePt');
+    expect(apa).toContain('typography.lineHeight');
+    expect(apa).toContain('metadata.documentPresentation.word.columns');
+    expect(apa).not.toContain('Citas intratextuales por defecto: formato parentético');
+    expect(apa).not.toContain('REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE');
+    expect(ieee).toContain('REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE');
+    expect(ieee).not.toContain('Reglas de bloques APA 7:');
+
+    const ieeeClaude = buildMainEditorPrompt({ ...base, citationStyle: 'ieee', promptVariant: 'claude' });
+    expect(ieeeClaude).toContain('<output_format>');
+    expect(ieeeClaude).toContain('</output_format>');
   });
 
   it('deja al modelo decidir la estructura y preserva la intención del usuario', () => {

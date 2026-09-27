@@ -490,13 +490,17 @@ export default function Home() {
       ? stored
       : DEFAULT_CODEX_TEXT_VERBOSITY;
   });
-  const [codexManagedWebSearchEnabled, setCodexManagedWebSearchEnabled] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-managed-web-search') !== 'false';
-    return true;
-  });
   const [codexNativeWebSearchEnabled, setCodexNativeWebSearchEnabled] = useState<boolean>(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-native-web-search') === 'true';
     return false;
+  });
+  const [codexManagedWebSearchEnabled, setCodexManagedWebSearchEnabled] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const native = localStorage.getItem('apa-codex-native-web-search') === 'true';
+      if (native) return false;
+      return localStorage.getItem('apa-codex-managed-web-search') !== 'false';
+    }
+    return true;
   });
   const [codexNativeWebSearchMode, setCodexNativeWebSearchMode] = useState<CodexNativeWebSearchMode>(() => {
     if (typeof window === 'undefined') return 'cached';
@@ -575,7 +579,7 @@ export default function Home() {
       if (!stored) return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
       const parsed = JSON.parse(stored);
       if (!Array.isArray(parsed)) return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
-      return normalizeGeminiRestFallbackModels(parsed).filter(model => GEMINI_CLI_MODEL_OPTIONS.includes(model));
+      return normalizeGeminiRestFallbackModels(parsed).filter(model => (GEMINI_CLI_MODEL_OPTIONS as readonly string[]).includes(model));
     } catch {
       return [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
     }
@@ -591,6 +595,10 @@ export default function Home() {
     } catch {
       return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
     }
+  });
+  const [webSearchBackend, setWebSearchBackend] = useState<"auto" | "gemini-cli" | "gemini-api" | "gemini" | "zai">(() => {
+    if (typeof window === 'undefined') return 'auto';
+    return (localStorage.getItem('apa-web-search-backend') as any) || 'auto';
   });
   const [webSearchPrimaryModel, setWebSearchPrimaryModel] = useState<WebSearchModelId>(() => {
     if (typeof window === 'undefined') return DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
@@ -779,8 +787,10 @@ export default function Home() {
     localStorage.setItem('apa-web-search-primary-model', webSearchPrimaryModel);
     localStorage.setItem('apa-zai-web-search-backend', zaiWebSearchBackend);
     localStorage.setItem('apa-codex-text-verbosity', codexTextVerbosity);
-    localStorage.setItem('apa-codex-managed-web-search', codexManagedWebSearchEnabled ? 'true' : 'false');
-    localStorage.setItem('apa-codex-native-web-search', codexNativeWebSearchEnabled ? 'true' : 'false');
+    const finalCodexManaged = codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled;
+    const finalCodexNative = codexNativeWebSearchEnabled;
+    localStorage.setItem('apa-codex-managed-web-search', finalCodexManaged ? 'true' : 'false');
+    localStorage.setItem('apa-codex-native-web-search', finalCodexNative ? 'true' : 'false');
     localStorage.setItem('apa-codex-native-web-search-mode', codexNativeWebSearchMode);
     localStorage.setItem('apa-codex-native-web-search-context-size', codexNativeWebSearchContextSize);
     localStorage.setItem('apa-codex-native-web-search-domains', codexNativeWebSearchAllowedDomainsInput);
@@ -1603,10 +1613,9 @@ export default function Home() {
     const textToProcess = currentBlocks.length > 0
       ? extractTextFromBlocks(currentBlocks)
       : content.trim();
-    if (!textToProcess) return;
+    if (currentBlocks.length === 0 && !textToProcess) return;
     setIsProcessing(true);
     setFormatIssues([]);
-    setResult(null);
     setProgressStatus('Iniciando agentes...');
 
     const abortController = new AbortController();
@@ -1619,6 +1628,11 @@ export default function Home() {
         signal: abortController.signal,
         body: JSON.stringify({
           text: textToProcess,
+          // A structured document is the source of truth.  The plain-text
+          // fallback is kept only for a genuinely unstructured input.  This
+          // lets the model see and return TitlePage/Table/Figure/PageBreak,
+          // IDs, comments, sourceIds and presentation metadata verbatim.
+          blocks: currentBlocks.length > 0 ? currentBlocks : undefined,
           citationStyle,
           apaPaperType,
           provider: aiProvider,
@@ -1646,13 +1660,13 @@ export default function Home() {
           chatMode,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek') ? getAuxiliaryApiKey() || undefined : undefined,
-          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : undefined,
+          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek' || (aiProvider === 'openai-codex' && codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) || aiProvider === 'github-copilot' || aiProvider === 'claude-code') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : webSearchBackend,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
           codexTextVerbosity: aiProvider === 'openai-codex' ? codexTextVerbosity : undefined,
-          codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? codexManagedWebSearchEnabled : undefined,
+          codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? (codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) : undefined,
           codexNativeWebSearchEnabled: aiProvider === 'openai-codex' ? codexNativeWebSearchEnabled : undefined,
           codexNativeWebSearchMode: aiProvider === 'openai-codex' ? codexNativeWebSearchMode : undefined,
           codexNativeWebSearchAllowedDomains: aiProvider === 'openai-codex' ? parseCodexAllowedDomainsInput(codexNativeWebSearchAllowedDomainsInput) : undefined,
@@ -2012,13 +2026,13 @@ ${baseMsg}` : ''}`
           approvedPlan,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek') ? getAuxiliaryApiKey() || undefined : undefined,
-          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : undefined,
+          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek' || (aiProvider === 'openai-codex' && codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) || aiProvider === 'github-copilot' || aiProvider === 'claude-code') ? getAuxiliaryApiKey() || undefined : undefined,
+          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : webSearchBackend,
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
           codexTextVerbosity: aiProvider === 'openai-codex' ? codexTextVerbosity : undefined,
-          codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? codexManagedWebSearchEnabled : undefined,
+          codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? (codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) : undefined,
           codexNativeWebSearchEnabled: aiProvider === 'openai-codex' ? codexNativeWebSearchEnabled : undefined,
           codexNativeWebSearchMode: aiProvider === 'openai-codex' ? codexNativeWebSearchMode : undefined,
           codexNativeWebSearchAllowedDomains: aiProvider === 'openai-codex' ? parseCodexAllowedDomainsInput(codexNativeWebSearchAllowedDomainsInput) : undefined,
@@ -2075,13 +2089,37 @@ ${baseMsg}` : ''}`
 
             if (payload.error === 'rate_limit') {
               const wait = payload.waitSeconds ?? 15;
-              const msg = `⚠️ Límite de velocidad alcanzado. Por favor espera unos ${wait} segundos e intenta de nuevo.`;
+              const countdownMsg = (sec: number) => `⏳ Límite de velocidad — reintentando en ${sec}s…`;
               setChatthread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: msg, thoughts: last?.thoughts };
+                next[next.length - 1] = { role: 'assistant', content: countdownMsg(wait), thoughts: last?.thoughts };
                 return next;
               });
+              let remaining = wait;
+              const countdownInterval = setInterval(() => {
+                remaining--;
+                if (remaining > 0) {
+                  setChatthread(prev => {
+                    const next = [...prev];
+                    const last = next[next.length - 1];
+                    next[next.length - 1] = { role: 'assistant', content: countdownMsg(remaining), thoughts: last?.thoughts };
+                    return next;
+                  });
+                } else {
+                  clearInterval(countdownInterval);
+                  setChatthread(prev => {
+                    const next = [...prev];
+                    if (next.length > 0 && next[next.length - 1]?.role === 'assistant') {
+                      next.pop();
+                    }
+                    return next;
+                  });
+                  setTimeout(() => {
+                    void handleChatSubmit(baseMsg || message);
+                  }, 300);
+                }
+              }, 1000);
               break;
             }
 
@@ -2932,6 +2970,8 @@ ${baseMsg}` : ''}`
         setCodexNativeWebSearchAllowedDomainsInput={setCodexNativeWebSearchAllowedDomainsInput}
         apiKeyInput={apiKeyInput}
         setApiKeyInput={setApiKeyInput}
+        webSearchBackend={webSearchBackend}
+        setWebSearchBackend={setWebSearchBackend}
         webSearchPrimaryModel={webSearchPrimaryModel}
         setWebSearchPrimaryModel={setWebSearchPrimaryModel}
         getGeminiApiPrimaryModel={getGeminiApiPrimaryModel}
@@ -3376,8 +3416,6 @@ ${baseMsg}` : ''}`
     </div>
   );
 }
-
-
 
 
 

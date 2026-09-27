@@ -110,10 +110,12 @@ describe('docxGenerator', () => {
             { type: 'Heading1', text: 'Referencias' },
             {
                 type: 'Reference',
+                text: 'Zimmer, Z. (2021). Zulu Book. Alpha Press.',
                 metadata: { type: 'Book', author: 'Zimmer, Z.', year: '2021', title: 'Zulu Book', publisher: 'Alpha Press' },
             },
             {
                 type: 'Reference',
+                text: 'Adams, A. (2020). Alpha Book. Beta Press.',
                 metadata: { type: 'Book', author: 'Adams, A.', year: '2020', title: 'Alpha Book', publisher: 'Beta Press' },
             }
         ];
@@ -134,6 +136,7 @@ describe('docxGenerator', () => {
             { type: 'Paragraph', text: '' },
             {
                 type: 'Reference',
+                text: 'Smith, J. (2020). Book title. Publisher.',
                 metadata: { type: 'Book', author: 'Smith, J.', year: '2020', title: 'Book title', publisher: 'Publisher' },
             },
         ];
@@ -173,6 +176,7 @@ describe('docxGenerator', () => {
             { type: 'Heading1', text: 'Referencias' },
             {
                 type: 'Reference',
+                text: 'Smith, J. (2020). Book title. Publisher.',
                 metadata: { type: 'Book', author: 'Smith, J.', year: '2020', title: 'Book title', publisher: 'Publisher' },
             },
             { type: 'Heading1', text: 'Metodología' },
@@ -260,6 +264,28 @@ describe('docxGenerator', () => {
         expect(documentXml).not.toContain('Referencia sin datos.');
     });
 
+    it('exports an APA reference literal from metadata JSON without rebuilding its connectors', async () => {
+        const literalReference = '山田 太郎と佐藤 花子（2026年）。『モデルが選んだ参考文献』。学術出版社。';
+        const buffer = await generateApaDocxBuffer([
+            {
+                type: 'Reference',
+                text: '',
+                metadata: {
+                    type: 'Book',
+                    author: '山田 太郎、佐藤 花子',
+                    year: '2026',
+                    title: 'モデルが選んだ参考文献',
+                    formattedText: literalReference,
+                },
+            },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain(literalReference);
+        expect(documentXml).not.toContain('&amp;');
+    });
+
     it('preserves the selected IEEE reference order and labels', async () => {
         const blocks = [
             { type: 'Paragraph', text: 'Second source is cited first [2], then the first source [1].' },
@@ -302,7 +328,10 @@ describe('docxGenerator', () => {
                     title: 'IEEE Paper Title',
                     author: 'A. Author',
                     affiliation: 'IEEE University',
-                    documentPresentation: { labels: { abstract: 'Abstract-', keywords: 'Index Terms-' } },
+                    documentPresentation: {
+                        labels: { abstract: 'Abstract-', keywords: 'Index Terms-' },
+                        word: { columns: 2 },
+                    },
                 },
             },
             { type: 'Abstract', text: 'This paper summarizes the contribution [1].', metadata: { keywords: ['formatting', 'IEEE'] } },
@@ -336,6 +365,18 @@ describe('docxGenerator', () => {
         expect(documentXml).toMatch(/<w:sz w:val="16"[\s\S]{0,500}Metric/);
         expect(documentXml).toMatch(/<w:tblBorders>[\s\S]*<w:top w:val="none"[\s\S]*<w:insideH w:val="none"[\s\S]*<w:insideV w:val="none"/);
         expect(documentXml).not.toMatch(/Body text keeps numeric citations[\s\S]{0,900}<w:ind[^>]*w:firstLine="720"/);
+    });
+
+    it('does not invent a two-column IEEE layout when the model omits it', async () => {
+        const buffer = await generateDocxBuffer([
+            { type: 'Heading1', text: 'Introduction' },
+            { type: 'Paragraph', text: 'The model selected a single-column document.' },
+            { type: 'Reference', text: '[1] A. Author, "Paper," 2024.' },
+        ], undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).not.toContain('<w:cols w:num="2"');
     });
 
     it('renders a professional APA title page without student-only fields and with its author note', async () => {
@@ -390,6 +431,7 @@ describe('docxGenerator', () => {
             { type: 'Paragraph', text: 'Body content.' },
             {
                 type: 'Reference',
+                text: 'Smith, J. (2024). Testing APA output. Press.',
                 metadata: { type: 'Book', author: 'Smith, J.', year: '2024', title: 'Testing APA output', publisher: 'Press' },
             },
             {
@@ -486,7 +528,7 @@ describe('docxGenerator', () => {
         expect(relsXml).toContain('Target="../customXml/item2.xml"');
     });
 
-    it('should render APA 7 reference-list author separators with ampersand regardless of document language', async () => {
+    it('does not reconstruct a visible APA reference from structured metadata alone', async () => {
         const blocks = [
             { type: 'TitlePage', metadata: { lang: 'es' } },
             {
@@ -505,11 +547,11 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('Laudon, K. C., &amp; Traver, C. G. (2021).');
+        expect(documentXml).not.toContain('Laudon, K. C., &amp; Traver, C. G. (2021).');
         expect(documentXml).not.toContain('Laudon, K. C., y Traver, C. G. (2021).');
     });
 
-    it('should convert corporate author parenthetical citations into Word citation fields', async () => {
+    it('keeps citation-looking prose literal when the model did not declare a citation', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -531,7 +573,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('CITATION Ref1');
         expect(documentXml).toContain('World Health Organization, 2023');
     });
 
@@ -540,7 +582,12 @@ describe('docxGenerator', () => {
             {
                 type: 'Paragraph',
                 text: 'Evidence supports the finding (World Health Organization, 2023).',
-                metadata: { documentPresentation: { locale: 'ja-JP', word: { citationLcid: 1041 } } },
+                metadata: {
+                    documentPresentation: { locale: 'ja-JP', word: { citationLcid: 1041 } },
+                    presentation: {
+                        citations: [{ text: '(World Health Organization, 2023)', sourceId: 'who-2023' }],
+                    },
+                },
             },
             {
                 type: 'Reference',
@@ -550,6 +597,7 @@ describe('docxGenerator', () => {
                     year: '2023',
                     title: 'Global health report',
                     publisher: 'WHO',
+                    sourceId: 'who-2023',
                 },
             },
         ];
@@ -563,7 +611,7 @@ describe('docxGenerator', () => {
         expect(bibliographyXml).toContain('<b:LCID>1041</b:LCID>');
     });
 
-    it('should convert corporate acronym narrative citations into Word citation fields', async () => {
+    it('does not infer corporate acronym narrative citations', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -586,11 +634,11 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('CITATION Ref1');
         expect(documentXml).toContain('CCCE (2025)');
     });
 
-    it('should convert long institutional parenthetical citations with bracketed acronym into Word citation fields', async () => {
+    it('does not infer long institutional parenthetical citations', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -613,11 +661,11 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('CITATION Ref1');
         expect(documentXml).toContain('Ministerio de Tecnologías de la Información y las Comunicaciones [MinTIC], 2024');
     });
 
-    it('should convert mixed-case institutional acronym citations into Word citation fields', async () => {
+    it('does not infer mixed-case institutional acronym citations', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -634,11 +682,11 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('CITATION Ref1');
         expect(documentXml).toContain('MinTIC, 2024');
     });
 
-    it('should convert news citations when reference dates include month and day', async () => {
+    it('does not infer citations from news dates', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -655,11 +703,11 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('CITATION Ref1');
         expect(documentXml).toContain('DPL News, 2022');
     });
 
-    it('should convert parenthetical citations with a spaced APA year suffix into Word citation fields', async () => {
+    it('does not normalize a spaced year suffix unless the model declares a transformation', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -681,9 +729,8 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
-        expect(documentXml).toContain('El País, 2026a');
-        expect(documentXml).not.toContain('El País, 2026 a');
+        expect(documentXml).not.toContain('CITATION Ref1');
+        expect(documentXml).toContain('El País, 2026 a');
     });
 
     it('should keep consecutive list items together across page boundaries', async () => {
@@ -701,7 +748,7 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('<w:keepNext/>');
     });
 
-    it('should convert compound-surname narrative citations into Word citation fields', async () => {
+    it('does not infer compound-surname narrative citations', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -723,11 +770,11 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('CITATION Ref1');
         expect(documentXml).toContain('De la Cruz (2022)');
     });
 
-    it('should convert two-author parenthetical citations written with y into Word citation fields', async () => {
+    it('does not infer localized two-author citations', async () => {
         const blocks = [
             {
                 type: 'Paragraph',
@@ -749,15 +796,20 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('CITATION Ref1');
         expect(documentXml).toContain('Laudon y Traver, 2021');
     });
 
-    it('should convert inline Heading4 citations into Word citation fields', async () => {
+    it('links an inline Heading4 citation only from its explicit model contract', async () => {
         const blocks = [
             {
                 type: 'Heading4',
                 text: 'Hallazgo clave. De la Cruz (2022) sostiene que el fenómeno es acumulativo.',
+                metadata: {
+                    presentation: {
+                        citations: [{ text: 'De la Cruz (2022)', sourceId: 'de-la-cruz-2022' }],
+                    },
+                },
             },
             {
                 type: 'Reference',
@@ -767,6 +819,7 @@ describe('docxGenerator', () => {
                     year: '2022',
                     title: 'Fenómenos acumulativos',
                     publisher: 'Editorial Test',
+                    sourceId: 'de-la-cruz-2022',
                 }
             }
         ];
@@ -779,7 +832,7 @@ describe('docxGenerator', () => {
         expect(documentXml).toContain('De la Cruz (2022)');
     });
 
-        it('should convert compact pipe-table paragraph into a DOCX table', async () => {
+        it('keeps a compact pipe paragraph literal instead of inventing a DOCX table', async () => {
             const blocks = [
                 {
                     type: 'Paragraph',
@@ -791,7 +844,7 @@ describe('docxGenerator', () => {
             const zip = await JSZip.loadAsync(buffer);
             const documentXml = await zip.file('word/document.xml')!.async('string');
 
-            expect(documentXml).toContain('<w:tbl>');
+            expect(documentXml).not.toContain('<w:tbl>');
             expect(documentXml).toContain('Aspecto');
             expect(documentXml).toContain('Productos');
             expect(documentXml).toContain('Servicios');
@@ -800,7 +853,7 @@ describe('docxGenerator', () => {
         it('should mark the first table row as repeatable header in Word', async () => {
             const blocks = [
                 {
-                    type: 'Paragraph',
+                    type: 'Table',
                     text: '| Variable | M | DE |\n| --- | --- | --- |\n| Edad | 22.4 | 3.1 |\n| Puntaje | 87.2 | 5.8 |',
                 },
             ];
@@ -812,7 +865,7 @@ describe('docxGenerator', () => {
 
             expect(firstRowXml).toContain('<w:tblHeader');
         });
-    it('should prefer parsed reference text over conflicting metadata during export', async () => {
+    it('treats structured reference metadata as authoritative during export', async () => {
         const blocks = [
             {
                 type: 'Reference',
@@ -833,9 +886,8 @@ describe('docxGenerator', () => {
         const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(bibliographyXml).toContain('<b:Title>Informe de la industria de comercio electr');
+        expect(bibliographyXml).toContain('<b:Title>Informe anual del comportamiento del eCommerce en Colombia</b:Title>');
         expect(bibliographyXml).not.toContain('<b:LCID>1033</b:LCID>');
-        expect(bibliographyXml).not.toContain('Informe anual del comportamiento del eCommerce en Colombia');
         expect(documentXml).toContain('Informe de la industria de comercio electr');
     });
 
@@ -890,6 +942,91 @@ describe('docxGenerator', () => {
         expect(mediaFiles.length).toBeGreaterThan(0); // At least one image should be attached
     });
 
+    it('preserves model-declared Unicode image alternative text in native Word accessibility properties', async () => {
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const buffer = await generateApaDocxBuffer([{
+            type: 'Figure',
+            metadata: {
+                src: sampleBase64,
+                presentation: {
+                    altText: {
+                        name: '図の識別子',
+                        title: '検証図',
+                        description: '多言語の代替テキスト',
+                    },
+                },
+            },
+        }]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('name="図の識別子"');
+        expect(documentXml).toContain('title="検証図"');
+        expect(documentXml).toContain('descr="多言語の代替テキスト"');
+    });
+
+    it('creates native Word citation fields from model-declared Unicode source IDs without parsing the literal', async () => {
+        const visibleCitation = '［田中・佐藤、2026年］';
+        const buffer = await generateDocxBuffer([
+            {
+                type: 'Paragraph',
+                text: `先行研究${visibleCitation}を比較した。`,
+                metadata: {
+                    presentation: {
+                        citations: [{ text: visibleCitation, sourceIds: ['資料-田中-2026'] }],
+                    },
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    sourceId: '資料-田中-2026',
+                    type: 'Misc',
+                    formattedText: '田中 太郎・佐藤 花子（2026年）。『モデルが関連付けた資料』。学術出版社。',
+                },
+            },
+        ], undefined, { citationStyle: 'apa7' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const sourcesXml = await zip.file('customXml/item1.xml')!.async('string');
+
+        expect(documentXml).toContain(visibleCitation);
+        expect(documentXml).toContain('CITATION Ref1');
+        expect(sourcesXml).toContain('<b:Tag>Ref1</b:Tag>');
+    });
+
+    it('uses the same explicit citation contract for IEEE without imposing ASCII brackets', async () => {
+        const visibleCitation = '〔١〕';
+        const buffer = await generateDocxBuffer([
+            {
+                type: 'Paragraph',
+                text: `تؤكد الدراسة ${visibleCitation} النتيجة.`,
+                metadata: {
+                    presentation: {
+                        citations: [{ text: visibleCitation, sourceIds: ['arabic-study'] }],
+                    },
+                },
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    sourceId: 'arabic-study',
+                    type: 'Misc',
+                    formattedText: '〔١〕 أحمد علي، «مرجع يختاره النموذج»، ٢٠٢٦.',
+                },
+            },
+        ], undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const sourcesXml = await zip.file('customXml/item1.xml')!.async('string');
+
+        expect(documentXml).toContain(visibleCitation);
+        expect(documentXml).toContain('CITATION Ref1');
+        expect(documentXml).not.toContain('[1]');
+        expect(sourcesXml).toContain('<b:Tag>Ref1</b:Tag>');
+        expect(sourcesXml).toContain('IEEE2006.xsl');
+    });
+
     it('does not invent table or figure labels when the model omits presentation metadata', async () => {
         const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
         const buffer = await generateApaDocxBuffer([
@@ -912,6 +1049,9 @@ describe('docxGenerator', () => {
                 type: 'HeaderImage',
                 metadata: {
                     src: sampleBase64,
+                    presentation: {
+                        altText: { description: '識別用のヘッダー画像' },
+                    },
                 },
             },
             { type: 'Paragraph', text: 'Contenido de prueba.' },
@@ -926,6 +1066,7 @@ describe('docxGenerator', () => {
         const headerXml = await zip.file(headerFiles[0])!.async('string');
         expect(headerXml).toContain('<w:tbl>');
         expect(headerXml).not.toContain('<w:tab/>');
+        expect(headerXml).toContain('descr="識別用のヘッダー画像"');
     });
 
     it('should render a student title page and push body content to the next page', async () => {
@@ -993,6 +1134,11 @@ describe('docxGenerator', () => {
             {
                 type: 'ListItem',
                 text: 'Conclusión respaldada por evidencia reciente (Laudon y Traver, 2021).',
+                metadata: {
+                    presentation: {
+                        citations: [{ text: '(Laudon y Traver, 2021)', sourceId: 'laudon-traver-2021' }],
+                    },
+                },
             },
             {
                 type: 'Reference',
@@ -1002,6 +1148,7 @@ describe('docxGenerator', () => {
                     year: '2021',
                     title: 'E-commerce: Negocios, tecnología, sociedad',
                     publisher: 'Pearson Educación',
+                    sourceId: 'laudon-traver-2021',
                 },
             },
         ];
@@ -1060,8 +1207,7 @@ describe('docxGenerator', () => {
         expect(documentXml).not.toMatch(/<w:ind[^>]*w:left="720"[^>]*w:firstLine="720"/);
     });
 
-    it('should generate CITATION field when reference text uses (CEPAL) parentheses format', async () => {
-        // APA standard format: abbreviation in regular parentheses, not brackets
+    it('does not infer a citation from an APA-looking reference literal', async () => {
         const blocks = [
             { type: 'Paragraph', text: 'Los indicadores sociales muestran retrocesos (CEPAL, s.f.).' },
             {
@@ -1073,7 +1219,7 @@ describe('docxGenerator', () => {
         const buffer = await generateApaDocxBuffer(blocks);
         const zip = await JSZip.loadAsync(buffer);
         const xml = await zip.file('word/document.xml')!.async('string');
-        expect(xml).toMatch(/CITATION Ref\d+/);
+        expect(xml).not.toMatch(/CITATION Ref\d+/);
     });
 
     it('parseReferenceText should extract s.f. year from reference text', () => {
@@ -1083,13 +1229,21 @@ describe('docxGenerator', () => {
         expect(result.year).toBe('s.f.');
     });
 
-    it('should generate CITATION field for parenthetical (CEPAL, s.f.)', async () => {
+    it('generates a citation field for parenthetical text declared by the model', async () => {
         const blocks = [
-            { type: 'Paragraph', text: 'Según los indicadores disponibles (CEPAL, s.f.).' },
+            {
+                type: 'Paragraph',
+                text: 'Según los indicadores disponibles (CEPAL, s.f.).',
+                metadata: {
+                    presentation: {
+                        citations: [{ text: '(CEPAL, s.f.)', sourceId: 'cepal-sf' }],
+                    },
+                },
+            },
             {
                 type: 'Reference',
                 text: 'CEPAL. (s.f.). Panorama social. https://cepal.org/',
-                metadata: { type: 'InternetSite', author: 'CEPAL', year: 's.f.', title: 'Panorama social', url: 'https://cepal.org/' }
+                metadata: { type: 'InternetSite', author: 'CEPAL', year: 's.f.', title: 'Panorama social', url: 'https://cepal.org/', sourceId: 'cepal-sf' }
             }
         ];
         const buffer = await generateApaDocxBuffer(blocks);
@@ -1099,16 +1253,27 @@ describe('docxGenerator', () => {
         expect(xml).toContain('CEPAL, s.f.');
     });
 
-    it('should generate CITATION field for multi-citation (Kalmanovitz, 2003; CEPAL, s.f.)', async () => {
+    it('generates a multi-source citation field only from declared source IDs', async () => {
         const blocks = [
-            { type: 'Paragraph', text: 'El crecimiento se explica (Kalmanovitz, 2003; CEPAL, s.f.).' },
             {
-                type: 'Reference',
-                metadata: { type: 'Book', author: 'Kalmanovitz, S.', year: '2003', title: 'Economía colombiana', publisher: 'FCE' }
+                type: 'Paragraph',
+                text: 'El crecimiento se explica (Kalmanovitz, 2003; CEPAL, s.f.).',
+                metadata: {
+                    presentation: {
+                        citations: [{
+                            text: '(Kalmanovitz, 2003; CEPAL, s.f.)',
+                            sourceIds: ['kalmanovitz-2003', 'cepal-sf'],
+                        }],
+                    },
+                },
             },
             {
                 type: 'Reference',
-                metadata: { type: 'InternetSite', author: 'CEPAL', year: 's.f.', title: 'Panorama social', url: 'https://cepal.org/' }
+                metadata: { type: 'Book', author: 'Kalmanovitz, S.', year: '2003', title: 'Economía colombiana', publisher: 'FCE', sourceId: 'kalmanovitz-2003' }
+            },
+            {
+                type: 'Reference',
+                metadata: { type: 'InternetSite', author: 'CEPAL', year: 's.f.', title: 'Panorama social', url: 'https://cepal.org/', sourceId: 'cepal-sf' }
             }
         ];
         const buffer = await generateApaDocxBuffer(blocks);
@@ -1117,7 +1282,7 @@ describe('docxGenerator', () => {
         expect(xml).toMatch(/CITATION Ref\d+[\s\S]*?\\m Ref\d+/);
     });
 
-    it('preserves visible reference text while normalizing bibliography metadata', async () => {
+    it('preserves both the visible reference literal and authoritative bibliography metadata', async () => {
         const blocks = [
             {
                 type: 'Reference',
@@ -1138,9 +1303,7 @@ describe('docxGenerator', () => {
         const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        // The embedded bibliography can normalize metadata without rewriting
-        // the model-selected visible Reference block during export.
-        expect(bibliographyXml).toContain('<b:Title>E-commerce</b:Title>');
+        expect(bibliographyXml).toContain('<b:Title>E-commerce (3rd)</b:Title>');
         expect(documentXml).toContain('E-commerce');
         expect(documentXml).toContain('(3rd) (3rd)');
     });
@@ -1235,6 +1398,37 @@ describe('docxGenerator', () => {
         expect(documentXml).not.toContain('Tabla');
         expect(documentXml).not.toContain('Table 1');
         expect(stylesXml).toContain('w:lang w:val="ja-JP"');
+    });
+
+    it('links explicitly declared IEEE citations in abstract and non-table fallback text', async () => {
+        const sourceId = 'arabic-study';
+        const literal = '〔١〕';
+        const buffer = await generateDocxBuffer([
+            {
+                type: 'Abstract',
+                text: `ملخص ${literal}`,
+                metadata: {
+                    presentation: { citations: [{ text: literal, sourceIds: [sourceId] }] },
+                },
+            },
+            {
+                type: 'Table',
+                text: `not a pipe table ${literal}`,
+                metadata: {
+                    presentation: { citations: [{ text: literal, sourceIds: [sourceId] }] },
+                },
+            },
+            {
+                type: 'Reference',
+                text: 'مرجع اختاره النموذج.',
+                metadata: { sourceId, type: 'ArticleJournal', title: 'مرجع' },
+            },
+        ], undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain(literal);
+        expect((documentXml.match(/CITATION Ref1/g) ?? []).length).toBe(2);
     });
 
     it('exports an explicit model-defined reference role without coercing its block type', async () => {

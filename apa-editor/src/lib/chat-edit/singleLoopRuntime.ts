@@ -12,8 +12,8 @@ import type { ThinkingChain } from '@/lib/thinkingChain';
 import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 import { getProviderCapabilities } from '@/lib/llm/capabilities';
 
-export const SINGLE_LOOP_NATIVE_PROVIDERS = new Set(['gemini-api', 'github-copilot', 'deepseek', 'openai-codex']);
-export const SINGLE_LOOP_TEXT_PROVIDERS = new Set(['ollama', 'zai', 'claude-code', 'gemini-cli']);
+export const SINGLE_LOOP_NATIVE_PROVIDERS = new Set(['gemini-api', 'gemini-cli', 'github-copilot', 'deepseek', 'openai-codex']);
+export const SINGLE_LOOP_TEXT_PROVIDERS = new Set(['ollama', 'zai', 'claude-code']);
 export const SINGLE_LOOP_ALL_PROVIDERS = new Set([
     ...SINGLE_LOOP_NATIVE_PROVIDERS,
     ...SINGLE_LOOP_TEXT_PROVIDERS,
@@ -45,6 +45,50 @@ export function shouldUseSingleLoop(provider: string): boolean {
 
 export function resolveSingleLoopMode(provider: string): 'native' | 'text' {
     return getProviderCapabilities(provider).toolMode === 'text' ? 'text' : 'native';
+}
+
+export function buildSingleLoopInitialPrompt(params: {
+    provider: string;
+    intentMessage: string;
+    hasDocument: boolean;
+    documentCreationRequested: boolean;
+    sectionInfo?: SectionInfo | null;
+    editScope: EditScope;
+    blocks: any[] | null | undefined;
+    selectionContext?: { blockIndices: number[]; selectedText: string };
+    focalIndices: Set<number>;
+    reviewOnly: boolean;
+    planOnly: boolean;
+    citationStyle: CitationStyle;
+}): string {
+    return buildMainEditorPrompt({
+        webContext: '',
+        verifyContext: '',
+        doiContext: '',
+        skillContext: '',
+        longFormContext: '',
+        longFormDraftContext: '',
+        intentMessage: params.intentMessage,
+        effectiveMessage: params.intentMessage,
+        hasDocument: params.hasDocument,
+        documentCreationRequested: params.documentCreationRequested,
+        sectionInfo: params.sectionInfo ?? null,
+        editScope: params.editScope,
+        blocksJson: params.sectionInfo ? JSON.stringify(params.sectionInfo.section) : null,
+        blocks: params.blocks ?? undefined,
+        agentRole: 'writer',
+        selectionContext: params.selectionContext,
+        commentContext: '',
+        focalIndices: params.focalIndices,
+        documentToolContext: '',
+        referenceContentContext: '',
+        executionEvidenceContext: '',
+        promptVariant: selectPromptVariant(params.provider),
+        singleLoopMode: true,
+        reviewOnly: params.reviewOnly,
+        planOnly: params.planOnly,
+        citationStyle: params.citationStyle,
+    });
 }
 
 export function buildSingleLoopRuntime(params: {
@@ -86,34 +130,7 @@ export function buildSingleLoopRuntime(params: {
         return !REVIEW_ONLY_BLOCKED_TOOL_NAMES.has(tool.name);
     });
 
-    const initialPrompt = buildMainEditorPrompt({
-        webContext: '',
-        verifyContext: '',
-        doiContext: '',
-        skillContext: '',
-        longFormContext: '',
-        longFormDraftContext: '',
-        intentMessage: params.intentMessage,
-        effectiveMessage: params.intentMessage,
-        hasDocument: params.hasDocument,
-        documentCreationRequested: params.documentCreationRequested,
-        sectionInfo: params.sectionInfo ?? null,
-        editScope: params.editScope,
-        blocksJson: null,
-        blocks: params.blocks ?? undefined,
-        agentRole: 'writer',
-        selectionContext: params.selectionContext,
-        commentContext: '',
-        focalIndices: params.focalIndices,
-        documentToolContext: '',
-        referenceContentContext: '',
-        executionEvidenceContext: '',
-        promptVariant: selectPromptVariant(params.provider),
-        singleLoopMode: true,
-        reviewOnly: params.reviewOnly,
-        planOnly: params.planOnly,
-        citationStyle: params.citationStyle,
-    });
+    const initialPrompt = buildSingleLoopInitialPrompt(params);
 
     const editorMessages: LLMMessage[] = [
         ...params.recentHistory.map(message => ({
@@ -210,7 +227,7 @@ export function buildSingleLoopToolDispatcher(params: {
                 provider: params.provider,
                 codexManagedWebSearchEnabled: Boolean(params.codexManagedWebSearchEnabled),
                 sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
-                webSearchBackend: params.webSearchBackend === 'zai' ? 'zai' : 'auto',
+                webSearchBackend: (params.webSearchBackend as string) || 'auto',
                 zaiApiKey: typeof params.bodyApiKey === 'string' ? params.bodyApiKey : undefined,
                 citationStyle: params.citationStyle,
             },

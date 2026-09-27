@@ -206,23 +206,16 @@ export function reconcileInTextCitationToolCalls(params: {
     referenceCorrectionDone: boolean;
     correctInTextCitationRequested: boolean;
     auditInTextCitationRequested: boolean;
-    citationCorrectionDone: boolean;
-    citationAuditResult?: {
-        unmatchedCitations?: number;
-        issues?: unknown[];
-    } | null;
     availableToolNames: Set<string>;
     executedToolNames: string[];
 }): {
     calls: ToolCall[];
     correctInTextCitationRequested: boolean;
-    forcedCorrection: boolean;
 } {
     if (!params.inTextCitationValidationRequested) {
         return {
             calls: params.calls,
             correctInTextCitationRequested: params.correctInTextCitationRequested,
-            forcedCorrection: false,
         };
     }
 
@@ -231,28 +224,22 @@ export function reconcileInTextCitationToolCalls(params: {
         return {
             calls: params.calls.filter(call => !LEGACY_CITATION_TOOL_NAMES.has(call.name)),
             correctInTextCitationRequested: params.correctInTextCitationRequested,
-            forcedCorrection: false,
         };
     }
 
-    const auditHasIssues = Boolean(params.citationAuditResult && (
-        (params.citationAuditResult.unmatchedCitations ?? 0) > 0
-        || (params.citationAuditResult.issues?.length ?? 0) > 0
-    ));
-    const forcedCorrection = auditHasIssues && !params.citationCorrectionDone;
     const calls = [...params.calls];
-    let correctInTextCitationRequested = params.correctInTextCitationRequested;
+    const correctInTextCitationRequested = params.correctInTextCitationRequested;
 
+    // An audit is evidence for the planner, not authorization for a hidden
+    // mutation.  The model (or an explicit user request) must select this
+    // correction tool; a reported issue alone never schedules it.
     if (
-        (correctInTextCitationRequested || forcedCorrection)
+        correctInTextCitationRequested
         && params.availableToolNames.has('correct_in_text_citations')
         && !params.executedToolNames.includes('correct_in_text_citations')
         && !calls.some(call => call.name === 'correct_in_text_citations')
     ) {
         calls.push({ name: 'correct_in_text_citations', args: {} });
-        if (forcedCorrection) {
-            correctInTextCitationRequested = true;
-        }
     }
 
     if (
@@ -267,7 +254,6 @@ export function reconcileInTextCitationToolCalls(params: {
     return {
         calls,
         correctInTextCitationRequested,
-        forcedCorrection,
     };
 }
 

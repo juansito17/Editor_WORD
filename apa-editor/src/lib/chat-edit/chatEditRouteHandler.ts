@@ -196,6 +196,10 @@ export async function createChatEditResponse(req: Request) {
                     });
                     return;
                 } catch (loopErr: any) {
+                    const isRateLimit = loopErr?.status === 429 || /Rate Limit Exceeded|enfriamiento|exhausted your capacity/i.test(loopErr?.message ?? '');
+                    if (isRateLimit) {
+                        throw loopErr;
+                    }
                     warn(`[single-loop] Error in new path: ${loopErr?.message ?? String(loopErr)}. Falling back to old path.`);
                 }
             }

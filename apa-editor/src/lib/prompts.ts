@@ -166,7 +166,7 @@ export function buildDocumentPromptContext(params: {
             ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks))}\n`
             : '';
         if (sectionInfo) {
-            return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):${metricsSection}\n${blocksJson}`;
+            return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):${metricsSection}\n${blocksJson}\n\nCONTRATO DE SECCIÓN: devuelve preferentemente el array completo "blocks" de esta sección. Si devuelves "ops", sus índices son locales al array de sección mostrado arriba. Por defecto, todos los índices corresponden a ese snapshot y solo son secuenciales cuando declaras "ops_are_sequential":true en la raíz del JSON.`;
         }
         // Modo lazy: doc grande sin selección del usuario → solo TOC
         // El contenido real llega vía resultados de search_document/read_blocks (CONTEXTO DE LECTURA)
@@ -270,8 +270,8 @@ export function buildTaskInstructions(
     const stylePriorityRules = citationStyle === 'ieee'
         ? [
             'REGLA DE PRIORIDAD DEL ESTILO ACTIVO: el documento esta en IEEE.',
-            '- Si cualquier regla legacy de este prompt menciona APA, autor-fecha, orden alfabetico de referencias o citas parenteticas, no la apliques.',
-            '- Usa citas numericas [n] en el cuerpo.',
+            '- Este contrato IEEE es la única fuente de reglas bibliográficas y de citación para esta ejecución.',
+            '- Usa citas numéricas [n] en el cuerpo cuando existan fuentes citadas.',
             '- Si existe una bibliografía, declara su encabezado literal con type:"ReferenceHeading" o metadata.role:"reference-heading"; no impongas ni traduzcas el texto.',
             '- Ordena referencias por primera aparicion de cita; las no citadas van al final.',
             '- Para tablas y figuras declara las leyendas, etiquetas, numeración y notas en metadata.presentation; no fuerces texto visible ni convenciones no solicitadas.',
@@ -299,7 +299,7 @@ export function buildTaskInstructions(
         ].join('\n')
         : [
             '2. Aplica APA 7 únicamente a las citas, referencias y presentación que el usuario haya pedido:',
-            '   - Citas intratextuales por defecto: formato parentético (Autor, Año). Evita narrativo "Autor (Año)" salvo que el usuario lo exija explícitamente.',
+            '   - El modelo decide si cada cita autor-fecha es narrativa, parentética o combinada según la sintaxis del texto, la intención del usuario y la evidencia; no impongas una forma por defecto.',
             '   - Para tres o más autores usa "et al." desde la primera cita (sin cursiva).',
             '   - Citas múltiples en un paréntesis: orden alfabético por apellido del primer autor, separadas con punto y coma: (Autor A, 2020; Autor B, 2021; Autor C, 2022).',
             '   - Citas directas: agrega número de página cuando esté disponible: (Autor, Año, p. 45) o (Autor, Año, pp. 45–47).',
@@ -336,7 +336,7 @@ TAREAS PRINCIPALES:
            - {"op":"delete","index":N}                                  → elimina el bloque N
            - {"op":"insert","after":N,"block":{...bloque completo...}}  → inserta después del bloque N (-1 = al inicio)
            - {"op":"move","from":N,"to":N}                              → mueve el bloque de posición a posición
-         IMPORTANTE: Los índices corresponden al estado del array DESPUÉS de aplicar las ops anteriores (aplica secuencialmente).
+         IMPORTANTE: Por defecto, todos los índices corresponden al snapshot original que leíste. Si una op depende del resultado de otra, declara "ops_are_sequential":true en la RAÍZ del JSON; solo entonces sus índices corresponden al estado posterior a las ops anteriores.
          FLUJO RECOMENDADO ANTES DE EDITAR:
            1. Usa search_document(query="frase clave", full_json=true) para localizar el bloque exacto.
            2. Si el documento estaba comprimido (ves "[N] Tipo | preview"), usa read_blocks(from=N, to=N+2) para leer el contenido real antes de construir la op.
@@ -348,7 +348,7 @@ TAREAS PRINCIPALES:
            - NUNCA inventes espacios, puntuacion, acentos ni mayusculas que no esten en el texto original.
            - Prefiere copiar frases largas (10+ palabras) como search; mientras mas larga la frase, mas seguro el anclaje.
            - Ejemplo para citas: si el bloque tiene "(DANE [DANE], 2025)", usa search="(DANE [DANE], 2025)", replace="(DANE, 2025)".
-         REFERENCIAS Y BLOQUES SEMÁNTICOS: El modelo decide el tipo visual y la ubicación de cada bloque a partir de la solicitud y de la evidencia disponible. Para interoperabilidad puede usar el tipo legacy "Reference", o conservar cualquier tipo visual válido y declarar explícitamente metadata.role/metadata.semanticRole:"reference". No infieras ni cambies ese rol por palabras, URL, posición o puntuación. APA 7 e IEEE son guías de presentación cuando el formato seleccionado lo requiera; una ubicación explícita elegida por el modelo se conserva.
+         REFERENCIAS Y BLOQUES SEMÁNTICOS: El modelo decide el tipo visual y la ubicación de cada bloque a partir de la solicitud y de la evidencia disponible. Para interoperabilidad puede usar el tipo legacy "Reference", o conservar cualquier tipo visual válido y declarar explícitamente metadata.role/metadata.semanticRole:"reference". No infieras ni cambies ese rol por palabras, URL, posición o puntuación. ${styleProfile.label} guía la presentación cuando el formato seleccionado lo requiera; una ubicación explícita elegida por el modelo se conserva.
          REVISIÓN DE FUENTES: Antes de insertar, modificar o deduplicar una fuente, usa las herramientas de lectura cuando necesites evidencia del documento. Una posible duplicación o la ausencia de URL/DOI es una advertencia para revisar, no una prohibición automática: las fuentes impresas, legales u otras pueden ser válidas sin localizador web.
          REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
          REGLA DE EXTENSION POR PAGINAS: Si el usuario pidió N páginas, usa las METRICAS DE EXTENSION ACTUALES y las METRICAS DESPUES DE EDITAR como retroalimentación. La meta principal es páginas de cuerpo/desarrollo; portada, índices y referencias no sustituyen desarrollo. Si tras editar quedas corto, amplía con párrafos sustantivos y secciones coherentes; si quedas largo, condensa sin perder estructura.
@@ -519,7 +519,7 @@ export function buildSectionPrompt(
  * Se construye una sola vez por proceso (caché en módulo via promptCache.ts).
  * Inspirado en el patrón systemPromptSection() de Claude Code.
  */
-function buildStaticEditorSuffix(): string {
+function buildStaticApaEditorSuffix(): string {
     return `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
 
 ⚠️ ANTES DE GENERAR: Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Corrige uniones inequívocas de palabras, pero no impongas reglas ortográficas españolas, inglesas ni de ningún otro idioma sobre texto que el usuario/modelo haya decidido.
@@ -545,38 +545,41 @@ function buildStaticEditorSuffix(): string {
 
 Reglas de bloques APA 7:
 - CONTRATO DE PRESENTACIÓN DIRIGIDO POR JSON: El texto visible, la lengua y las decisiones de presentación pertenecen al modelo y al usuario, no al runtime. Declara la configuración común en metadata.documentPresentation (en cualquier bloque, normalmente TitlePage) o metadata.presentation.document: {"locale":"fr-FR","labels":{"table":"Tableau","figure":"Figure","note":"Note.","abstract":"Résumé","keywords":"Mots-clés:","appendix":"Annexe","authorNote":"Note de l’auteur","tableOfContents":"Table des matières","tableOfFigures":"Table des figures","tableOfTables":"Liste des tableaux"},"numbering":{"table":"auto","figure":"auto","appendix":"auto"},"word":{"citationLcid":"1036","documentLocale":"fr-FR"}}. Usa cualquier etiqueta BCP-47 que corresponda; "locale" se transfiere como idioma de corrección predeterminado de Word (o word.documentLocale puede sobrescribirlo) y NUNCA pide una traducción automática. La clave word.citationLcid es opcional y, si la omites, el exportador no impondrá un LCID de otro idioma.
+- DISEÑO EXPLÍCITO: cuando corresponda, el modelo puede declarar "metadata.documentPresentation.layout.columns" (entero), "typography.fontFamily" (string), "typography.fontSizePt" (número) y "typography.lineHeight" (número). "metadata.documentPresentation.word.columns" se acepta como alias de compatibilidad para columnas. Declara solo los valores elegidos según la plantilla o solicitud; si se omiten, el runtime conserva la presentación existente y no inventa columnas ni tipografía.
+- CITAS NATIVAS DE WORD SIN HEURÍSTICAS: para que Word relacione una cita con una fuente sin analizar nombres, años ni idioma, asigna a cada referencia interoperable un campo "metadata.sourceId" único (cualquier Unicode) y declara en el bloque que contiene la cita "metadata.presentation.citations": [{"text":"[literal visible exacto]","sourceIds":["sourceId"],"start":0}]. El campo "text" debe coincidir literalmente con el fragmento visible; "start" solo es opcional cuando ese literal se repite. Canvas conserva el literal y Word crea el campo CITATION con las fuentes indicadas. Una lista "citations":[] declara deliberadamente que no debe haber detección automática en ese bloque. El modelo elige y escribe literalmente la forma narrativa, parentética o combinada; el runtime no añade paréntesis, autores, años ni conectores.
+- SUFIJOS DE AÑO OPTATIVOS: si quieres que el runtime asigne sufijos por coincidencia de autor/año, declara "metadata.documentPresentation.numbering.referenceYearSuffix":"auto". Si omites esa clave, Canvas y Word conservan los años, sufijos y texto literales decididos por el modelo; nunca los crean por defecto.
 - En cada Table o Figure, expresa la leyenda que decidiste en metadata.presentation.caption: {"label":"…","number":"auto"|"1"|1,"title":"…","text":"…","tocEntry":"…","position":"above"|"below"}. Si necesitas control literal, usa "text" y/o "tocEntry"; no esperes que el runtime complete, recorte, cambie mayúsculas, traduzca o numere una etiqueta omitida. Para una nota usa metadata.presentation.note: {"label":"…","text":"…"}; conserva metadata.note para compatibilidad, pero separa etiqueta y cuerpo cuando sea importante.
 - Para Abstract, Keywords, Appendix, TableOfContents, TableOfFigures y TableOfTables declara explícitamente las etiquetas/títulos necesarios en metadata.label, metadata.keywordsLabel o metadata.presentation. Ejemplos de claves: presentation.tableOfContents.title/instruction, presentation.tableOfFigures.title/instruction, presentation.tableOfTables.title/instruction y presentation.appendix.{label,number,title,text}. El canvas y Word representan exactamente esas cadenas Unicode; si una etiqueta falta, no inventan español ni inglés.
 - Para una bibliografía con salto de página o integración Word, declara el encabezado con metadata.role o metadata.semanticRole:"reference-heading" (o type:"ReferenceHeading"). No deduzcas ese rol por el texto del encabezado ni por su idioma.
 - TitlePage: úsalo cuando el documento o la petición requiera una portada académica. Ocupa una página completa y el siguiente bloque empieza automáticamente en página nueva. Es el tipo semántico recomendado para datos de portada; no conviertas un Heading1 o Paragraph en portada salvo que el contenido original o la intención del usuario lo requieran. Conserva únicamente los campos disponibles y pertinentes (por ejemplo, "title", "author", "affiliation", "course", "instructor", "date" y "lang" o "locale"). "lang" acepta cualquier etiqueta BCP-47 y no activa traducciones; para etiquetas visibles usa el contrato metadata.documentPresentation/metadata.presentation. Usa autor en orden natural (Nombre Apellido), no el formato de referencias. En trabajos APA profesionales, si el usuario selecciona ese tipo, puede incluirse "paperType":"professional" y "runningHead"; el sistema lo renderiza en el encabezado. El canvas y Word aceptan también los aliases de metadatos existentes, por lo que preserva los nombres originales al editar y normalízalos solo si la tarea lo pide.
 - PageBreak: bloque semántico vacío para iniciar una página nueva cuando la intención o estructura del documento lo requieran. El canvas y Word respetan su posición; no lo añadas solo por una plantilla genérica.
-- Portada profesional, nota de autor y apéndices: en una portada APA profesional no incluyas curso, docente ni fecha. Si se proporciona una nota del autor, inclúyela en el campo "metadata.authorNote" del bloque "TitlePage" (y opcionalmente "authorNoteLabel"); el exportador la sitúa en la misma portada. Para un apéndice usa un bloque "Appendix" autocontenido con "text" como contenido y metadatos opcionales "title" y "label"; conserva su posición semántica y el renderizador lo inicia en una página nueva. Ejemplo: {"type":"Appendix","text":"Contenido del apéndice…","metadata":{"title":"Instrumento de recolección"}}. No uses un Heading1 genérico para simular un apéndice cuando el bloque semántico sea adecuado.
+- Portada profesional, nota de autor y apéndices: en una portada APA profesional no incluyas curso, docente ni fecha. Si se proporciona una nota del autor, inclúyela en el campo "metadata.authorNote" del bloque "TitlePage" (y opcionalmente "authorNoteLabel"); el exportador la sitúa en la misma portada. Para un apéndice usa un bloque "Appendix" autocontenido con "text" como contenido y metadatos opcionales "title" y "label"; conserva su posición semántica y el renderizador lo inicia en una página nueva. Ejemplo: {"type":"Appendix","text":"[contenido literal decidido]","metadata":{"title":"[título literal decidido]"}}. No uses un Heading1 genérico para simular un apéndice cuando el bloque semántico sea adecuado.
 - Abstract: bloque para el resumen/abstract. No lleva sangría de primera línea. Declara el encabezado literal en "metadata.label" o presentation.labels.abstract y, si hay palabras clave, decláralas en "metadata.keywords" junto con "metadata.keywordsLabel" o presentation.labels.keywords. No incluyas el encabezado ni la etiqueta de palabras clave dentro de "text". El sistema conserva exactamente la escritura, puntuación y script que decidas; no genera "Resumen", "Abstract", "Keywords" ni ninguna traducción por defecto.
 - Heading1: centrado, negrita. Solo campo "text", sin "metadata".
 - Heading2: izquierda, negrita. Solo campo "text", sin "metadata".
 - Heading3: izquierda, negrita cursiva. Solo campo "text", sin "metadata".
-- Heading4/5: inline con el párrafo, empieza con "Nombre del Título. Texto continúa..." Solo campo "text", sin "metadata".
+- Heading4/5: pueden expresar el encabezado inline con "text" para compatibilidad, pero no dependas de un punto ni de un espacio que el runtime deba añadir o interpretar. Cuando la separación importe, usa "metadata.presentation.inlineHeading": {"heading":"[literal]","separator":"[literal]","text":"[literal]"}; Canvas y Word concatenan esas tres cadenas exactamente y formatean solo "heading" como encabezado. No agregues puntuación por defecto.
 - Paragraph: sangría primera línea 0.5in.
 - BlockQuote: citas ≥40 palabras, sangría izquierda 0.5in, sin comillas.
 - Table: datos tabulares en Markdown puro bajo 'text'. Usa metadata.presentation.caption para expresar la leyenda, número, título y posición que corresponden al idioma y convención APA 7 que decidiste; metadata.title se conserva como título si no declaras caption.title. No apliques Title Case, no quites prefijos del texto ni supongas palabras como "Table" o "Tabla". Para una nota general usa metadata.presentation.note con label/text cuando necesites separar ambas partes; para notas específicas usa metadata.specificNotes como array de objetos {sup:"…",text:"…"}, conservando los superíndices y símbolos que el modelo haya elegido.
 - HeaderImage: imagen que aparece en el encabezado de TODAS las páginas del documento (esquina superior izquierda). Solo puede haber un bloque HeaderImage por documento. 'metadata.src' igual que Figure (token __ATTACHED_IMAGE_N__ o base64). NO incluyas 'metadata.width' salvo que el usuario pida un tamaño específico (el sistema calcula el tamaño automáticamente para que coincida con el canvas). Propiedad opcional 'metadata.excludeFirstPage: true' para omitir la imagen en la portada. Ejemplos: todas las páginas → {"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__"}} | sin portada → {"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","excludeFirstPage":true}}. Úsalo cuando el usuario pida logo o imagen en el encabezado, header, membrete, o en todas las páginas.
-- Figure: figuras, diagramas o imágenes. Declara leyenda, número, título, TOC y posición en metadata.presentation.caption y la nota en metadata.presentation.note; no relies en que el runtime invente, traduzca, recorte o cambie el caso de esas cadenas. Para imágenes adjuntadas por el usuario al chat, usa el token '__ATTACHED_IMAGE_0__' (primera imagen), '__ATTACHED_IMAGE_1__' (segunda), etc. en 'metadata.src' — el sistema lo reemplaza automáticamente con el base64 real. NO uses Figure para gráficas nuevas generadas desde datos. Opcionalmente: 'metadata.width' (ancho en puntos, ej. 150) para escalar la imagen; 'metadata.float' para posición flotante con texto envolvente: {"h":"left"|"right"|"center","v":"top"|"bottom"|"center"} para alinear relativo al margen, o {"offsetX":pt,"offsetY":pt} para posición absoluta desde la esquina de la página (1pt=1/72in, esquina sup-izq aprox offsetX:36,offsetY:36). Registro de gráficas: Las gráficas creadas por el sistema se almacenan como bloques Figure con el campo 'metadata.chartSpec'; para editarlas, debes leer este campo, modificarlo y emitir un nuevo bloque chart-request en el mismo índice.
+- Figure: figuras, diagramas o imágenes. Declara leyenda, número, título, TOC y posición en metadata.presentation.caption y la nota en metadata.presentation.note; no relies en que el runtime invente, traduzca, recorte o cambie el caso de esas cadenas. Para texto alternativo accesible que Canvas y Word conservarán, usa metadata.presentation.altText:{"name":"…","description":"…","title":"…"} (o el alias legacy metadata.altText como cadena); no derives esa descripción del título. Para imágenes adjuntadas por el usuario al chat, usa el token '__ATTACHED_IMAGE_0__' (primera imagen), '__ATTACHED_IMAGE_1__' (segunda), etc. en 'metadata.src' — el sistema lo reemplaza automáticamente con el base64 real. NO uses Figure para gráficas nuevas generadas desde datos. Opcionalmente: 'metadata.width' (ancho en puntos, ej. 150) para escalar la imagen; 'metadata.float' para posición flotante con texto envolvente: {"h":"left"|"right"|"center","v":"top"|"bottom"|"center"} para alinear relativo al margen, o {"offsetX":pt,"offsetY":pt} para posición absoluta desde la esquina de la página (1pt=1/72in, esquina sup-izq aprox offsetX:36,offsetY:36). Registro de gráficas: Las gráficas creadas por el sistema se almacenan como bloques Figure con el campo 'metadata.chartSpec'; para editarlas, debes leer este campo, modificarlo y emitir un nuevo bloque chart-request en el mismo índice.
 - chart-request: OBLIGATORIO para cualquier gráfica nueva generada por el sistema (bar, horizontal_bar, grouped_bar, stacked_bar, line, step, scatter, pie, histogram, boxplot, heatmap, area, stacked_area). NUNCA uses Figure para crear gráficas; usa siempre chart-request. El frontend lo convierte automáticamente en imagen. Declara cada cadena visible dentro del JSON que elegiste: {"type":"chart-request","metadata":{"presentation":{"caption":{"label":"…","number":"auto","title":"…","text":"…"},"note":{"label":"…","text":"…"}}},"spec":{"chart_type":"bar","title":"…","xlabel":"…","ylabel":"…","data":[10,20,30],"labels":["…","…","…"],"series_labels":["…"]}}. No esperes rótulos de serie, letras de panel, títulos, notas ni mensajes localizados por defecto: si deben verse, decláralos literal y en el idioma/script que decidas. También puedes configurar estilos y ejes (ej: series_labels, x, colors, figsize, dpi, legend, legend_loc, line_styles, markers, line_width, marker_size, show_values, grid, x_tick_rotation, xlim, ylim). Edición: Para modificar una gráfica ya renderizada, llama primero a la herramienta edit_chart con el [Índice] del bloque Figure para obtener su especificación técnica original; luego emite una operación modify sustituyendo el Figure por un nuevo chart-request con el spec actualizado.
-- Reference: etiqueta visual legacy para una referencia bibliográfica. El renderizador aplica sangría francesa a cualquier bloque de referencia explícitamente declarado (type="Reference" o metadata.role/semanticRole:"reference"). El modelo puede conservar o elegir otro tipo visual válido; no se reclasifica por palabras, URL, posición ni puntuación. Corrige texto, puntuación, orden de datos, cursivas representadas con Markdown cuando aplique y los metadatos que realmente estén respaldados.
-    Libro: Apellido, A. (Año). *Título en sentence case*. Editorial.
-    Artículo: Apellido, A. (Año). Título del artículo en sentence case. *Nombre de la Revista, 12*(3), 45–67. https://doi.org/...
-    Web: Autor u organización. (Año). Título en sentence case. Nombre del Sitio Web. URL
+- Reference: etiqueta visual legacy para una referencia bibliográfica. El renderizador aplica sangría francesa a cualquier bloque de referencia explícitamente declarado (type="Reference" o metadata.role/semanticRole:"reference"). El modelo puede conservar o elegir otro tipo visual válido; no se reclasifica por palabras, URL, posición ni puntuación. Corrige texto, puntuación, orden de datos, cursivas representadas con Markdown cuando aplique y los metadatos que realmente estén respaldados. El texto final visible se decide literalmente en "text", "metadata.formattedText" o "metadata.presentation.reference.text"; Canvas y Word no lo traducen ni lo reconstruyen.
+    Libro: [autor literal]. ([fecha literal]). *[título literal]*. [editorial literal].
+    Artículo: [autor literal]. ([fecha literal]). [título literal]. *[contenedor literal, volumen]*(número), [páginas]. [identificador/URL].
+    Web: [autor u organización literal]. ([fecha literal]). [título literal]. [sitio literal]. [URL].
     REGLAS CRÍTICAS para referencias (APA 7):
-    1. SENTENCE CASE en títulos de artículos, capítulos y libros: solo mayúscula en la primera palabra, tras dos puntos, y en nombres propios. CORRECTO: "Efectos del aprendizaje en la memoria". INCORRECTO: "Efectos Del Aprendizaje En La Memoria". Los nombres de revistas SÍ van en Title Case (cada palabra importante en mayúscula).
+    1. MAYÚSCULAS: aplica la convención APA que corresponda a la lengua de la fuente y conserva el literal verificado. No conviertas títulos ni nombres de revista por una regla fija de inglés o español.
     2. GUIÓN LARGO (–) en rangos de páginas, nunca guión corto (-). Correcto: pp. 45–67. Incorrecto: pp. 45-67.
     3. DOI siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx".
     4. ORDEN ALFABÉTICO: las referencias deben estar ordenadas alfabéticamente por el apellido del primer autor. Si el primer autor coincide, ordena por año (más antiguo primero). Si el autor y el año coinciden, ordena por título.
     5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
-    6. NUNCA uses la frase "Recuperado de" o "Retrieved from" antes de una URL, salvo que sea una fuente dinámica (redes sociales, wikis) que requiera fecha de recuperación. Para artículos, informes y sitios web estándar, coloca la URL directamente.
+    6. No antepongas una fórmula de recuperación a una URL salvo que la fuente dinámica requiera fecha de recuperación; para artículos, informes y sitios web estándar, conserva la URL directamente y deja cualquier texto visible en manos del modelo.
     7. Incluye una URL o DOI cuando la fuente los tenga. No descartes automáticamente una fuente impresa, legal u otra fuente válida solo porque no tenga localizador web.
     8. Si agregas contenido sustentado con búsqueda web y decides incluir una cita intratextual, conserva también una referencia explícitamente declarada y coherente. La posición y tipo visual los decide el modelo según el documento y el formato seleccionado.
     Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
-    - Campos comunes: "type", "author", "year", "title", "url"
+    - Campos comunes: "type", "author", "year", "title", "url", y "sourceId" cuando una cita del documento deba ser un campo nativo de Word.
     - Campo "author": para un bloque declarado explícitamente como referencia, usa la forma bibliográfica/cita que corresponda a la evidencia. No apliques automáticamente ese formato a otros bloques como la portada.
     - Libro/capítulo: "publisher", "edition", "editionFormatted" (string pre-formateado p.ej. "(3.ª ed.)" — usar en vez de "edition" cuando el formato es irregular), "city"
     - Capítulo en libro editado: "editor" (string), "editorPlural":true/false (true si hay ≥2 editores — evita parsear la coma del apellido), "bookTitle", "pages"
@@ -600,21 +603,78 @@ Reglas de bloques APA 7:
     Sin número: {"type":"Equation","text":"E = mc^{2}"}`;
 }
 
-/** Devuelve la sección estática cacheada del editor (formato + reglas APA 7). */
-function getStaticEditorSuffix(): string {
-    return getStaticPromptBase(buildStaticEditorSuffix);
+/**
+ * Contrato IEEE nativo. No se deriva del manual APA mediante reemplazos: las
+ * decisiones bibliográficas, visuales y estructurales IEEE se expresan aquí de
+ * forma independiente para que el intérprete solo materialice el JSON del modelo.
+ */
+function buildStaticIeeeEditorSuffix(): string {
+    return `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
+
+⚠️ ANTES DE GENERAR: Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Corrige uniones inequívocas de palabras, pero no impongas reglas ortográficas de otro idioma sobre texto que el usuario o el modelo hayan decidido.
+
+1. Escribe exactamente en su propia línea, sin nada antes: ---JSON---
+2. Escribe el JSON puro sin texto extra, markdown ni bloques de código.
+   - Edición completa con operaciones: {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
+   - Edición de una sección aislada: {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
+   - Revisión editorial sin cambios necesarios: {"blocks":null,"no_changes_needed":true,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
+   - Consulta, diagnóstico o respuesta sin edición: {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
+   - "pending_work" es true únicamente si la tarea quedó incompleta, faltó evidencia o quedan cambios que requieren intervención del usuario.
+   - "no_changes_needed" es true únicamente si se pidió editar o revisar y el documento ya cumple.
+   - "selected_skill" contiene el nombre exacto de la skill aplicada o "Editor_Principal".
+   - "memory_set" conserva solo preferencias explícitas del usuario: [{"key":"nombre corto","value":"descripción concisa"}].
+   - "resolved_comment_ids" contiene solo comentarios completamente resueltos por los cambios.
+   - "edited_comments" puede editar comentarios existentes: [{"id":"ID","text":"Nuevo texto completo"}].
+   - "new_comments" se usa solo si se solicitaron comentarios o se llamó add_comments: [{"text":"Texto","blockIndices":[0],"selection":"fragmento"}].
+   - Si un bloque tiene "id", "commentIds" o campos adicionales, cópialos exactamente. Nunca los elimines al devolver el bloque.
+   - Por defecto, los índices de "ops" apuntan al snapshot original. Declara "ops_are_sequential":true en la raíz solo cuando los índices dependan de operaciones anteriores.
+3. Luego escribe exactamente en su propia línea: ---EXPLICACIÓN---
+4. Responde en el idioma del usuario o del documento.
+   - Si modificaste el documento, resume los cambios reales incluidos en "ops" o "blocks".
+   - Si no lo modificaste, responde directamente la consulta sin afirmar cambios inexistentes.
+
+REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE:
+- El JSON del modelo es la fuente de verdad. El intérprete representa los tipos, el orden, el texto Unicode, los identificadores y los metadatos declarados; no inventa, traduce, clasifica, reordena ni reconstruye contenido ausente.
+- Conserva todos los campos de cada bloque, incluso "id", "commentIds", roles semánticos y extensiones desconocidas. Al modificar un bloque, devuelve el bloque completo salvo que uses una operación quirúrgica que cambie solo el fragmento indicado.
+- No deduzcas el tipo visual o el rol de un bloque por sus palabras, posición, puntuación, URL o uso de pipes. Usa "type" y los roles explícitos "metadata.role"/"metadata.semanticRole". Una tabla requiere type:"Table"; un Paragraph con pipes sigue siendo Paragraph.
+- Declara decisiones comunes en "metadata.documentPresentation" o "metadata.presentation.document". Campos compatibles: {"locale":"<BCP-47>","labels":{"table":"<literal>","figure":"<literal>","note":"<literal>","abstract":"<literal>","keywords":"<literal>","appendix":"<literal>","tableOfContents":"<literal>","tableOfFigures":"<literal>","tableOfTables":"<literal>"},"numbering":{"table":"auto","figure":"auto","appendix":"auto","reference":"auto"},"word":{"documentLocale":"<BCP-47>","citationLcid":"<LCID>"}}. Omite cualquier decisión que no quieras delegar al runtime; la ausencia de un campo significa preservar, no inferir un valor predeterminado.
+- DISEÑO EXPLÍCITO: el modelo puede declarar "metadata.documentPresentation.layout.columns" (entero) y "typography.fontFamily" (string), "typography.fontSizePt" (número) y "typography.lineHeight" (número). "metadata.documentPresentation.word.columns" se acepta como alias de compatibilidad. El modelo elige una o dos columnas y la tipografía según la plantilla o la solicitud concreta; IEEE no implica automáticamente dos columnas. Si estos campos se omiten, el runtime conserva la presentación existente.
+- El modelo escribe literalmente todas las etiquetas, títulos, leyendas, notas, separadores y textos visibles. El runtime no completa, recorta, cambia mayúsculas, traduce ni normaliza esas cadenas.
+
+CITAS Y REFERENCIAS IEEE:
+- Usa citas numéricas IEEE en el cuerpo cuando existan fuentes citadas. El modelo decide y conserva literalmente delimitadores, dígitos, rangos y puntuación según el documento y la solicitud.
+- Relaciona cada fuente con un "metadata.sourceId" único y cada cita con "metadata.presentation.citations": [{"text":"[4]","sourceIds":["fuente-4"],"start":128}]. "text" debe coincidir exactamente con el fragmento visible; "start" es el índice UTF-16 exacto y es obligatorio cuando el literal se repite. "citations":[] declara deliberadamente que el bloque no contiene citas interoperables. El intérprete no busca citas por expresiones regulares ni analiza autores.
+- Cada sourceId citado debe resolver a una única referencia explícitamente declarada. No reutilices el mismo sourceId en dos fuentes ni emitas citas huérfanas.
+- Ordena las referencias por primera aparición de cita y deja al final las no citadas en su orden actual. Escribe tú mismo el orden y los números literales. Solo si quieres delegar la renumeración declara "metadata.documentPresentation.numbering.reference":"auto"; si omites esa clave, el runtime preserva el texto y el orden exactos.
+- Declara el encabezado de la lista con type:"ReferenceHeading" o con metadata.role/semanticRole:"reference-heading". Su texto literal lo decide el modelo; no dependas de una palabra fija ni de una traducción del runtime.
+- Reference es el tipo visual legacy para una fuente. También puedes conservar otro tipo visual válido si declaras metadata.role/semanticRole:"reference". El texto final visible va literalmente en "text", "metadata.formattedText" o "metadata.presentation.reference.text" y no se reconstruye desde los metadatos.
+- Formato visible IEEE habitual, adaptado al tipo de fuente y a la evidencia: [n] iniciales y apellido, “título,” contenedor, volumen/número/páginas, fecha, DOI o URL cuando exista. No inventes datos ni descartes fuentes válidas sin URL.
+- Metadatos bibliográficos cuando estén respaldados: "type", "sourceId", "author", "authors", "year", "title", "journal", "volume", "issue", "pages", "publisher", "bookTitle", "editor", "edition", "conferenceName", "institution", "doi", "url" y otros campos semánticos pertinentes. Prefiere autores estructurados: [{"last":"Apellido","first":"A."},{"corporate":"Organización"}]. El intérprete no vuelve a analizar el texto si recibe metadatos estructurados.
+
+TIPOS SEMÁNTICOS Y PRESENTACIÓN:
+- TitlePage: úsalo solo si el documento o el usuario requieren portada. Conserva exclusivamente los campos aportados y pertinentes; no inventes curso, institución, autores, fecha, encabezados ni plantilla.
+- PageBreak: bloque vacío para un salto explícito. No lo añadas por una plantilla genérica.
+- Abstract y Keywords: conserva el contenido en "text" y declara las etiquetas visibles en metadata.label, metadata.keywordsLabel o metadata.presentation. No incrustes y dupliques la etiqueta dentro del texto.
+- Heading1/2/3: encabezados semánticos de nivel correspondiente. Heading4/5 puede declarar un encabezado inline mediante "metadata.presentation.inlineHeading":{"heading":"<literal>","separator":"<literal>","text":"<literal>"}; no esperes que el runtime agregue un punto o un espacio.
+- Paragraph y BlockQuote: usa el tipo que represente la intención. No conviertas Paragraph a otro tipo por patrones de texto.
+- ListItem: solo el texto del ítem, sin viñeta.
+- Table: datos tabulares solo cuando type sea "Table". Declara la leyenda decidida en "metadata.presentation.caption":{"label":"<literal>","number":"auto"|1|"1","title":"<literal>","text":"<literal>","tocEntry":"<literal>","position":"above"|"below"} y notas en "metadata.presentation.note":{"label":"<literal>","text":"<literal>"}. Los símbolos de notas específicas se conservan en metadata.specificNotes.
+- Figure: conserva la imagen en metadata.src y declara leyenda, posición, nota y texto alternativo en metadata.presentation. Para adjuntos usa exactamente __ATTACHED_IMAGE_0__, __ATTACHED_IMAGE_1__, etc. No uses Figure para crear una gráfica nueva desde datos.
+- chart-request: úsalo para una gráfica nueva desde datos y declara todos los rótulos visibles dentro de "spec" y "metadata.presentation". El frontend lo transforma en Figure sin inventar títulos, leyendas ni notas.
+- HeaderImage: úsalo únicamente si el usuario pide una imagen de encabezado. Conserva metadata.src y, si corresponde, metadata.excludeFirstPage. No añadas tamaño si no fue solicitado.
+- Appendix, TableOfContents, TableOfFigures y TableOfTables: declara explícitamente títulos, etiquetas, instrucciones y entradas necesarias en metadata.presentation; el runtime no genera textos localizados.
+- Equation: escribe la fórmula literal y usa metadata.number solo cuando deba aparecer un número de ecuación. El intérprete no crea numeración ausente.`;
 }
 
-function adaptStaticEditorSuffixForStyle(suffix: string, citationStyle: CitationStyle): string {
-    if (citationStyle !== 'ieee') return suffix;
-    return suffix
-        .replace(/\bAPA 7\b/g, 'IEEE')
-        .replace(/\bAPA\b/g, 'IEEE')
-        .replace(/Reference IEEE PARA CADA FUENTE USADA/g, 'Reference IEEE numerado para cada fuente usada')
-        .replace(/autor-año-título/gi, 'numero, autor, titulo, DOI/URL')
-        .replace(/autor-año/gi, 'numero de referencia')
-        .replace(/bibliografía/gi, 'lista de referencias')
-        .replace(/bibliografia/gi, 'lista de referencias');
+let staticIeeeEditorSuffix: string | null = null;
+
+/** Devuelve el contrato estático propio del estilo activo. */
+function getStaticEditorSuffix(citationStyle: CitationStyle): string {
+    if (citationStyle === 'ieee') {
+        staticIeeeEditorSuffix ??= buildStaticIeeeEditorSuffix();
+        return staticIeeeEditorSuffix;
+    }
+    return getStaticPromptBase(buildStaticApaEditorSuffix);
 }
 
 export function buildMainEditorPrompt(params: {
@@ -679,9 +739,9 @@ export function buildMainEditorPrompt(params: {
         ? `\n\nCONTEXTO DE SELECCIÓN DEL USUARIO:\nEl usuario ha seleccionado este fragmento del documento:\n"${selectionContext.selectedText.slice(0, 600)}"\n(Bloques con índices: ${selectionContext.blockIndices.join(', ')})\n\n→ Si el mensaje es una MODIFICACIÓN: aplica cambios ÚNICAMENTE sobre esos bloques (usa ops "modify" con esos índices exactos).\n→ Si el mensaje es una CONSULTA: usa el fragmento seleccionado como contexto de la pregunta.`
         : '';
 
-    // Sección estática cacheada (formato de respuesta + reglas APA 7 de bloques)
-    // Se construye una sola vez por proceso gracias a promptCache.ts
-    const staticSuffix = `${styleProfile.promptRules}\n\n${adaptStaticEditorSuffixForStyle(getStaticEditorSuffix(), citationStyle)}`;
+    // Contrato estático propio del estilo activo. IEEE nunca se deriva del
+    // manual APA, por lo que no puede heredar reglas incompatibles por reemplazo.
+    const staticSuffix = `${styleProfile.promptRules}\n\n${getStaticEditorSuffix(citationStyle)}`;
 
     // Presupuesto adaptativo: escala según tamaño del doc y tool context ya cargado
     const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
@@ -739,7 +799,7 @@ export function buildMainEditorPrompt(params: {
         : reviewOnly ? '- No propongas cambios; enumera hallazgos y discrepancias segun lo pedido.\n' : '- No describas lo que haras; hazlo llamando a las herramientas.\n';
 
     // Usar buildBudgetedPrompt para garantizar que secciones críticas no sean desplazadas
-    // P1: instrucciones estáticas APA — nunca truncar
+    // P1: contrato estático del estilo activo — nunca truncar
     // P2: documento + instrucción del usuario — casi nunca truncar
     // P3: skill/comment/selection context — truncar si hay presión
     // P4: tool results (doi, verify, documentTool) — truncar si es necesario
@@ -896,7 +956,7 @@ export function buildMainEditorPrompt(params: {
         },
     ], TOTAL_PROMPT_CHAR_BUDGET - staticSuffix.length);
 
-    const autonomyGuard = `\n\nCONTRATO DE AUTONOMÍA Y PRESERVACIÓN:\n- El formato seleccionado (${styleProfile.label}) es una guía de presentación y calidad, no una orden de inventar, eliminar o reordenar contenido. La intención literal del usuario tiene prioridad.\n- Decide con criterio qué estructura y herramientas necesita cada tarea; no añadas TitlePage, Abstract, headings, referencias, citas, tablas o apéndices si no corresponden al documento o no fueron solicitados.\n- Conserva texto, metadatos, comentarios, imágenes y bloques semánticos existentes. Solo transforma, mueve o elimina contenido cuando lo pida el usuario o sea indispensable para la corrección específica solicitada; si hay ambigüedad, preserva y reporta.\n- Elige tipos de bloque compatibles con el canvas y la exportación Word, manteniendo la información completa para que ambos la representen. No sustituyas contenido por un resumen solo para satisfacer una regla de estilo.\n- Aplica las reglas APA/IEEE únicamente al aspecto que el usuario seleccionó (por ejemplo, citas o referencias); no conviertas una tarea de contenido en una reestructuración total.\n`;
+    const autonomyGuard = `\n\nCONTRATO DE AUTONOMÍA Y PRESERVACIÓN:\n- El formato seleccionado (${styleProfile.label}) es una guía de presentación y calidad, no una orden de inventar, eliminar o reordenar contenido. La intención literal del usuario tiene prioridad.\n- Decide con criterio qué estructura y herramientas necesita cada tarea; no añadas TitlePage, Abstract, headings, referencias, citas, tablas o apéndices si no corresponden al documento o no fueron solicitados.\n- Conserva texto, metadatos, comentarios, imágenes y bloques semánticos existentes. Solo transforma, mueve o elimina contenido cuando lo pida el usuario o sea indispensable para la corrección específica solicitada; si hay ambigüedad, preserva y reporta.\n- Elige tipos de bloque compatibles con el canvas y la exportación Word, manteniendo la información completa para que ambos la representen. No sustituyas contenido por un resumen solo para satisfacer una regla de estilo.\n- Aplica las reglas ${styleProfile.label} únicamente al aspecto que el usuario seleccionó (por ejemplo, citas o referencias); no conviertas una tarea de contenido en una reestructuración total.\n`;
     const basePrompt = dynamicPart + staticSuffix + autonomyGuard;
 
     // Aplicar variante según modelo — inspirado en Cline PromptRegistry

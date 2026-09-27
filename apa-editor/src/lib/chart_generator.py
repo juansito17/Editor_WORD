@@ -91,6 +91,38 @@ def get_series_labels(spec, count):
             for index in range(count)]
 
 
+def get_declared_category_labels(spec, key, count, chart_type):
+    """Return only labels explicitly present in the model/user JSON.
+
+    Category positions are needed internally to draw several chart types, but
+    their ordinal values must never become visible fallback text. A missing
+    label array therefore means "draw no category tick labels", not 0/1/2.
+    """
+    raw_labels = spec.get(key)
+    if raw_labels is None:
+        return []
+    if not isinstance(raw_labels, list):
+        raise ValueError(f'{chart_type}: {key} debe ser un array cuando se especifica')
+    if len(raw_labels) != count:
+        raise ValueError(f'{chart_type}: {key} debe tener {count} elementos para los datos recibidos')
+    return [str(label) if label is not None else '' for label in raw_labels]
+
+
+def apply_category_ticks(ax, positions, labels, axis='x'):
+    """Render categorical ticks only when their visible text was declared."""
+    if labels:
+        if axis == 'y':
+            ax.set_yticks(positions)
+            ax.set_yticklabels(labels)
+        else:
+            ax.set_xticks(positions)
+            ax.set_xticklabels(labels)
+    elif axis == 'y':
+        ax.set_yticks([])
+    else:
+        ax.set_xticks([])
+
+
 def should_render_legend(spec, labels):
     return bool(spec.get('legend', True)) and any(str(label).strip() for label in labels)
 
@@ -302,12 +334,13 @@ def apply_axis_options(spec, ax):
 
 def render_bar(spec, ax):
     data = normalize_number_list(spec['data'], 'bar')
-    labels = spec.get('labels', [str(i) for i in range(len(data))])
+    labels = get_declared_category_labels(spec, 'labels', len(data), 'bar')
+    positions = np.arange(len(data))
     colors = get_colors(spec, len(data))
     hatches = [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]
     error = spec.get('error')
     bars = ax.bar(
-        labels, data,
+        positions, data,
         color=colors, edgecolor='black', linewidth=0.6,
         yerr=error if error else None,
         capsize=4 if error else 0,
@@ -315,13 +348,14 @@ def render_bar(spec, ax):
     )
     for bar, hatch in zip(bars, hatches):
         bar.set_hatch(hatch)
+    apply_category_ticks(ax, positions, labels)
     if spec.get('show_values'):
         apply_value_labels_to_bars(ax, bars, str(spec.get('value_format', '{:.2g}')))
 
 
 def render_horizontal_bar(spec, ax):
     data = normalize_number_list(spec['data'], 'horizontal_bar')
-    labels = spec.get('labels', [str(i) for i in range(len(data))])
+    labels = get_declared_category_labels(spec, 'labels', len(data), 'horizontal_bar')
     colors = get_colors(spec, len(data))
     y = np.arange(len(data))
     error = spec.get('error')
@@ -334,15 +368,14 @@ def render_horizontal_bar(spec, ax):
     )
     for bar, hatch in zip(bars, [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]):
         bar.set_hatch(hatch)
-    ax.set_yticks(y)
-    ax.set_yticklabels(labels)
+    apply_category_ticks(ax, y, labels, axis='y')
 
 
 def render_grouped_bar(spec, ax):
     data = normalize_matrix(spec['data'], 'grouped_bar')
     series_labels = get_series_labels(spec, len(data))
-    labels = spec.get('labels', [str(i) for i in range(len(data[0]))])
-    x = np.arange(len(labels))
+    labels = get_declared_category_labels(spec, 'labels', len(data[0]), 'grouped_bar')
+    x = np.arange(len(data[0]))
     n = len(data)
     width = 0.8 / n
     colors = get_colors(spec, n)
@@ -361,8 +394,7 @@ def render_grouped_bar(spec, ax):
             capsize=3 if yerr_i else 0,
             error_kw={'ecolor': 'black', 'elinewidth': 0.8} if yerr_i else {}
         )
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels)
+    apply_category_ticks(ax, x, labels)
     if should_render_legend(spec, series_labels):
         ax.legend(loc=spec.get('legend_loc', 'best'))
 
@@ -370,8 +402,8 @@ def render_grouped_bar(spec, ax):
 def render_stacked_bar(spec, ax):
     data = normalize_matrix(spec['data'], 'stacked_bar')
     series_labels = get_series_labels(spec, len(data))
-    labels = spec.get('labels', [str(i) for i in range(len(data[0]))])
-    x = np.arange(len(labels))
+    labels = get_declared_category_labels(spec, 'labels', len(data[0]), 'stacked_bar')
+    x = np.arange(len(data[0]))
     colors = get_colors(spec, len(data))
     cumulative = np.zeros(len(data[0]))
     for i, series in enumerate(data):
@@ -388,8 +420,7 @@ def render_stacked_bar(spec, ax):
         cumulative = cumulative + np.array(series)
         if spec.get('show_values'):
             apply_value_labels_to_bars(ax, bars, str(spec.get('value_format', '{:.2g}')))
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels)
+    apply_category_ticks(ax, x, labels)
     if should_render_legend(spec, series_labels):
         ax.legend(loc=spec.get('legend_loc', 'best'))
 
@@ -545,11 +576,11 @@ def render_scatter(spec, ax):
 
 def render_pie(spec, ax):
     data = normalize_number_list(spec['data'], 'pie')
-    labels = spec.get('labels', [str(i) for i in range(len(data))])
+    labels = get_declared_category_labels(spec, 'labels', len(data), 'pie')
     colors = get_colors(spec, len(data))
     hatches = [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]
     wedges, texts, autotexts = ax.pie(
-        data, labels=labels, colors=colors,
+        data, labels=labels or None, colors=colors,
         autopct='%1.1f%%', startangle=90,
         wedgeprops={'edgecolor': 'black', 'linewidth': 0.6}
     )
@@ -574,8 +605,8 @@ def render_boxplot(spec, ax):
     if isinstance(data, list) and data and not isinstance(data[0], list):
         data = [data]
     data = normalize_matrix(data, 'boxplot')
-    labels = spec.get('labels', [str(i+1) for i in range(len(data))])
-    bp = ax.boxplot(data, labels=labels, patch_artist=True,
+    labels = get_declared_category_labels(spec, 'labels', len(data), 'boxplot')
+    bp = ax.boxplot(data, labels=labels or None, patch_artist=True,
                     medianprops={'color': 'black', 'linewidth': 1.2},
                     boxprops={'linewidth': 0.8},
                     whiskerprops={'linewidth': 0.8},
@@ -586,18 +617,18 @@ def render_boxplot(spec, ax):
     for patch, color, hatch in zip(bp['boxes'], colors, APA_HATCHES):
         patch.set_facecolor(color)
         patch.set_hatch(hatch)
+    if not labels:
+        ax.set_xticks([])
 
 
 def render_heatmap(spec, ax):
     data = normalize_matrix(spec['data'], 'heatmap')
     matrix = np.array(data)
-    xlabels = spec.get('labels', [str(i) for i in range(matrix.shape[1])])
-    ylabels = spec.get('series_labels', [str(i) for i in range(matrix.shape[0])])
+    xlabels = get_declared_category_labels(spec, 'labels', matrix.shape[1], 'heatmap')
+    ylabels = get_declared_category_labels(spec, 'series_labels', matrix.shape[0], 'heatmap')
     im = ax.imshow(matrix, cmap='Greys', aspect='auto')
-    ax.set_xticks(range(matrix.shape[1]))
-    ax.set_xticklabels(xlabels)
-    ax.set_yticks(range(matrix.shape[0]))
-    ax.set_yticklabels(ylabels)
+    apply_category_ticks(ax, range(matrix.shape[1]), xlabels)
+    apply_category_ticks(ax, range(matrix.shape[0]), ylabels, axis='y')
     if spec.get('show_colorbar', True):
         plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
     # Valores en celdas
@@ -660,7 +691,7 @@ def render_violin(spec, ax):
     if isinstance(data, list) and data and not isinstance(data[0], list):
         data = [data]
     data = normalize_matrix(data, 'violin')
-    labels = spec.get('labels', [str(i + 1) for i in range(len(data))])
+    labels = get_declared_category_labels(spec, 'labels', len(data), 'violin')
     show_box = spec.get('show_box', True)
     show_points = spec.get('show_points', False)
 
@@ -699,8 +730,7 @@ def render_violin(spec, ax):
                 color='black', s=8, alpha=0.5, zorder=3
             )
 
-    ax.set_xticks(positions)
-    ax.set_xticklabels(labels)
+    apply_category_ticks(ax, positions, labels)
 
 
 def render_lollipop(spec, ax):
@@ -711,7 +741,7 @@ def render_lollipop(spec, ax):
     show_values: bool
     """
     data = normalize_number_list(spec['data'], 'lollipop')
-    labels = spec.get('labels', [str(i) for i in range(len(data))])
+    labels = get_declared_category_labels(spec, 'labels', len(data), 'lollipop')
     horizontal = spec.get('horizontal', False)
     color = get_colors(spec, 1)[0]
     positions = np.arange(len(data))
@@ -720,16 +750,14 @@ def render_lollipop(spec, ax):
         ax.hlines(positions, 0, data, colors=color, linewidth=1.2)
         ax.plot(data, positions, 'o', color=color, markersize=7,
                 markeredgecolor='black', markeredgewidth=0.6)
-        ax.set_yticks(positions)
-        ax.set_yticklabels(labels)
+        apply_category_ticks(ax, positions, labels, axis='y')
         ax.spines['left'].set_visible(False)
         ax.yaxis.set_tick_params(length=0)
     else:
         ax.vlines(positions, 0, data, colors=color, linewidth=1.2)
         ax.plot(positions, data, 'o', color=color, markersize=7,
                 markeredgecolor='black', markeredgewidth=0.6)
-        ax.set_xticks(positions)
-        ax.set_xticklabels(labels)
+        apply_category_ticks(ax, positions, labels)
 
     if spec.get('show_values'):
         fmt = str(spec.get('value_format', '{:.2g}'))
@@ -932,7 +960,8 @@ def render_subplots(spec, fig):
     panels: array de specs de gráfica individuales (cada una con su chart_type)
     shared_x: bool — compartir eje X entre paneles (default false)
     shared_y: bool — compartir eje Y entre paneles (default false)
-    Cada panel puede tener title_panel para etiqueta (default A, B, C...)
+    Cada panel puede tener title_panel para una etiqueta literal; si se omite,
+    no se muestra ninguna etiqueta de panel.
     """
     layout = spec.get('layout', [1, 2])
     if not isinstance(layout, list) or len(layout) != 2:
