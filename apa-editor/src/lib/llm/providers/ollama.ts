@@ -12,6 +12,7 @@
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 import { log, warn } from '../../logger';
+import { buildCompatibleMessages, normalizeFunctionTools } from '../toolPayloads';
 
 // ── Constantes ────────────────────────────────────────────────────────────────
 
@@ -44,10 +45,12 @@ interface OllamaChatRequest {
     messages: OllamaChatMessage[];
     stream: boolean;
     think?: boolean;
+    tools?: Array<{ type: 'function'; function: ReturnType<typeof normalizeFunctionTools>[number] }>;
     options?: Record<string, unknown>;
 }
 
 interface OllamaChatResponse {
+    error?: string;
     model: string;
     created_at: string;
     message: {
@@ -115,29 +118,23 @@ function resolveOllamaTagsUrl(baseUrl: string): string {
 
 /** Heurística: modelos con nombres que sugieren razonamiento. */
 function isReasoningModel(modelId: string): boolean {
-    return /r1|reasoning|think|reason/i.test(modelId);
+    return /r1|reasoning|think|reason|qwen3|gemma4|gpt-oss/i.test(modelId);
 }
 
 /** Convierte LLMMessage[] al formato de Ollama. */
 function convertToOllamaMessages(
     messages: LLMMessage[],
     system?: string,
+    images?: LLMStreamOptions['images'],
 ): OllamaChatMessage[] {
-    const result: OllamaChatMessage[] = [];
-
-    if (system) {
-        result.push({ role: 'system', content: system });
-    }
-
-    for (const msg of messages) {
-        if (msg.role === 'user') {
-            result.push({ role: 'user', content: msg.content });
-        } else if (msg.role === 'assistant') {
-            result.push({ role: 'assistant', content: msg.content });
-        }
-    }
-
-    return result;
+    return buildCompatibleMessages(system ?? '', messages, images).map(message => ({
+        role: message.role,
+        content: typeof message.content === 'string' ? message.content
+            : message.content?.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') ?? '',
+        ...(Array.isArray(message.content) ? { images: message.content.flatMap(part => part.type === 'image_url' ? [part.image_url.url.split(',')[1]] : []) } : {}),
+        ...(message.tool_calls ? { tool_calls: message.tool_calls.map(call => ({ function: { name: call.function.name, arguments: JSON.parse(call.function.arguments) } })) } : {}),
+        ...(message.role === 'tool' && message.name ? { tool_name: message.name } : {}),
+    }));
 }
 
 /** Parsea el stream NDJSON de Ollama. */
@@ -216,7 +213,7 @@ export class OllamaProvider implements LLMProvider {
     ): AsyncGenerator<string> {
         const includeThoughts = options?.includeThoughts !== false;
         const chatUrl = resolveOllamaChatUrl(this.baseUrl);
-        const ollamaMessages = convertToOllamaMessages(messages, system);
+        const ollamaMessages = convertToOllamaMessages(messages, system, options?.images);
         const isReasoning = isReasoningModel(this.modelId);
 
         const ollamaOptions: Record<string, unknown> = {};
@@ -226,8 +223,8 @@ export class OllamaProvider implements LLMProvider {
         if (typeof options?.contextWindow === 'number' && options.contextWindow > 0) {
             ollamaOptions.num_ctx = options.contextWindow;
         }
-        if (typeof options?.thinkingBudget === 'number' && options.thinkingBudget > 0) {
-            // Ollama soporta thinking nativo para modelos compatibles
+        if (typeof options?.maxOutputTokens === 'number' && Number.isFinite(options.maxOutputTokens)) {
+            ollamaOptions.num_predict = Math.max(1, Math.trunc(options.maxOutputTokens));
         }
 
         const body: OllamaChatRequest = {
@@ -235,12 +232,13 @@ export class OllamaProvider implements LLMProvider {
             messages: ollamaMessages,
             stream: true,
             options: ollamaOptions,
+            ...(options?.tools?.length ? { tools: normalizeFunctionTools(options.tools).map(fn => ({ type: 'function' as const, function: fn })) } : {}),
         };
 
         // Activar thinking nativo si el modelo lo soporta y hay presupuesto
-        if (includeThoughts && isReasoning && options?.thinkingBudget && options.thinkingBudget > 0) {
+        if (isReasoning && options?.thinkingBudget && options.thinkingBudget > 0) {
             body.think = true;
-        } else if (options?.thinkingBudget === 0 || !includeThoughts) {
+        } else if (options?.thinkingBudget === 0) {
             body.think = false;
         }
 
@@ -278,30 +276,44 @@ export class OllamaProvider implements LLMProvider {
         let thinkingStarted = false;
         let thinkingFinished = false;
 
-        for await (const chunk of parseNdjsonStream(reader)) {
-            // Manejar bloque de pensamiento (thinking/reasoning)
-            const thinkingDelta = chunk.message?.thinking ?? chunk.message?.reasoning;
-            if (includeThoughts && thinkingDelta) {
-                if (!thinkingStarted) {
-                    thinkingStarted = true;
+        try {
+            for await (const chunk of parseNdjsonStream(reader)) {
+                if (chunk.error) throw new Error(`Ollama: ${chunk.error}`);
+                for (const call of chunk.message?.tool_calls ?? []) {
+                    yield `\x00TOOL_CALL\x00${JSON.stringify({ name: call.function.name, args: call.function.arguments })}`;
                 }
-                yield `\x00THOUGHT\x00${thinkingDelta}`;
-            }
-
-            // Manejar texto de respuesta
-            const textDelta = chunk.message?.content;
-            if (textDelta) {
-                // Si había thinking activo y ahora viene texto, el thinking terminó
-                if (thinkingStarted && !thinkingFinished) {
-                    thinkingFinished = true;
+                // Manejar bloque de pensamiento (thinking/reasoning)
+                const thinkingDelta = chunk.message?.thinking ?? chunk.message?.reasoning;
+                if (includeThoughts && thinkingDelta) {
+                    if (!thinkingStarted) {
+                        thinkingStarted = true;
+                    }
+                    yield `\x00THOUGHT\x00${thinkingDelta}`;
                 }
-                yield textDelta;
-            }
 
-            // Fin del stream
-            if (chunk.done) {
-                break;
+                // Manejar texto de respuesta
+                const textDelta = chunk.message?.content;
+                if (textDelta) {
+                    // Si había thinking activo y ahora viene texto, el thinking terminó
+                    if (thinkingStarted && !thinkingFinished) {
+                        thinkingFinished = true;
+                    }
+                    yield textDelta;
+                }
+
+                // Fin del stream
+                if (chunk.done) {
+                    yield `\x00USAGE\x00${JSON.stringify({ model: this.modelId, usage: {
+                        prompt_tokens: chunk.prompt_eval_count ?? 0,
+                        completion_tokens: chunk.eval_count ?? 0,
+                        total_tokens: (chunk.prompt_eval_count ?? 0) + (chunk.eval_count ?? 0),
+                    } })}`;
+                    break;
+                }
             }
+        } finally {
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
         }
     }
 

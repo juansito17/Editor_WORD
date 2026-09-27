@@ -8,12 +8,13 @@ function getErrorMessage(error: unknown): string {
 
 export async function POST(req: Request) {
     try {
-        const { deviceCode } = await req.json() as { deviceCode?: string };
+        const { deviceCode, intervalMs } = await req.json() as { deviceCode?: string; intervalMs?: number };
         if (!deviceCode?.trim()) {
             return NextResponse.json({ error: 'deviceCode es requerido.' }, { status: 400 });
         }
 
-        const result = await pollGitHubCopilotAccessToken(deviceCode.trim());
+        const result = await pollGitHubCopilotAccessToken(deviceCode.trim(),
+            typeof intervalMs === 'number' && Number.isFinite(intervalMs) ? Math.max(5000, intervalMs) : 5000);
         return NextResponse.json(result);
     } catch (error: unknown) {
         return NextResponse.json(

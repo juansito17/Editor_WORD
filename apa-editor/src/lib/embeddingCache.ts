@@ -64,13 +64,20 @@ async function geminiEmbedBatch(
             'x-goog-api-key': apiKey,
         },
         body: JSON.stringify({ requests }),
+        signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
         const errText = await res.text();
         throw new Error(`Gemini embeddings: ${res.status} ${errText.slice(0, 300)}`);
     }
     const data = await res.json() as { embeddings?: Array<{ values?: number[] }> };
-    return texts.map((_, i) => data.embeddings?.[i]?.values ?? []);
+    return texts.map((_, i) => {
+        const values = data.embeddings?.[i]?.values;
+        if (!values?.length || values.some(value => !Number.isFinite(value))) {
+            throw new Error('Gemini embeddings: respuesta incompleta o vector inválido.');
+        }
+        return values;
+    });
 }
 
 /**

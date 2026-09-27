@@ -1,3 +1,4 @@
+import { buildGeminiThinkingConfig } from '../llm/geminiThinking'
 import { Readable } from "stream"
 import { warn } from '../logger'
 import { GeminiCliModelId, ModelInfo, ClineStorageMessage, ClineTool, ApiStreamChunk } from "./types"
@@ -262,12 +263,7 @@ export class GeminiCliClient {
 
 		if (modelInfo.thinkingConfig?.supportsThinking) {
 			const budget = this.options.thinkingBudget ?? modelInfo.thinkingConfig.thinkingBudget ?? 8192
-			generationConfig.thinkingConfig = {
-				...(modelInfo.thinkingConfig.supportsThinkingLevel
-					? { thinkingLevel: budget <= 4096 ? 'LOW' : budget <= 8192 && !modelId.includes('pro') ? 'MEDIUM' : 'HIGH' }
-					: { thinkingBudget: budget }),
-				includeThoughts: true,
-			}
+			generationConfig.thinkingConfig = buildGeminiThinkingConfig(modelId, budget)
 		}
 
 		const googleTools: any[] = []

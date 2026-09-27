@@ -652,6 +652,7 @@ describe('referenceAiTools', () => {
                             return { done: false, value: encoder.encode(streamPayload) };
                         },
                         releaseLock: () => {},
+                        cancel: async () => {},
                     };
                 },
             },

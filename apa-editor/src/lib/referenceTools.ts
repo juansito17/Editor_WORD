@@ -1,4 +1,5 @@
 import { GeminiCliClient } from './gemini-cli';
+import { buildCrossrefRequest } from './crossrefRequest';
 import { WEB_SEARCH_MODEL_OPTIONS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL } from './llm/modelCatalog';
 import type { WebSearchModelId } from './llm/modelCatalog';
 export type { WebSearchModelId } from './llm/modelCatalog';
@@ -160,7 +161,8 @@ export function buildApaFromCrossRef(work: CrossRefWork): string {
 export async function resolveDoi(doi: string): Promise<ResolvedReference> {
   const url = `https://api.crossref.org/works/${encodeURIComponent(doi)}`;
   if (isSsrfBlocked(url)) throw new Error('URL bloqueada por política de seguridad.');
-  const res = await fetch(url, { headers: { 'User-Agent': 'APA-Editor/1.0' }, signal: AbortSignal.timeout(10_000) });
+  const request = buildCrossrefRequest(url);
+  const res = await fetch(request.url, { headers: request.headers, signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`CrossRef ${res.status} para DOI ${doi}`);
   const json: { message: CrossRefWork } = await res.json();
   const work = json.message;
@@ -203,7 +205,8 @@ async function fetchCrossRefBibliographicMatches(query: string, options: CrossRe
   const url = `https://api.crossref.org/works?rows=${rows}&query.bibliographic=${encodeURIComponent(trimmedQuery)}`;
   if (isSsrfBlocked(url)) return [];
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': 'APA-Editor/1.0' }, signal: AbortSignal.timeout(10_000) });
+    const request = buildCrossrefRequest(url);
+    const res = await fetch(request.url, { headers: request.headers, signal: AbortSignal.timeout(10_000) });
     if (res.status === 429) { activateCrossRefCooldown(); return []; }
     if (!res.ok) return [];
     const json: { message?: { items?: CrossRefWork[] } } = await res.json();

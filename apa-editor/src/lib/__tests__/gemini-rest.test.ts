@@ -47,7 +47,7 @@ describe('GeminiRestProvider', () => {
         });
 
         const provider = new GeminiRestProvider('test-key', ['gemini-2.5-flash']);
-        const system = 'Instrucción extensa. '.repeat(260);
+        const system = 'Instrucción extensa. '.repeat(1000);
 
         const firstChunks: string[] = [];
         for await (const chunk of provider.stream(system, [{ role: 'user', content: 'Primer turno' }])) {
@@ -96,7 +96,7 @@ describe('GeminiRestProvider', () => {
         });
 
         const provider = new GeminiRestProvider('test-key', ['gemini-2.5-flash']);
-        const system = 'Instrucción extensa. '.repeat(260);
+        const system = 'Instrucción extensa. '.repeat(1000);
 
         const chunks: string[] = [];
         for await (const chunk of provider.stream(system, [{ role: 'user', content: 'Turno único' }])) {

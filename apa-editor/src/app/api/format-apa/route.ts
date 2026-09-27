@@ -688,7 +688,7 @@ export async function POST(req: Request) {
                                 finalBlocks = reviewedBlocks;
                             }
                         } catch (referenceError) {
-                            warn('Reference AI review failed during format-apa, keeping enriched blocks:', referenceError);
+                            warn('Reference AI review failed during format-apa, preserving evaluated blocks:', referenceError);
                         }
                     }
 
@@ -730,7 +730,7 @@ export async function POST(req: Request) {
                                 finalBlocks = reviewedBlocks;
                             }
                         } catch (citationError) {
-                            warn('Citation AI review failed during format-apa, keeping enriched blocks:', citationError);
+                            warn('Citation AI review failed during format-apa, preserving current blocks:', citationError);
                         }
                     }
                 }

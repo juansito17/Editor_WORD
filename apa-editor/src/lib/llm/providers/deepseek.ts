@@ -10,6 +10,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { info, warn } from '../../logger';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
+import { readSseData } from '../streaming';
 import {
     DEEPSEEK_DEFAULT_MODEL,
     DEEPSEEK_MODEL_OPTIONS as CURRENT_DEEPSEEK_MODEL_OPTIONS,
@@ -51,7 +52,8 @@ function buildRawDeepSeekMessages(
     // Track pending tool_calls so we can pair tool results with their call ids
     const pendingCallIds: string[] = [];
 
-    const lastUserIdx = messages.findLastIndex(msg => msg.role === 'user');
+    const lastUserIdx = messages.findLastIndex(msg => msg.role === 'user'
+        && !msg.parts?.some((part: any) => part.functionResponse));
     for (const [index, msg] of messages.entries()) {
         if (msg.parts && msg.parts.length > 0) {
             const rawParts = msg.parts as any[];
@@ -60,7 +62,7 @@ function buildRawDeepSeekMessages(
             const toolCalls = rawParts
                 .filter(p => p.functionCall)
                 .map((p, idx) => ({
-                    id: `call_raw_${result.length}_${idx}`,
+                    id: p.functionCall.id ?? `call_raw_${result.length}_${idx}`,
                     type: 'function' as const,
                     function: {
                         name: String(p.functionCall.name ?? ''),
@@ -76,7 +78,7 @@ function buildRawDeepSeekMessages(
                 const reasoningPart = rawParts.find(p => typeof p.reasoningContent === 'string');
                 const assistantMsg: RawDeepSeekMessage = {
                     role: 'assistant',
-                    content: null,
+                    content: msg.content || null,
                     tool_calls: toolCalls,
                 };
                 if (preserveReasoningContent) {
@@ -90,7 +92,8 @@ function buildRawDeepSeekMessages(
 
             for (let i = 0; i < responsesParts.length; i++) {
                 const p = responsesParts[i];
-                const callId = pendingCallIds.shift() ?? `call_raw_fallback_${i}`;
+                const pendingId = pendingCallIds.shift();
+                const callId = p.functionResponse?.id ?? pendingId ?? `call_raw_fallback_${i}`;
                 const content = typeof p.functionResponse?.response?.result === 'string'
                     ? p.functionResponse.response.result
                     : JSON.stringify(p.functionResponse?.response?.result ?? '');
@@ -101,11 +104,12 @@ function buildRawDeepSeekMessages(
                     name: String(p.functionResponse?.name ?? 'unknown_tool'),
                 });
             }
-            continue;
+            if (toolCalls.length || responsesParts.length) continue;
         }
 
         if (msg.role === 'tool') {
-            const callId = pendingCallIds.shift() ?? 'call_unknown';
+            const pendingId = pendingCallIds.shift();
+            const callId = msg.tool_call_id ?? pendingId ?? 'call_unknown';
             result.push({ role: 'tool', content: String(msg.content ?? ''), tool_call_id: callId });
             continue;
         }
@@ -155,6 +159,7 @@ async function* streamRawDeepSeek(params: {
     messages: LLMMessage[];
     images?: LLMStreamOptions['images'];
     tools?: unknown[];
+    toolChoice?: unknown;
     maxTokens: number;
     signal?: AbortSignal;
     includeThoughts: boolean;
@@ -179,7 +184,9 @@ async function* streamRawDeepSeek(params: {
     }
     if (rawTools && rawTools.length > 0) {
         body.tools = rawTools;
-        body.tool_choice = 'auto';
+        const choice = convertToolChoiceToAiSdk(params.toolChoice);
+        body.tool_choice = typeof choice === 'string' ? choice
+            : choice?.type === 'tool' ? { type: 'function', function: { name: choice.toolName } } : 'auto';
     }
 
     const response = await fetch(`${DEEPSEEK_BASE_URL}/v1/chat/completions`, {
@@ -197,89 +204,72 @@ async function* streamRawDeepSeek(params: {
         throw new Error(`DeepSeek raw API error ${response.status}: ${errText}`);
     }
 
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error('DeepSeek raw: no response body reader');
-
-    const decoder = new TextDecoder();
-    let buffer = '';
+    if (!response.body) throw new Error('DeepSeek raw: no response body');
     const pendingToolCalls: Map<number, { id: string; name: string; args: string }> = new Map();
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheHitTokens = 0;
+    for await (const data of readSseData(response.body)) {
+        if (data === '[DONE]') break;
+        let chunk: any;
+        try { chunk = JSON.parse(data); } catch { continue; }
+        if (chunk.error) throw new Error(`DeepSeek: ${chunk.error.message ?? 'Error durante streaming'}`);
+        // Usage (from stream_options)
+        if (chunk.usage) {
+            inputTokens = chunk.usage.prompt_tokens ?? inputTokens;
+            outputTokens = chunk.usage.completion_tokens ?? outputTokens;
+            if (chunk.usage.prompt_cache_hit_tokens) cacheHitTokens = chunk.usage.prompt_cache_hit_tokens;
+        }
 
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
+        const delta = chunk.choices?.[0]?.delta;
+        if (!delta) continue;
 
-            const lines = buffer.split('\n');
-            buffer = lines.pop() ?? '';
+        // Reasoning
+        if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+            if (includeThoughts) yield `\x00THOUGHT\x00${delta.reasoning_content}`;
+        }
 
-            for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed || trimmed === 'data: [DONE]') continue;
-                if (!trimmed.startsWith('data: ')) continue;
+        // Text
+        if (typeof delta.content === 'string' && delta.content) {
+            yield delta.content;
+        }
 
-                let chunk: any;
-                try { chunk = JSON.parse(trimmed.slice(6)); } catch { continue; }
-
-                // Usage (from stream_options)
-                if (chunk.usage) {
-                    inputTokens = chunk.usage.prompt_tokens ?? inputTokens;
-                    outputTokens = chunk.usage.completion_tokens ?? outputTokens;
-                    if (chunk.usage.prompt_cache_hit_tokens) cacheHitTokens = chunk.usage.prompt_cache_hit_tokens;
+        // Tool calls (streamed incrementally)
+        if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+                const idx = tc.index ?? 0;
+                if (!pendingToolCalls.has(idx)) {
+                    pendingToolCalls.set(idx, {
+                        id: tc.id ?? `call_stream_${idx}`,
+                        name: tc.function?.name ?? '',
+                        args: '',
+                    });
                 }
-
-                const delta = chunk.choices?.[0]?.delta;
-                if (!delta) continue;
-
-                // Reasoning
-                if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
-                    if (includeThoughts) yield `\x00THOUGHT\x00${delta.reasoning_content}`;
-                }
-
-                // Text
-                if (typeof delta.content === 'string' && delta.content) {
-                    yield delta.content;
-                }
-
-                // Tool calls (streamed incrementally)
-                if (Array.isArray(delta.tool_calls)) {
-                    for (const tc of delta.tool_calls) {
-                        const idx = tc.index ?? 0;
-                        if (!pendingToolCalls.has(idx)) {
-                            pendingToolCalls.set(idx, {
-                                id: tc.id ?? `call_stream_${idx}`,
-                                name: tc.function?.name ?? '',
-                                args: '',
-                            });
-                        }
-                        const pending = pendingToolCalls.get(idx)!;
-                        if (tc.id) pending.id = tc.id;
-                        // name is only sent once in the first chunk — never concatenate
-                        if (tc.function?.name && !pending.name) pending.name = tc.function.name;
-                        // arguments ARE streamed across multiple chunks — always append
-                        if (tc.function?.arguments) pending.args += tc.function.arguments;
-                    }
-                }
-
-                // Finish
-                const finishReason = chunk.choices?.[0]?.finish_reason;
-                if (finishReason === 'tool_calls' || (finishReason && pendingToolCalls.size > 0)) {
-                    for (const [, tc] of pendingToolCalls) {
-                        let parsedArgs: unknown = {};
-                        try { parsedArgs = JSON.parse(tc.args); } catch { parsedArgs = {}; }
-                        yield `\x00TOOL_CALL\x00${JSON.stringify({ id: tc.id, name: tc.name, args: parsedArgs })}\n`;
-                    }
-                    pendingToolCalls.clear();
-                }
+                const pending = pendingToolCalls.get(idx)!;
+                if (tc.id) pending.id = tc.id;
+                // name is only sent once in the first chunk — never concatenate
+                if (tc.function?.name && !pending.name) pending.name = tc.function.name;
+                // arguments ARE streamed across multiple chunks — always append
+                if (tc.function?.arguments) pending.args += tc.function.arguments;
             }
         }
-    } finally {
-        reader.releaseLock();
-    }
 
+        // Finish
+        const finishReason = chunk.choices?.[0]?.finish_reason;
+        if (finishReason === 'tool_calls' || (finishReason && pendingToolCalls.size > 0)) {
+            for (const [, tc] of pendingToolCalls) {
+                let parsedArgs: unknown = {};
+                try { parsedArgs = JSON.parse(tc.args); } catch { parsedArgs = {}; }
+                yield `\x00TOOL_CALL\x00${JSON.stringify({ id: tc.id, name: tc.name, args: parsedArgs })}\n`;
+            }
+            pendingToolCalls.clear();
+        }
+    }
+    for (const call of pendingToolCalls.values()) {
+        let args: unknown = call.args;
+        try { args = JSON.parse(call.args); } catch { /* preserve repairable arguments */ }
+        yield `\x00TOOL_CALL\x00${JSON.stringify({ id: call.id, name: call.name, args })}\n`;
+    }
     yield `\x00USAGE\x00${JSON.stringify({
         model: apiModel,
         usage: { promptTokenCount: inputTokens, candidatesTokenCount: outputTokens, totalTokenCount: inputTokens + outputTokens, cacheHitTokens },
@@ -432,7 +422,8 @@ function buildAiSdkMessages(
 ): ModelMessage[] {
     const result: ModelMessage[] = [];
     const lastUserIdx = images?.length
-        ? messages.reduce((acc, m, i) => (m.role === 'user' ? i : acc), -1)
+        ? messages.findLastIndex(message => message.role === 'user'
+            && !message.parts?.some((part: any) => part.functionResponse))
         : -1;
     let pendingToolCalls: Array<{ id: string; name: string }> = [];
 
@@ -665,13 +656,12 @@ export class DeepSeekProvider implements LLMProvider {
         } else if (typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 0) {
             providerOptions.deepseek = {
                 thinking: { type: 'disabled' },
-                reasoningEffort: 'none',
             };
         }
 
         // We always use raw fetch for reasoning-enabled models to avoid
         // compatibility issues with OpenAI-compatible adapter when streaming tool calls.
-        const needsRawFetch = preserveReasoningContent || messages.some(hasStoredReasoningContent);
+        const needsRawFetch = preserveReasoningContent || typeof options?.thinkingBudget === 'number' || messages.some(hasStoredReasoningContent);
 
         if (needsRawFetch) {
             info(`[deepseek-ai-sdk] stream() using raw fetch (reasoning_content round-trip) model=${this.model}`);
@@ -682,6 +672,7 @@ export class DeepSeekProvider implements LLMProvider {
                 messages,
                 images: options?.images,
                 tools: options?.tools,
+                toolChoice: options?.toolChoice,
                 maxTokens: clampMaxOutputTokens(options?.maxOutputTokens, modelInfo),
                 signal: options?.signal,
                 includeThoughts,

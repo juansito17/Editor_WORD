@@ -48,6 +48,7 @@ Las credenciales y opciones de los proveedores se gestionan desde la aplicación
 
 - `VERBOSE=true`: activa registros detallados; también disponible con `npm run dev:verbose`.
 - `GEMINI_QUOTA_COOLDOWN_MS`: espera tras un error de cuota de Gemini Search; por defecto, `600000` ms. Durante la espera se usa el fallback bibliográfico público cuando aplica.
+- `CROSSREF_CONTACT_EMAIL`: correo real opcional para identificar las consultas en el polite pool de Crossref.
 
 `data/` guarda sesiones, imágenes y versiones de documentos. `.cache/` guarda resultados reutilizables y benchmarks. Ambas carpetas son locales y están ignoradas por Git. No deben borrarse como parte de una limpieza de código sin revisar su contenido.
 
@@ -58,5 +59,6 @@ Las credenciales y opciones de los proveedores se gestionan desde la aplicación
 - [Auditoría técnica](docs/bug-audit-2026-07-13.md)
 - [Manuales APA](../docs/references/apa/README.md)
 - [Catálogo de modelos y fuentes oficiales](docs/model-catalog.md)
+- [Contratos API, cambios de compatibilidad y fuentes](docs/api-integrations.md)
 
 IEEE 830 se enruta a una revisión SRS dedicada, independiente del estilo de citas IEEE. La matriz de cobertura documenta sus límites y la relación con ISO/IEC/IEEE 29148:2018.

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { readSseData } from './llm/streaming';
 import {
     DEFAULT_GITHUB_COPILOT_MODEL,
     type GitHubCopilotReasoningEffort,
@@ -367,7 +368,7 @@ async function createCopilotRequestInit(options: CreateCopilotChatCompletionOpti
                 ...(model && model !== 'auto' ? { model } : {}),
                 ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
                 messages: options.messages,
-                temperature: options.temperature ?? 0.2,
+                ...(!reasoningEffort ? { temperature: options.temperature ?? 0.2 } : {}),
                 max_tokens: options.maxTokens ?? 8192,
                 ...(options.tools?.length ? { tools: options.tools } : {}),
                 ...(options.toolChoice ? { tool_choice: options.toolChoice } : {}),
@@ -386,9 +387,8 @@ export async function createCopilotChatCompletion(options: CreateCopilotChatComp
         return await response.json() as CopilotCompletionPayload;
     } catch (error: unknown) {
         const copilotError = error as CopilotError;
-        if (copilotError.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
-            // Fallback a modelo de alto contexto (gpt-4o tiene 128k context window en Copilot)
-            const fallbackOptions = { ...options, model: 'gpt-4o' };
+        if (copilotError.code === 'model_max_prompt_tokens_exceeded' && normalizeGitHubCopilotModel(options.model) !== DEFAULT_GITHUB_COPILOT_MODEL) {
+            const fallbackOptions = { ...options, model: DEFAULT_GITHUB_COPILOT_MODEL };
             const fallback = await createCopilotRequestInit(fallbackOptions, false);
             const fallbackResponse = await fetchCopilotCompletionResponse(fallback.urls, fallback.init);
             return await fallbackResponse.json() as CopilotCompletionPayload;
@@ -457,8 +457,8 @@ export async function* streamCopilotTextCompletion(options: {
         response = await fetchCopilotCompletionResponse(urls, init);
     } catch (error: unknown) {
         const copilotError = error as CopilotError;
-        if (copilotError.code === 'model_max_prompt_tokens_exceeded' && options.model !== 'gpt-4o') {
-            const fallbackOptions = { ...baseOptions, model: 'gpt-4o' };
+        if (copilotError.code === 'model_max_prompt_tokens_exceeded' && normalizeGitHubCopilotModel(options.model) !== DEFAULT_GITHUB_COPILOT_MODEL) {
+            const fallbackOptions = { ...baseOptions, model: DEFAULT_GITHUB_COPILOT_MODEL };
             const fallback = await createCopilotRequestInit(fallbackOptions, true);
             response = await fetchCopilotCompletionResponse(fallback.urls, fallback.init);
         } else {
@@ -470,47 +470,16 @@ export async function* streamCopilotTextCompletion(options: {
         throw new Error('GitHub Copilot no devolvió un cuerpo de streaming.');
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-            const events = buffer.split('\n\n');
-            buffer = events.pop() ?? '';
-
-            for (const event of events) {
-                const dataLines = event
-                    .split('\n')
-                    .filter(line => line.startsWith('data:'))
-                    .map(line => line.slice(5).trim())
-                    .filter(Boolean);
-
-                for (const data of dataLines) {
-                    if (data === '[DONE]') return;
-
-                    try {
-                        const json = JSON.parse(data) as CopilotCompletionPayload;
-                        const delta = json?.choices?.[0]?.delta?.content;
-                        if (typeof delta === 'string' && delta) {
-                            yield delta;
-                            continue;
-                        }
-                        if (Array.isArray(delta)) {
-                            const text = delta.map(extractTextPart).join('');
-                            if (text) yield text;
-                        }
-                    } catch {
-                        continue;
-                    }
-                }
-            }
+    for await (const data of readSseData(response.body)) {
+        if (data === '[DONE]') return;
+        let json: CopilotCompletionPayload & { error?: { message?: string } };
+        try { json = JSON.parse(data); } catch { continue; }
+        if (json.error) throw new Error(`GitHub Copilot: ${json.error.message ?? 'Error durante streaming'}`);
+        const delta = json.choices?.[0]?.delta?.content;
+        if (typeof delta === 'string' && delta) yield delta;
+        else if (Array.isArray(delta)) {
+            const text = delta.map(extractTextPart).join('');
+            if (text) yield text;
         }
-    } finally {
-        reader.releaseLock();
     }
 }

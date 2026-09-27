@@ -20,6 +20,7 @@ type GitHubDeviceTokenPending = {
     error: 'authorization_pending' | 'slow_down' | 'expired_token' | 'access_denied' | string;
     error_description?: string;
     error_uri?: string;
+    interval?: number;
 };
 
 type GitHubDeviceTokenResponse = GitHubDeviceTokenSuccess | GitHubDeviceTokenPending;
@@ -58,7 +59,7 @@ export async function requestGitHubCopilotDeviceCode(scope = 'read:user'): Promi
     return json;
 }
 
-export async function pollGitHubCopilotAccessToken(deviceCode: string): Promise<
+export async function pollGitHubCopilotAccessToken(deviceCode: string, currentIntervalMs = 5000): Promise<
     | { status: 'authorized'; accessToken: string; tokenType: string; scope?: string }
     | { status: 'pending'; retryAfterMs: number }
     | { status: 'expired' }
@@ -95,10 +96,11 @@ export async function pollGitHubCopilotAccessToken(deviceCode: string): Promise<
 
     const err = 'error' in json ? json.error : 'unknown';
     if (err === 'authorization_pending') {
-        return { status: 'pending', retryAfterMs: 5000 };
+        return { status: 'pending', retryAfterMs: Math.max(5000, currentIntervalMs) };
     }
     if (err === 'slow_down') {
-        return { status: 'pending', retryAfterMs: 8000 };
+        const interval = 'interval' in json && typeof json.interval === 'number' ? json.interval * 1000 : 0;
+        return { status: 'pending', retryAfterMs: Math.max(interval, currentIntervalMs + 5000, 10000) };
     }
     if (err === 'expired_token') {
         return { status: 'expired' };

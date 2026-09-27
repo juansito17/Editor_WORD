@@ -11,9 +11,10 @@ async function* runClaudeProcess(options: {
     modelId: string;
     signal?: AbortSignal;
     images?: { data: string; mimeType: string }[];
+    includeThoughts?: boolean;
     /** When true, pass --tools "" to block all native claude-code tools, forcing plain-text output */
     blockNativeTools?: boolean;
-    /** Historial previo en formato Anthropic nativo. Si se provee, el prompt va como último mensaje. */
+    /** Contexto textual del historial, usado sólo al iniciar una sesión nueva. */
     history?: { role: 'user' | 'assistant'; content: string }[];
     /**
      * ID de sesión para iniciar una nueva sesión (--session-id).
@@ -57,15 +58,19 @@ async function* runClaudeProcess(options: {
 
     args.push(
         '--output-format', 'stream-json',
+        '--input-format', 'stream-json',
         '--verbose',
         '--max-turns', '1',
         '--model', modelId,
         '-p',
     );
 
+    const historyText = !options.resumeSessionId && options.history?.length
+        ? `<conversation_history>\n${JSON.stringify(options.history)}\n</conversation_history>\n\n`
+        : '';
     const textContent = embedSystemPrompt
-        ? `<system>\n${systemPrompt}\n</system>\n\n${prompt}`
-        : prompt;
+        ? `<system>\n${systemPrompt}\n</system>\n\n${historyText}${prompt}`
+        : historyText + prompt;
 
     let userContent: string | any[];
     if (images && images.length > 0) {
@@ -80,12 +85,13 @@ async function* runClaudeProcess(options: {
         userContent = textContent;
     }
 
-    // Construir array de mensajes: historial previo + mensaje actual
-    const historyMessages = (options.history ?? []).map(m => ({ role: m.role, content: m.content }));
-    const messages = [
-        ...historyMessages,
-        { role: 'user', content: userContent },
-    ];
+    // Streaming input accepts SDKUserMessage envelopes, one per NDJSON line.
+    // A resumed CLI session already owns its history.
+    const inputMessage = {
+        type: 'user',
+        message: { role: 'user', content: userContent },
+        parent_tool_use_id: null,
+    };
 
     // Remove ANTHROPIC_API_KEY so Claude Code manages its own auth
     const env: NodeJS.ProcessEnv = { ...process.env };
@@ -96,15 +102,16 @@ async function* runClaudeProcess(options: {
         stdio: ['pipe', 'pipe', 'pipe'],
     });
 
+    const onAbort = () => proc.kill();
     if (signal) {
         if (signal.aborted) {
             proc.kill();
             throw new Error('Claude Code cancelado antes de iniciar.');
         }
-        signal.addEventListener('abort', () => proc.kill(), { once: true });
+        signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    proc.stdin.write(JSON.stringify(messages));
+    proc.stdin.write(JSON.stringify(inputMessage) + '\n');
     proc.stdin.end();
 
     let stderrOutput = '';
@@ -138,64 +145,52 @@ async function* runClaudeProcess(options: {
         }
     });
 
+    // Register a rejection handler immediately, even if stdout fails first.
+    void exitPromise.catch(() => {});
+    let yieldedAnyText = false;
+    function* consumeLine(line: string): Generator<string> {
+        let msg: any;
+        try { msg = JSON.parse(line); } catch { return; }
+        if (msg.type === 'assistant') {
+            for (const block of msg.message?.content ?? []) {
+                if (block.type === 'text' && block.text) {
+                    yieldedAnyText = true;
+                    yield block.text;
+                } else if (block.type === 'thinking' && block.thinking && options.includeThoughts !== false) {
+                    yield `\x00THOUGHT\x00${block.thinking}`;
+                }
+            }
+        } else if (msg.type === 'result') {
+            if (msg.is_error || msg.subtype !== 'success') {
+                const detail = msg.errors?.join('; ') || msg.result || msg.subtype;
+                throw new Error(`Claude Code: ${detail}`);
+            }
+            const sid = msg.session_id ?? msg.sessionId ?? msg.conversation_id;
+            if (sid) options.onSessionId?.(String(sid));
+            if (!yieldedAnyText && msg.result) {
+                yieldedAnyText = true;
+                yield String(msg.result);
+            }
+        }
+    }
     try {
         let buffer = '';
-        let yieldedAnyText = false;
-
         for await (const chunk of proc.stdout) {
             const chunkStr = chunk.toString();
             stdoutSnapshot = (stdoutSnapshot + chunkStr).slice(-1000);
             buffer += chunkStr;
             const lines = buffer.split('\n');
             buffer = lines.pop() ?? '';
-
             for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed) continue;
-                try {
-                    const msg = JSON.parse(trimmed);
-                    if (msg.type === 'assistant') {
-                        const content: any[] = msg.message?.content ?? [];
-                        for (const block of content) {
-                            if (block.type === 'text' && block.text) {
-                                yieldedAnyText = true;
-                                yield block.text as string;
-                            }
-                            if (block.type === 'thinking' && block.thinking) {
-                                yield `\x00THOUGHT\x00${block.thinking}`;
-                            }
-                        }
-                    } else if (msg.type === 'result' && msg.subtype === 'success') {
-                        // Extraer session_id del resultado (OpenClaw pattern)
-                        const sid = msg.session_id ?? msg.sessionId ?? msg.conversation_id;
-                        if (sid && options.onSessionId) options.onSessionId(String(sid));
-                        if (!yieldedAnyText && msg.result) {
-                            yieldedAnyText = true;
-                            yield String(msg.result);
-                        }
-                    }
-                } catch { /* skip malformed lines */ }
+                if (line.trim()) yield* consumeLine(line.trim());
             }
         }
-
-        // Flush remaining buffer
-        if (buffer.trim()) {
-            try {
-                const msg = JSON.parse(buffer.trim());
-                if (msg.type === 'assistant') {
-                    const content: any[] = msg.message?.content ?? [];
-                    for (const block of content) {
-                        if (block.type === 'text' && block.text) {
-                            yield block.text as string;
-                        }
-                    }
-                }
-            } catch { /* skip */ }
-        }
+        if (buffer.trim()) yield* consumeLine(buffer.trim());
     } finally {
-        // no-op: nothing to clean up
+        signal?.removeEventListener('abort', onAbort);
+        // An early consumer exit must not leave the CLI running.
+        proc.kill();
     }
-
     await exitPromise;
 }
 
@@ -206,6 +201,7 @@ export async function* streamClaudeCode(options: {
     modelId?: string;
     signal?: AbortSignal;
     images?: { data: string; mimeType: string }[];
+    includeThoughts?: boolean;
     blockNativeTools?: boolean;
     history?: { role: 'user' | 'assistant'; content: string }[];
     sessionId?: string;
@@ -219,6 +215,7 @@ export async function* streamClaudeCode(options: {
         modelId: normalizeClaudeCodeModel(options.modelId),
         signal: options.signal,
         images: options.images,
+        includeThoughts: options.includeThoughts,
         blockNativeTools: options.blockNativeTools ?? true,
         history: options.history,
         sessionId: options.sessionId,

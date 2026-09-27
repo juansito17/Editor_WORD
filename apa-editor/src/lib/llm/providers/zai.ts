@@ -1,13 +1,8 @@
 import type { LLMMessage, LLMProvider, LLMStreamOptions, ZaiEndpointId, ZaiModelId } from '../types';
 import { collectStream, DEFAULT_ZAI_MODELS } from '../types';
 import { log, warn } from '../../logger';
-
-type ZaiMessageContent =
-    | string
-    | Array<
-        | { type: 'text'; text: string }
-        | { type: 'image_url'; image_url: { url: string } }
-    >;
+import { readSseData } from '../streaming';
+import { buildCompatibleMessages, normalizeFunctionTools, FunctionCallAccumulator } from '../toolPayloads';
 
 type ZaiModelInfo = {
     name: string;
@@ -71,7 +66,7 @@ export interface ZaiWebSearchResult {
 }
 
 const ZAI_ENDPOINTS: Record<ZaiEndpointId, string> = {
-    'zai-global': 'https://api.z.ai/api/anthropic/v1/messages',
+    'zai-global': 'https://api.z.ai/api/paas/v4/chat/completions',
     'zai-cn': 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
     'zai-coding-global': 'https://api.z.ai/api/coding/paas/v4/chat/completions',
     'zai-coding-cn': 'https://open.bigmodel.cn/api/coding/paas/v4/chat/completions',
@@ -271,52 +266,6 @@ function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
 }
 
-function buildZaiMessageContent(text: string, images?: { data: string; mimeType: string }[]): ZaiMessageContent {
-    if (!images?.length) return text;
-
-    const parts: ZaiMessageContent = [
-        ...images.map(image => ({
-            type: 'image_url' as const,
-            image_url: { url: `data:${image.mimeType};base64,${image.data}` },
-        })),
-    ];
-
-    if (text.trim()) {
-        parts.push({ type: 'text', text });
-    }
-
-    return parts;
-}
-
-function buildZaiMessages(
-    system: string,
-    messages: LLMMessage[],
-    images?: { data: string; mimeType: string }[],
-): Array<{ role: 'system' | 'user' | 'assistant'; content: ZaiMessageContent }> {
-    const finalMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: ZaiMessageContent }> = [];
-
-    if (system.trim()) {
-        finalMessages.push({ role: 'system', content: system.trim() });
-    }
-
-    const lastUserIndex = images?.length
-        ? messages.reduce((acc, message, index) => (message.role === 'user' ? index : acc), -1)
-        : -1;
-
-    messages.forEach((message, index) => {
-        const rawContent = String(message.content ?? '');
-        const isLastUserTurn = index === lastUserIndex && message.role === 'user';
-        if (!rawContent.trim() && !isLastUserTurn) return;
-
-        finalMessages.push({
-            role: message.role as 'system' | 'user' | 'assistant',
-            content: isLastUserTurn ? buildZaiMessageContent(rawContent, images) : rawContent,
-        });
-    });
-
-    return finalMessages;
-}
-
 function extractZaiErrorMessage(detail: string): string {
     try {
         const parsed = JSON.parse(detail) as {
@@ -345,40 +294,6 @@ function extractAgentTextMessage(content: unknown): string {
         return typeof text === 'string' ? text : '';
     }
     return '';
-}
-
-function isAnthropicCompatibleEndpoint(endpointUrl: string): boolean {
-    return endpointUrl.includes('/api/anthropic/');
-}
-
-function buildAnthropicHeaders(apiKey: string): Record<string, string> {
-    return {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-    };
-}
-
-function mapModelToAnthropicEndpoint(model: ZaiModelId): string {
-    if (model.startsWith('glm-5.3') || model === 'glm-5.2') return model;
-    const mapping: Partial<Record<ZaiModelId, string>> = {
-        'glm-5.1': 'claude-opus-4-1-20250805',
-        'glm-5': 'claude-opus-4-1-20250805',
-        'glm-5-turbo': 'claude-sonnet-4-6',
-        'glm-4.7': 'claude-sonnet-4-6',
-        'glm-4.7-flash': 'claude-haiku-4-5-20251001',
-        'glm-4.7-flashx': 'claude-haiku-4-5-20251001',
-        'glm-4.6': 'claude-haiku-4-5-20251001',
-        'glm-4.5': 'claude-haiku-4-5-20251001',
-        'glm-4.5-air': 'claude-haiku-4-5-20251001',
-        'glm-4.5-x': 'claude-sonnet-4-6',
-        'glm-4.5-airx': 'claude-haiku-4-5-20251001',
-        'glm-4.5-flash': 'claude-haiku-4-5-20251001',
-        'glm-4': 'claude-haiku-4-5-20251001',
-        'glm-4-flash': 'claude-haiku-4-5-20251001',
-        'glm-4-32b-0414-128k': 'claude-haiku-4-5-20251001',
-    };
-    return mapping[model] ?? 'claude-haiku-4-5-20251001';
 }
 
 export class ZaiProvider implements LLMProvider {
@@ -603,64 +518,38 @@ export class ZaiProvider implements LLMProvider {
     ): AsyncGenerator<string> {
         const includeThoughts = options?.includeThoughts !== false;
         const modelInfo = ZAI_MODEL_CATALOG[model];
-        const anthropicEndpoint = isAnthropicCompatibleEndpoint(endpointUrl);
-        const requestBody: Record<string, unknown> = anthropicEndpoint
-            ? {
-                model: mapModelToAnthropicEndpoint(model),
-                system: system.trim() || undefined,
-                messages: messages.map(message => ({
-                    role: message.role,
-                    content: message.role === 'user'
-                        ? buildZaiMessageContent(String(message.content ?? ''), options?.images)
-                        : String(message.content ?? ''),
-                })),
-                stream: true,
-                max_tokens: Math.min(modelInfo?.maxTokens ?? 8192, 8192),
-            }
-            : {
-                model,
-                messages: buildZaiMessages(system, messages, options?.images),
-                stream: true,
-                temperature: 0.2,
-                max_tokens: Math.min(modelInfo?.maxTokens ?? 32768, 32768),
-            };
-
+        const requestedMax = options?.maxOutputTokens;
+        const maxTokens = typeof requestedMax === 'number' && Number.isFinite(requestedMax)
+            ? Math.max(1, Math.min(Math.trunc(requestedMax), modelInfo.maxTokens))
+            : Math.min(modelInfo.maxTokens, 32768);
+        const tools = normalizeFunctionTools(options?.tools);
+        const requestBody: Record<string, unknown> = {
+            model,
+            messages: buildCompatibleMessages(system, messages, options?.images),
+            stream: true,
+            max_tokens: maxTokens,
+        };
         if (model.startsWith('glm-5.3')) {
-            requestBody.thinking = { type: 'enabled' };
+            requestBody.thinking = { type: 'enabled', clear_thinking: false };
             requestBody.reasoning_effort = (options?.thinkingBudget ?? 8192) <= 0 ? 'low' : 'high';
-        } else if (typeof options?.thinkingBudget === 'number') {
-            if (anthropicEndpoint) {
-                if (options.thinkingBudget > 0) {
-                    requestBody.thinking = {
-                        type: 'enabled',
-                        budget_tokens: Math.min(options.thinkingBudget, 8192),
-                    };
-                }
-            } else {
-                requestBody.thinking = {
-                    type: options.thinkingBudget > 0 ? 'enabled' : 'disabled',
-                    clear_thinking: true,
-                };
-            }
+        } else {
+            requestBody.thinking = {
+                type: (options?.thinkingBudget ?? 8192) > 0 ? 'enabled' : 'disabled',
+                clear_thinking: false,
+            };
         }
-
-        if (!anthropicEndpoint) {
-            const tools = (options as LLMStreamOptions & { tools?: unknown[] })?.tools;
-            const toolChoice = (options as LLMStreamOptions & { toolChoice?: unknown })?.toolChoice;
-            if (Array.isArray(tools) && tools.length > 0) {
-                requestBody.tools = tools;
-                requestBody.tool_stream = true;
-                if (toolChoice !== undefined) requestBody.tool_choice = toolChoice;
-            }
+        if (tools.length) {
+            requestBody.tools = tools.map(fn => ({ type: 'function', function: fn }));
+            requestBody.tool_stream = true;
+            // The native API currently documents only auto tool selection.
+            requestBody.tool_choice = 'auto';
         }
-
         const res = await fetch(endpointUrl, {
             method: 'POST',
-            headers: anthropicEndpoint ? buildAnthropicHeaders(apiKey) : this.getAuthHeaders(apiKey),
+            headers: this.getAuthHeaders(apiKey),
             body: JSON.stringify(requestBody),
             signal: options?.signal ?? AbortSignal.timeout(600_000),
         });
-
         if (!res.ok || !res.body) {
             const detail = extractZaiErrorMessage(await res.text().catch(() => ''));
             if (res.status === 401) throw new Error('ZAI: API key inválida o expirada. Verifica tu ZAI_API_KEY.');
@@ -669,99 +558,28 @@ export class ZaiProvider implements LLMProvider {
             if (res.status === 400) throw new Error(`ZAI: Solicitud inválida. ${detail}`);
             throw new Error(`ZAI API error ${res.status}: ${detail}`);
         }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let lastUsage: unknown = null;
-
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop() ?? '';
-
-                for (const line of lines) {
-                    const trimmed = line.trim();
-                    if (!trimmed || !trimmed.startsWith('data: ')) continue;
-
-                    const data = trimmed.slice(6);
-                    if (data === '[DONE]') {
-                        if (lastUsage) {
-                            yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
-                        }
-                        return;
-                    }
-
-                    try {
-                        if (anthropicEndpoint) {
-                            const chunk = JSON.parse(data) as {
-                                type?: string;
-                                delta?: { type?: string; thinking?: string; text?: string };
-                                message?: { usage?: unknown };
-                                usage?: unknown;
-                            };
-
-                            if (chunk.type === 'content_block_delta') {
-                                const delta = chunk.delta;
-                                if (includeThoughts && isNonEmptyString(delta?.thinking)) {
-                                    yield `\x00THOUGHT\x00${delta.thinking}`;
-                                }
-                                if (isNonEmptyString(delta?.text)) {
-                                    yield delta.text;
-                                }
-                            }
-
-                            if (chunk.type === 'message_start' && chunk.message?.usage) {
-                                lastUsage = chunk.message.usage;
-                            } else if (chunk.usage) {
-                                lastUsage = chunk.usage;
-                            }
-                        } else {
-                            const chunk = JSON.parse(data) as {
-                                choices?: Array<{
-                                    delta?: {
-                                        reasoning_content?: string;
-                                        content?: string;
-                                    };
-                                }>;
-                                usage?: unknown;
-                            };
-
-                            const choice = chunk.choices?.[0];
-                            if (!choice) continue;
-
-                            const reasoning = choice.delta?.reasoning_content;
-                            if (includeThoughts && isNonEmptyString(reasoning)) {
-                                yield `\x00THOUGHT\x00${reasoning}`;
-                            }
-
-                            const content = choice.delta?.content;
-                            if (isNonEmptyString(content)) {
-                                yield content;
-                            }
-
-                            if (chunk.usage) {
-                                lastUsage = chunk.usage;
-                            }
-                        }
-                    } catch {
-                        continue;
-                    }
-                }
-            }
-
-            if (lastUsage) {
-                yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
-            }
-        } finally {
-            reader.releaseLock();
+        let lastUsage: unknown;
+        const calls = new FunctionCallAccumulator();
+        for await (const data of readSseData(res.body)) {
+            if (data === '[DONE]') break;
+            let chunk: {
+                error?: { message?: string };
+                choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Parameters<FunctionCallAccumulator['add']>[0] }; finish_reason?: string }>;
+                usage?: unknown;
+            };
+            try { chunk = JSON.parse(data); } catch { continue; }
+            if (chunk.error) throw new Error(`ZAI: ${chunk.error.message ?? 'Error durante streaming'}`);
+            if (chunk.usage) lastUsage = chunk.usage;
+            const choice = chunk.choices?.[0];
+            const delta = choice?.delta;
+            if (includeThoughts && delta?.reasoning_content) yield `\x00THOUGHT\x00${delta.reasoning_content}`;
+            if (delta?.content) yield delta.content;
+            if (delta?.tool_calls) calls.add(delta.tool_calls);
+            if (choice?.finish_reason === 'tool_calls') yield* calls.drain();
         }
+        yield* calls.drain();
+        if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
     }
-
     async complete(system: string, messages: LLMMessage[], options?: LLMStreamOptions): Promise<string> {
         return collectStream(this.stream(system, messages, options));
     }

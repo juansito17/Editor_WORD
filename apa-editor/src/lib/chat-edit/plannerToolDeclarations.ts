@@ -9,6 +9,8 @@ import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } f
 export interface ToolCall {
     name: string;
     args: Record<string, unknown>;
+    id?: string;
+    thoughtSignature?: string;
 }
 
 export type ToolPlannerProvider = 'gemini-api' | 'gemini-cli' | string | undefined;

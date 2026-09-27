@@ -25,6 +25,8 @@ export class ClaudeCodeProvider implements LLMProvider {
             claudeCodePath: this.claudeCodePath,
             modelId: this.modelId,
             images: options?.images,
+            includeThoughts: options?.includeThoughts,
+            signal: options?.signal,
             history,
             onSessionId: options?.onSessionId,
         };

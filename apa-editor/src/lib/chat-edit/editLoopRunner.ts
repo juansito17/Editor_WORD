@@ -92,7 +92,11 @@ function normalizeNativeToolCallPayload(payload: unknown): ToolCall | null {
         }
     }
 
-    return { name, args };
+    return {
+        name, args,
+        ...(typeof record.id === 'string' ? { id: record.id } : {}),
+        ...(typeof record.thoughtSignature === 'string' ? { thoughtSignature: record.thoughtSignature } : {}),
+    };
 }
 
 export function parseNativeToolCallChunk(chunk: string): ToolCall | null {
@@ -771,7 +775,8 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 assistantParts.push({ reasoningContent: thoughtBuffer });
             }
             assistantParts.push(...toolCallsThisTurn.map(tc => ({
-                functionCall: { name: tc.name, args: tc.args },
+                functionCall: { name: tc.name, args: tc.args, ...(tc.id ? { id: tc.id } : {}) },
+                ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
             })));
             messages.push({ role: 'assistant', content: '', parts: assistantParts });
 
@@ -851,6 +856,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 functionResponseParts.push({
                     functionResponse: {
                         name: call.name,
+                        ...(call.id ? { id: call.id } : {}),
                         response: { result },
                     },
                 });

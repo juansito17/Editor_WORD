@@ -912,15 +912,19 @@ export default function Home() {
 
       while (!abortController.signal.aborted && Date.now() < authState.expiresAt) {
         await new Promise(resolve => setTimeout(resolve, authState.intervalMs));
+        if (abortController.signal.aborted) return;
 
         const pollResponse = await fetch('/api/github-copilot/device/poll', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ deviceCode: authState.deviceCode }),
+          body: JSON.stringify({ deviceCode: authState.deviceCode, intervalMs: authState.intervalMs }),
           signal: abortController.signal,
         });
         const pollPayload = await pollResponse.json();
         if (!pollResponse.ok) throw new Error(pollPayload.error ?? 'No se pudo completar el login con GitHub.');
+        if (pollPayload.status === 'pending' && Number.isFinite(pollPayload.retryAfterMs)) {
+          authState.intervalMs = Math.max(authState.intervalMs, pollPayload.retryAfterMs);
+        }
 
         if (pollPayload.status === 'authorized' && typeof pollPayload.accessToken === 'string') {
           setGithubCopilotTokenInput(pollPayload.accessToken);

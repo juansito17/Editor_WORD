@@ -11,7 +11,7 @@ describe('ZaiProvider', () => {
         });
         const payload = JSON.parse((global.fetch as any).mock.calls[0][1].body);
         expect(payload.model).toBe('glm-5.3');
-        expect(payload.thinking).toEqual({ type: 'enabled' });
+        expect(payload.thinking).toEqual({ type: 'enabled', clear_thinking: false });
         expect(payload.reasoning_effort).toBe('low');
     });
     beforeEach(() => {
@@ -23,12 +23,12 @@ describe('ZaiProvider', () => {
         vi.restoreAllMocks();
     });
 
-    it('streams content and reasoning from the Anthropic-compatible Z.AI endpoint', async () => {
+    it('streams content and reasoning from the native Z.AI endpoint', async () => {
         const mockBody = new ReadableStream({
             start(controller) {
-                controller.enqueue(new TextEncoder().encode('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hola"}}\n'));
-                controller.enqueue(new TextEncoder().encode('data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Pensando..."}}\n'));
-                controller.enqueue(new TextEncoder().encode('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" mundo"}}\n'));
+                controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hola"}}]}\n'));
+                controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"reasoning_content":"Pensando..."}}]}\n'));
+                controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":" mundo"}}]}\n'));
                 controller.enqueue(new TextEncoder().encode('data: [DONE]\n'));
                 controller.close();
             },
@@ -53,18 +53,17 @@ describe('ZaiProvider', () => {
         expect(chunks).toEqual(['Hola', '\x00THOUGHT\x00Pensando...', ' mundo']);
 
         const [url, request] = (global.fetch as any).mock.calls[0]!;
-        expect(url).toBe('https://api.z.ai/api/anthropic/v1/messages');
+        expect(url).toBe('https://api.z.ai/api/paas/v4/chat/completions');
         expect(request.headers).toMatchObject({
-            'content-type': 'application/json',
-            'x-api-key': 'test-key',
-            'anthropic-version': '2023-06-01',
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer test-key',
         });
     });
 
     it('builds multimodal payloads and switches to an image-capable model', async () => {
         const mockBody = new ReadableStream({
             start(controller) {
-                controller.enqueue(new TextEncoder().encode('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n'));
+                controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"ok"}}]}\n'));
                 controller.enqueue(new TextEncoder().encode('data: [DONE]\n'));
                 controller.close();
             },
@@ -92,20 +91,20 @@ describe('ZaiProvider', () => {
         expect(request).toBeDefined();
         const payload = JSON.parse(request.body as string);
 
-        expect(payload.model).toBe('claude-haiku-4-5-20251001');
-        expect(payload.system).toBe('system prompt');
-        expect(payload.thinking).toEqual({ type: 'enabled', budget_tokens: 8192 });
-        expect(payload.messages).toEqual([
+        expect(payload.model).toBe('glm-4.5v');
+        expect(payload.messages[0]).toEqual({ role: 'system', content: 'system prompt' });
+        expect(payload.thinking).toEqual({ type: 'enabled', clear_thinking: false });
+        expect(payload.messages.slice(1)).toEqual([
             {
                 role: 'user',
                 content: [
                     {
-                        type: 'image_url',
-                        image_url: { url: 'data:image/png;base64,ZmFrZS1pbWFnZQ==' },
-                    },
-                    {
                         type: 'text',
                         text: 'Describe la imagen',
+                    },
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'data:image/png;base64,ZmFrZS1pbWFnZQ==' },
                     },
                 ],
             },

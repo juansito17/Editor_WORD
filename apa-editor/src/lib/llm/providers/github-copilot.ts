@@ -23,7 +23,7 @@ export class GitHubCopilotProvider implements LLMProvider {
             systemPrompt: system,
             prompt,
             temperature: 0.3,
-            maxTokens: 8192,
+            maxTokens: options?.maxOutputTokens ?? 8192,
             signal: options?.signal ?? AbortSignal.timeout(300_000),
         });
     }

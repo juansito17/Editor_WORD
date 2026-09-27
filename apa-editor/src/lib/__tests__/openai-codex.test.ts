@@ -356,6 +356,7 @@ describe('OpenAICodexProvider', () => {
         expect(call).toEqual({
             name: 'read_blocks',
             args: { from: 0, to: 1 },
+            id: 'call_123',
         });
     });
 

@@ -1,7 +1,11 @@
+import { buildGeminiThinkingConfig, isGemini3Model } from '../geminiThinking';
+export { buildGeminiThinkingConfig } from '../geminiThinking';
 import { collectGeminiApiKeys, parseGeminiAuth } from '@/lib/geminiAuth';
 import { ensureGeminiPromptCache } from '@/lib/geminiPromptCache';
 import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } from '../types';
 import { DEFAULT_GEMINI_REST_FALLBACK_MODELS, collectStream } from '../types';
+import { readSseData } from '../streaming';
+import { normalizeFunctionTools } from '../toolPayloads';
 
 type GeminiInlineImage = { data: string; mimeType: string };
 
@@ -38,7 +42,7 @@ export function sanitizeGeminiMessages(
         return hasImages ? [{ role: 'user', content: '' }] : [];
     }
 
-    if (merged[0]?.role === 'assistant') {
+    if (merged[0]?.role === 'assistant' && !merged[0].parts?.length) {
         merged[0] = { ...merged[0], role: 'user' };
     }
 
@@ -54,15 +58,17 @@ export function buildGeminiContents(
     images?: GeminiInlineImage[],
 ): any[] {
     const sanitizedMessages = sanitizeGeminiMessages(messages, Boolean(images?.length));
+    const imageUserIndex = sanitizedMessages.findLastIndex(message => message.role === 'user'
+        && !message.parts?.some((part: any) => part.functionResponse));
 
     return sanitizedMessages
         .map((message, index) => {
             // If the message already carries Gemini-format parts (functionCall/functionResponse),
             // use them directly instead of wrapping content as text.
             if (message.parts && message.parts.length > 0) {
-                const parts: any[] = [...message.parts];
+                const parts: any[] = message.parts.filter((part: any) => !('reasoningContent' in part));
                 // Still append images if this is the last user message
-                if (index === sanitizedMessages.length - 1 && message.role === 'user' && images?.length) {
+                if (index === imageUserIndex && images?.length) {
                     for (const image of images) {
                         parts.push({ inlineData: { data: image.data, mimeType: image.mimeType } });
                     }
@@ -78,7 +84,7 @@ export function buildGeminiContents(
             }
 
             const parts: any[] = [];
-            if (index === sanitizedMessages.length - 1 && message.role === 'user' && images?.length) {
+            if (index === imageUserIndex && images?.length) {
                 for (const image of images) {
                     parts.push({ inlineData: { data: image.data, mimeType: image.mimeType } });
                 }
@@ -93,42 +99,6 @@ export function buildGeminiContents(
             };
         })
         .filter(content => Array.isArray(content.parts) && content.parts.length > 0);
-}
-
-/**
- * Detecta si un modelo es de la familia Gemini 3+ (usa thinkingLevel en vez de thinkingBudget).
- */
-function isGemini3Model(model: string): boolean {
-    return /^gemini-3/.test(model);
-}
-
-export function buildGeminiThinkingConfig(
-    model: GeminiRestModelId,
-    thinkingBudget?: number,
-): Record<string, unknown> | undefined {
-    if (!Number.isFinite(thinkingBudget)) return undefined;
-
-    const budget = Math.max(0, Math.trunc(thinkingBudget ?? 0));
-    if (budget <= 0) return undefined;
-
-    // Gemini 3+ usa thinkingLevel (string) en vez de thinkingBudget (numérico).
-    // La guía dice: no usar ambos en la misma solicitud.
-    // Mapeo: 0-4096 → LOW, 4097-8192 → MEDIUM, >8192 → HIGH
-    if (isGemini3Model(model)) {
-        let level: string;
-        if (budget <= 4096) level = 'LOW';
-        else if (budget <= 8192 && !model.includes('pro')) level = 'MEDIUM';
-        else level = 'HIGH';
-        return {
-            thinkingLevel: level,
-            includeThoughts: true,
-        };
-    }
-
-    return {
-        thinkingBudget: budget,
-        includeThoughts: true,
-    };
 }
 
 export class GeminiRestProvider implements LLMProvider {
@@ -165,7 +135,10 @@ export class GeminiRestProvider implements LLMProvider {
             for (const model of this.fallbackModels) {
                 const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
                 const thinkingConfig = buildGeminiThinkingConfig(model, options?.thinkingBudget);
-                const cachedContent = await ensureGeminiPromptCache({
+                const hasTools = Array.isArray(options?.tools) && options.tools.length > 0;
+                // Tools and toolConfig must be part of the cache itself. Our
+                // explicit cache contains only system instructions.
+                const cachedContent = hasTools ? undefined : await ensureGeminiPromptCache({
                     model,
                     authKey: apiKeys[keyIndex]!,
                     headers: authHeaders,
@@ -173,18 +146,8 @@ export class GeminiRestProvider implements LLMProvider {
                     signal: options?.signal,
                 });
 
-                const hasTools = Array.isArray(options?.tools) && options.tools.length > 0;
                 const normalizedTools = hasTools
-                    ? options!.tools!.map((tool: any) => ({
-                        ...tool,
-                        parameters: tool.parameters?.properties
-                            ? {
-                                type: 'object',
-                                properties: tool.parameters.properties,
-                                ...(tool.parameters.required ? { required: tool.parameters.required } : {}),
-                            }
-                            : tool.parameters,
-                    }))
+                    ? normalizeFunctionTools(options?.tools)
                     : undefined;
 
                 const toolChoice: any = options?.toolChoice;
@@ -197,7 +160,8 @@ export class GeminiRestProvider implements LLMProvider {
                         // Gemini 3+ recommends temperature=1.0 (default) — sending lower values
                         // can cause loops or degraded performance per official docs.
                         ...(!isGemini3Model(model) ? { temperature: 0.3 } : {}),
-                        maxOutputTokens: 32768,
+                        maxOutputTokens: Number.isFinite(options?.maxOutputTokens)
+                            ? Math.max(1, Math.min(Math.trunc(options!.maxOutputTokens!), 65536)) : 32768,
                         ...(thinkingConfig ? { thinkingConfig } : {}),
                     },
                 };
@@ -225,9 +189,12 @@ export class GeminiRestProvider implements LLMProvider {
                                 yield `\x00TOOL_CALL\x00${JSON.stringify({
                                     name: part.functionCall.name,
                                     args: part.functionCall.args ?? {},
+                                    ...(part.functionCall.id ? { id: part.functionCall.id } : {}),
+                                    ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
                                 })}`;
                             } else if (typeof part?.text === 'string' && part.text) {
-                                yield part.text;
+                                if (!part.thought) yield part.text;
+                                else if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
                             }
                         }
                         return;
@@ -256,61 +223,32 @@ export class GeminiRestProvider implements LLMProvider {
                         await new Promise(resolve => setTimeout(resolve, backoffMs));
                         continue;
                     }
+                    if (res.status === 404) continue;
                     throw err;
                 }
 
-                const reader = res.body.getReader();
-                const decoder = new TextDecoder();
-                let buf = '';
-                let lastUsage: any = null;
-
-                try {
-                    while (true) {
-                        const { done, value } = await reader.read();
-                        if (done) break;
-                        buf += decoder.decode(value, { stream: true });
-                        const lines = buf.split('\n');
-                        buf = lines.pop() ?? '';
-
-                        for (const line of lines) {
-                            if (!line.startsWith('data: ')) continue;
-                            const json = line.slice(6).trim();
-                            if (json === '[DONE]') {
-                                // Emitir usage metadata acumulado una sola vez al final del stream
-                                if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
-                                return;
-                            }
-                            try {
-                                const chunk = JSON.parse(json);
-                                const chunkParts: any[] = chunk.candidates?.[0]?.content?.parts ?? [];
-                                for (const part of chunkParts) {
-                                    if (part.functionCall) {
-                                        yield `\x00TOOL_CALL\x00${JSON.stringify({
-                                            name: part.functionCall.name,
-                                            args: part.functionCall.args ?? {},
-                                        })}`;
-                                    } else if (part.text) {
-                                        if (part.thought) {
-                                            if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
-                                        } else {
-                                            yield part.text;
-                                        }
-                                    }
-                                }
-                                // Acumular usageMetadata — se emite al final del stream
-                                if (chunk.usageMetadata) {
-                                    lastUsage = chunk.usageMetadata;
-                                }
-                            } catch {
-                                // Skip malformed chunk.
-                            }
+                let lastUsage: unknown = null;
+                for await (const data of readSseData(res.body)) {
+                    if (data === '[DONE]') break;
+                    let chunk: any;
+                    try { chunk = JSON.parse(data); } catch { continue; }
+                    if (chunk.error) throw new Error(chunk.error.message ?? 'Gemini: error durante streaming');
+                    for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+                        if (part.functionCall) {
+                            yield `\x00TOOL_CALL\x00${JSON.stringify({
+                                name: part.functionCall.name,
+                                args: part.functionCall.args ?? {},
+                                ...(part.functionCall.id ? { id: part.functionCall.id } : {}),
+                                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+                            })}`;
+                        } else if (part.text) {
+                            if (!part.thought) yield part.text;
+                            else if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
                         }
                     }
-                    // Si el stream terminó sin [DONE], emitir usage aquí
-                    if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
-                } finally {
-                    reader.releaseLock();
+                    if (chunk.usageMetadata) lastUsage = chunk.usageMetadata;
                 }
+                if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
                 return;
             }
         }

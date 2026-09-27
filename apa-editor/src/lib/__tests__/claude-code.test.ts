@@ -66,9 +66,10 @@ describe('claude-code — payload stdin', () => {
 
         const written = (proc.stdin as any).written.join('');
         const payload = JSON.parse(written);
-        expect(payload).toHaveLength(1);
-        expect(payload[0].role).toBe('user');
-        expect(payload[0].content).toContain('hola');
+        expect(payload.type).toBe('user');
+        expect(payload.message.role).toBe('user');
+        expect(payload.message.content).toBe('hola');
+        expect(written.endsWith('\n')).toBe(true);
     });
 
     it('incluye historial previo cuando se proporciona', async () => {
@@ -87,11 +88,25 @@ describe('claude-code — payload stdin', () => {
 
         const written = (proc.stdin as any).written.join('');
         const payload = JSON.parse(written);
-        expect(payload).toHaveLength(3);
-        expect(payload[0]).toEqual({ role: 'user', content: 'primer mensaje' });
-        expect(payload[1]).toEqual({ role: 'assistant', content: 'primera respuesta' });
-        expect(payload[2].role).toBe('user');
-        expect(payload[2].content).toContain('segundo');
+        expect(payload.message.role).toBe('user');
+        expect(payload.message.content).toContain(JSON.stringify(history));
+        expect(payload.message.content).toContain('segundo');
+    });
+
+    it('envía imágenes dentro del sobre de entrada del CLI', async () => {
+        const proc = makeProcess(cliLines('resp'));
+        mockProcesses.push(proc);
+        const { streamClaudeCode } = await import('@/lib/claude-code');
+        for await (const _ of streamClaudeCode({ systemPrompt: 'sys', prompt: 'describe', images: [{ data: 'ZmFrZQ==', mimeType: 'image/png' }] })) { /* consumir */ }
+        const payload = JSON.parse((proc.stdin as any).written.join(''));
+        expect(payload.message.content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'ZmFrZQ==' } });
+    });
+
+    it('propaga errores estructurados del resultado', async () => {
+        mockProcesses.push(makeProcess([JSON.stringify({ type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['turn limit'] })]));
+        const { streamClaudeCode } = await import('@/lib/claude-code');
+        const consume = async () => { for await (const _ of streamClaudeCode({ systemPrompt: 'sys', prompt: 'test' })) { /* consumir */ } };
+        await expect(consume()).rejects.toThrow('turn limit');
     });
 });
 
@@ -108,6 +123,7 @@ describe('claude-code — flags del CLI', () => {
         const args = vi.mocked(spawn).mock.calls[0][1] as string[];
         expect(args).toContain('--output-format');
         expect(args[args.indexOf('--output-format') + 1]).toBe('stream-json');
+        expect(args[args.indexOf('--input-format') + 1]).toBe('stream-json');
     });
 
     it('usa --session-id en sesión nueva', async () => {

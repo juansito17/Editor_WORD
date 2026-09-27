@@ -67,7 +67,7 @@ describe('format-apa route', () => {
         vi.unstubAllGlobals();
     });
 
-    it('should run the specialized AI reference and citation review after structuring and enrichment', async () => {
+    it('should run the specialized AI reference and citation review after structuring and evidence lookup', async () => {
         generateContentMock
             .mockResolvedValueOnce({
                 text: JSON.stringify({
@@ -131,7 +131,7 @@ describe('format-apa route', () => {
         expect(payloads.some(payload => payload.status === 'Revisando citas con IA especializada...')).toBe(true);
     });
 
-    it('should fall back to enriched blocks if the specialized AI reference review fails', async () => {
+    it('should continue with citation review if the specialized AI reference review fails', async () => {
         generateContentMock
             .mockResolvedValueOnce({
                 text: JSON.stringify({
@@ -227,7 +227,7 @@ describe('format-apa route', () => {
         expect(finalPayload.blocks[1].text).toContain('Pearson.');
     });
 
-    it('should fall back cleanly when specialized AI reviews return no result', async () => {
+    it('should preserve evaluated metadata and leave CrossRef suggestions unapplied when specialized AI reviews return no result', async () => {
         const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         generateContentMock
             .mockResolvedValueOnce({
@@ -264,8 +264,16 @@ describe('format-apa route', () => {
 
         expect(response.status).toBe(200);
         expect(finalPayload.blocks[0].text).toBe('Texto evaluado.');
-        expect(finalPayload.blocks[1].metadata.publisher).toBe('Editorial verificada');
+        expect(enrichReferenceMock).toHaveBeenCalledWith({ author: 'Autor, A.', year: '2024' });
+        expect(runReferenceCorrectionWithAiMock).toHaveBeenCalledWith(expect.objectContaining({
+            lookupContext: expect.stringContaining('Editorial verificada'),
+        }));
+        expect(finalPayload.blocks[1].metadata).toEqual({ author: 'Autor, A.', year: '2024' });
+        expect(runCitationCorrectionWithAiMock).toHaveBeenCalledWith(expect.objectContaining({
+            blocks: finalPayload.blocks,
+        }));
         expect(loggedErrors).not.toContain("Cannot read properties of undefined (reading 'then')");
+        consoleErrorSpy.mockRestore();
     });
 
     it('should honor gemini-api provider for structuring and specialized reviews', async () => {
@@ -706,7 +714,7 @@ describe('format-apa route', () => {
             { type: 'Abstract', text: 'Este es el resumen del documento.', metadata: {} },
             { type: 'ListItem', text: 'Primer punto', metadata: {} },
             { type: 'ListItem', text: 'Segundo punto', metadata: {} },
-            { type: 'Reference', text: 'Pérez, P. (2024). Manual APA aplicado. Editorial Test.', metadata: { publisher: 'Editorial verificada' } },
+            { type: 'Reference', text: 'Pérez, P. (2024). Manual APA aplicado. Editorial Test.', metadata: {} },
             { type: 'Table', text: '| Columna A | Columna B |\n|---|---|\n| Uno | Dos |', metadata: {} },
         ]);
     });

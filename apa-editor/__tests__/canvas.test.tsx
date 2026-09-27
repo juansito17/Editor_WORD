@@ -236,11 +236,40 @@ describe('canvas workspace', () => {
 
     expect(empty).toContain('estructura IEEE');
     expect(pages).toContain('Carta - IEEE');
-    expect(pages).toContain('data-layout="ieee-two-column"');
-    expect(pages).toContain('column-count:2');
+    expect(pages).toContain('data-layout="single-column"');
+    expect(pages).not.toContain('column-count:2');
   });
 
-  it('solo muestra el running head profesional cuando el modelo lo proporciona explícitamente', () => {
+  it.each(['layout', 'word'] as const)('renderiza las columnas declaradas en documentPresentation.%s', presentationKey => {
+    const pages = renderToStaticMarkup(
+      <DocumentPages
+        result={{ blocks: [{
+          type: 'Paragraph',
+          text: 'Texto [1].',
+          metadata: { documentPresentation: { [presentationKey]: { columns: 2, columnGapInches: 0.3 } } },
+        }] }}
+        blockHeights={[32]}
+        blockMeasureRefs={createMeasureRef()}
+        comments={[]}
+        selectedCommentId={null}
+        highlightedBlocks={new Set()}
+        focusedReferenceWarningBlockIndex={null}
+        changedBlockTexts={new Map()}
+        autoResolvedIds={new Set()}
+        citationStyleLabel="IEEE"
+        renderBlock={block => <p>{block.text}</p>}
+        onSelectComment={() => {}}
+        onSolveComment={() => {}}
+        onCompleteComment={() => {}}
+      />,
+    );
+
+    expect(pages).toContain('data-layout="2-column"');
+    expect(pages).toContain('column-count:2');
+    expect(pages).toContain('column-gap:0.3in');
+  });
+
+  it('solo muestra el running head profesional declarado y conserva su texto literal', () => {
     const baseProps = {
       blockHeights: [32],
       blockMeasureRefs: createMeasureRef(),
@@ -271,7 +300,8 @@ describe('canvas workspace', () => {
     );
 
     expect(withoutRunningHead).not.toContain('left:1in');
-    expect(withRunningHead).toContain('CABECERA EXPLÍCITA');
+    expect(withRunningHead).toContain('cabecera explícita');
+    expect(withRunningHead).not.toContain('CABECERA EXPLÍCITA');
     expect(withRunningHead).toContain('left:1in');
   });
 

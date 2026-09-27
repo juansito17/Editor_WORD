@@ -2,7 +2,8 @@ import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } from '../types';
 import { collectStream, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS } from '../types';
-import { GeminiRestProvider } from './gemini-rest';
+import { GeminiRestProvider, buildGeminiContents } from './gemini-rest';
+import { normalizeFunctionTools } from '../toolPayloads';
 import { warn } from '@/lib/logger';
 import { hasGeminiApiKey } from '@/lib/geminiAuth';
 
@@ -48,24 +49,23 @@ export class GeminiCliProvider implements LLMProvider {
             apiModelId: cliModels.apiModelId,
             fallbackModelIds: cliModels.fallbackModelIds,
             thinkingBudget,
+            maxOutputTokens: options?.maxOutputTokens,
             // Si hay fallback REST disponible, fallar rápido en rate limits
             // para evitar esperar el retry-after (ej: 52s) y cambiar a REST inmediatamente
             failFastOnRateLimit: this.cliFallbackToApiEnabled,
         });
 
         try {
-            const cliMessages = messages.map(m => ({
-                role: m.role as 'user' | 'assistant',
-                content: m.content,
-                ...(m.parts && m.parts.length > 0 ? { parts: m.parts } : {}),
+            const cliMessages = buildGeminiContents(messages, options?.images).map(m => ({
+                role: m.role === 'model' ? 'assistant' : 'user',
+                // Keep text available to legacy consumers; the native client
+                // uses parts directly, so it is not sent twice.
+                content: m.parts.filter((part: { text?: string }) => typeof part.text === 'string').map((part: { text: string }) => part.text).join('\n'),
+                parts: m.parts,
             }));
 
             const cliTools = Array.isArray(options?.tools) && options.tools.length > 0
-                ? options.tools.map((t: any) => ({
-                    name: t.name,
-                    description: t.description || '',
-                    parameters: t.parameters || t.parametersJsonSchema || { type: 'object', properties: {} },
-                }))
+                ? normalizeFunctionTools(options.tools)
                 : undefined;
 
             if (typeof (client as any).createMessage === 'function') {
@@ -83,7 +83,11 @@ export class GeminiCliProvider implements LLMProvider {
                             try { args = JSON.parse(args); } catch { args = {}; }
                         }
                         if (name) {
-                            yield `\x00TOOL_CALL\x00${JSON.stringify({ name, args })}`;
+                            yield `\x00TOOL_CALL\x00${JSON.stringify({
+                                name, args,
+                                ...(rawCall.id ? { id: rawCall.id } : {}),
+                                ...(chunk.signature ? { thoughtSignature: chunk.signature } : {}),
+                            })}`;
                         }
                     }
                 }

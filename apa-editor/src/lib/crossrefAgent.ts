@@ -1,5 +1,6 @@
 import { generateHash, getFromCache, setToCache } from './cacheManager';
 import { warn } from './logger';
+import { buildCrossrefRequest } from './crossrefRequest';
 
 type CrossRefItem = {
     type?: string;
@@ -224,9 +225,9 @@ export async function enrichReference(referenceData: any): Promise<any> {
         const normalizedExistingDoi = normalizeDoi(enriched.doi);
 
         if (normalizedExistingDoi) {
-            queryUrl = `https://api.crossref.org/works/${encodeURIComponent(normalizedExistingDoi)}?mailto=openclaw.apa@example.com`;
+            queryUrl = `https://api.crossref.org/works/${encodeURIComponent(normalizedExistingDoi)}`;
         } else {
-            queryUrl = `https://api.crossref.org/works?query.title=${encodeURIComponent(enriched.title)}&rows=5&mailto=openclaw.apa@example.com`;
+            queryUrl = `https://api.crossref.org/works?query.title=${encodeURIComponent(enriched.title)}&rows=5`;
 
             const firstAuthor = getPrimaryAuthorCue(enriched.author);
             if (firstAuthor) {
@@ -234,11 +235,10 @@ export async function enrichReference(referenceData: any): Promise<any> {
             }
         }
 
-        const response = await fetch(queryUrl, {
+        const request = buildCrossrefRequest(queryUrl);
+        const response = await fetch(request.url, {
             method: 'GET',
-            headers: {
-                'User-Agent': 'APAEditorApp/1.0 (mailto:openclaw.apa@example.com)'
-            },
+            headers: request.headers,
             // Timeout to prevent hanging the API route
             signal: AbortSignal.timeout(4000)
         });

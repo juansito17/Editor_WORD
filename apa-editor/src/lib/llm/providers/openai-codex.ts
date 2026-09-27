@@ -13,6 +13,7 @@
 // Removed OpenAI import to avoid SDK side-effects
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { info, warn } from '@/lib/logger';
+import { readSseData } from '../streaming';
 import {
     CodexAgentToolAccumulator,
     encodeCodexToolCallChunk,
@@ -612,110 +613,74 @@ export class OpenAICodexProvider implements LLMProvider {
             throw lastError ?? new Error('Codex API error: fallaron todos los reintentos');
         }
 
-        const reader = response.body?.getReader();
-        if (!reader) {
-            throw new Error('Codex: response body no disponible para streaming');
-        }
-
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let shouldTerminateStream = false;
+        if (!response.body) throw new Error('Codex: response body no disponible para streaming');
         let emittedSessionId: string | undefined;
         const toolAccumulator = new CodexAgentToolAccumulator();
-
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop() ?? '';
-
-                for (const line of lines) {
-                    const trimmedLine = line.trim();
-                    if (!trimmedLine || !trimmedLine.startsWith('data: ')) continue;
-
-                    const data = trimmedLine.slice(6);
-                    if (data === '[DONE]') {
-                        shouldTerminateStream = true;
-                        break;
-                    }
-
-                    let event: any;
-                    try {
-                        event = JSON.parse(data);
-                    } catch (e) {
-                        warn(`Error al parsear evento SSE de Codex: ${e instanceof Error ? e.message : String(e)}`);
-                        continue;
-                    }
-
-                    const type = typeof event.type === 'string' ? event.type : '';
-                    for (const webSearchEvent of parseCodexNativeWebSearchEvents(event)) {
-                        try {
-                            await _options?.onCodexWebSearchEvent?.(webSearchEvent);
-                        } catch (error) {
-                            warn(`[openai-codex] no se pudo publicar evento web_search: ${error instanceof Error ? error.message : String(error)}`);
-                        }
-                    }
-                    const toolCall = toolAccumulator.ingest(event);
-                    if (toolCall) {
-                        info(`[openai-codex] tool_call name=${toolCall.name} id=${toolCall.id}`);
-                        await _options?.onToolCall?.(toolCall);
-                        yield encodeCodexToolCallChunk(toolCall);
-                    }
-                    const responseId = extractCodexResponseId(event);
-                    if (responseId && responseId !== emittedSessionId) {
-                        emittedSessionId = responseId;
-                        info(`[openai-codex] response_id=${responseId}`);
-                        _options?.onSessionId?.(responseId);
-                    }
-
-                    if (type === 'response.output_text.delta') {
-                        const delta = event.delta;
-                        if (typeof delta === 'string' && delta) {
-                            yield delta;
-                        }
-                    } else if (type === 'response.refusal.delta') {
-                        const delta = event.delta;
-                        if (typeof delta === 'string' && delta) {
-                            yield delta;
-                        }
-                    } else if (type === 'response.reasoning_summary_text.delta') {
-                        const delta = event.delta;
-                        if (includeThoughts && typeof delta === 'string' && delta) {
-                            yield `${THOUGHT_CHUNK_PREFIX}${delta}`;
-                        }
-                    } else if (type === 'response.completed') {
-                        const usage = event.response?.usage;
-                        if (usage) {
-                            const cached = usage.input_tokens_details?.cached_tokens || 0;
-                            const input = (usage.input_tokens || 0) - cached;
-                            (_options as any)?.onUsage?.({
-                                inputTokens: input,
-                                outputTokens: usage.output_tokens || 0,
-                                cachedTokens: cached,
-                                totalTokens: usage.total_tokens || 0
-                            });
-                        }
-                    } else if (type === 'error') {
-                        const code = event.code ?? 'unknown';
-                        const msg = event.message ?? 'Unknown error';
-                        throw buildCodexError(`Codex API error [${code}]: ${msg}`);
-                    } else if (type === 'response.failed') {
-                        const responseObj = event.response;
-                        const errMsg = responseObj?.error
-                            ? `${responseObj.error.code ?? 'unknown'}: ${responseObj.error.message ?? 'no message'}`
-                            : responseObj?.incomplete_details?.reason
-                                ? `incomplete: ${responseObj.incomplete_details.reason}`
-                                : 'Unknown Codex error';
-                        throw buildCodexError(`Codex stream failed: ${errMsg}`);
-                    }
+        for await (const data of readSseData(response.body)) {
+            if (data === '[DONE]') break;
+            let event: any;
+            try { event = JSON.parse(data); } catch { continue; }
+            const type = typeof event.type === 'string' ? event.type : '';
+            for (const webSearchEvent of parseCodexNativeWebSearchEvents(event)) {
+                try {
+                    await _options?.onCodexWebSearchEvent?.(webSearchEvent);
+                } catch (error) {
+                    warn(`[openai-codex] no se pudo publicar evento web_search: ${error instanceof Error ? error.message : String(error)}`);
                 }
-                if (shouldTerminateStream) break;
             }
-        } finally {
-            reader.releaseLock();
+            const toolCall = toolAccumulator.ingest(event);
+            if (toolCall) {
+                info(`[openai-codex] tool_call name=${toolCall.name} id=${toolCall.id}`);
+                await _options?.onToolCall?.(toolCall);
+                yield encodeCodexToolCallChunk(toolCall);
+            }
+            const responseId = extractCodexResponseId(event);
+            if (responseId && responseId !== emittedSessionId) {
+                emittedSessionId = responseId;
+                info(`[openai-codex] response_id=${responseId}`);
+                _options?.onSessionId?.(responseId);
+            }
+
+            if (type === 'response.output_text.delta') {
+                const delta = event.delta;
+                if (typeof delta === 'string' && delta) {
+                    yield delta;
+                }
+            } else if (type === 'response.refusal.delta') {
+                const delta = event.delta;
+                if (typeof delta === 'string' && delta) {
+                    yield delta;
+                }
+            } else if (type === 'response.reasoning_summary_text.delta') {
+                const delta = event.delta;
+                if (includeThoughts && typeof delta === 'string' && delta) {
+                    yield `${THOUGHT_CHUNK_PREFIX}${delta}`;
+                }
+            } else if (type === 'response.completed') {
+                const usage = event.response?.usage;
+                if (usage) {
+                    const cached = usage.input_tokens_details?.cached_tokens || 0;
+                    const input = (usage.input_tokens || 0) - cached;
+                    (_options as any)?.onUsage?.({
+                        inputTokens: input,
+                        outputTokens: usage.output_tokens || 0,
+                        cachedTokens: cached,
+                        totalTokens: usage.total_tokens || 0
+                    });
+                }
+            } else if (type === 'error') {
+                const code = event.code ?? 'unknown';
+                const msg = event.message ?? 'Unknown error';
+                throw buildCodexError(`Codex API error [${code}]: ${msg}`);
+            } else if (type === 'response.failed' || type === 'response.incomplete') {
+                const responseObj = event.response;
+                const errMsg = responseObj?.error
+                    ? `${responseObj.error.code ?? 'unknown'}: ${responseObj.error.message ?? 'no message'}`
+                    : responseObj?.incomplete_details?.reason
+                        ? `incomplete: ${responseObj.incomplete_details.reason}`
+                        : 'Unknown Codex error';
+                throw buildCodexError(`Codex stream failed: ${errMsg}`);
+            }
         }
     }
 
