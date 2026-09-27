@@ -1,0 +1,18 @@
+{
+  "name": "editor-word",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Editor académico con asistencia de IA y exportación a Word",
+  "scripts": {
+    "setup": "npm --prefix apa-editor ci",
+    "dev": "npm --prefix apa-editor run dev",
+    "dev:verbose": "npm --prefix apa-editor run dev:verbose",
+    "build": "npm --prefix apa-editor run build",
+    "start": "npm --prefix apa-editor run start",
+    "lint": "npm --prefix apa-editor run lint",
+    "test": "npm --prefix apa-editor run test",
+    "typecheck": "npm --prefix apa-editor run typecheck",
+    "benchmark:deepseek-ast": "npm --prefix apa-editor run benchmark:deepseek-ast",
+    "smoke:agentic-loop": "npm --prefix apa-editor run smoke:agentic-loop"
+  }
+}

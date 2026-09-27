@@ -1,4 +1,4 @@
-import { GeminiCliClient } from "./index"
+import { GeminiCliClient } from "../src/lib/gemini-cli"
 
 /**
  * Basic example of how to use the Gemini CLI client

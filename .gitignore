@@ -1,12 +1,32 @@
+# Dependencies and generated output
 node_modules/
 .next/
 out/
 build/
-.env*.local
-.vercel
-*.log
-.DS_Store
 dist/
-apa-editor/node_modules/
-apa-editor/.next/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Local configuration and credentials
+.env*
+!.env.example
+*.pem
+.vercel/
 .claude/settings.local.json
+
+# Runtime data and temporary files
+.cache/
+apa-editor/data/
+tmp/
+scratch/
+*.log
+__pycache__/
+*.py[cod]
+
+# Operating systems and editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

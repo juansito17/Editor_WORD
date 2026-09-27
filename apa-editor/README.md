@@ -1,50 +1,61 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Desarrollo de APA Editor
 
-## Getting Started
+Aplicación Next.js del proyecto [Editor Word](../README.md). Los comandos del repositorio se pueden ejecutar desde la raíz; también puedes trabajar directamente en esta carpeta.
 
-First, run the development server:
+## Preparación
 
 ```bash
+npm ci
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+El servidor escucha en http://127.0.0.1:3000. Ejecutar los comandos desde esta carpeta mantiene las rutas de sesiones, cachés y scripts en el directorio esperado.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Para las gráficas, instala las dependencias de Python:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+python -m pip install -r requirements.txt
+```
 
-## APA 7 Coverage
+## Organización del código
 
-La matriz técnica de cobertura APA 7 y sus límites actuales está documentada en [docs/apa7-coverage-checklist.md](docs/apa7-coverage-checklist.md).
+- `src/app/`: páginas, componentes del editor y rutas API de Next.js.
+- `src/lib/`: documentos, citas, referencias, búsqueda e integraciones con proveedores de IA.
+- `src/lib/chat-edit/`: coordinación del flujo de edición y ejecución de herramientas.
+- `src/lib/llm/`: contratos, catálogo, registro y adaptadores de proveedores.
+- `src/lib/gemini-cli/`: cliente Gemini utilizado por la aplicación.
+- `src/config/tools.json`: declaraciones de herramientas del asistente.
+- `src/skills/`: instrucciones académicas cargadas por el asistente.
+- `__tests__/` y `src/lib/__tests__/`: pruebas automatizadas; los datos de prueba están en `__tests__/fixtures/`.
+- `scripts/`: utilidades de desarrollo; `scripts/smoke/` contiene comprobaciones manuales contra el servidor.
+- `examples/`: ejemplos aislados de las integraciones.
+- `public/`: archivos estáticos, incluido el estilo APA para Word.
 
-## IEEE 830 (SRS)
+## Validación
 
-Las solicitudes de especificaciones de requisitos IEEE 830 se enrutan a una revisión SRS dedicada, independiente del estilo de citas IEEE. La cobertura, sus límites y la advertencia sobre ISO/IEC/IEEE 29148:2018 están documentadas en [docs/ieee830-coverage-checklist.md](docs/ieee830-coverage-checklist.md).
+```bash
+npm test
+npm run typecheck
+npm run lint
+npm run build
+```
 
-## Search Quota Handling
+La comprobación `npm run smoke:agentic-loop` necesita un servidor activo y un proveedor configurado. Puede invocar servicios externos y no forma parte de `npm test`.
 
-- `GEMINI_QUOTA_COOLDOWN_MS`: tiempo de espera (en milisegundos) para pausar nuevas búsquedas de Gemini Search después de detectar `429` por cuota agotada.
-	- Valor por defecto: `600000` (10 minutos).
-	- Durante ese cooldown, el sistema usa fallback bibliográfico público cuando aplica.
+## Configuración y datos locales
 
-## Learn More
+Las credenciales y opciones de los proveedores se gestionan desde la aplicación. Las variables de entorno locales van en `.env.local`, que no se versiona.
 
-To learn more about Next.js, take a look at the following resources:
+- `VERBOSE=true`: activa registros detallados; también disponible con `npm run dev:verbose`.
+- `GEMINI_QUOTA_COOLDOWN_MS`: espera tras un error de cuota de Gemini Search; por defecto, `600000` ms. Durante la espera se usa el fallback bibliográfico público cuando aplica.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+`data/` guarda sesiones, imágenes y versiones de documentos. `.cache/` guarda resultados reutilizables y benchmarks. Ambas carpetas son locales y están ignoradas por Git. No deben borrarse como parte de una limpieza de código sin revisar su contenido.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Documentación funcional
 
-## Deploy on Vercel
+- [Cobertura y límites de APA 7](docs/apa7-coverage-checklist.md)
+- [Cobertura y límites de IEEE 830](docs/ieee830-coverage-checklist.md)
+- [Auditoría técnica](docs/bug-audit-2026-07-13.md)
+- [Manuales APA](../docs/references/apa/README.md)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+IEEE 830 se enruta a una revisión SRS dedicada, independiente del estilo de citas IEEE. La matriz de cobertura documenta sus límites y la relación con ISO/IEC/IEEE 29148:2018.
