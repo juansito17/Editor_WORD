@@ -1,7 +1,7 @@
 import { GeminiCliClient } from '@/lib/gemini-cli';
 import type { GeminiCliModelId } from '@/lib/gemini-cli/types';
 import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } from '../types';
-import { collectStream, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '../types';
+import { collectStream, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS } from '../types';
 import { GeminiRestProvider } from './gemini-rest';
 import { warn } from '@/lib/logger';
 import { hasGeminiApiKey } from '@/lib/geminiAuth';
@@ -12,7 +12,7 @@ export function buildGeminiCliOptions(fallbackModels: GeminiRestModelId[]): {
 } {
     const cliSupported: GeminiCliModelId[] = (fallbackModels as string[]).filter(Boolean);
     const normalized: GeminiCliModelId[] =
-        cliSupported.length > 0 ? cliSupported : ['gemini-2.5-flash', 'gemini-2.5-pro'];
+        cliSupported.length > 0 ? cliSupported : [...DEFAULT_GEMINI_CLI_FALLBACK_MODELS];
     return { apiModelId: normalized[0], fallbackModelIds: normalized.slice(1) };
 }
 

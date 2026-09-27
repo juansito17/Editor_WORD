@@ -35,7 +35,7 @@ describe('webSearch()', () => {
     vi.restoreAllMocks();
   });
 
-  it('usa gemini-3.5-flash como modelo por defecto cuando no se especifica preferredModel', async () => {
+  it('usa gemini-3.8-flash como modelo por defecto cuando no se especifica preferredModel', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(JSON.stringify(makeGeminiResponse('Resultado de prueba')), { status: 200 })
     );
@@ -43,7 +43,7 @@ describe('webSearch()', () => {
     await webSearch('normas APA 7 citas');
 
     const [url] = fetchSpy.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain('models/gemini-3.5-flash:generateContent');
+    expect(url).toContain('models/gemini-3.8-flash:generateContent');
   });
 
   it('usa el modelo preferido como primer intento en búsquedas web', async () => {
@@ -240,7 +240,7 @@ describe('webSearch()', () => {
     expect(timeoutSpy).toHaveBeenCalledWith(40_000);
   });
 
-  it('hace fallback al siguiente modelo cuando gemini-3.5-flash lanza TimeoutError', async () => {
+  it('hace fallback al siguiente modelo cuando gemini-3.8-flash lanza TimeoutError', async () => {
     const timeoutError = new DOMException('The operation timed out.', 'TimeoutError');
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
@@ -256,8 +256,8 @@ describe('webSearch()', () => {
 
     const [firstUrl] = fetchSpy.mock.calls[0] as [string, RequestInit];
     const [secondUrl] = fetchSpy.mock.calls[1] as [string, RequestInit];
-    expect(firstUrl).toContain('models/gemini-3.5-flash:generateContent');
-    expect(secondUrl).toContain('models/gemini-2.5-flash:generateContent');
+    expect(firstUrl).toContain('models/gemini-3.8-flash:generateContent');
+    expect(secondUrl).toContain('models/gemini-3.7-flash:generateContent');
   });
 
   it('lanza el último error si todos los modelos fallan por timeout', async () => {

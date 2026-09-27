@@ -1,10 +1,10 @@
 /**
- * Cache de embeddings en memoria — gemini-embedding-001
+ * Cache de embeddings en memoria — gemini-embedding-2
  *
- * Último modelo estable de Gemini Embeddings (junio 2025, confirmado 2026-02-18).
+ * Modelo multimodal estable de Gemini Embeddings (abril 2026).
  * Dimensión de salida: 3072 (máxima calidad recomendada por Google).
- * Input token limit: 2 048 tokens.
- * Referencia: https://ai.google.dev/gemini-api/docs/models/gemini-embedding-001
+ * Input token limit: 8 192 tokens.
+ * Referencia: https://ai.google.dev/gemini-api/docs/models/gemini-embedding-2
  *
  * Los vectores se indexan por sha256(texto) para evitar re-embeddear
  * bloques que no cambiaron entre llamadas.
@@ -14,7 +14,7 @@
  *   - RETRIEVAL_QUERY    → para la consulta del usuario
  */
 
-const GEMINI_EMBEDDING_MODEL = 'gemini-embedding-001';
+const GEMINI_EMBEDDING_MODEL = 'gemini-embedding-2';
 const EMBEDDING_DIMENSIONS = 3072;
 const GEMINI_EMBED_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const MAX_CACHE_ENTRIES = 2000;
@@ -23,7 +23,7 @@ const MAX_CACHE_ENTRIES = 2000;
 const vectorCache = new Map<string, number[]>();
 
 async function hashText(text: string): Promise<string> {
-    const data = new TextEncoder().encode(text.trim().slice(0, 4000));
+    const data = new TextEncoder().encode(text);
     const hashBuf = await crypto.subtle.digest('SHA-256', data);
     return Array.from(new Uint8Array(hashBuf))
         .map(b => b.toString(16).padStart(2, '0'))
@@ -52,8 +52,9 @@ async function geminiEmbedBatch(
     const url = `${GEMINI_EMBED_BASE}/${modelPath}:batchEmbedContents`;
     const requests = texts.map(text => ({
         model: modelPath,
-        content: { parts: [{ text }] },
-        taskType,
+        content: { parts: [{ text: taskType === 'RETRIEVAL_QUERY'
+            ? `task: search result | query: ${text}`
+            : `title: none | text: ${text}` }] },
         outputDimensionality: EMBEDDING_DIMENSIONS,
     }));
     const res = await fetch(url, {
@@ -81,7 +82,7 @@ export async function embedWithCache(
     apiKey: string,
     taskType: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY' = 'RETRIEVAL_DOCUMENT',
 ): Promise<number[][]> {
-    const keys = await Promise.all(texts.map(hashText));
+    const keys = await Promise.all(texts.map(text => hashText(`${GEMINI_EMBEDDING_MODEL}:${taskType}:${text}`)));
     const toFetch: { idx: number; text: string }[] = [];
     const result: (number[] | null)[] = texts.map((_, i) => {
         const cached = vectorCache.get(keys[i]);

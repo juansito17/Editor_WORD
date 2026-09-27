@@ -34,6 +34,9 @@ const CODEX_CLIENT_VERSION = '0.144.5';
 
 /** Modelos conocidos; el catálogo autenticado del backend tiene prioridad. */
 export type OpenAICodexModelId =
+    | 'gpt-6-sol'
+    | 'gpt-6-astra'
+    | 'gpt-6-luna'
     | 'gpt-5.6'
     | 'gpt-5.6-sol'
     | 'gpt-5.6-terra'

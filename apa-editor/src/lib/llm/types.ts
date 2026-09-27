@@ -141,6 +141,9 @@ export const OLLAMA_DEFAULT_MODEL = 'llama3.3';
 export type OllamaModelId = string;
 
 export const OLLAMA_SUGGESTED_MODELS: string[] = [
+    'gemma4',
+    'qwen3.5:4b',
+    'qwen3.5:9b',
     'gemma3',
     'llama3.3',
     'deepseek-r1:8b',

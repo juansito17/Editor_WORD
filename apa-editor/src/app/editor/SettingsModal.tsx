@@ -973,7 +973,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         >
                           {DEEPSEEK_MODEL_OPTIONS.map(model => (
                             <option key={model} value={model}>
-                              {model === 'deepseek-v4-flash' ? 'DeepSeek V4 Flash (actual, recomendado)' :
+                              {model === 'deepseek-flash' ? 'DeepSeek V4.1 Flash (actual, recomendado)' :
                                'DeepSeek V4 Pro (alto rendimiento)'}
                             </option>
                           ))}

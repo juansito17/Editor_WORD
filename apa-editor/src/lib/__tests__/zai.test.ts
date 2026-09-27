@@ -2,6 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZaiProvider } from '../llm/providers/zai';
 
 describe('ZaiProvider', () => {
+    it('preserves GLM 5.3 IDs and enables mandatory reasoning when the budget is zero', async () => {
+        (global.fetch as any).mockImplementation(async () => new Response('data: [DONE]\n\n', {
+            status: 200, headers: { 'Content-Type': 'text/event-stream' },
+        }));
+        await new ZaiProvider('test-key', ['glm-5.3']).complete('sys', [{ role: 'user', content: 'hola' }], {
+            zaiEndpointId: 'zai-coding-global', thinkingBudget: 0,
+        });
+        const payload = JSON.parse((global.fetch as any).mock.calls[0][1].body);
+        expect(payload.model).toBe('glm-5.3');
+        expect(payload.thinking).toEqual({ type: 'enabled' });
+        expect(payload.reasoning_effort).toBe('low');
+    });
     beforeEach(() => {
         vi.stubGlobal('fetch', vi.fn());
     });

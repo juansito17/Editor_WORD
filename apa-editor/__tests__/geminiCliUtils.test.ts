@@ -1,12 +1,24 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { handleApiError, withRetry } from '../src/lib/gemini-cli/utils';
+import { getModel, handleApiError, withRetry } from '../src/lib/gemini-cli/utils';
 import { __resetGeminiCliModelCooldowns, __setGeminiCliModelCooldown, GeminiCliClient } from '../src/lib/gemini-cli/index';
+import { buildGeminiThinkingConfig } from '../src/lib/llm/providers/gemini-rest';
 
 afterEach(() => {
     __resetGeminiCliModelCooldowns();
 });
 
 describe('gemini-cli utils', () => {
+    it('uses supported thinking levels for current Flash and Pro models', () => {
+        expect(buildGeminiThinkingConfig('gemini-3.8-flash', 8192)).toEqual({ thinkingLevel: 'MEDIUM', includeThoughts: true });
+        expect(buildGeminiThinkingConfig('gemini-3.1-pro-preview', 8192)).toEqual({ thinkingLevel: 'HIGH', includeThoughts: true });
+    });
+    it('preserves current model IDs and uses the target thinking capabilities for aliases', () => {
+        expect(getModel('gemini-3.8-flash').id).toBe('gemini-3.8-flash');
+        expect(getModel('gemini-3-flash-preview').id).toBe('gemini-3-flash-preview');
+        expect(getModel('pro').id).toBe('gemini-3.1-pro-preview');
+        expect(getModel('pro').info.thinkingConfig?.supportsThinkingLevel).toBe(true);
+        expect(getModel('gemini-2.5-flash-lite').id).toBe('gemini-2.5-flash-lite');
+    });
     it('should preserve retryAfter and requestedModel for rate limit errors', () => {
         const originalError: any = new Error('quota failure');
         originalError.requestedModel = 'gemini-2.5-flash-lite';

@@ -1,4 +1,7 @@
 import { GeminiCliClient } from './gemini-cli';
+import { WEB_SEARCH_MODEL_OPTIONS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL } from './llm/modelCatalog';
+import type { WebSearchModelId } from './llm/modelCatalog';
+export type { WebSearchModelId } from './llm/modelCatalog';
 /**
  * referenceTools.ts
  * Extracción de texto de PDFs y resolución de DOIs/URLs para generar referencias APA 7.
@@ -388,22 +391,12 @@ export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<str
 // ── Google Search grounding ──────────────────────────────────────────────────
 
 export interface WebSearchResult { text: string; sources: { title: string; uri: string }[]; }
-export type WebSearchModelId =
-  | 'gemini-3.5-flash'
-  | 'gemini-2.5-flash'
-  | 'gemini-2.5-flash-lite'
-  | 'gemini-3.1-flash-lite';
-const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [
-  'gemini-3.5-flash',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.1-flash-lite',
-];
+const DEFAULT_WEB_SEARCH_MODELS: WebSearchModelId[] = [...WEB_SEARCH_MODEL_OPTIONS];
 let geminiSearchCooldownUntil = 0;
 
 export async function searchViaGeminiCli(query: string, preferredModel?: string): Promise<WebSearchResult> {
   const client = new GeminiCliClient({
-    apiModelId: preferredModel || 'gemini-2.5-flash',
+    apiModelId: preferredModel || DEFAULT_WEB_SEARCH_PRIMARY_MODEL,
     enableGoogleSearch: true,
   });
 

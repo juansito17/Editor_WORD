@@ -1,3 +1,6 @@
+import { DEFAULT_CODEX_MODEL_ID } from '../../modelCatalog';
+export { DEFAULT_CODEX_MODEL_ID } from '../../modelCatalog';
+
 export type CodexModelInfo = {
     id: string;
     label: string;
@@ -7,11 +10,13 @@ export type CodexModelInfo = {
     maxOutputTokens?: number;
 };
 
-export const DEFAULT_CODEX_MODEL_ID = 'gpt-5.6';
 const OPENCLAW_CODEX_CONTEXT_WINDOW = 272_000;
 const OPENCLAW_CODEX_MAX_OUTPUT_TOKENS = 128_000;
 
 export const STATIC_CODEX_MODELS: CodexModelInfo[] = [
+    { id: 'gpt-6-sol', label: 'GPT-6 Sol', reasoning: true, input: ['text', 'image'], contextWindow: 1_050_000, maxOutputTokens: 128_000 },
+    { id: 'gpt-6-astra', label: 'GPT-6 Astra', reasoning: true, input: ['text', 'image'], contextWindow: 1_050_000, maxOutputTokens: 128_000 },
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna', reasoning: true, input: ['text', 'image'], contextWindow: 1_050_000, maxOutputTokens: 128_000 },
     { id: 'gpt-5.6', label: 'gpt-5.6', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
     { id: 'gpt-5.6-sol', label: 'gpt-5.6-sol', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },
     { id: 'gpt-5.6-terra', label: 'gpt-5.6-terra', reasoning: true, input: ['text', 'image'], contextWindow: OPENCLAW_CODEX_CONTEXT_WINDOW, maxOutputTokens: OPENCLAW_CODEX_MAX_OUTPUT_TOKENS },

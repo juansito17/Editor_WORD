@@ -34,7 +34,7 @@ export interface GeminiCliClientOptions {
 }
 
 const DEFAULT_FALLBACK_MODEL_IDS: GeminiCliModelId[] = [
-	"gemini-2.5-flash-lite",
+	"gemini-2.5-flash",
 	"gemini-2.5-pro",
 ]
 
@@ -261,8 +261,11 @@ export class GeminiCliClient {
 		}
 
 		if (modelInfo.thinkingConfig?.supportsThinking) {
+			const budget = this.options.thinkingBudget ?? modelInfo.thinkingConfig.thinkingBudget ?? 8192
 			generationConfig.thinkingConfig = {
-				thinkingBudget: this.options.thinkingBudget ?? modelInfo.thinkingConfig.thinkingBudget ?? 8192,
+				...(modelInfo.thinkingConfig.supportsThinkingLevel
+					? { thinkingLevel: budget <= 4096 ? 'LOW' : budget <= 8192 && !modelId.includes('pro') ? 'MEDIUM' : 'HIGH' }
+					: { thinkingBudget: budget }),
 				includeThoughts: true,
 			}
 		}

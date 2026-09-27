@@ -189,7 +189,7 @@ Reglas:
 Responde ÚNICAMENTE con un JSON array de strings.`;
 
     try {
-        const model = 'gemini-2.5-flash-lite';
+        const model = 'gemini-3.5-flash-lite';
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         const res = await fetch(endpoint, {
             method: 'POST',
@@ -330,7 +330,7 @@ async function extractRelevantExcerpt(text: string, query: string, apiKey?: stri
     if (apiKey?.trim() && inputText.length > 1500) {
         try {
             const prompt = `Extrae 2-4 oraciones del siguiente texto que contengan la información más relevante para: "${query}". Prioriza autores, fechas y datos clave. TEXTO: ${inputText}`;
-            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent`, {
+            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`, {
                 method: 'POST',
                 headers: parseGeminiAuth(apiKey).headers,
                 body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0, maxOutputTokens: 300 } }),

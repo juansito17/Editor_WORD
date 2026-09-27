@@ -57,5 +57,6 @@ Las credenciales y opciones de los proveedores se gestionan desde la aplicación
 - [Cobertura y límites de IEEE 830](docs/ieee830-coverage-checklist.md)
 - [Auditoría técnica](docs/bug-audit-2026-07-13.md)
 - [Manuales APA](../docs/references/apa/README.md)
+- [Catálogo de modelos y fuentes oficiales](docs/model-catalog.md)
 
 IEEE 830 se enruta a una revisión SRS dedicada, independiente del estilo de citas IEEE. La matriz de cobertura documenta sus límites y la relación con ISO/IEC/IEEE 29148:2018.

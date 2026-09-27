@@ -25,7 +25,10 @@ import {
 
 interface RawDeepSeekMessage {
     role: 'system' | 'user' | 'assistant' | 'tool';
-    content: string | null;
+    content: string | null | Array<
+        { type: 'text'; text: string } |
+        { type: 'image_url'; image_url: { url: string } }
+    >;
     reasoning_content?: string;
     tool_calls?: Array<{
         id: string;
@@ -40,6 +43,7 @@ function buildRawDeepSeekMessages(
     system: string,
     messages: LLMMessage[],
     preserveReasoningContent: boolean,
+    images?: LLMStreamOptions['images'],
 ): RawDeepSeekMessage[] {
     const result: RawDeepSeekMessage[] = [];
     if (system.trim()) result.push({ role: 'system', content: system.trim() });
@@ -47,7 +51,8 @@ function buildRawDeepSeekMessages(
     // Track pending tool_calls so we can pair tool results with their call ids
     const pendingCallIds: string[] = [];
 
-    for (const msg of messages) {
+    const lastUserIdx = messages.findLastIndex(msg => msg.role === 'user');
+    for (const [index, msg] of messages.entries()) {
         if (msg.parts && msg.parts.length > 0) {
             const rawParts = msg.parts as any[];
 
@@ -108,6 +113,15 @@ function buildRawDeepSeekMessages(
         const content = String(msg.content ?? '');
         if (!content.trim() && msg.role === 'assistant') continue;
         const rawMessage: RawDeepSeekMessage = { role: msg.role as RawDeepSeekMessage['role'], content };
+        if (index === lastUserIdx && images?.length) {
+            rawMessage.content = [
+                { type: 'text', text: content },
+                ...images.map(image => ({
+                    type: 'image_url' as const,
+                    image_url: { url: `data:${image.mimeType};base64,${image.data}` },
+                })),
+            ];
+        }
         if (preserveReasoningContent && msg.role === 'assistant') {
             const reasoningPart = Array.isArray(msg.parts)
                 ? (msg.parts as any[]).find(p => typeof p.reasoningContent === 'string')
@@ -139,15 +153,17 @@ async function* streamRawDeepSeek(params: {
     apiModel: string;
     system: string;
     messages: LLMMessage[];
+    images?: LLMStreamOptions['images'];
     tools?: unknown[];
     maxTokens: number;
     signal?: AbortSignal;
     includeThoughts: boolean;
     preserveReasoningContent: boolean;
+    thinkingBudget?: number;
 }): AsyncGenerator<string> {
     const { apiKey, apiModel, system, messages, tools, maxTokens, signal, includeThoughts, preserveReasoningContent } = params;
 
-    const rawMessages = buildRawDeepSeekMessages(system, messages, preserveReasoningContent);
+    const rawMessages = buildRawDeepSeekMessages(system, messages, preserveReasoningContent, params.images);
     const rawTools = rawToolsPayload(tools);
 
     const body: Record<string, unknown> = {
@@ -156,7 +172,11 @@ async function* streamRawDeepSeek(params: {
         max_tokens: maxTokens,
         stream: true,
         stream_options: { include_usage: true },
+        thinking: { type: preserveReasoningContent ? 'enabled' : 'disabled' },
     };
+    if (preserveReasoningContent) {
+        body.reasoning_effort = (params.thinkingBudget ?? 8192) <= 4096 ? 'low' : 'high';
+    }
     if (rawTools && rawTools.length > 0) {
         body.tools = rawTools;
         body.tool_choice = 'auto';
@@ -268,6 +288,7 @@ async function* streamRawDeepSeek(params: {
 
 export type DeepSeekModelId =
     | CurrentDeepSeekModelId
+    | 'deepseek-v4-flash'
     | 'deepseek-chat'
     | 'deepseek-reasoner';
 
@@ -296,27 +317,41 @@ interface DeepSeekModelInfo {
 }
 
 export const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> = {
+    'deepseek-flash': {
+        name: 'DeepSeek V4.1 Flash',
+        apiModel: 'deepseek-flash',
+        reasoning: true,
+        contextWindow: 1_048_576,
+        maxOutput: 393216,
+        supportsTools: true,
+        supportsJsonOutput: true,
+        supportsImages: true,
+        // Tarifas pico; las horas valle cuestan la mitad.
+        costPerMillionTokens: { inputCacheHit: 0.006, inputCacheMiss: 0.3, output: 1.2 },
+    },
     'deepseek-v4-flash': {
         name: 'DeepSeek V4 Flash',
         apiModel: 'deepseek-v4-flash',
-        reasoning: false,
-        contextWindow: 1_000_000,
-        maxOutput: 384000,
+        reasoning: true,
+        contextWindow: 1_048_576,
+        maxOutput: 393216,
         supportsTools: true,
         supportsJsonOutput: true,
-        supportsImages: false,
-        costPerMillionTokens: { inputCacheHit: 0.028, inputCacheMiss: 0.14, output: 0.28 },
+        supportsImages: true,
+        deprecated: true,
+        replacement: 'deepseek-flash',
+        costPerMillionTokens: { inputCacheHit: 0.006, inputCacheMiss: 0.3, output: 1.2 },
     },
     'deepseek-v4-pro': {
         name: 'DeepSeek V4 Pro',
         apiModel: 'deepseek-v4-pro',
-        reasoning: false,
-        contextWindow: 1_000_000,
-        maxOutput: 384000,
+        reasoning: true,
+        contextWindow: 1_048_576,
+        maxOutput: 393216,
         supportsTools: true,
         supportsJsonOutput: true,
         supportsImages: false,
-        costPerMillionTokens: { inputCacheHit: 0.145, inputCacheMiss: 1.74, output: 3.48 },
+        costPerMillionTokens: { inputCacheHit: 0.044, inputCacheMiss: 1.32, output: 3.96 },
     },
     'deepseek-chat': {
         name: 'DeepSeek Chat (alias heredado de V4 Flash sin thinking)',
@@ -329,7 +364,7 @@ export const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> 
         supportsImages: false,
         deprecated: true,
         deprecationDate: '2026-07-24',
-        replacement: 'deepseek-v4-flash',
+        replacement: 'deepseek-flash',
         costPerMillionTokens: { inputCacheHit: 0.028, inputCacheMiss: 0.14, output: 0.28 },
     },
     'deepseek-reasoner': {
@@ -343,7 +378,7 @@ export const DEEPSEEK_MODEL_CATALOG: Record<DeepSeekModelId, DeepSeekModelInfo> 
         supportsImages: false,
         deprecated: true,
         deprecationDate: '2026-07-24',
-        replacement: 'deepseek-v4-flash',
+        replacement: 'deepseek-flash',
         costPerMillionTokens: { inputCacheHit: 0.028, inputCacheMiss: 0.14, output: 0.28 },
     },
 };
@@ -625,12 +660,7 @@ export class DeepSeekProvider implements LLMProvider {
         if (preserveReasoningContent) {
             providerOptions.deepseek = {
                 thinking: { type: 'enabled' },
-                reasoningEffort:
-                    typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 1024
-                        ? 'low'
-                        : typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 4096
-                            ? 'medium'
-                            : 'high',
+                reasoningEffort: (options?.thinkingBudget ?? 8192) <= 4096 ? 'low' : 'high',
             };
         } else if (typeof options?.thinkingBudget === 'number' && options.thinkingBudget <= 0) {
             providerOptions.deepseek = {
@@ -650,11 +680,13 @@ export class DeepSeekProvider implements LLMProvider {
                 apiModel: modelInfo.apiModel,
                 system,
                 messages,
+                images: options?.images,
                 tools: options?.tools,
                 maxTokens: clampMaxOutputTokens(options?.maxOutputTokens, modelInfo),
                 signal: options?.signal,
                 includeThoughts,
                 preserveReasoningContent,
+                thinkingBudget: options?.thinkingBudget,
             });
             return;
         }

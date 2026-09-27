@@ -141,6 +141,20 @@ export const geminiCliModels: Record<string, ModelInfo> = {
 	},
 }
 
+// Gemini 3 usa thinkingLevel; no debe enviarse thinkingBudget simultáneamente.
+geminiCliModels['gemini-2.5-flash-lite'] = { ...geminiCliModels['gemini-2.5-flash'], description: 'Gemini 2.5 Flash Lite' }
+for (const id of ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.1-pro-preview']) {
+	geminiCliModels[id] = {
+		maxTokens: 65536,
+		contextWindow: 1_048_576,
+		supportsImages: true,
+		supportsPromptCache: true,
+		supportsReasoning: true,
+		thinkingConfig: { thinkingBudget: 8192, supportsThinking: true, supportsThinkingLevel: true },
+		description: id,
+	}
+}
+
 export interface ClineStorageMessage {
 	role: "user" | "assistant"
 	content: string | any[] // Simplified for standalone

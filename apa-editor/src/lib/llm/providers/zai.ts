@@ -83,6 +83,10 @@ const ZAI_WEB_SEARCH_URL = 'https://api.z.ai/api/paas/v4/web_search';
 const DEFAULT_ZAI_ENDPOINT: ZaiEndpointId = 'zai-global';
 
 const ZAI_MODEL_CATALOG: Record<ZaiModelId, ZaiModelInfo> = {
+    'glm-5.3': { name: 'GLM-5.3', reasoning: true, input: ['text'], contextWindow: 1_048_576, maxTokens: 131072 },
+    'glm-5.3-flash': { name: 'GLM-5.3 Flash', reasoning: true, input: ['text', 'image'], contextWindow: 1_048_576, maxTokens: 131072 },
+    'glm-5.3-flashx': { name: 'GLM-5.3 FlashX', reasoning: true, input: ['text', 'image'], contextWindow: 1_048_576, maxTokens: 131072 },
+    'glm-5.2': { name: 'GLM-5.2', reasoning: true, input: ['text'], contextWindow: 1_048_576, maxTokens: 131072 },
     'glm-5.1': {
         name: 'GLM-5.1',
         reasoning: true,
@@ -230,6 +234,9 @@ const ZAI_MODEL_CATALOG: Record<ZaiModelId, ZaiModelInfo> = {
 };
 
 const ZAI_TEXT_FALLBACK_ORDER: ZaiModelId[] = [
+    'glm-5.3',
+    'glm-5.3-flash',
+    'glm-5.2',
     'glm-5.1',
     'glm-5',
     'glm-5-turbo',
@@ -248,6 +255,7 @@ const ZAI_TEXT_FALLBACK_ORDER: ZaiModelId[] = [
 ];
 
 const ZAI_VISION_FALLBACK_ORDER: ZaiModelId[] = [
+    'glm-5.3-flash',
     'glm-5v-turbo',
     'glm-4.6v',
     'glm-4.5v',
@@ -352,6 +360,7 @@ function buildAnthropicHeaders(apiKey: string): Record<string, string> {
 }
 
 function mapModelToAnthropicEndpoint(model: ZaiModelId): string {
+    if (model.startsWith('glm-5.3') || model === 'glm-5.2') return model;
     const mapping: Partial<Record<ZaiModelId, string>> = {
         'glm-5.1': 'claude-opus-4-1-20250805',
         'glm-5': 'claude-opus-4-1-20250805',
@@ -490,7 +499,7 @@ export class ZaiProvider implements LLMProvider {
             }
         }
 
-        return this.availableModels[0] ?? 'glm-5.1';
+        return this.availableModels[0] ?? DEFAULT_ZAI_MODELS[0];
     }
 
     private buildModelsToTry(primaryModel: ZaiModelId, hasImages: boolean): ZaiModelId[] {
@@ -539,7 +548,7 @@ export class ZaiProvider implements LLMProvider {
         this.detectedEndpoint = endpointId;
 
         const hasImages = Boolean(options?.images?.length);
-        const requestedModel = this.availableModels[0] || 'glm-5.1';
+        const requestedModel = this.availableModels[0] || DEFAULT_ZAI_MODELS[0];
         const primaryModel = this.resolveModel(requestedModel, hasImages);
         const modelsToTry = this.buildModelsToTry(primaryModel, hasImages);
         const endpointUrl = this.getEndpointUrl(endpointId);
@@ -616,7 +625,10 @@ export class ZaiProvider implements LLMProvider {
                 max_tokens: Math.min(modelInfo?.maxTokens ?? 32768, 32768),
             };
 
-        if (typeof options?.thinkingBudget === 'number') {
+        if (model.startsWith('glm-5.3')) {
+            requestBody.thinking = { type: 'enabled' };
+            requestBody.reasoning_effort = (options?.thinkingBudget ?? 8192) <= 0 ? 'low' : 'high';
+        } else if (typeof options?.thinkingBudget === 'number') {
             if (anthropicEndpoint) {
                 if (options.thinkingBudget > 0) {
                     requestBody.thinking = {

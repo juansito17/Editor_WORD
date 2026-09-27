@@ -89,13 +89,13 @@ describe('githubCopilot utils', () => {
     it('accepts current Gemini model ids and migrates retired ids', () => {
         expect(normalizeGitHubCopilotModel('gemini-3.6-flash')).toBe('gemini-3.6-flash');
         expect(normalizeGitHubCopilotModel('gemini-3.5-flash')).toBe('gemini-3.5-flash');
-        expect(normalizeGitHubCopilotModel('gemini-3.5-pro')).toBe('gemini-3.1-pro');
+        expect(normalizeGitHubCopilotModel('gemini-3.5-pro')).toBe('gemini-3.8-flash');
     });
 
     it('normalizes friendly Gemini model names from the UI to supported ids', () => {
         expect(normalizeGitHubCopilotModel('gemini 3.6 flash')).toBe('gemini-3.6-flash');
         expect(normalizeGitHubCopilotModel('gemini 3.5 flash')).toBe('gemini-3.5-flash');
-        expect(normalizeGitHubCopilotModel('gemini 3.5 pro')).toBe('gemini-3.1-pro');
+        expect(normalizeGitHubCopilotModel('gemini 3.5 pro')).toBe('gemini-3.8-flash');
     });
 
     it('accepts current GPT models and migrates retired ids', () => {
@@ -105,7 +105,7 @@ describe('githubCopilot utils', () => {
     });
 
     it('normalizes UI friendly names into corresponding IDs', () => {
-        expect(normalizeGitHubCopilotModel('Raptor mini (Preview)')).toBe('raptor-mini');
+        expect(normalizeGitHubCopilotModel('Raptor mini (Preview)')).toBe('mai-code-1.1-flash');
         expect(normalizeGitHubCopilotModel('GPT-5 mini')).toBe('gpt-5-mini');
     });
 
@@ -125,7 +125,7 @@ describe('githubCopilot utils', () => {
     it('returns the allowed effort levels for each model', () => {
         expect(getGitHubCopilotReasoningEffortOptions('gpt-5.4')).toEqual(['low', 'medium', 'high', 'xhigh']);
         expect(getGitHubCopilotReasoningEffortOptions('gpt-5-mini')).toEqual(['low', 'medium', 'high']);
-        expect(getGitHubCopilotReasoningEffortOptions('gpt-4.1')).toEqual([]);
+        expect(getGitHubCopilotReasoningEffortOptions('gpt-4.1')).toEqual(['low', 'medium', 'high', 'xhigh']);
     });
 
     it('normalizes effort values according to model capabilities', () => {

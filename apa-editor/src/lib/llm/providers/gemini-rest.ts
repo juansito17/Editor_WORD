@@ -117,7 +117,7 @@ export function buildGeminiThinkingConfig(
     if (isGemini3Model(model)) {
         let level: string;
         if (budget <= 4096) level = 'LOW';
-        else if (budget <= 8192) level = 'MEDIUM';
+        else if (budget <= 8192 && !model.includes('pro')) level = 'MEDIUM';
         else level = 'HIGH';
         return {
             thinkingLevel: level,

@@ -42,6 +42,16 @@ interface PricingTier {
 
 // Ordenados de menor a mayor upTo; el último tramo siempre tiene upTo: null
 const GEMINI_PRICING: Record<string, PricingTier[]> = {
+    // Tarifas estándar verificadas el 2026-09-27 (promoción hasta 2026-12-31).
+    'gemini-3.8-flash': [
+        { upTo: null, input: 0.75, output: 3.75, cacheHit: 0.075 },
+    ],
+    'gemini-3.7-flash': [
+        { upTo: null, input: 0.75, output: 3.75, cacheHit: 0.075 },
+    ],
+    'deepseek-flash': [
+        { upTo: null, input: 0.3, output: 1.2, cacheHit: 0.006 },
+    ],
     // Precios estándar vigentes hasta el 31-12-2026 según la tabla oficial.
     'gemini-3.6-flash': [
         { upTo: null, input: 0.75, output: 3.75 },
@@ -79,10 +89,10 @@ const GEMINI_PRICING: Record<string, PricingTier[]> = {
         { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.0028 },
     ],
     'deepseek-v4-flash': [
-        { upTo: null, input: 0.14, output: 0.28, cacheHit: 0.0028 },
+        { upTo: null, input: 0.3, output: 1.2, cacheHit: 0.006 },
     ],
     'deepseek-v4-pro': [
-        { upTo: null, input: 0.435, output: 0.87, cacheHit: 0.003625 },
+        { upTo: null, input: 1.32, output: 3.96, cacheHit: 0.044 },
     ],
 };
 

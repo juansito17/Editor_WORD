@@ -3,60 +3,46 @@ import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
 
 export const runtime = 'nodejs';
 
+type GeminiModelRecord = { name?: string; supportedGenerationMethods?: string[] };
+
+function isChatModel(item: GeminiModelRecord): boolean {
+    const id = item.name?.replace(/^models\//, '') ?? '';
+    return item.supportedGenerationMethods?.includes('generateContent') === true
+        && /^(gemini-|gemma-)/.test(id)
+        && !/(embedding|image|tts|audio|live|transcribe|robotics)/.test(id);
+}
+
 export async function POST(req: Request) {
     try {
         const body = await req.json().catch(() => ({})) as { apiKey?: string };
         const apiKey = (body.apiKey?.trim() || process.env.GEMINI_API_KEY || '').trim();
+        if (!apiKey) return NextResponse.json({ models: [...GEMINI_REST_MODEL_OPTIONS] });
 
-        if (!apiKey) {
-            return NextResponse.json({ models: [...GEMINI_REST_MODEL_OPTIONS] });
-        }
-
-        const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`;
-        const res = await fetch(url, {
-            headers: { 'Content-Type': 'application/json' },
-            cache: 'no-store',
-        });
-
-        if (!res.ok) {
-            const errData = await res.json().catch(() => null);
-            return NextResponse.json({
-                models: [...GEMINI_REST_MODEL_OPTIONS],
-                warning: errData?.error?.message ?? `Error HTTP ${res.status} al consultar modelos de Gemini`,
+        const discovered = new Set<string>();
+        const visitedTokens = new Set<string>();
+        let pageToken: string | undefined;
+        do {
+            const url = new URL('https://generativelanguage.googleapis.com/v1beta/models');
+            url.searchParams.set('pageSize', '100');
+            if (pageToken) url.searchParams.set('pageToken', pageToken);
+            const res = await fetch(url.toString(), {
+                headers: { 'x-goog-api-key': apiKey },
+                cache: 'no-store',
+                signal: AbortSignal.timeout(10_000),
             });
-        }
-
-        const data = (await res.json()) as {
-            models?: Array<{
-                name?: string;
-                displayName?: string;
-                supportedGenerationMethods?: string[];
-            }>;
-        };
-
-        const discovered: string[] = [];
-        if (Array.isArray(data.models)) {
-            for (const item of data.models) {
-                if (!item.name) continue;
-                const methods = item.supportedGenerationMethods ?? [];
-                // Only models supporting content generation (text/multimodal chat)
-                if (methods.length === 0 || methods.includes('generateContent')) {
-                    const cleanName = item.name.replace(/^models\//, '');
-                    // Exclude embedding, aqa, and image-only endpoints from chat select
-                    if (
-                        !cleanName.includes('embedding') &&
-                        !cleanName.includes('aqa') &&
-                        !cleanName.includes('imagen') &&
-                        !cleanName.includes('text-embedding')
-                    ) {
-                        discovered.push(cleanName);
-                    }
-                }
+            if (!res.ok) throw new Error(`Error HTTP ${res.status} al consultar modelos de Gemini`);
+            const data = await res.json() as { models?: GeminiModelRecord[]; nextPageToken?: string };
+            for (const item of data.models ?? []) {
+                if (isChatModel(item)) discovered.add(item.name!.replace(/^models\//, ''));
             }
-        }
+            pageToken = data.nextPageToken;
+            if (pageToken && visitedTokens.has(pageToken)) throw new Error('Paginación repetida en el catálogo de Gemini');
+            if (pageToken) visitedTokens.add(pageToken);
+        } while (pageToken);
 
-        const allModels = Array.from(new Set([...discovered, ...GEMINI_REST_MODEL_OPTIONS]));
-        return NextResponse.json({ models: allModels.length > 0 ? allModels : [...GEMINI_REST_MODEL_OPTIONS] });
+        // El catálogo autenticado tiene prioridad: no volver a añadir modelos
+        // estáticos que la cuenta no puede utilizar.
+        return NextResponse.json({ models: discovered.size ? [...discovered] : [...GEMINI_REST_MODEL_OPTIONS] });
     } catch (error) {
         return NextResponse.json({
             models: [...GEMINI_REST_MODEL_OPTIONS],

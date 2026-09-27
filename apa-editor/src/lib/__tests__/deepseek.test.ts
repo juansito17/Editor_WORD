@@ -24,6 +24,21 @@ function sseResponse(events: string[]) {
 }
 
 describe('DeepSeekProvider', () => {
+    it('migrates the old Flash ID and sends images to V4.1 Flash', async () => {
+        (global.fetch as any).mockImplementation(async () => sseResponse(['[DONE]']));
+        const provider = new DeepSeekProvider('key', 'deepseek-v4-flash');
+        await provider.complete('sys', [{ role: 'user', content: 'describe' }], {
+            images: [{ data: 'ZmFrZQ==', mimeType: 'image/png' }],
+            thinkingBudget: 4096,
+        });
+        const payload = JSON.parse((global.fetch as any).mock.calls[0][1].body);
+        expect(payload.model).toBe('deepseek-flash');
+        expect(provider.getModelInfo().supportsImages).toBe(true);
+        expect(payload.reasoning_effort).toBe('low');
+        expect(payload.messages[1].content).toContainEqual({
+            type: 'image_url', image_url: { url: 'data:image/png;base64,ZmFrZQ==' },
+        });
+    });
     const originalEnv = { ...process.env };
 
     beforeEach(() => {
@@ -49,8 +64,10 @@ describe('DeepSeekProvider', () => {
 
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
         expect(provider.getModel()).toBe(DEEPSEEK_DEFAULT_MODEL);
-        expect(payload.model).toBe('deepseek-v4-flash');
+        expect(payload.model).toBe('deepseek-flash');
         expect(payload.max_tokens).toBe(384000);
+        expect(payload.thinking).toEqual({ type: 'enabled' });
+        expect(payload.reasoning_effort).toBe('high');
     });
 
     it('respeta maxOutputTokens explícito con techo del catálogo', async () => {
@@ -68,8 +85,8 @@ describe('DeepSeekProvider', () => {
         expect(payload.max_tokens).toBe(DEEPSEEK_MODEL_CATALOG['deepseek-v4-pro'].maxOutput);
     });
 
-    it('rechaza imágenes porque DeepSeek API no anuncia soporte visual para estos modelos', async () => {
-        const provider = new DeepSeekProvider('key', 'deepseek-v4-flash');
+    it('rechaza imágenes en el modelo Pro que solo admite texto', async () => {
+        const provider = new DeepSeekProvider('key', 'deepseek-v4-pro');
 
         await expect(
             provider.complete('sys', [{ role: 'user', content: 'describe' }], {
@@ -104,7 +121,7 @@ describe('DeepSeekProvider', () => {
             '[DONE]',
         ]));
 
-        const provider = new DeepSeekProvider('key', 'deepseek-v4-flash');
+        const provider = new DeepSeekProvider('key', 'deepseek-flash');
         const chunks: string[] = [];
         for await (const chunk of provider.stream('sys', [{ role: 'user', content: 'hola' }], {
             tools: [{ name: 'search_document', description: 'Busca', parameters: { type: 'object', properties: { query: { type: 'string' } } } }],
@@ -123,7 +140,7 @@ describe('DeepSeekProvider', () => {
             '[DONE]',
         ]));
 
-        const provider = new DeepSeekProvider('key', 'deepseek-v4-flash');
+        const provider = new DeepSeekProvider('key', 'deepseek-flash');
         await provider.complete('sys', [
             {
                 role: 'assistant',
@@ -158,7 +175,7 @@ describe('DeepSeekProvider', () => {
             '[DONE]',
         ]));
 
-        const provider = new DeepSeekProvider('key', 'deepseek-v4-flash');
+        const provider = new DeepSeekProvider('key', 'deepseek-flash');
         await provider.complete('sys', [
             {
                 role: 'assistant',
@@ -173,12 +190,13 @@ describe('DeepSeekProvider', () => {
 
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
         expect(JSON.stringify(payload)).not.toContain('reasoning_content');
+        expect(payload.thinking).toEqual({ type: 'disabled' });
     });
 
     it('expone un plan de migración AI SDK basado en el mismo catálogo', () => {
         expect(getDeepSeekAiSdkMigrationPlan()).toMatchObject({
             packageName: '@ai-sdk/openai-compatible',
-            defaultModel: 'deepseek-v4-flash',
+            defaultModel: 'deepseek-flash',
             reasoningField: 'reasoning_content',
         });
     });

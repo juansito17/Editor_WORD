@@ -8,6 +8,7 @@ import { buildGeminiContents } from '@/lib/llm/providers/gemini-rest';
 import { createProvider, DEFAULT_GEMINI_REST_FALLBACK_MODELS, buildGeminiCliOptions, canFallbackFromCliToApi } from '@/lib/llm';
 import { ensureCodexAuthFileCredentials } from '@/lib/llm/providers/codex/auth-file';
 import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
+import { DEEPSEEK_DEFAULT_MODEL, normalizeDeepSeekModelId } from '@/lib/llm/modelCatalog';
 import { findSkill } from '@/lib/skills';
 import { buildPlanningPrompt } from '@/lib/prompts';
 import {
@@ -499,7 +500,7 @@ export async function planToolCallsWithDeepSeek(
     );
     const systemPrompt = STATIC_JSON_TOOL_PLANNER_SYSTEM_PROMPT;
     try {
-        const modelName = deepseekModel?.trim() || 'deepseek-v4-flash';
+        const modelName = normalizeDeepSeekModelId(deepseekModel?.trim() || DEEPSEEK_DEFAULT_MODEL);
         info(`[planner] DeepSeek model=${modelName}`);
         const llm = createProvider({ type: 'deepseek', apiKey: deepseekApiKey, deepseekModel: modelName });
         const raw = await llm.complete(systemPrompt, [

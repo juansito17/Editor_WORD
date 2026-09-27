@@ -11,42 +11,44 @@
  */
 
 export const GEMINI_REST_MODEL_OPTIONS = [
-    'gemini-2.5-flash',
-    'gemini-2.5-pro',
-    'gemini-2.5-flash-lite',
-    'gemini-2.0-flash',
-    'gemini-2.0-flash-lite',
-    'gemini-2.0-pro-exp-02-05',
-    'gemini-1.5-pro',
-    'gemini-1.5-flash',
-    'gemini-1.5-flash-8b',
+    'gemini-3.8-flash',
     'gemini-3.7-flash',
     'gemini-3.6-flash',
     'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
     'gemini-3.1-pro-preview',
-    'gemini-exp-1206',
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash-lite',
 ] as const;
 
 export type GeminiRestModelId = typeof GEMINI_REST_MODEL_OPTIONS[number] | (string & {});
 
 export const GEMINI_CLI_MODEL_OPTIONS = [
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-pro-preview',
+    'gemini-3-flash-preview',
     'gemini-2.5-flash',
     'gemini-2.5-pro',
     'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-lite',
 ] as const;
 
 export const DEFAULT_GEMINI_REST_FALLBACK_MODELS: GeminiRestModelId[] = [
-    'gemini-2.5-flash',
-    'gemini-2.5-pro',
+    'gemini-3.8-flash',
     'gemini-3.7-flash',
     'gemini-3.6-flash',
-    'gemini-3.1-flash-lite',
-    'gemini-2.0-flash',
+    'gemini-3.5-flash-lite',
 ];
 
 export const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
+    'gemini-3.8-flash',
     'gemini-2.5-flash',
     'gemini-2.5-pro',
     'gemini-3.1-flash-lite',
@@ -54,20 +56,34 @@ export const DEFAULT_GEMINI_CLI_FALLBACK_MODELS: GeminiRestModelId[] = [
 
 /** Modelos de texto disponibles para la búsqueda auxiliar con Gemini. */
 export const WEB_SEARCH_MODEL_OPTIONS = [
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
     'gemini-2.5-flash',
     'gemini-2.5-pro',
     'gemini-3.1-flash-lite',
-    'gemini-2.0-flash',
-    'gemini-1.5-flash',
+    'gemini-2.5-flash-lite',
 ] as const;
 
 export type WebSearchModelId = typeof WEB_SEARCH_MODEL_OPTIONS[number];
-export const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-2.5-flash';
+export const DEFAULT_WEB_SEARCH_PRIMARY_MODEL: WebSearchModelId = 'gemini-3.8-flash';
 
 const GEMINI_MODEL_ALIASES: Record<string, GeminiRestModelId> = {
     'gemini-3.5-pro': 'gemini-3.1-pro-preview',
     'gemini-3.1-pro': 'gemini-3.1-pro-preview',
-    'gemma-4-31b-it': 'gemini-3.5-flash-lite',
+    'gemini-3-pro-preview': 'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite-preview': 'gemini-3.1-flash-lite',
+    'gemini-2.0-flash': 'gemini-3.6-flash',
+    'gemini-2.0-flash-001': 'gemini-3.6-flash',
+    'gemini-2.0-flash-lite': 'gemini-3.1-flash-lite',
+    'gemini-2.0-flash-lite-001': 'gemini-3.1-flash-lite',
+    'gemini-2.0-pro-exp-02-05': 'gemini-3.1-pro-preview',
+    'gemini-1.5-pro': 'gemini-3.1-pro-preview',
+    'gemini-1.5-flash': 'gemini-3.8-flash',
+    'gemini-1.5-flash-8b': 'gemini-3.5-flash-lite',
+    'gemini-exp-1206': 'gemini-3.1-pro-preview',
 };
 
 export function normalizeGeminiRestModelId(input: unknown): GeminiRestModelId {
@@ -92,6 +108,9 @@ export function isWebSearchCompatibleModel(model: GeminiRestModelId): model is W
 }
 
 export const CODEX_MODEL_OPTIONS = [
+    'gpt-6-sol',
+    'gpt-6-astra',
+    'gpt-6-luna',
     'gpt-5.6',
     'gpt-5.6-sol',
     'gpt-5.6-terra',
@@ -107,9 +126,13 @@ export const CODEX_MODEL_OPTIONS = [
 ] as const;
 
 export type CodexModelId = typeof CODEX_MODEL_OPTIONS[number] | (string & {});
-export const DEFAULT_CODEX_MODEL_ID: CodexModelId = 'gpt-5.6';
+export const DEFAULT_CODEX_MODEL_ID: CodexModelId = 'gpt-6-sol';
 
 export const ZAI_MODEL_OPTIONS = [
+    'glm-5.3',
+    'glm-5.3-flash',
+    'glm-5.3-flashx',
+    'glm-5.2',
     'glm-5.1',
     'glm-5-turbo',
     'glm-5',
@@ -133,6 +156,8 @@ export type ZaiModelId = typeof ZAI_MODEL_OPTIONS[number]
     | 'glm-4-flash'
     | 'glm-4v';
 export const DEFAULT_ZAI_MODELS: ZaiModelId[] = [
+    'glm-5.3',
+    'glm-5.3-flash',
     'glm-5.1',
     'glm-5-turbo',
     'glm-5',
@@ -148,13 +173,15 @@ export function normalizeZaiModelId(input: unknown): ZaiModelId {
         : DEFAULT_ZAI_MODELS[0];
 }
 
-export const DEEPSEEK_MODEL_OPTIONS = ['deepseek-v4-flash', 'deepseek-v4-pro'] as const;
+export const DEEPSEEK_MODEL_OPTIONS = ['deepseek-flash', 'deepseek-v4-pro'] as const;
 export type DeepSeekModelId = typeof DEEPSEEK_MODEL_OPTIONS[number];
-export const DEEPSEEK_DEFAULT_MODEL: DeepSeekModelId = 'deepseek-v4-flash';
+export const DEEPSEEK_DEFAULT_MODEL: DeepSeekModelId = 'deepseek-flash';
 
 const DEEPSEEK_MODEL_ALIASES: Record<string, DeepSeekModelId> = {
-    'deepseek-chat': 'deepseek-v4-flash',
-    'deepseek-reasoner': 'deepseek-v4-flash',
+    'deepseek-chat': 'deepseek-flash',
+    'deepseek-reasoner': 'deepseek-flash',
+    'deepseek-v4-flash': 'deepseek-flash',
+    'deepseek-v4-flash-vision-exp': 'deepseek-flash',
 };
 
 export function normalizeDeepSeekModelId(input: unknown): DeepSeekModelId {
