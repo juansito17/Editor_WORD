@@ -10,7 +10,7 @@ describe('citation style profiles', () => {
     expect(normalizeCitationStyle('ieee')).toBe('ieee');
     expect(normalizeCitationStyle('apa7')).toBe('apa7');
     expect(normalizeCitationStyle('mla')).toBe('apa7');
-    expect(getCitationStyleProfile('ieee').referenceHeading).toBe('References');
+    expect(getCitationStyleProfile('ieee').referenceHeading).toBe('encabezado bibliográfico declarado por el modelo');
   });
 
   it('detecta citas IEEE en orden de primera aparicion', () => {
@@ -85,7 +85,7 @@ describe('citation style profiles', () => {
     expect(names).toContain('skill_Gestor_de_Referencias_Especializadas');
     expect(names).toContain('skill_Especialista_IEEE');
     expect(correctReferences?.description).toContain('IEEE');
-    expect(correctReferences?.description).toContain('References');
+    expect(correctReferences?.description).toContain('encabezado bibliográfico');
     expect(correctReferences?.description).not.toContain('APA 7');
     expect(correctCitations?.description).toContain('[n]');
     expect(verifyReference?.description).toContain('nombre interno conserva APA7 por compatibilidad');
@@ -146,7 +146,7 @@ describe('citation style profiles', () => {
     expect(prompt).toContain('Estilo bibliográfico activo: IEEE');
     expect(prompt).toContain('ESTILO BIBLIOGRAFICO ACTIVO: IEEE');
     expect(prompt).toContain('Si cualquier regla legacy de este prompt menciona APA');
-    expect(prompt).toContain('Usa heading final "References"');
+    expect(prompt).toContain('declara su encabezado literal con type:"ReferenceHeading"');
     expect(prompt).toContain('citas [n]');
     expect(prompt).toContain('correct_references**: corregir SOLO referencias existentes al formato IEEE numerado');
     expect(prompt).toContain('referencia explícitamente declarada y coherente');
@@ -202,7 +202,7 @@ describe('citation style profiles', () => {
     expect(prompt).toContain('úsalo cuando el documento o la petición requiera una portada académica');
     expect(prompt).not.toContain('TitlePage: OBLIGATORIO para la portada de cualquier documento nuevo');
     expect(prompt).not.toContain('SIEMPRE inicia con un bloque TitlePage');
-    expect(prompt).toContain('no inventes valores faltantes ni obligues una portada');
+    expect(prompt).toContain('no conviertas un Heading1 o Paragraph en portada');
   });
 
   it('aplica normalizacion local de citas IEEE en una lista de bloques', () => {

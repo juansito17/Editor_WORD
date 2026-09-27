@@ -33,6 +33,19 @@ import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
 import { attachEmbeddedEditorState } from './docxEmbeddedState';
 import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock } from './semanticBlockType';
+import {
+    resolveAppendixPresentation,
+    resolveCaptionPresentation,
+    resolveDocumentPresentation,
+    resolveNavigationInstruction,
+    resolveNavigationTitle,
+    resolveNotePresentation,
+    resolvePresentationLabel,
+    resolvePresentationLocale,
+    resolveReferencePresentationText,
+    resolveWordCitationLcid,
+    resolveWordDocumentLocale,
+} from './modelPresentation';
 
 export type AuthorEntry = { last?: string; first?: string; corporate?: string };
 
@@ -75,9 +88,9 @@ export type ReferenceMetadata = {
     patentNumber?: string;
     version?: string;
     numberVolumes?: string;
+    formattedText?: string;         // exact reference text chosen by the model/user
+    presentation?: Record<string, unknown>;
 };
-
-const WORD_CITATION_LCID = '1033';
 
 function pickDefinedReferenceFields(reference: ReferenceMetadata): ReferenceMetadata {
     return Object.fromEntries(
@@ -85,68 +98,20 @@ function pickDefinedReferenceFields(reference: ReferenceMetadata): ReferenceMeta
     ) as ReferenceMetadata;
 }
 
-/** Robustly strips edition parentheticals from a title string to avoid accumulation. */
-function stripEditionFromTitle(title: string, editionStr: string, editionRaw: string): string {
+function cleanTitleEdition(title: string, editionFormatted?: string, edition?: string): string {
     let t = title.trim();
     if (!t) return t;
-
-    // Build unique set of possible edition strings to strip
-    const editionsToStrip = new Set<string>();
-    if (editionStr) editionsToStrip.add(editionStr.trim());
-    if (editionRaw) {
-        const r = editionRaw.trim();
-        editionsToStrip.add(`(${r} ed.)`);
-        editionsToStrip.add(`(${r}.ª ed.)`);
-        editionsToStrip.add(`(${r}ª ed.)`);
-        editionsToStrip.add(`(${r} ed)`);
-        editionsToStrip.add(`(${r}. ed.)`);
+    if (editionFormatted?.trim()) {
+        t = t.split(editionFormatted.trim()).join(' ').trim();
     }
-
-    const sortedEditions = Array.from(editionsToStrip).sort((a, b) => b.length - a.length);
-
-    for (const ed of sortedEditions) {
-        const escaped = ed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        // Match globally to clean up nested or repeated editions
-        const re = new RegExp(escaped, 'gi');
-        t = t.replace(re, '').trim();
-    }
-    
-    // Generic recursive cleaner for any "(... ed.)" structure
-    const genericEditionRe = /\s*\([^()]*\b(?:ed|edition|edicion|edición|edn)\.?\b[^()]*\)\.?/gi;
-    let lastT = '';
-    while (t !== lastT) {
-        lastT = t;
-        t = t.replace(genericEditionRe, '').trim();
-    }
-
-    // New: Clean up unbalanced leading parentheses or residual numeric editions (e.g. "(6")
-    // This handles the "Kalmanovitz" case where an outer paren was left after inner stripping
-    t = t.replace(/\s*\(\d+\s*$/, '').trim(); 
-    t = t.replace(/\s*\(\s*$/, '').trim();
-
-    // Clean up any lingering mismatched parentheses or double spaces caused by the stripping
-    return t.replace(/\s+/g, ' ').replace(/\(\s+\)/g, '').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').trim();
-}
-
-/** 
- * Deduplicates fields where a sentence or title part was erroneously appended to multiple fields 
- * (common in manual text parsing or redundant AI enrichment). 
- */
-function deduplicateReferenceMetadata(ref: ReferenceMetadata): ReferenceMetadata {
-    let title = ref.title?.trim() || '';
-    const sources = [ref.publisher, ref.siteName, ref.journal].map(s => s?.trim()).filter(Boolean) as string[];
-
-    for (const source of sources) {
-        if (!source || source.length < 5) continue; // too short to safely deduplicate
-        const escaped = source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        // Case insensitive match at the end of the title
-        const re = new RegExp(`[\\s.]*${escaped}[\\s.]*$`, 'i');
-        if (re.test(title)) {
-            title = title.replace(re, '').trim();
+    if (edition?.trim()) {
+        const raw = edition.trim();
+        const parenVariants = [`(${raw})`, `(${raw}.)`];
+        for (const variant of parenVariants) {
+            t = t.split(variant).join(' ').trim();
         }
     }
-
-    return { ...ref, title };
+    return t.replace(/\s+/g, ' ').trim();
 }
 
 function resolveReferenceMetadata(block: any): ReferenceMetadata {
@@ -164,40 +129,31 @@ function resolveReferenceMetadata(block: any): ReferenceMetadata {
     const text = typeof block?.text === 'string' ? block.text.trim() : '';
 
     if (!text) {
-        return metadata;
+        const cleanTitle = cleanTitleEdition(metadata.title || '', metadata.editionFormatted, metadata.edition);
+        return {
+            ...metadata,
+            title: cleanTitle || metadata.title,
+        };
     }
 
     const parsed = parseReferenceText(text);
     const parsedFields = pickDefinedReferenceFields(parsed);
 
-    // Edition strings from metadata (the authoritative source)
-    const editionFmt = metadata.editionFormatted?.trim() || '';
-    const editionRaw = metadata.edition?.trim() || '';
+    // Prefer the explicit visible canvas text when available for surface fields,
+    // while keeping structured metadata for Word-specific properties.
+    const rawTitle = parsedFields.title || metadata.title || '';
+    const cleanTitle = cleanTitleEdition(rawTitle, metadata.editionFormatted, metadata.edition);
 
-    // Strip the edition from both to find the "pure" title
-    const strippedParsedTitle = stripEditionFromTitle(parsedFields.title || '', editionFmt, editionRaw);
-    const strippedMetaTitle = stripEditionFromTitle(metadata.title || '', editionFmt, editionRaw);
-
-    // Pick the most informative title
-    const bestTitle = strippedMetaTitle && strippedMetaTitle.length >= strippedParsedTitle.length
-        ? strippedMetaTitle
-        : (strippedParsedTitle || strippedMetaTitle);
-
-    // Final consolidated metadata
-    const finalRef = {
+    return {
         ...parsedFields,
         ...metadata,
-        title: bestTitle,
-        author: metadata.author || parsedFields.author,
-        authors: metadata.authors || parsedFields.authors,
-        year: metadata.year || parsedFields.year,
-        // Always preserve metadata edition fields exactly
+        title: cleanTitle || rawTitle,
+        author: parsedFields.author || metadata.author,
+        authors: metadata.authors || (parsedFields.author ? splitAuthors(parsedFields.author) : undefined),
+        year: parsedFields.year || metadata.year,
         edition: metadata.edition,
         editionFormatted: metadata.editionFormatted,
     };
-
-    // Deduplicate title vs publisher/journal to prevent "Title. Title." patterns
-    return deduplicateReferenceMetadata(finalRef);
 }
 
 const BUILT_IN_DOCX_BLOCK_TYPES = new Set([
@@ -206,7 +162,7 @@ const BUILT_IN_DOCX_BLOCK_TYPES = new Set([
     'Heading', 'SectionHeader', 'Subheading', 'Abstract', 'Keywords',
     'TableOfContents', 'TableOfFigures', 'TableOfTables', 'BlockQuote',
     'AuthorNote', 'Appendix', 'Footnote', 'Endnote', 'Note', 'Reference',
-    'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption', 'Caption',
+    'ReferenceHeading', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption', 'Caption',
     'Equation', 'Paragraph', 'Header', 'chart-request',
 ]);
 
@@ -274,17 +230,11 @@ function normalizeSourceType(ref: ReferenceMetadata): string {
     return wordSourceTypes.has(type) ? type : 'Misc';
 }
 
-function normalizeYear(year?: string, lang: 'en' | 'es' = 'es'): string {
-    if (!year) return lang === 'en' ? 'n.d.' : 's.f.';
-    if (year === 'n.d.' && lang === 'es') return 's.f.';
-    if (year === 's.f.' && lang === 'en') return 'n.d.';
-    return year;
-}
-
-function detectDocLang(blocks: any[]): 'en' | 'es' {
-    const titlePage = blocks.find((b: any) => b.type === 'TitlePage');
-    const lang = titlePage?.metadata?.lang?.trim().toLowerCase();
-    return lang === 'en' ? 'en' : 'es';
+function normalizeYear(year?: string): string {
+    // The model/user owns localized values such as no-date markers.  A renderer
+    // may normalize whitespace, but must not translate `n.d.`, `s.f.` or any
+    // equivalent into a guessed document language.
+    return typeof year === 'string' ? year.trim() : '';
 }
 
 function sanitizeDoi(doi?: string): string {
@@ -298,12 +248,16 @@ function getReferenceSortKey(ref: ReferenceMetadata): string {
         .toLocaleLowerCase();
 }
 
-const REFERENCE_HEADING_LABELS = /^(referencias?|references?|bibliograf[ií]a|bibliography)$/i;
-
 function isReferenceHeadingBlock(block: any): boolean {
-    if (!['Heading1', 'Heading2'].includes(block?.type)) return false;
-    const text = typeof block?.text === 'string' ? block.text.trim() : '';
-    return REFERENCE_HEADING_LABELS.test(text);
+    if (!block || typeof block !== 'object') return false;
+    if (block.type === 'ReferenceHeading') return true;
+    const metadata = block.metadata && typeof block.metadata === 'object' && !Array.isArray(block.metadata)
+        ? block.metadata as Record<string, unknown>
+        : {};
+    const role = [metadata.semanticRole, metadata.role, metadata.kind]
+        .find(value => typeof value === 'string');
+    const normalized = typeof role === 'string' ? role.trim().toLocaleLowerCase() : '';
+    return normalized === 'reference-heading' || normalized === 'bibliography-heading';
 }
 
 function splitAuthors(author: string): Array<{ last?: string; first?: string; corporate?: string }> {
@@ -355,7 +309,7 @@ function toEnDash(pages: string): string {
 }
 
 // APA 7: si hay más de 20 autores mostrar los primeros 19, luego … y el último
-function truncateAuthors(ref: { author?: string; authors?: AuthorEntry[] }, _lang: 'en' | 'es' = 'es'): string {
+function truncateAuthors(ref: { author?: string; authors?: AuthorEntry[] }): string {
     const authors = resolveAuthors(ref);
     if (authors.length === 0) return ref.author?.trim() || '';
     if (authors.length === 1) return fmtAuthorEntry(authors[0]);
@@ -465,10 +419,31 @@ function getReferenceCitationAliases(ref: ReferenceMetadata): string[] {
     return [...aliases];
 }
 
-function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): string {
-    const author = truncateAuthors(ref, lang) || (lang === 'en' ? 'Unknown author' : 'Autor desconocido');
-    const year = normalizeYear(ref.year, lang);
-    const title = ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título');
+function getModelReferenceText(ref: ReferenceMetadata): string {
+    const presentation = ref.presentation && typeof ref.presentation === 'object' && !Array.isArray(ref.presentation)
+        ? ref.presentation as Record<string, unknown>
+        : {};
+    const reference = presentation.reference && typeof presentation.reference === 'object' && !Array.isArray(presentation.reference)
+        ? presentation.reference as Record<string, unknown>
+        : {};
+    return String(ref.formattedText ?? reference.text ?? '').trim();
+}
+
+function buildReferenceLead(author: string, year: string): string {
+    if (author && year) return `${author} (${year}).`;
+    if (author) return `${author}.`;
+    if (year) return `(${year}).`;
+    return '';
+}
+
+function buildReferencePlainText(ref: ReferenceMetadata): string {
+    const authoredText = getModelReferenceText(ref);
+    if (authoredText) return authoredText;
+    const author = truncateAuthors(ref);
+    const year = normalizeYear(ref.year);
+    const title = ref.title?.trim() || '';
+    const lead = buildReferenceLead(author, year);
+    const mainEntry = [lead, title ? `${title}.` : ''].filter(Boolean).join(' ');
     const url = ref.doi ? `https://doi.org/${sanitizeDoi(ref.doi)}` : (ref.url?.trim() || '');
     const type = normalizeSourceType(ref);
 
@@ -480,7 +455,7 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
         const articleTail = [journal, volumeIssue].filter(Boolean).join(', ');
         const pages = ref.pages?.trim() ? `, ${toEnDash(ref.pages.trim())}` : '';
         return [
-            `${author} (${year}). ${title}.`,
+            mainEntry,
             articleTail ? `${articleTail}${pages}.` : (ref.pages?.trim() ? `${toEnDash(ref.pages.trim())}.` : ''),
             url,
         ].filter(Boolean).join(' ').trim();
@@ -491,11 +466,9 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
         const bookTitle = ref.bookTitle?.trim() || '';
         const pages = ref.pages?.trim() || '';
         const publisher = ref.publisher?.trim() || '';
-        const isPlural = ref.editorPlural ?? (splitAuthors(editor).length > 1);
-        const editorPart = editor ? `In ${editor} (${isPlural ? 'Eds.' : 'Ed.'}), ` : 'In ';
         return [
-            `${author} (${year}). ${title}.`,
-            `${editorPart}${bookTitle}${pages ? ` (pp. ${toEnDash(pages)}).` : '.'}`,
+            mainEntry,
+            [editor, bookTitle, pages ? toEnDash(pages) : ''].filter(Boolean).join(', '),
             publisher ? `${publisher}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
@@ -503,7 +476,7 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
 
     if (type === 'ConferenceProceedings') {
         return [
-            `${author} (${year}). ${title}.`,
+            mainEntry,
             ref.conferenceName?.trim() ? `${ref.conferenceName.trim()}.` : '',
             ref.publisher?.trim() ? `${ref.publisher.trim()}.` : '',
             url,
@@ -512,7 +485,7 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
 
     if (type === 'Patent') {
         return [
-            `${author} (${year}). ${title}${ref.patentNumber?.trim() ? ` (${ref.patentNumber.trim()})` : ''}.`,
+            [lead, `${title}${ref.patentNumber?.trim() ? ` (${ref.patentNumber.trim()})` : ''}`.trim()].filter(Boolean).join(' '),
             ref.countryRegion?.trim() ? `${ref.countryRegion.trim()}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
@@ -520,7 +493,10 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
 
     if (type === 'Case') {
         return [
-            `${title}${ref.caseNumber?.trim() ? `, ${ref.caseNumber.trim()}` : ''} (${year}).`,
+            [
+                `${title}${ref.caseNumber?.trim() ? `, ${ref.caseNumber.trim()}` : ''}`.trim(),
+                year ? `(${year}).` : '',
+            ].filter(Boolean).join(' '),
             ref.court?.trim() ? `${ref.court.trim()}.` : '',
             ref.reporter?.trim() ? `${ref.reporter.trim()}.` : '',
             url,
@@ -528,145 +504,63 @@ function buildReferencePlainText(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es
     }
 
     if (type === 'ElectronicSource') {
-        const version = ref.version?.trim() ? ` (Version ${ref.version.trim()})` : '';
+        const version = ref.version?.trim() ? ` (${ref.version.trim()})` : '';
         return [
-            `${author} (${year}). ${title}${version} [Software/data set].`,
+            [lead, `${title}${version}`.trim()].filter(Boolean).join(' '),
             ref.publisher?.trim() ? `${ref.publisher.trim()}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
     }
 
     if (['Film', 'SoundRecording', 'Performance', 'Art', 'Interview'].includes(type)) {
-        const descriptor = type === 'Art' ? ref.medium?.trim() || 'Artwork' : type.replace(/([A-Z])/g, ' $1').trim();
+        const descriptor = ref.medium?.trim() || '';
         const source = ref.productionCompany?.trim() || ref.broadcaster?.trim() || ref.institution?.trim() || ref.theater?.trim() || ref.publisher?.trim() || '';
         return [
-            `${author} (${year}). ${title} [${descriptor}].`,
+            [lead, title ? `${title}${descriptor ? ` [${descriptor}]` : ''}.` : ''].filter(Boolean).join(' '),
             source ? `${source}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
     }
 
-    // Build edition string: prefer editionFormatted (already has parens), else build from edition
-    // Never use both — editionFormatted wins
+    // The model can send a fully formatted edition label.  The neutral fallback
+    // preserves a raw value rather than adding a translated "ed." suffix.
     const editionStr = ref.editionFormatted?.trim()
         ? ref.editionFormatted.trim()
-        : (ref.edition?.trim() ? `(${ref.edition.trim()} ed.)` : '');
-    // cleanTitle: strip trailing editionStr (with or without trailing period) from title, in case it was baked in
-    const rawTitleForClean = ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título');
-    const cleanTitle = stripEditionFromTitle(rawTitleForClean, editionStr, ref.edition || '');
+        : (ref.edition?.trim() ? `(${ref.edition.trim()})` : '');
+    const cleanTitle = ref.title?.trim() || '';
     const publisher = ref.publisher?.trim() || '';
     if (type === 'InternetSite' || type === 'DocumentFromInternetSite') {
         const siteName = ref.siteName?.trim() || ref.journal?.trim() || publisher || '';
         return [
-            `${author} (${year}). ${cleanTitle}${editionStr ? ' ' + editionStr : ''}.`,
+            [lead, `${cleanTitle}${editionStr ? ' ' + editionStr : ''}`.trim()].filter(Boolean).join(' '),
             siteName && siteName.toLowerCase() !== author.toLowerCase() ? `${siteName}.` : '',
             url,
         ].filter(Boolean).join(' ').trim();
     }
     return [
-        `${author} (${year}). ${cleanTitle}${editionStr ? ' ' + editionStr : ''}.`,
+        [lead, `${cleanTitle}${editionStr ? ' ' + editionStr : ''}`.trim()].filter(Boolean).join(' '),
         publisher && publisher.toLowerCase() !== author.toLowerCase() ? `${publisher}.` : '',
         url,
     ].filter(Boolean).join(' ').trim();
 }
 
-function buildReferenceRuns(ref: ReferenceMetadata, lang: 'en' | 'es' = 'es'): (TextRun | ExternalHyperlink)[] {
-    const author = truncateAuthors(ref, lang) || (lang === 'en' ? 'Unknown author' : 'Autor desconocido');
-    const year = normalizeYear(ref.year, lang);
-    const title = ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título');
-    const url = ref.doi ? `https://doi.org/${sanitizeDoi(ref.doi)}` : (ref.url?.trim() || '');
+function buildReferenceRuns(ref: ReferenceMetadata): (TextRun | ExternalHyperlink)[] {
     const base = { font: 'Times New Roman' as const, size: 24 };
-    const runs: (TextRun | ExternalHyperlink)[] = [new TextRun({ text: `${author} (${year}). `, ...base })];
-    const type = normalizeSourceType(ref);
+    const text = buildReferencePlainText(ref);
+    const url = ref.doi ? `https://doi.org/${sanitizeDoi(ref.doi)}` : (ref.url?.trim() || '');
+    if (!url || !text.includes(url)) return [new TextRun({ text, ...base })];
 
-    if (type === 'JournalArticle' || type === 'ArticleInAPeriodical') {
-        const journal = ref.journal?.trim() || ref.publisher?.trim() || '';
-        const volume = ref.volume?.trim() || '';
-        const issue = ref.issue?.trim() || '';
-        const pages = ref.pages?.trim() || '';
-
-        runs.push(new TextRun({ text: `${title}. `, ...base }));
-        if (journal) {
-            const journalText = volume ? `${journal}, ${volume}` : journal;
-            runs.push(new TextRun({ text: journalText, ...base, italics: true }));
-            if (issue) runs.push(new TextRun({ text: `(${issue})`, ...base }));
-            if (pages) runs.push(new TextRun({ text: `, ${toEnDash(pages)}`, ...base }));
-            runs.push(new TextRun({ text: '. ', ...base }));
-        } else if (pages) {
-            runs.push(new TextRun({ text: `${toEnDash(pages)}. `, ...base }));
-        }
-    } else if (type === 'BookSection') {
-        const editor = ref.editor?.trim() || '';
-        const bookTitle = ref.bookTitle?.trim() || '';
-        const pages = ref.pages?.trim() || '';
-        const publisher = ref.publisher?.trim() || '';
-        runs.push(new TextRun({ text: `${title}. `, ...base }));
-        if (editor) {
-            const isPlural = ref.editorPlural ?? (splitAuthors(editor).length > 1);
-            runs.push(new TextRun({ text: `In ${editor} (${isPlural ? 'Eds.' : 'Ed.'}), `, ...base }));
-        }
-        if (bookTitle) {
-            runs.push(new TextRun({ text: bookTitle, ...base, italics: true }));
-        }
-        runs.push(new TextRun({ text: pages ? ` (pp. ${toEnDash(pages)}). ` : '. ', ...base }));
-        if (publisher) {
-            runs.push(new TextRun({ text: `${publisher}. `, ...base }));
-        }
-    } else if (type === 'ConferenceProceedings') {
-        runs.push(new TextRun({ text: `${title}. `, ...base }));
-        if (ref.conferenceName?.trim()) runs.push(new TextRun({ text: `${ref.conferenceName.trim()}. `, ...base, italics: true }));
-        if (ref.publisher?.trim()) runs.push(new TextRun({ text: `${ref.publisher.trim()}. `, ...base }));
-    } else if (type === 'Patent') {
-        runs.push(new TextRun({ text: `${title}${ref.patentNumber?.trim() ? ` (${ref.patentNumber.trim()})` : ''}. `, ...base, italics: true }));
-        if (ref.countryRegion?.trim()) runs.push(new TextRun({ text: `${ref.countryRegion.trim()}. `, ...base }));
-    } else if (type === 'Case') {
-        runs.length = 0;
-        runs.push(new TextRun({ text: `${title}${ref.caseNumber?.trim() ? `, ${ref.caseNumber.trim()}` : ''} (${year}). `, ...base, italics: true }));
-        if (ref.court?.trim()) runs.push(new TextRun({ text: `${ref.court.trim()}. `, ...base }));
-        if (ref.reporter?.trim()) runs.push(new TextRun({ text: `${ref.reporter.trim()}. `, ...base }));
-    } else if (type === 'ElectronicSource') {
-        const version = ref.version?.trim() ? ` (Version ${ref.version.trim()})` : '';
-        runs.push(new TextRun({ text: `${title}${version} [Software/data set]. `, ...base, italics: true }));
-        if (ref.publisher?.trim()) runs.push(new TextRun({ text: `${ref.publisher.trim()}. `, ...base }));
-    } else if (['Film', 'SoundRecording', 'Performance', 'Art', 'Interview'].includes(type)) {
-        const descriptor = type === 'Art' ? ref.medium?.trim() || 'Artwork' : type.replace(/([A-Z])/g, ' $1').trim();
-        const source = ref.productionCompany?.trim() || ref.broadcaster?.trim() || ref.institution?.trim() || ref.theater?.trim() || ref.publisher?.trim() || '';
-        runs.push(new TextRun({ text: `${title} [${descriptor}]. `, ...base, italics: true }));
-        if (source) runs.push(new TextRun({ text: `${source}. `, ...base }));
-    } else {
-        // Build edition string: prefer editionFormatted, else build from edition (never both)
-        const editionStr = ref.editionFormatted?.trim()
-            ? ref.editionFormatted.trim()
-            : (ref.edition?.trim() ? `(${ref.edition.trim()} ed.)` : '');
-        const rawTitleForClean = ref.title?.trim() || (lang === 'en' ? 'Untitled' : 'Sin título');
-        const cleanTitle = stripEditionFromTitle(rawTitleForClean, editionStr, ref.edition || '');
-        if (editionStr) {
-            runs.push(new TextRun({ text: cleanTitle + ' ', ...base, italics: true }));
-            runs.push(new TextRun({ text: `${editionStr}. `, ...base }));
-        } else {
-            runs.push(new TextRun({ text: `${cleanTitle}. `, ...base, italics: true }));
-        }
-        if (type === 'InternetSite' || type === 'DocumentFromInternetSite') {
-            const siteName = ref.siteName?.trim() || ref.journal?.trim() || ref.publisher?.trim() || '';
-            if (siteName && siteName.toLowerCase() !== author.toLowerCase()) runs.push(new TextRun({ text: `${siteName}. `, ...base }));
-        } else {
-            const pub = ref.publisher?.trim() || '';
-            if (pub && pub.toLowerCase() !== author.toLowerCase()) {
-                runs.push(new TextRun({ text: `${pub}. `, ...base }));
-            }
-        }
-    }
-
-    if (url) {
-        runs.push(
-            new ExternalHyperlink({
-                link: url,
-                children: [new TextRun({ text: url, ...base, style: 'Hyperlink' })],
-            })
-        );
-    }
-
-    return runs;
+    const urlIndex = text.indexOf(url);
+    const before = text.slice(0, urlIndex);
+    const after = text.slice(urlIndex + url.length);
+    return [
+        ...(before ? [new TextRun({ text: before, ...base })] : []),
+        new ExternalHyperlink({
+            link: url,
+            children: [new TextRun({ text: url, ...base, style: 'Hyperlink' })],
+        }),
+        ...(after ? [new TextRun({ text: after, ...base })] : []),
+    ];
 }
 
 function buildCenteredTitlePageParagraphs(value: string, opts?: { bold?: boolean; pageBreakAfterLast?: boolean; size?: number; spacing?: any }): Paragraph[] {
@@ -698,9 +592,7 @@ function buildCenteredTitlePageParagraphs(value: string, opts?: { bold?: boolean
 
 /** Renders an APA professional author note within the title page. */
 function buildAuthorNoteTitlePageParagraphs(value: string, label: string, spacing: any): Paragraph[] {
-    const body = value
-        .replace(/^\s*(?:author\s+note|nota\s+del\s+autor)\.?\s*/i, '')
-        .trim();
+    const body = value.trim();
     if (!body) return [];
 
     const paragraphs = body
@@ -709,11 +601,11 @@ function buildAuthorNoteTitlePageParagraphs(value: string, label: string, spacin
         .filter(Boolean);
 
     return [
-        new Paragraph({
+        ...(label ? [new Paragraph({
             children: [new TextRun({ text: label, font: 'Times New Roman', size: 24, bold: true })],
             spacing,
             alignment: AlignmentType.CENTER,
-        }),
+        })] : []),
         ...paragraphs.map(paragraph => new Paragraph({
             children: [new TextRun({ text: paragraph, font: 'Times New Roman', size: 24 })],
             spacing,
@@ -828,7 +720,8 @@ function _parseMarkdownRuns(
 function parseCitationRuns(
     text: string,
     tagMap: Map<string, string>,  // "García_2023" → "Ref1"
-    runProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string }
+    runProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string },
+    citationLcid = '',
 ): (TextRun | SimpleField)[] {
     // APA 7 une el sufijo de año a la fecha (2026a). Normalizar aquí también
     // protege exportaciones directas que no pasaron por normalizeBlocksSpacing.
@@ -935,8 +828,8 @@ function parseCitationRuns(
             }
         }
         if (tags.length === 0) return null;
-        // CITATION Ref1 \l 1033 \m Ref2 \m Ref3 …
-        return ` CITATION ${tags[0]} \\l ${WORD_CITATION_LCID} ${tags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ';
+        const lcidSwitch = citationLcid ? ` \\l ${citationLcid}` : '';
+        return ` CITATION ${tags[0]}${lcidSwitch} ${tags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ';
     }
 
     const allMatches: CiteMatch[] = [];
@@ -950,13 +843,11 @@ function parseCitationRuns(
         if (instr) allMatches.push({ start: m.index, end: m.index + m[0].length, fullText: m[0], instr });
     }
 
-    // Patrón 2 — Cita narrativa: García (2023) / García et al. (2023) / García & López (2023) / García (2023, 2024)
-    // Excluye palabras comunes que no son apellidos: Table, Figure, etc.
-    const EXCL = /^(?:Table|Figure|Fig|Section|Chapter|Appendix|Eq|Equation|Note|Box)\b/i;
+    // Patrón 2 — cita narrativa.  El runtime no excluye términos por idioma;
+    // las decisiones semánticas de cita pertenecen al JSON/modelo.
     // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words. Added / for institutional names.
     const NARR_RE = /(["“”]?(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*["“”]?)\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)[^)]*\))/g;
     while ((m = NARR_RE.exec(text)) !== null) {
-        if (EXCL.test(m[1])) continue;
         if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
 
         // Extraer todos los años posibles de los paréntesis para soporte multi-referencia narrativo
@@ -971,7 +862,7 @@ function parseCitationRuns(
                 end: m.index + m[0].length,
                 fullText: m[0],
                 // Generar instrucción multi-fuente si hay varios tags
-                instr: ` CITATION ${resolvedTags[0]} \\l ${WORD_CITATION_LCID} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
+                instr: ` CITATION ${resolvedTags[0]}${citationLcid ? ` \\l ${citationLcid}` : ''} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
                 isNarrative: true,
                 authorText: m[1],
                 yearText: m[2],
@@ -995,7 +886,7 @@ function parseCitationRuns(
                 start: m.index,
                 end: m.index + m[0].length,
                 fullText: m[0],
-                instr: ` CITATION ${resolvedTags[0]} \\l ${WORD_CITATION_LCID} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
+                instr: ` CITATION ${resolvedTags[0]}${citationLcid ? ` \\l ${citationLcid}` : ''} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
                 isNarrative: true,
                 authorText: m[1],
                 yearText: m[2],
@@ -1034,7 +925,8 @@ function parseCitationRuns(
 function parseMarkdownAndCitationRuns(
     text: string,
     tagMap: Map<string, string>,
-    baseRunProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string }
+    baseRunProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string },
+    citationLcid = '',
 ): (TextRun | SimpleField)[] {
     const result: (TextRun | SimpleField)[] = [];
     const regex = /\*\*([^*]+)\*\*|\*([^*\n]+)\*|\^([^^]+)\^/g;
@@ -1042,14 +934,14 @@ function parseMarkdownAndCitationRuns(
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
         if (match.index > last) {
-            result.push(...parseCitationRuns(text.slice(last, match.index), tagMap, baseRunProps));
+            result.push(...parseCitationRuns(text.slice(last, match.index), tagMap, baseRunProps, citationLcid));
         }
         if (match[1] !== undefined) {
             // **bold**
-            result.push(...parseCitationRuns(match[1], tagMap, { ...baseRunProps, bold: true }));
+            result.push(...parseCitationRuns(match[1], tagMap, { ...baseRunProps, bold: true }, citationLcid));
         } else if (match[2] !== undefined) {
             // *italic*
-            result.push(...parseCitationRuns(match[2], tagMap, { ...baseRunProps, italics: true }));
+            result.push(...parseCitationRuns(match[2], tagMap, { ...baseRunProps, italics: true }, citationLcid));
         } else if (match[3] !== undefined) {
             // ^superscript^
             result.push(new TextRun({ text: match[3], ...baseRunProps, superScript: true }));
@@ -1057,28 +949,22 @@ function parseMarkdownAndCitationRuns(
         last = match.index + match[0].length;
     }
     if (last < text.length) {
-        result.push(...parseCitationRuns(text.slice(last), tagMap, baseRunProps));
+        result.push(...parseCitationRuns(text.slice(last), tagMap, baseRunProps, citationLcid));
     }
     return result.length > 0 ? result : [new TextRun({ text, ...baseRunProps })];
 }
 
-function toRoman(value: number): string {
-    const numerals: Array<[number, string]> = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
-    let remaining = Math.max(1, Math.trunc(value));
-    let result = '';
-    for (const [amount, numeral] of numerals) {
-        while (remaining >= amount) {
-            result += numeral;
-            remaining -= amount;
-        }
-    }
-    return result;
-}
-
-function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, string>, lang: 'en' | 'es' = 'es', citationStyle: CitationStyle = 'apa7'): any[] {
+function buildTableBlock(
+    block: any,
+    tableIndex: number,
+    tagMap: Map<string, string>,
+    presentationContext: ReturnType<typeof resolveDocumentPresentation>,
+    citationStyle: CitationStyle = 'apa7',
+): any[] {
     const text = block.text || '';
     const m = block.metadata || {};
     const isIeee = citationStyle === 'ieee';
+    const citationLcid = resolveWordCitationLcid(presentationContext);
     const runSize = isIeee ? 16 : 24;
     const paragraphSpacing = isIeee
         ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
@@ -1147,7 +1033,9 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
 
     const rows = parsePipeTableRows(text) ?? [];
 
-    if (rows.length === 0) return [new Paragraph({ children: [new TextRun({ text: "Error: Tabla vacía", font: "Times New Roman" })] })];
+    if (rows.length === 0) return text
+        ? [new Paragraph({ children: [new TextRun({ text, font: 'Times New Roman' })] })]
+        : [];
 
     // APA 7 §7.14: columnas numéricas se alinean a la derecha.
     const isNumericPattern = /^[-−]?[\d,]+(\.\d+)?(%|°)?$|^[-−]?\d+[–—-]\d+$|^\.\d+$/;
@@ -1171,7 +1059,7 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
                     return new TableCell({
                         children: [
                             new Paragraph({
-                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: 'Times New Roman', size: runSize, bold: isHeader }),
+                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: 'Times New Roman', size: runSize, bold: isHeader }, citationLcid),
                                 alignment,
                                 spacing: paragraphSpacing,
                             })
@@ -1201,39 +1089,40 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
         },
     });
 
-    const docxContent = [];
-    {
-        const cleanTitle = String(m.title ?? '').replace(/^(Tabla|Table)\s+\d+[\.:]?\s*/i, '').trim();
-        if (isIeee) {
-            docxContent.push(new Paragraph({ style: 'Caption', children: [new TextRun({ text: `TABLE ${toRoman(tableIndex)}`, font: 'Times New Roman', size: runSize, bold: true })], spacing: paragraphSpacing, alignment: AlignmentType.CENTER }));
-            if (cleanTitle) {
-                docxContent.push(new Paragraph({ children: [new TextRun({ text: cleanTitle.toUpperCase(), font: 'Times New Roman', size: runSize })], spacing: paragraphSpacing, alignment: AlignmentType.CENTER }));
-            }
-        } else {
-            const tableLabel = `${lang === 'en' ? 'Table' : 'Tabla'} ${tableIndex}`;
-            const tableEntry = cleanTitle ? `${tableLabel}. ${cleanTitle}` : tableLabel;
-            docxContent.push(new Paragraph({
+    const caption = resolveCaptionPresentation(block, presentationContext, 'table', tableIndex);
+    const note = resolveNotePresentation(block, presentationContext);
+    const captionAlignment = isIeee ? AlignmentType.CENTER : AlignmentType.LEFT;
+    const buildCaptionParagraphs = (): Paragraph[] => {
+        const paragraphs: Paragraph[] = [];
+        if (caption.text || caption.tocEntry) {
+            paragraphs.push(new Paragraph({
                 style: 'Caption',
                 children: [
-                    buildTcField(tableEntry, 'T'),
-                    new TextRun({ text: tableLabel, font: 'Times New Roman', size: 24, bold: true }),
+                    ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'T')] : []),
+                    ...(caption.text ? [new TextRun({ text: caption.text, font: 'Times New Roman', size: runSize, bold: true })] : []),
                 ],
                 spacing: paragraphSpacing,
-                alignment: AlignmentType.LEFT,
+                alignment: captionAlignment,
             }));
-            if (cleanTitle) {
-                docxContent.push(new Paragraph({ children: [new TextRun({ text: cleanTitle, font: 'Times New Roman', size: 24, italics: true })], spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
-            }
         }
-    }
+        if (caption.title) {
+            paragraphs.push(new Paragraph({
+                children: [new TextRun({ text: caption.title, font: 'Times New Roman', size: runSize, italics: !isIeee })],
+                spacing: paragraphSpacing,
+                alignment: captionAlignment,
+            }));
+        }
+        return paragraphs;
+    };
+
+    const docxContent: any[] = [];
+    if (caption.position !== 'below') docxContent.push(...buildCaptionParagraphs());
     docxContent.push(docxTable);
-    if (m.note) {
-        // Note below table — strip markdown asterisks (present when loaded from .docx without auto-structure)
-        const noteText = String(m.note).replace(/\*\*/g, '').replace(/\*/g, '').replace(/^(Nota|Note)\.\s*/i, '');
-        const noteLabel = isIeee ? 'Note: ' : (lang === 'en' ? 'Note. ' : 'Nota. ');
+    if (caption.position === 'below') docxContent.push(...buildCaptionParagraphs());
+    if (note.text) {
         const noteRuns = [
-            new TextRun({ text: noteLabel, font: 'Times New Roman', size: runSize, italics: !isIeee }),
-            ...parseCitationRuns(noteText, tagMap, { font: 'Times New Roman', size: runSize }),
+            ...(note.label ? [new TextRun({ text: `${note.label} `, font: 'Times New Roman', size: runSize, italics: !isIeee })] : []),
+            ...parseCitationRuns(note.text, tagMap, { font: 'Times New Roman', size: runSize }, citationLcid),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
@@ -1243,7 +1132,7 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
             const snRuns = [
                 new TextRun({ text: sn.sup, font: 'Times New Roman', size: runSize, superScript: true, italics: !isIeee }),
                 new TextRun({ text: ' ', font: 'Times New Roman', size: runSize }),
-                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: 'Times New Roman', size: runSize }),
+                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: 'Times New Roman', size: runSize }, citationLcid),
             ];
             docxContent.push(new Paragraph({ children: snRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
         }
@@ -1252,44 +1141,49 @@ function buildTableBlock(block: any, tableIndex: number, tagMap: Map<string, str
     return docxContent;
 }
 
-async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<string, string> = new Map(), lang: 'en' | 'es' = 'es', citationStyle: CitationStyle = 'apa7'): Promise<any[]> {
+async function buildFigureBlock(
+    block: any,
+    figureIndex: number,
+    tagMap: Map<string, string> = new Map(),
+    presentationContext: ReturnType<typeof resolveDocumentPresentation>,
+    citationStyle: CitationStyle = 'apa7',
+): Promise<any[]> {
     const m = block.metadata || {};
     const docxContent = [];
     const isIeee = citationStyle === 'ieee';
+    const citationLcid = resolveWordCitationLcid(presentationContext);
     const runSize = isIeee ? 20 : 24;
     const paragraphSpacing = isIeee
         ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
         : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
 
-    if (!isIeee) {
-        // APA 7: el número siempre se conserva aunque falte título, igual que
-        // en el canvas, que numera cada bloque Figure.
-        const titleMinor = new Set(['a','an','the','and','but','or','nor','for','so','yet','as','at','by','in','of','on','to','up','via','per']);
-        const _apaTitleCase = (str: string) => str.replace(/\S+/g, (word, offset) => {
-            const clean = word.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
-            if (offset === 0 || !titleMinor.has(clean.toLowerCase())) return word.charAt(0).toUpperCase() + word.slice(1);
-            return word.toLowerCase();
-        });
-        const cleanTitle = String(m.title ?? '').replace(/^(Figura|Figure)\s+\d+[\.:]?\s*/i, '').trim();
-        const figureLabel = `${lang === 'en' ? 'Figure' : 'Figura'} ${figureIndex}`;
-        const figureEntry = cleanTitle ? `${figureLabel}. ${cleanTitle}` : figureLabel;
-        docxContent.push(new Paragraph({
-            style: 'Caption',
-            children: [
-                buildTcField(figureEntry, 'F'),
-                new TextRun({ text: figureLabel, font: 'Times New Roman', size: 24, bold: true }),
-            ],
-            spacing: paragraphSpacing,
-            alignment: AlignmentType.LEFT,
-        }));
-        if (cleanTitle) {
-            docxContent.push(new Paragraph({
-                children: [new TextRun({ text: cleanTitle, font: 'Times New Roman', size: 24, italics: true })],
+    const caption = resolveCaptionPresentation(block, presentationContext, 'figure', figureIndex);
+    const note = resolveNotePresentation(block, presentationContext);
+    const captionAlignment = isIeee ? AlignmentType.CENTER : AlignmentType.LEFT;
+    const buildCaptionParagraphs = (): Paragraph[] => {
+        const paragraphs: Paragraph[] = [];
+        if (caption.text || caption.tocEntry) {
+            paragraphs.push(new Paragraph({
+                style: 'Caption',
+                children: [
+                    ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'F')] : []),
+                    ...(caption.text ? [new TextRun({ text: caption.text, font: 'Times New Roman', size: runSize, bold: true })] : []),
+                ],
                 spacing: paragraphSpacing,
-                alignment: AlignmentType.LEFT,
+                alignment: captionAlignment,
             }));
         }
-    }
+        if (caption.title) {
+            paragraphs.push(new Paragraph({
+                children: [new TextRun({ text: caption.title, font: 'Times New Roman', size: runSize, italics: !isIeee })],
+                spacing: paragraphSpacing,
+                alignment: captionAlignment,
+            }));
+        }
+        return paragraphs;
+    };
+
+    if (caption.position !== 'below') docxContent.push(...buildCaptionParagraphs());
 
     if (m.src) {
         const srcStr: string = m.src;
@@ -1365,29 +1259,14 @@ async function buildFigureBlock(block: any, figureIndex: number, tagMap: Map<str
         } catch (e) {
             console.error('Failed to parse base64 for Figure:', e);
         }
-    } else {
-        docxContent.push(new Paragraph({
-            children: [new TextRun({ text: "[Imagen no extraída]", font: "Times New Roman", size: 24, color: "FF0000" })],
-            alignment: AlignmentType.CENTER,
-            spacing: paragraphSpacing,
-        }));
     }
 
-    if (m.title && isIeee) {
-        const cleanTitle = m.title.replace(/^(Figura|Figure|Fig\.)\s+\d+[\.:]?\s*/i, '').trim();
-        docxContent.push(new Paragraph({
-            style: 'Caption',
-            children: [new TextRun({ text: `Fig. ${figureIndex}. ${cleanTitle}`, font: 'Times New Roman', size: runSize })],
-            spacing: paragraphSpacing,
-            alignment: AlignmentType.CENTER,
-        }));
-    }
+    if (caption.position === 'below') docxContent.push(...buildCaptionParagraphs());
 
-    if (m.note) {
-        const figNoteText = String(m.note).replace(/\*\*/g, '').replace(/\*/g, '').replace(/^(Nota|Note)\.\s*/i, '');
+    if (note.text) {
         const noteRuns = [
-            new TextRun({ text: isIeee ? 'Note: ' : (lang === 'en' ? 'Note. ' : 'Nota. '), font: 'Times New Roman', size: runSize, italics: !isIeee }),
-            ...parseCitationRuns(figNoteText, tagMap, { font: 'Times New Roman', size: runSize }),
+            ...(note.label ? [new TextRun({ text: `${note.label} `, font: 'Times New Roman', size: runSize, italics: !isIeee })] : []),
+            ...parseCitationRuns(note.text, tagMap, { font: 'Times New Roman', size: runSize }, citationLcid),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
@@ -1408,27 +1287,74 @@ function buildTcField(entry: string, fieldId: 'F' | 'T'): SimpleField {
     return new SimpleField(`TC "${safeEntry}" \\f ${fieldId}`, '');
 }
 
+function escapeWordXml(value: unknown): string {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+}
+
+/**
+ * Set Word's default proofing language from the model-declared BCP-47 value.
+ * This is deliberately a direct value transfer: no locale allow-list or
+ * language-to-language translation is involved.
+ */
+function injectWordDefaultLanguage(stylesXml: string, locale: string): string {
+    const language = String(locale ?? '').trim();
+    if (!language) return stylesXml;
+    const languageRun = `<w:lang w:val="${escapeWordXml(language)}"/>`;
+    const docDefaultsStart = stylesXml.indexOf('<w:docDefaults>');
+    const rPrDefaultStart = docDefaultsStart >= 0
+        ? stylesXml.indexOf('<w:rPrDefault>', docDefaultsStart)
+        : -1;
+    const rPrStart = rPrDefaultStart >= 0
+        ? stylesXml.indexOf('<w:rPr>', rPrDefaultStart)
+        : -1;
+    const rPrEnd = rPrStart >= 0
+        ? stylesXml.indexOf('</w:rPr>', rPrStart)
+        : -1;
+
+    if (rPrStart >= 0 && rPrEnd >= 0) {
+        const properties = stylesXml.slice(rPrStart + '<w:rPr>'.length, rPrEnd)
+            .replace(/<w:lang\b[^>]*\/>/g, '');
+        return `${stylesXml.slice(0, rPrStart + '<w:rPr>'.length)}${properties}${languageRun}${stylesXml.slice(rPrEnd)}`;
+    }
+
+    const defaults = `<w:docDefaults><w:rPrDefault><w:rPr>${languageRun}</w:rPr></w:rPrDefault></w:docDefaults>`;
+    return stylesXml.replace(/(<w:styles\b[^>]*>)/, `$1${defaults}`);
+}
+
+async function applyWordDocumentLocale(zip: JSZip, locale: string): Promise<void> {
+    if (!locale) return;
+    const stylesFile = zip.file('word/styles.xml');
+    if (!stylesFile) return;
+    zip.file('word/styles.xml', injectWordDefaultLanguage(await stylesFile.async('string'), locale));
+}
+
 /**
  * Builds the Word TOC field XML wrapped in a w:sdt with docPartGallery="Table of Contents".
  * The SDT is what makes Word show the floating "Actualizar tabla de contenido" button.
  * dirty="true" causes Word to prompt an update on first open.
  */
-function buildTocFieldXml(docLang: 'es' | 'en'): string {
-    const tocTitle = docLang === 'es' ? 'Tabla de contenido' : 'Table of Contents';
-    const displayText = docLang === 'es'
-        ? 'Haga clic derecho y seleccione &quot;Actualizar campo&quot; para ver el indice.'
-        : 'Right-click and select &quot;Update Field&quot; to populate the table of contents.';
-    // Estilos localizados: Word español usa TtuloTDC/TDC1, inglés usa TOCHeading/TOC1
-    const tocHeadingStyle = docLang === 'es' ? 'TtuloTDC' : 'TOCHeading';
-    const toc1Style = docLang === 'es' ? 'TDC1' : 'TOC1';
-    const langVal = docLang === 'es' ? 'es-MX' : 'en-US';
+function buildTocFieldXml({ locale, title, instruction }: { locale: string; title: string; instruction: string }): string {
+    const tocTitle = title;
+    const displayText = instruction;
+    // Style IDs are structural Word identifiers, not translated display text.
+    const tocHeadingStyle = 'TOCHeading';
+    const toc1Style = 'TOC1';
+    const langVal = locale;
+    const langRun = langVal
+        ? `<w:rPr><w:lang w:val="${escapeWordXml(langVal)}"/></w:rPr>`
+        : '<w:rPr/>';
     // w:sdt con docPartGallery: Word muestra el control TOC con botón "Actualizar".
     // sdtEndPr con formato explícito y w:rPr con idioma en sdtPr son necesarios para que
     // Word reconozca el SDT como TOC nativo (replicado del XML que Word genera al insertar TOC).
     return [
         '<w:sdt>',
         '<w:sdtPr>',
-        `<w:rPr><w:lang w:val="${langVal}"/></w:rPr>`,
+        langRun,
         '<w:docPartObj>',
         '<w:docPartGallery w:val="Table of Contents"/>',
         '<w:docPartUnique/>',
@@ -1443,7 +1369,7 @@ function buildTocFieldXml(docLang: 'es' | 'en'): string {
         '<w:jc w:val="center"/>',
         '<w:spacing w:line="480" w:lineRule="auto" w:before="0" w:after="0"/>',
         '</w:pPr>',
-        `<w:r><w:rPr><w:b/><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>${tocTitle}</w:t></w:r>`,
+        `<w:r><w:rPr><w:b/><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>${escapeWordXml(tocTitle)}</w:t></w:r>`,
         '</w:p>',
         // Campo TOC
         '<w:p>',
@@ -1454,7 +1380,7 @@ function buildTocFieldXml(docLang: 'es' | 'en'): string {
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>',
         '<w:r><w:rPr><w:noProof/></w:rPr><w:instrText xml:space="preserve"> TOC \\o "1-5" \\h \\z \\u</w:instrText></w:r>',
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>',
-        `<w:r><w:t xml:space="preserve">${displayText}</w:t></w:r>`,
+        `<w:r><w:t xml:space="preserve">${escapeWordXml(displayText)}</w:t></w:r>`,
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>',
         '</w:p>',
         '</w:sdtContent>',
@@ -1466,22 +1392,19 @@ function buildTocFieldXml(docLang: 'es' | 'en'): string {
  * Builds the Word TOF (Table of Figures) field XML wrapped in a w:sdt with docPartGallery="Table of Figures".
  * Uses TOC \c "Figura" / TOC \c "Figure" to collect Caption-style paragraphs.
  */
-function buildCaptionTocFieldXml(docLang: 'es' | 'en', kind: 'figures' | 'tables'): string {
-    const isFigures = kind === 'figures';
-    const title = docLang === 'es'
-        ? (isFigures ? 'Tabla de ilustraciones' : 'Lista de cuadros')
-        : (isFigures ? 'Table of Figures' : 'List of Tables');
-    const tcFieldId = isFigures ? 'F' : 'T';
-    const displayText = docLang === 'es'
-        ? `Haga clic derecho y seleccione &quot;Actualizar campo&quot; para ver ${isFigures ? 'la tabla de ilustraciones' : 'la lista de cuadros'}.`
-        : `Right-click and select &quot;Update Field&quot; to populate the ${isFigures ? 'table of figures' : 'list of tables'}.`;
-    const tocHeadingStyle = docLang === 'es' ? 'TtuloTDC' : 'TOCHeading';
-    const toc1Style = docLang === 'es' ? 'TDC1' : 'TOC1';
-    const langVal = docLang === 'es' ? 'es-MX' : 'en-US';
+function buildCaptionTocFieldXml({ locale, title, instruction, fieldId }: { locale: string; title: string; instruction: string; fieldId: 'F' | 'T' }): string {
+    const tcFieldId = fieldId;
+    const displayText = instruction;
+    const tocHeadingStyle = 'TOCHeading';
+    const toc1Style = 'TOC1';
+    const langVal = locale;
+    const langRun = langVal
+        ? `<w:rPr><w:lang w:val="${escapeWordXml(langVal)}"/></w:rPr>`
+        : '<w:rPr/>';
     return [
         '<w:sdt>',
         '<w:sdtPr>',
-        `<w:rPr><w:lang w:val="${langVal}"/></w:rPr>`,
+        langRun,
         '<w:docPartObj>',
         '<w:docPartGallery w:val="Table of Contents"/>',
         '<w:docPartUnique/>',
@@ -1495,7 +1418,7 @@ function buildCaptionTocFieldXml(docLang: 'es' | 'en', kind: 'figures' | 'tables
         '<w:jc w:val="center"/>',
         '<w:spacing w:line="480" w:lineRule="auto" w:before="0" w:after="0"/>',
         '</w:pPr>',
-        `<w:r><w:rPr><w:b/><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>${title}</w:t></w:r>`,
+        `<w:r><w:rPr><w:b/><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr><w:t>${escapeWordXml(title)}</w:t></w:r>`,
         '</w:p>',
         '<w:p>',
         '<w:pPr>',
@@ -1505,7 +1428,7 @@ function buildCaptionTocFieldXml(docLang: 'es' | 'en', kind: 'figures' | 'tables
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>',
         `<w:r><w:rPr><w:noProof/></w:rPr><w:instrText xml:space="preserve"> TOC \\f ${tcFieldId} \\h \\z </w:instrText></w:r>`,
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>',
-        `<w:r><w:t xml:space="preserve">${displayText}</w:t></w:r>`,
+        `<w:r><w:t xml:space="preserve">${escapeWordXml(displayText)}</w:t></w:r>`,
         '<w:r><w:rPr><w:noProof/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>',
         '</w:p>',
         '</w:sdtContent>',
@@ -1513,12 +1436,12 @@ function buildCaptionTocFieldXml(docLang: 'es' | 'en', kind: 'figures' | 'tables
     ].join('');
 }
 
-function buildTofFieldXml(docLang: 'es' | 'en'): string {
-    return buildCaptionTocFieldXml(docLang, 'figures');
+function buildTofFieldXml(args: { locale: string; title: string; instruction: string }): string {
+    return buildCaptionTocFieldXml({ ...args, fieldId: 'F' });
 }
 
-function buildTotFieldXml(docLang: 'es' | 'en'): string {
-    return buildCaptionTocFieldXml(docLang, 'tables');
+function buildTotFieldXml(args: { locale: string; title: string; instruction: string }): string {
+    return buildCaptionTocFieldXml({ ...args, fieldId: 'T' });
 }
 
 /**
@@ -1584,7 +1507,7 @@ function injectIeeeTwoColumnSections(docXml: string): string {
 }
 
 function getIeeeReferenceNumberForExport(block: any): number {
-    const text = typeof block?.text === 'string' ? block.text : '';
+    const text = resolveReferencePresentationText(block);
     const textMatch = text.match(/^\s*\[(\d+)\]\s*/);
     const textNumber = textMatch ? Number(textMatch[1]) : NaN;
     const metadataNumber = Number(block?.metadata?.ieeeNumber);
@@ -1609,7 +1532,9 @@ export async function generateDocxBuffer(
     // validation can suggest or apply corrections when the model chooses them,
     // while Word preserves the exact semantic block order sent by the canvas.
     blocks = Array.isArray(blocks) ? blocks : [];
-    const docLang = detectDocLang(blocks);
+    const presentationContext = resolveDocumentPresentation(blocks);
+    const wordCitationLcid = resolveWordCitationLcid(presentationContext);
+    const wordDocumentLocale = resolveWordDocumentLocale(presentationContext);
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
     const titlePageAuthorNote = isProfessionalApa
         ? renderTitlePageValue(
@@ -1621,8 +1546,8 @@ export async function generateDocxBuffer(
     const authorNoteLabel = String(
         titlePageBlock?.metadata?.authorNoteLabel
         ?? titlePageBlock?.metadata?.author_note_label
-        ?? (docLang === 'en' ? 'Author Note' : 'Nota del autor'),
-    ).trim() || (docLang === 'en' ? 'Author Note' : 'Nota del autor');
+        ?? resolvePresentationLabel(titlePageBlock, presentationContext, 'authorNote'),
+    ).trim();
     const runningHead = isProfessionalApa
         ? (titlePageBlock?.metadata?.runningHead?.trim() || '').toUpperCase().slice(0, 50)
         : '';
@@ -1647,7 +1572,7 @@ export async function generateDocxBuffer(
     const normalizedReferences = referenceBlocksForExport
         .filter((b: any) => b.metadata || b.text)
         .map((b: any) => resolveReferenceMetadata(b))
-        .map((ref: ReferenceMetadata) => ({ ...ref, type: normalizeSourceType(ref), year: normalizeYear(ref.year, docLang) }));
+        .map((ref: ReferenceMetadata) => ({ ...ref, type: normalizeSourceType(ref), year: normalizeYear(ref.year) }));
 
     const references = citationStyle === 'ieee'
         ? [...normalizedReferences]
@@ -1681,7 +1606,6 @@ export async function generateDocxBuffer(
     const documentBlocks = blocks
         .map((block: any, index: number) => ({ ...block, __originalIndex: index }))
         .filter((block: any) => block.type !== 'HeaderImage');
-    const appendixBlockCount = documentBlocks.filter((block: any) => block.type === 'Appendix').length;
 
     // Build comment structures for Word export
     // Map: original block index → list of comment IDs (0-based sequential for Word)
@@ -1769,7 +1693,7 @@ export async function generateDocxBuffer(
         const b = documentBlocks[i];
         if (b.type === 'Figure') {
             figureCount++;
-            resolvedFigureBlocks.set(i, await buildFigureBlock(b, figureCount, tagMap, docLang, citationStyle));
+            resolvedFigureBlocks.set(i, await buildFigureBlock(b, figureCount, tagMap, presentationContext, citationStyle));
         }
     }
     figureCount = 0; // reset for the flatMap pass below
@@ -2085,36 +2009,31 @@ export async function generateDocxBuffer(
 
                 if (effectiveBlock.type === 'Table') {
                     tableCount++;
-                    return buildTableBlock(effectiveBlock, tableCount, tagMap, docLang, citationStyle);
+                    return buildTableBlock(effectiveBlock, tableCount, tagMap, presentationContext, citationStyle);
                 }
 
                 if (effectiveBlock.type === 'Appendix') {
                     appendixCount++;
                     const m = effectiveBlock.metadata || {};
-                    const appendixLang = String(m.lang ?? '').trim().toLowerCase() === 'en' ? 'en' : docLang;
-                    const appendixBaseLabel = appendixLang === 'en' ? 'Appendix' : 'Apéndice';
-                    const appendixLetter = String.fromCharCode(64 + appendixCount);
-                    const appendixLabel = String(m.label ?? '').trim()
-                        || (appendixBlockCount > 1 ? `${appendixBaseLabel} ${appendixLetter}` : appendixBaseLabel);
-                    const appendixTitle = String(m.title ?? '').trim();
+                    const appendix = resolveAppendixPresentation(effectiveBlock, presentationContext, appendixCount);
                     const appendixBody = String(effectiveBlock.text ?? m.content ?? '').trim();
                     const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
                     const needsPageBreak = Boolean(previousBlock && previousBlock.type !== 'PageBreak');
 
                     return [
                         ...(needsPageBreak ? [new Paragraph({ children: [new PageBreak()], spacing: bodySpacing })] : []),
-                        new Paragraph({
-                            children: [new TextRun({ text: appendixLabel, font: 'Times New Roman', size: bodyRunSize, bold: true })],
+                        ...(appendix.text ? [new Paragraph({
+                            children: [new TextRun({ text: appendix.text, font: 'Times New Roman', size: bodyRunSize, bold: true })],
                             alignment: AlignmentType.CENTER,
                             spacing: bodySpacing,
-                        }),
-                        ...(appendixTitle ? [new Paragraph({
-                            children: [new TextRun({ text: appendixTitle, font: 'Times New Roman', size: bodyRunSize, bold: true })],
+                        })] : []),
+                        ...(appendix.title ? [new Paragraph({
+                            children: [new TextRun({ text: appendix.title, font: 'Times New Roman', size: bodyRunSize, bold: true })],
                             alignment: AlignmentType.CENTER,
                             spacing: bodySpacing,
                         })] : []),
                         ...(appendixBody ? [new Paragraph({
-                            children: parseMarkdownAndCitationRuns(appendixBody, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                            children: parseMarkdownAndCitationRuns(appendixBody, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }, wordCitationLcid),
                             alignment: AlignmentType.LEFT,
                             indent: { firstLine: 720 },
                             spacing: bodySpacing,
@@ -2176,13 +2095,12 @@ export async function generateDocxBuffer(
                     ? resolveReferenceMetadata(effectiveBlock)
                     : null;
                 const originalReferenceText = isReference
-                    && typeof effectiveBlock.text === 'string'
-                    ? effectiveBlock.text.trim()
+                    ? resolveReferencePresentationText(effectiveBlock)
                     : '';
                 const rawText = isReference
                     ? (originalReferenceText || (() => {
                         if (!referenceMeta) return '';
-                        if (citationStyle !== 'ieee') return buildReferencePlainText(referenceMeta, docLang);
+                        if (citationStyle !== 'ieee') return buildReferencePlainText(referenceMeta);
                         const ieeeNumber = getIeeeReferenceNumberForExport(effectiveBlock);
                         const formatted = formatIeeeReferenceText(
                             effectiveBlock,
@@ -2200,7 +2118,7 @@ export async function generateDocxBuffer(
                 // Word pueda hacer line-break y no se salgan del margen de la página.
                 // Para headings: limpiar marcadores markdown redundantes (**) que pueden
                 // quedar al importar desde Word cuando el texto tenía formato bold explícito.
-                const HEADING_TYPES_SET = new Set(['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5']);
+                const HEADING_TYPES_SET = new Set(['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading']);
                 const text = isReference
                     ? rawText.replace(/(https?:\/\/[^\s]+)/g, (url: string) =>
                         url.replace(/([/\-_?&=#.])/g, '\u200B$1'))
@@ -2209,14 +2127,14 @@ export async function generateDocxBuffer(
                         : rawText;
 
                 // Base text format
-                const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(effectiveBlock.type);
+                const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading'].includes(effectiveBlock.type);
                 const isItalic = !isIeee && ['Heading3', 'Heading5'].includes(effectiveBlock.type);
                 const baseRunProps = { font: 'Times New Roman' as const, size: bodyRunSize, bold: isBold, italics: isItalic, color: '000000' };
 
                 // Para tipos con citas en el cuerpo, usar parseCitationRuns para detectar (Autor, Año).
                 // Usamos lista negra en lugar de lista blanca para cubrir tipos semánticos custom
                 // (Introduction, Methodology, Conclusion, etc.) generados por el LLM.
-                const NO_CITATIONS_TYPES = new Set(['Reference', 'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'Figure', 'Table', 'Equation']);
+                const NO_CITATIONS_TYPES = new Set(['Reference', 'TitlePage', 'Title', 'Heading1', 'Heading2', 'Heading3', 'ReferenceHeading', 'Figure', 'Table', 'Equation']);
                 const hasCitations = citationStyle === 'apa7' && !isReference && !NO_CITATIONS_TYPES.has(effectiveBlock.type);
                 const textRun = new TextRun({ text, ...baseRunProps });
 
@@ -2225,9 +2143,9 @@ export async function generateDocxBuffer(
                         && referenceMeta
                         && citationStyle === 'apa7'
                         && !originalReferenceText
-                        ? buildReferenceRuns(referenceMeta, docLang)
+                        ? buildReferenceRuns(referenceMeta)
                         : hasCitations
-                            ? parseMarkdownAndCitationRuns(text, tagMap, baseRunProps)
+                            ? parseMarkdownAndCitationRuns(text, tagMap, baseRunProps, wordCitationLcid)
                             : [textRun],
                     spacing: bodySpacing,
                 };
@@ -2242,6 +2160,7 @@ export async function generateDocxBuffer(
                 } else switch (effectiveBlock.type) {
                     case 'Title':
                     case 'Heading1':
+                    case 'ReferenceHeading':
                         paragraphOptions.alignment = isIeee ? AlignmentType.LEFT : AlignmentType.CENTER;
                         paragraphOptions.heading = HeadingLevel.HEADING_1;
                         paragraphOptions.keepNext = true;
@@ -2283,7 +2202,7 @@ export async function generateDocxBuffer(
                                     size: bodyRunSize,
                                     color: '000000'
                                 }),
-                                ...parseMarkdownAndCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                ...parseMarkdownAndCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }, wordCitationLcid),
                             ];
                         } else {
                             // APA 7 §2.27: heading must end with period even when there is no inline paragraph
@@ -2317,13 +2236,14 @@ export async function generateDocxBuffer(
                         paragraphOptions.indent = {}; // sin sangría primera línea
                         const kw = effectiveBlock.metadata?.keywords;
                         const kwStr = Array.isArray(kw) ? kw.join(', ') : (typeof kw === 'string' ? kw : '');
+                        const abstractLabel = resolvePresentationLabel(effectiveBlock, presentationContext, 'abstract', { includeMetadataLabel: true });
+                        const keywordsLabel = resolvePresentationLabel(effectiveBlock, presentationContext, 'keywords');
                         if (isIeee) {
-                            const abstractLabel = effectiveBlock.metadata?.label || 'Abstract';
                             const paragraphs = [
                                 new Paragraph({
                                     children: [
-                                        new TextRun({ text: `${abstractLabel}-`, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' }),
-                                        new TextRun({ text: ` ${text}`, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                        ...(abstractLabel ? [new TextRun({ text: `${abstractLabel} `, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })] : []),
+                                        new TextRun({ text, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
                                     ],
                                     alignment: AlignmentType.JUSTIFIED,
                                     spacing: bodySpacing,
@@ -2332,8 +2252,8 @@ export async function generateDocxBuffer(
                             if (kwStr) {
                                 paragraphs.push(new Paragraph({
                                     children: [
-                                        new TextRun({ text: 'Index Terms-', font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' }),
-                                        new TextRun({ text: ` ${kwStr}`, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                        ...(keywordsLabel ? [new TextRun({ text: `${keywordsLabel} `, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })] : []),
+                                        new TextRun({ text: kwStr, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
                                     ],
                                     alignment: AlignmentType.JUSTIFIED,
                                     spacing: bodySpacing,
@@ -2343,18 +2263,18 @@ export async function generateDocxBuffer(
                         }
                         const keywordsParagraph = kwStr ? new Paragraph({
                             children: [
-                                new TextRun({ text: effectiveBlock.metadata?.keywordsLabel || (docLang === 'en' ? 'Keywords:' : 'Palabras clave:'), font: 'Times New Roman', size: bodyRunSize, italics: true, color: '000000' }),
-                                new TextRun({ text: ' ' + kwStr, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                ...(keywordsLabel ? [new TextRun({ text: `${keywordsLabel} `, font: 'Times New Roman', size: bodyRunSize, italics: true, color: '000000' })] : []),
+                                new TextRun({ text: kwStr, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
                             ],
                             spacing: bodySpacing,
                             indent: { firstLine: 720 },
                         }) : null;
                         return [
-                            new Paragraph({
-                                children: [new TextRun({ text: effectiveBlock.metadata?.label || (docLang === 'en' ? 'Abstract' : 'Resumen'), font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })],
+                            ...(abstractLabel ? [new Paragraph({
+                                children: [new TextRun({ text: abstractLabel, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })],
                                 alignment: AlignmentType.CENTER,
                                 spacing: bodySpacing,
-                            }),
+                            })] : []),
                             new Paragraph(paragraphOptions),
                             ...(keywordsParagraph ? [keywordsParagraph] : []),
                         ];
@@ -2366,7 +2286,7 @@ export async function generateDocxBuffer(
                         // Prepend bullet character
                         paragraphOptions.children = [
                             new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
-                            ...parseMarkdownAndCitationRuns(text, tagMap, baseRunProps)
+                            ...parseMarkdownAndCitationRuns(text, tagMap, baseRunProps, wordCitationLcid)
                         ];
                         break;
                     case 'Equation': {
@@ -2435,15 +2355,19 @@ export async function generateDocxBuffer(
         if (docXmlFile) {
             zip.file('word/document.xml', injectIeeeTwoColumnSections(await docXmlFile.async('string')));
         }
+        await applyWordDocumentLocale(zip, wordDocumentLocale);
         if (needsLosslessCustomState) {
             await attachEmbeddedEditorState(zip, { blocks, comments: docComments || [] });
         }
         return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
     }
     if ((citationStyle !== 'apa7' || !references || references.length === 0) && !hasToc && !hasTof && !hasTot && !hasEquations && !hasTables && !hasFigures) {
-        if (needsLosslessCustomState) {
+        if (needsLosslessCustomState || wordDocumentLocale) {
             const zip = await JSZip.loadAsync(rawBuffer);
-            await attachEmbeddedEditorState(zip, { blocks, comments: docComments || [] });
+            await applyWordDocumentLocale(zip, wordDocumentLocale);
+            if (needsLosslessCustomState) {
+                await attachEmbeddedEditorState(zip, { blocks, comments: docComments || [] });
+            }
             return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
         }
         return rawBuffer;
@@ -2451,6 +2375,7 @@ export async function generateDocxBuffer(
 
     // Inject Bibliography XML and/or TOC field using JSZip
     const zip = await JSZip.loadAsync(rawBuffer);
+    await applyWordDocumentLocale(zip, wordDocumentLocale);
 
     // 1. Build b:Sources XML (bibliography)
     const root = create({ version: '1.0', encoding: 'UTF-8', standalone: true })
@@ -2467,9 +2392,9 @@ export async function generateDocxBuffer(
         const sourceType = normalizeSourceType(ref);
         const source = root.ele('b:Source');
         source.ele('b:Tag').txt(tag).up()
-            .ele('b:SourceType').txt(sourceType).up()
-            .ele('b:LCID').txt(WORD_CITATION_LCID).up()
-            .ele('b:RefOrder').txt(String(index + 1)).up();
+            .ele('b:SourceType').txt(sourceType).up();
+        if (wordCitationLcid) source.ele('b:LCID').txt(wordCitationLcid).up();
+        source.ele('b:RefOrder').txt(String(index + 1)).up();
 
         if (ref.author) {
             const authorRoleByType: Record<string, string> = {
@@ -2496,37 +2421,26 @@ export async function generateDocxBuffer(
 
         if (ref.title) source.ele('b:Title').txt(String(ref.title)).up();
         if (ref.year) source.ele('b:Year').txt(String(ref.year)).up();
-        
-        // APA 7: Publisher and SiteName mapping logic.
+
         const pub = ref.publisher?.trim() || '';
         const site = ref.siteName?.trim() || '';
-        
+
         if (sourceType === 'InternetSite' || sourceType === 'DocumentFromInternetSite') {
-            // For web sources, Word's APA 7 XSL uses InternetSiteTitle for the "Website Name".
-            // If b:Publisher is also provided, Word often prepends it to the URL with a colon (Publisher: URL).
-            // To avoid duplication, we exclusively use InternetSiteTitle for these types.
             if (site) {
                 source.ele('b:InternetSiteTitle').txt(site).up();
             } else if (pub) {
                 source.ele('b:InternetSiteTitle').txt(pub).up();
             }
         } else {
-            // For Books, Reports, etc., b:Publisher is the expected authoritative field.
             if (pub) {
                 source.ele('b:Publisher').txt(pub).up();
             } else if (site) {
                 source.ele('b:Publisher').txt(site).up();
             }
         }
-        
-        // CRITICAL: Omit b:City for APA 7 to avoid "City: Publisher" regression
-        // if (ref.city) source.ele('b:City').txt(String(ref.city)).up();
 
         if (ref.edition) {
-            // Some Word versions are picky about non-numeric edition strings in b:Edition.
-            // We strip the trailing "ed." or "ª" if present for the XML field ONLY (Word adds its own formatting).
-            const cleanEd = String(ref.edition).replace(/\.*[ªºª]?\s*(?:ed|edicion|edición|edn)\.?$/i, '').trim();
-            source.ele('b:Edition').txt(cleanEd).up();
+            source.ele('b:Edition').txt(String(ref.edition).trim()).up();
         }
         if (ref.journal) source.ele('b:JournalName').txt(String(ref.journal)).up();
         if (ref.volume) source.ele('b:Volume').txt(String(ref.volume)).up();
@@ -2666,13 +2580,19 @@ export async function generateDocxBuffer(
             `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`;
         const FIELD_END_PARA = `<w:p><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:fldChar w:fldCharType="end"/></w:r></w:p>`;
 
-        // Match the "Referencias" heading paragraph that immediately precedes the bibliography block.
-        // We need to include it inside the outer docPartGallery SDT (as Word does).
-        // All [\s\S]*? segments use (?:(?!<\/w:p>)[\s\S])*? to prevent crossing paragraph boundaries
-        const HEADING_RE = /(<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Heading1"\s*\/>(?:(?!<\/w:p>)[\s\S])*?<w:t[^>]*>Referencias<\/w:t>(?:(?!<\/w:p>)[\s\S])*?<\/w:p>\s*)((?:<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Bibliography"\s*\/>[\s\S]*?<\/w:p>\s*)+)/g;
+        // Include a heading only when the JSON explicitly identifies it as a
+        // bibliography heading; never infer that role from translated words.
+        const referenceHeading = blocks.find(isReferenceHeadingBlock);
+        const referenceHeadingText = typeof referenceHeading?.text === 'string'
+            ? escapeWordXml(referenceHeading.text.trim())
+            : '';
+        const escapedReferenceHeadingText = referenceHeadingText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const HEADING_RE = referenceHeadingText
+            ? new RegExp(`(<w:p[ >](?:(?!<\\/w:p>)[\\s\\S])*?<w:pStyle w:val="Heading1"\\s*\\/>(?:(?!<\\/w:p>)[\\s\\S])*?<w:t[^>]*>${escapedReferenceHeadingText}<\\/w:t>(?:(?!<\\/w:p>)[\\s\\S])*?<\\/w:p>\\s*)((?:<w:p[ >](?:(?!<\\/w:p>)[\\s\\S])*?<w:pStyle w:val="Bibliography"\\s*\\/>[\\s\\S]*?<\\/w:p>\\s*)+)`, 'g')
+            : null;
 
         let replaced = false;
-        docXml = docXml.replace(HEADING_RE, (_, headingPara, biblioParas) => {
+        if (HEADING_RE) docXml = docXml.replace(HEADING_RE, (_, headingPara, biblioParas) => {
             replaced = true;
             const withBegin = biblioParas.replace('</w:pPr>', '</w:pPr>' + FIELD_BEGIN);
             const innerSdt = [
@@ -2697,7 +2617,8 @@ export async function generateDocxBuffer(
             ].join('');
         });
 
-        // Fallback: if heading not found (e.g. document has no "Referencias" heading), wrap only the bib block
+        // Fallback: if no explicitly declared bibliography heading was found,
+        // wrap only the bibliography block.
         if (!replaced) {
             docXml = docXml.replace(BIBLIO_BLOCK_RE, (biblioParas) => {
                 const withBegin = biblioParas.replace('</w:pPr>', '</w:pPr>' + FIELD_BEGIN);
@@ -2716,19 +2637,34 @@ export async function generateDocxBuffer(
 
         // 8. Replace TOC placeholder with Word TOC field (dirty=true → Word updates on open)
         if (hasToc) {
-            const tocXml = buildTocFieldXml(docLang);
+            const tocBlock = blocks.find((block: any) => block?.type === 'TableOfContents');
+            const tocXml = buildTocFieldXml({
+                locale: resolvePresentationLocale(tocBlock, presentationContext),
+                title: resolveNavigationTitle(tocBlock, presentationContext, 'tableOfContents'),
+                instruction: resolveNavigationInstruction(tocBlock, 'tableOfContents'),
+            });
             docXml = replacePlaceholderParagraph(docXml, TOC_PLACEHOLDER, tocXml);
         }
 
         // 8b. Replace TOF placeholder with Word Table of Figures field
         if (hasTof) {
-            const tofXml = buildTofFieldXml(docLang);
+            const tofBlock = blocks.find((block: any) => block?.type === 'TableOfFigures');
+            const tofXml = buildTofFieldXml({
+                locale: resolvePresentationLocale(tofBlock, presentationContext),
+                title: resolveNavigationTitle(tofBlock, presentationContext, 'tableOfFigures'),
+                instruction: resolveNavigationInstruction(tofBlock, 'tableOfFigures'),
+            });
             docXml = replacePlaceholderParagraph(docXml, TOF_PLACEHOLDER, tofXml);
         }
 
         // 8c. Replace table-list placeholder with Word caption TOC for tables/cuadros
         if (hasTot) {
-            const totXml = buildTotFieldXml(docLang);
+            const totBlock = blocks.find((block: any) => block?.type === 'TableOfTables');
+            const totXml = buildTotFieldXml({
+                locale: resolvePresentationLocale(totBlock, presentationContext),
+                title: resolveNavigationTitle(totBlock, presentationContext, 'tableOfTables'),
+                instruction: resolveNavigationInstruction(totBlock, 'tableOfTables'),
+            });
             docXml = replacePlaceholderParagraph(docXml, TOT_PLACEHOLDER, totXml);
         }
 

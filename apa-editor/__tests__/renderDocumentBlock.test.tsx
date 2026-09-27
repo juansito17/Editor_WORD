@@ -40,7 +40,11 @@ describe('renderDocumentBlock', () => {
     const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
     const blocks = [
       { type: 'TableOfTables', text: 'Lista de cuadros' },
-      { type: 'Table', text: '| A | B |\n|---|---|\n| 1 | 2 |', metadata: { title: 'Maquinaria y equipo' } },
+      {
+        type: 'Table',
+        text: '| A | B |\n|---|---|\n| 1 | 2 |',
+        metadata: { presentation: { caption: { label: 'Tabla', number: 'auto', title: 'Maquinaria y equipo' } } },
+      },
     ];
 
     const rendered = renderDocumentBlock({

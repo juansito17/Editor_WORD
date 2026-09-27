@@ -51,7 +51,7 @@ function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: Cita
         web_search: [
             'Busca fuentes reales, datos actualizados o informacion factual para sostener contenido nuevo en IEEE.',
             'Usala cuando el usuario pida fuentes reales, datos recientes o evidencia externa.',
-            'Si el modelo decide usar los resultados en un documento IEEE, aplícalos como citas numéricas [n] y referencias numeradas en References.',
+            'Si el modelo decide usar los resultados en un documento IEEE, aplícalos como citas numéricas [n] y referencias numeradas; declara cualquier encabezado bibliográfico literal en JSON.',
             'No equivale a validar una referencia existente; para leer contenido real de una fuente concreta usa verify_reference_content_APA7 o fetch_batch_references.',
         ].join(' '),
         check_link_connectivity: [
@@ -76,7 +76,7 @@ function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: Cita
         ].join(' '),
         correct_references: [
             'Corrige o actualiza la lista final de referencias EXISTENTES en estilo IEEE sin tocar el resto del documento.',
-            'Al corregir referencias explícitamente declaradas, conserva evidencia disponible y aplica numeración [n], encabezado References y orden por primera aparición cuando corresponda.',
+            'Al corregir referencias explícitamente declaradas, conserva evidencia disponible y aplica numeración [n] y orden por primera aparición cuando corresponda; no impongas el texto del encabezado bibliográfico.',
             'No la uses para redactar contenido nuevo; si el modelo decide insertar una fuente, el editor principal puede usar cualquier tipo visual y declarar el rol bibliográfico explícitamente.',
         ].join(' '),
         verify_reference_content_APA7: [
@@ -93,7 +93,7 @@ function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: Cita
 
     return ieeeDescriptions[tool.name] ?? [
         tool.description,
-        'En IEEE, respeta citas numericas [n], referencias numeradas bajo References y orden por primera aparicion cuando aplique.',
+        'En IEEE, respeta citas numericas [n], referencias numeradas y orden por primera aparicion cuando aplique; la etiqueta bibliográfica se decide y declara en JSON.',
     ].join(' ');
 }
 

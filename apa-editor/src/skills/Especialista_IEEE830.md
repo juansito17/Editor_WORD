@@ -24,9 +24,14 @@ No añadas, elimines, muevas ni renombres secciones por esta guía. Señala una 
 ## Calidad de los requisitos
 
 - Al evaluar un requisito, comprueba si tiene identificador estable, una sola obligación, redacción inequívoca y criterio de aceptación verificable.
-- Preferir “El sistema deberá…” con actor, condición, acción y resultado observable; evitar “fácil”, “rápido”, “adecuado” o “etc.” sin umbral medible.
+- Usa una obligación modal inequívoca en la lengua elegida por el documento, con actor, condición, acción y resultado observable; evita términos vagos como “fácil”, “rápido”, “adecuado” o equivalentes sin umbral medible.
 - Separar requisitos funcionales, no funcionales, interfaces, restricciones y reglas de negocio.
 - Revisar consistencia, completitud, factibilidad, prioridad y trazabilidad entre objetivos, requisitos, casos de uso/pruebas y riesgos.
 - Señalar conflictos, duplicados y referencias a requisitos inexistentes. No convertir requisitos en diseño técnico salvo que se indique.
 
 Devuelve hallazgos concretos y, al editar, operaciones sobre bloques que preserven el contenido válido, el orden y las decisiones semánticas existentes. Usa las capacidades disponibles para el formato activo, sin suponer una plantilla de SRS.
+
+El idioma, script, títulos y etiquetas visibles de la SRS los decide el modelo y
+el usuario. Cuando una decisión necesite llegar a Canvas y Word, exprésala en
+`metadata.documentPresentation` o `metadata.presentation`; no derives
+traducciones o nombres de secciones a partir de `lang`.

@@ -6,6 +6,16 @@ import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { isApaLayoutSuppressed } from '@/lib/formatValidation';
 import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock, stringifySemanticMetadata } from '@/lib/semanticBlockType';
 import {
+  resolveAppendixPresentation,
+  resolveCaptionPresentation,
+  resolveDocumentPresentation,
+  resolveNavigationInstruction,
+  resolveNavigationTitle,
+  resolveNotePresentation,
+  resolvePresentationLabel,
+  resolveReferencePresentationText,
+} from '@/lib/modelPresentation';
+import {
   PAGE_CONTENT_WIDTH,
   paginateBlocksWithHeights,
   parsePipeTableRows,
@@ -30,7 +40,7 @@ const BUILT_IN_BLOCK_TYPES = new Set([
   'Heading', 'SectionHeader', 'Subheading', 'Abstract', 'Keywords',
   'TableOfContents', 'TableOfFigures', 'TableOfTables', 'BlockQuote',
   'AuthorNote', 'Appendix', 'Footnote', 'Endnote', 'Note', 'Unsupported',
-  'Reference', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
+  'Reference', 'ReferenceHeading', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
   'Caption', 'Equation', 'Paragraph', 'Header', 'chart-request',
 ]);
 
@@ -210,19 +220,6 @@ function renderInlineWithDiff(newText: string, oldText: string): React.ReactNode
   );
 }
 
-function toRoman(value: number): string {
-  const numerals: Array<[number, string]> = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
-  let remaining = Math.max(1, Math.trunc(value));
-  let result = '';
-  for (const [amount, numeral] of numerals) {
-    while (remaining >= amount) {
-      result += numeral;
-      remaining -= amount;
-    }
-  }
-  return result;
-}
-
 export function renderDocumentBlock({
   block,
   index,
@@ -236,6 +233,7 @@ export function renderDocumentBlock({
 }: RenderDocumentBlockArgs): React.ReactNode {
   const isIeee = citationStyle === 'ieee';
   const isProfessionalApa = !isIeee && apaPaperType === 'professional';
+  const presentationContext = resolveDocumentPresentation(allBlocks);
   const ri = (text: string) =>
     diffPrevText !== undefined ? renderInlineWithDiff(text, diffPrevText) : renderInline(text);
 
@@ -323,7 +321,7 @@ export function renderDocumentBlock({
       const authorNoteLabel = String(
         metadata.authorNoteLabel
         ?? metadata.author_note_label
-        ?? (metadata.lang === 'en' ? 'Author Note' : 'Nota del autor'),
+        ?? resolvePresentationLabel(block, presentationContext, 'authorNote'),
       ).trim();
       if (isIeee) {
         return (
@@ -371,7 +369,7 @@ export function renderDocumentBlock({
             authorNote ? (
               <>
                 <p style={{ ...base, textAlign: 'center' }}>&nbsp;</p>
-                <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{authorNoteLabel}</p>
+                {authorNoteLabel ? <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>{authorNoteLabel}</p> : null}
                 <p style={{ ...base, textAlign: 'left', textIndent: '0.5in', whiteSpace: 'pre-line' }}>
                   {authorNote}
                 </p>
@@ -400,6 +398,7 @@ export function renderDocumentBlock({
     }
     case 'Title':
     case 'Heading1':
+    case 'ReferenceHeading':
       return (
         <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: isIeee ? 'left' : 'center' }}>
           {ri(block.text)}
@@ -459,6 +458,8 @@ export function renderDocumentBlock({
     }
     case 'Abstract': {
       const keywords = block.metadata?.keywords;
+      const abstractLabel = resolvePresentationLabel(block, presentationContext, 'abstract', { includeMetadataLabel: true });
+      const keywordsLabel = resolvePresentationLabel(block, presentationContext, 'keywords');
       const keywordString = Array.isArray(keywords)
         ? keywords.join(', ')
         : typeof keywords === 'string'
@@ -469,27 +470,25 @@ export function renderDocumentBlock({
           {isIeee ? (
             <>
               <p style={{ ...base, textAlign: 'justify' }}>
-                <strong>{block.metadata?.label || 'Abstract'}-</strong> {ri(block.text)}
+                {abstractLabel ? <><strong>{abstractLabel}</strong>{' '}</> : null}{ri(block.text)}
               </p>
               {!block._isContinuation && keywordString && (
                 <p style={{ ...base, textAlign: 'justify' }}>
-                  <strong>Index Terms-</strong> {keywordString}
+                  {keywordsLabel ? <><strong>{keywordsLabel}</strong>{' '}</> : null}{keywordString}
                 </p>
               )}
             </>
           ) : (
             <>
-          {!block._isContinuation && (
+          {!block._isContinuation && abstractLabel && (
             <p style={{ ...base, fontWeight: 'bold', textAlign: 'center' }}>
-              {block.metadata?.label || 'Resumen'}
+              {abstractLabel}
             </p>
           )}
           <p style={{ ...base, textAlign: 'left', textIndent: 0 }}>{ri(block.text)}</p>
           {!block._isContinuation && keywordString && (
             <p style={{ ...base, textAlign: 'left', textIndent: 0 }}>
-              <em>
-                <strong>Palabras clave:</strong>
-              </em>{' '}
+              {keywordsLabel ? <><em><strong>{keywordsLabel}</strong></em>{' '}</> : null}
               {keywordString}
             </p>
           )}
@@ -499,8 +498,8 @@ export function renderDocumentBlock({
       );
     }
     case 'TableOfContents': {
-      const tocLabel =
-        block.text || (block.metadata?.lang === 'en' ? 'Table of Contents' : 'Tabla de contenido');
+      const tocLabel = resolveNavigationTitle(block, presentationContext, 'tableOfContents');
+      const tocInstruction = resolveNavigationInstruction(block, 'tableOfContents');
       const headingTypes = ['Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'];
       const tocEntries = allBlocks
         .map((entry, entryIdx) => ({ block: entry, idx: entryIdx }))
@@ -525,7 +524,7 @@ export function renderDocumentBlock({
 
       return (
         <div key={index} style={{ width: '100%' }}>
-          <p
+          {tocLabel ? <p
             style={{
               ...base,
               fontWeight: 'bold',
@@ -535,12 +534,12 @@ export function renderDocumentBlock({
             }}
           >
             {tocLabel}
-          </p>
-          {tocEntries.length === 0 ? (
+          </p> : null}
+          {tocEntries.length === 0 && tocInstruction ? (
             <p style={{ ...base, textIndent: 0, color: '#6b7280', fontStyle: 'italic' }}>
-              [Agrega títulos al documento para generar la tabla de contenido]
+              {tocInstruction}
             </p>
-          ) : (
+          ) : tocEntries.length > 0 ? (
             tocEntries.map(({ block: entry, idx: entryIdx }, entryIndex) => {
               const pageNum = blockToPage[entryIdx];
               const leftPad = indentPx[entry.type] ?? 0;
@@ -593,13 +592,13 @@ export function renderDocumentBlock({
                 </div>
               );
             })
-          )}
+          ) : null}
         </div>
       );
     }
     case 'TableOfFigures': {
-      const tofLabel =
-        block.text || (block.metadata?.lang === 'en' ? 'Table of Figures' : 'Tabla de ilustraciones');
+      const tofLabel = resolveNavigationTitle(block, presentationContext, 'tableOfFigures');
+      const tofInstruction = resolveNavigationInstruction(block, 'tableOfFigures');
       const figureEntries = allBlocks
         .map((entry, entryIdx) => ({ block: entry, idx: entryIdx }))
         .filter(({ block: entry }) => entry?.type === 'Figure');
@@ -615,7 +614,7 @@ export function renderDocumentBlock({
 
       return (
         <div key={index} style={{ width: '100%' }}>
-          <p
+          {tofLabel ? <p
             style={{
               ...base,
               fontWeight: 'bold',
@@ -625,117 +624,15 @@ export function renderDocumentBlock({
             }}
           >
             {tofLabel}
-          </p>
-          {figureEntries.length === 0 ? (
+          </p> : null}
+          {figureEntries.length === 0 && tofInstruction ? (
             <p style={{ ...base, textIndent: 0, color: '#6b7280', fontStyle: 'italic' }}>
-              [Agrega ilustraciones al documento para generar la tabla]
+              {tofInstruction}
             </p>
-          ) : (
+          ) : figureEntries.length > 0 ? (
             figureEntries.map(({ block: entry, idx: entryIdx }, entryIndex) => {
               const pageNum = blockToPage[entryIdx];
-              const figTitle = (entry.metadata?.title || entry.text || '').replace(
-                /^(Figura|Figure)\s+\d+[\.:]?\s*/i,
-                '',
-              );
-              const label = block.metadata?.lang === 'en' ? `Figure ${entryIndex + 1}` : `Figura ${entryIndex + 1}`;
-              return (
-                <div
-                  key={entryIndex}
-                  style={{
-                    paddingRight: '28px',
-                    lineHeight: '2',
-                    fontFamily: "'Times New Roman', 'Times', serif",
-                    fontSize: '12pt',
-                    color: '#000',
-                    position: 'relative',
-                  }}
-                >
-                  <div
-                    style={{
-                      position: 'absolute',
-                      bottom: '8px',
-                      left: 0,
-                      right: 0,
-                      borderBottom: '1px dotted #000',
-                      zIndex: 0,
-                    }}
-                  />
-                  <span
-                    style={{
-                      position: 'absolute',
-                      bottom: 0,
-                      right: 0,
-                      zIndex: 2,
-                      background: 'white',
-                      paddingLeft: '4px',
-                      lineHeight: '2',
-                    }}
-                  >
-                    {pageNum ?? '•'}
-                  </span>
-                  <span
-                    style={{
-                      position: 'relative',
-                      zIndex: 1,
-                      background: 'white',
-                      paddingRight: '2px',
-                    }}
-                  >
-                    <strong>{label}</strong>
-                    {figTitle ? (
-                      <>
-                        . <em>{figTitle}</em>
-                      </>
-                    ) : null}
-                  </span>
-                </div>
-              );
-            })
-          )}
-        </div>
-      );
-    }
-    case 'TableOfTables': {
-      const tableListLabel =
-        block.text || (block.metadata?.lang === 'en' ? 'List of Tables' : 'Lista de cuadros');
-      const tableEntries = allBlocks
-        .map((entry, entryIdx) => ({ block: entry, idx: entryIdx }))
-        .filter(({ block: entry }) =>
-          entry?.type === 'Table' ||
-          (entry?.type === 'Paragraph' && parsePipeTableRows(String(entry?.text ?? ''))),
-        );
-
-      const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
-      const blockToPage: Record<number, number> = {};
-      pages.forEach((pageBlocks, pageIndex) => {
-        pageBlocks.forEach(pageBlock => {
-          const globalIdx = allBlocks.indexOf(pageBlock);
-          if (globalIdx >= 0) blockToPage[globalIdx] = pageIndex + 1;
-        });
-      });
-
-      return (
-        <div key={index} style={{ width: '100%' }}>
-          <p
-            style={{
-              ...base,
-              fontWeight: 'bold',
-              textAlign: 'center',
-              textIndent: 0,
-              marginBottom: '4px',
-            }}
-          >
-            {tableListLabel}
-          </p>
-          {tableEntries.length === 0 ? (
-            <p style={{ ...base, textIndent: 0, color: '#6b7280', fontStyle: 'italic' }}>
-              [Agrega cuadros o tablas al documento para generar la lista]
-            </p>
-          ) : (
-            tableEntries.map(({ block: entry, idx: entryIdx }, entryIndex) => {
-              const pageNum = blockToPage[entryIdx];
-              const tableTitle = String(entry.metadata?.title || '').trim();
-              const label = block.metadata?.lang === 'en' ? `Table ${entryIndex + 1}` : `Tabla ${entryIndex + 1}`;
+              const caption = resolveCaptionPresentation(entry, presentationContext, 'figure', entryIndex + 1);
               return (
                 <div
                   key={entryIndex}
@@ -779,17 +676,106 @@ export function renderDocumentBlock({
                       paddingRight: '2px',
                     }}
                   >
-                    <strong>{label}</strong>
-                    {tableTitle ? (
-                      <>
-                        . <em>{tableTitle}</em>
-                      </>
-                    ) : null}
+                    {caption.text ? <strong>{caption.text}</strong> : null}
+                    {caption.title ? <>{caption.text ? ' ' : ''}<em>{caption.title}</em></> : null}
                   </span>
                 </div>
               );
             })
-          )}
+          ) : null}
+        </div>
+      );
+    }
+    case 'TableOfTables': {
+      const tableListLabel = resolveNavigationTitle(block, presentationContext, 'tableOfTables');
+      const tableListInstruction = resolveNavigationInstruction(block, 'tableOfTables');
+      const tableEntries = allBlocks
+        .map((entry, entryIdx) => ({ block: entry, idx: entryIdx }))
+        .filter(({ block: entry }) =>
+          entry?.type === 'Table' ||
+          (entry?.type === 'Paragraph' && parsePipeTableRows(String(entry?.text ?? ''))),
+        );
+
+      const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
+      const blockToPage: Record<number, number> = {};
+      pages.forEach((pageBlocks, pageIndex) => {
+        pageBlocks.forEach(pageBlock => {
+          const globalIdx = allBlocks.indexOf(pageBlock);
+          if (globalIdx >= 0) blockToPage[globalIdx] = pageIndex + 1;
+        });
+      });
+
+      return (
+        <div key={index} style={{ width: '100%' }}>
+          {tableListLabel ? <p
+            style={{
+              ...base,
+              fontWeight: 'bold',
+              textAlign: 'center',
+              textIndent: 0,
+              marginBottom: '4px',
+            }}
+          >
+            {tableListLabel}
+          </p> : null}
+          {tableEntries.length === 0 && tableListInstruction ? (
+            <p style={{ ...base, textIndent: 0, color: '#6b7280', fontStyle: 'italic' }}>
+              {tableListInstruction}
+            </p>
+          ) : tableEntries.length > 0 ? (
+            tableEntries.map(({ block: entry, idx: entryIdx }, entryIndex) => {
+              const pageNum = blockToPage[entryIdx];
+              const caption = resolveCaptionPresentation(entry, presentationContext, 'table', entryIndex + 1);
+              return (
+                <div
+                  key={entryIndex}
+                  style={{
+                    paddingRight: '28px',
+                    lineHeight: '2',
+                    fontFamily: "'Times New Roman', 'Times', serif",
+                    fontSize: '12pt',
+                    color: '#000',
+                    position: 'relative',
+                  }}
+                >
+                  <div
+                    style={{
+                      position: 'absolute',
+                      bottom: '8px',
+                      left: 0,
+                      right: 0,
+                      borderBottom: '1px dotted #000',
+                      zIndex: 0,
+                    }}
+                  />
+                  <span
+                    style={{
+                      position: 'absolute',
+                      bottom: 0,
+                      right: 0,
+                      zIndex: 2,
+                      background: 'white',
+                      paddingLeft: '4px',
+                      lineHeight: '2',
+                    }}
+                  >
+                    {pageNum ?? ''}
+                  </span>
+                  <span
+                    style={{
+                      position: 'relative',
+                      zIndex: 1,
+                      background: 'white',
+                      paddingRight: '2px',
+                    }}
+                  >
+                    {caption.text ? <strong>{caption.text}</strong> : null}
+                    {caption.title ? <>{caption.text ? ' ' : ''}<em>{caption.title}</em></> : null}
+                  </span>
+                </div>
+              );
+            })
+          ) : null}
         </div>
       );
     }
@@ -799,47 +785,47 @@ export function renderDocumentBlock({
           {ri(block.text)}
         </p>
       );
-    case 'AuthorNote':
+    case 'AuthorNote': {
+      const authorNoteLabel = resolvePresentationLabel(block, presentationContext, 'authorNote', { includeMetadataLabel: true });
       return (
         <p key={index} style={{ ...base, textIndent: 0, textAlign: 'left' }}>
-          <strong>{block.metadata?.label || (isIeee ? 'Author Information' : 'Nota del autor')}</strong>{block.text ? ` ${block.text}` : ''}
+          {authorNoteLabel ? <><strong>{authorNoteLabel}</strong>{block.text ? ' ' : ''}</> : null}{block.text}
         </p>
       );
-    case 'Keywords':
+    }
+    case 'Keywords': {
+      const keywordsLabel = resolvePresentationLabel(block, presentationContext, 'keywords', { includeMetadataLabel: true });
       return (
         <p key={index} style={{ ...base, textIndent: 0 }}>
-          <em><strong>{block.metadata?.label || (isIeee ? 'Index Terms-' : 'Palabras clave:')}</strong></em>{' '}
+          {keywordsLabel ? <><em><strong>{keywordsLabel}</strong></em>{' '}</> : null}
           {ri(block.text || (Array.isArray(block.metadata?.keywords) ? block.metadata.keywords.join(', ') : String(block.metadata?.keywords || '')))}
         </p>
       );
+    }
     case 'Appendix':
       {
         const appendixOrdinal = allBlocks
           .slice(0, index + 1)
           .filter(candidate => candidate?.type === 'Appendix').length;
-        const appendixCount = allBlocks.filter(candidate => candidate?.type === 'Appendix').length;
-        const appendixBaseLabel = isIeee || block.metadata?.lang === 'en' ? 'Appendix' : 'Apéndice';
-        const generatedAppendixLabel = appendixCount > 1
-          ? `${appendixBaseLabel} ${String.fromCharCode(64 + appendixOrdinal)}`
-          : appendixBaseLabel;
-        const appendixLabel = block.metadata?.label || generatedAppendixLabel;
-        const appendixTitle = String(block.metadata?.title ?? '').trim();
+        const appendix = resolveAppendixPresentation(block, presentationContext, appendixOrdinal);
         return (
           <div key={index} style={{ breakBefore: 'page' }}>
-            <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{appendixLabel}</p>
-            {appendixTitle ? <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{appendixTitle}</p> : null}
+            {appendix.text ? <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{appendix.text}</p> : null}
+            {appendix.title ? <p style={{ ...base, fontWeight: 'bold', textAlign: 'center', textIndent: 0 }}>{appendix.title}</p> : null}
             {block.text ? <p style={{ ...base, textAlign: 'left' }}>{ri(block.text)}</p> : null}
           </div>
         );
       }
     case 'Footnote':
     case 'Endnote':
-    case 'Note':
+    case 'Note': {
+      const noteLabel = resolvePresentationLabel(block, presentationContext, 'note', { includeMetadataLabel: true });
       return (
         <p key={index} style={{ ...base, fontSize: isIeee ? '8pt' : '10pt', textIndent: 0 }}>
-          {block.metadata?.label ? <strong>{block.metadata.label} </strong> : null}{ri(block.text)}
+          {noteLabel ? <strong>{noteLabel} </strong> : null}{ri(block.text)}
         </p>
       );
+    }
     case 'Unsupported':
       return (
         <div key={index} style={{ ...base, border: '1px solid #f59e0b', background: '#fffbeb', padding: '8px', textIndent: 0 }}>
@@ -849,24 +835,7 @@ export function renderDocumentBlock({
       );
     case 'Reference': {
       const referenceWarnings = getReferenceCanvasWarnings({ ...(block.metadata ?? {}), text: block.text }, citationStyle);
-      let displayText = block.text ?? '';
-
-      const urlToAppend =
-        block.metadata?.url ||
-        (block.metadata?.doi
-          ? `https://doi.org/${block.metadata.doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')}`
-          : null);
-
-      if (urlToAppend) {
-        const originalText = block._originalText ?? displayText;
-        const cleanOriginal = originalText.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
-        const cleanUrl = urlToAppend.toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
-        const isUrlMissing = !cleanOriginal.includes(cleanUrl);
-
-        if (isUrlMissing && (!block._originalText || block._isContinuation)) {
-          displayText = displayText.replace(/\s*\.?\s*$/, '') + '. ' + urlToAppend;
-        }
-      }
+      const displayText = resolveReferencePresentationText(block);
 
       return (
         <div key={index}>
@@ -944,68 +913,38 @@ export function renderDocumentBlock({
         return filled.filter(value => isNumericPattern.test(value)).length / filled.length >= 0.5;
       });
 
-      const titleCaseAPA = (value: string): string => {
-        const minor = new Set([
-          'a',
-          'an',
-          'the',
-          'and',
-          'but',
-          'or',
-          'nor',
-          'for',
-          'so',
-          'yet',
-          'as',
-          'at',
-          'by',
-          'in',
-          'of',
-          'on',
-          'to',
-          'up',
-          'via',
-          'per',
-        ]);
-        return value.replace(/\S+/g, (word, offset) => {
-          const clean = word.replace(
-            /[^a-zA-Z•]/g,
-            '',
-          );
-          if (offset === 0 || !minor.has(clean.toLowerCase())) {
-            return word.charAt(0).toUpperCase() + word.slice(1);
-          }
-          return word.toLowerCase();
-        });
-      };
-
-      const rawTitle = String(block.metadata?.title ?? '')
-        .replace(/^(Tabla|Table)\s+\d+\s*[.:\-]?\s*/i, '')
-        .replace(/\*\*/g, '')
-        .replace(/\*/g, '')
-        .trim();
-      const displayTitle = rawTitle ? (isIeee ? rawTitle.toUpperCase() : titleCaseAPA(rawTitle)) : '';
-      const tableLabel = isIeee
-        ? `TABLE ${toRoman(tableNum ?? 1)}`
-        : `${block.metadata?.lang === 'en' ? 'Table' : 'Tabla'} ${tableNum ?? 1}`;
+      const tableOrdinal = tableNum ?? allBlocks
+        .slice(0, index + 1)
+        .filter(candidate => candidate?.type === 'Table').length;
+      const caption = resolveCaptionPresentation(block, presentationContext, 'table', tableOrdinal);
+      const note = resolveNotePresentation(block, presentationContext);
       const specificNotes: Array<{ sup: string; text: string }> = Array.isArray(
         block?.metadata?.specificNotes,
       )
         ? block.metadata.specificNotes
         : [];
 
+      const captionPosition = caption.position === 'below' ? 'below' : 'above';
+      const captionNode = (position: 'above' | 'below') => !block._isContinuation
+        && captionPosition === position
+        && (caption.text || caption.title) ? (
+          <>
+            {caption.text ? (
+              <p style={{ ...base, fontWeight: 'bold', marginBottom: 0, textAlign: isIeee ? 'center' : 'left' }}>
+                {caption.text}
+              </p>
+            ) : null}
+            {caption.title ? (
+              <p style={{ ...base, fontStyle: isIeee ? 'normal' : 'italic', marginBottom: '4pt', textAlign: isIeee ? 'center' : 'left' }}>
+                {renderInline(caption.title)}
+              </p>
+            ) : null}
+          </>
+        ) : null;
+
       return (
         <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
-          {!block._isContinuation && (
-            <p style={{ ...base, fontWeight: 'bold', marginBottom: 0, textAlign: isIeee ? 'center' : 'left' }}>
-              {tableLabel}
-            </p>
-          )}
-          {displayTitle && (
-            <p style={{ ...base, fontStyle: isIeee ? 'normal' : 'italic', marginBottom: '4pt', textAlign: isIeee ? 'center' : 'left' }}>
-              {renderInline(displayTitle)}
-            </p>
-          )}
+          {captionNode('above')}
           <table
             style={{
               width: '100%',
@@ -1059,16 +998,11 @@ export function renderDocumentBlock({
               ))}
             </tbody>
           </table>
-          {block?.metadata?.note && (
+          {captionNode('below')}
+          {note.text && (
             <p style={{ ...base, marginTop: '4pt' }}>
-              {isIeee ? 'Note: ' : <><em>Nota.</em>{' '}</>}
-              {renderInline(
-                String(block.metadata.note)
-                  .replace(/^(Nota|Note)\.?\s*/i, '')
-                  .replace(/\*\*/g, '')
-                  .replace(/\*/g, '')
-                  .trim(),
-              )}
+              {note.label ? <>{isIeee ? <strong>{note.label}</strong> : <em>{note.label}</em>}{' '}</> : null}
+              {renderInline(note.text)}
             </p>
           )}
           {specificNotes.map((specificNote, noteIndex) => (
@@ -1076,7 +1010,7 @@ export function renderDocumentBlock({
               key={noteIndex}
               style={{
                 ...base,
-                marginTop: noteIndex === 0 && !block?.metadata?.note ? '4pt' : '0',
+                marginTop: noteIndex === 0 && !note.text ? '4pt' : '0',
               }}
             >
               <sup>
@@ -1089,6 +1023,9 @@ export function renderDocumentBlock({
       );
     }
     case 'chart-request':
+      {
+        const statusText = String(block.metadata?.presentation?.statusText ?? block.metadata?.statusText ?? '').trim();
+        if (!statusText) return null;
       return (
         <div
           key={index}
@@ -1102,27 +1039,33 @@ export function renderDocumentBlock({
             fontStyle: 'italic',
           }}
         >
-          • Generando gráfica con Python/matplotlib•
+          {statusText}
         </div>
       );
+      }
     case 'Figure': {
       const metadata = block.metadata || {};
-      const isErrorFigure =
-        metadata.src == null &&
-        typeof metadata.note === 'string' &&
-        metadata.note.startsWith('Error al generar');
+      const figureOrdinal = figureNum ?? allBlocks
+        .slice(0, index + 1)
+        .filter(candidate => candidate?.type === 'Figure').length;
+      const caption = resolveCaptionPresentation(block, presentationContext, 'figure', figureOrdinal);
+      const note = resolveNotePresentation(block, presentationContext);
+      const errorText = String(metadata.error ?? metadata.presentation?.errorText ?? '').trim();
+      const isErrorFigure = metadata.src == null && Boolean(errorText);
+      const captionPosition = caption.position === 'below' ? 'below' : 'above';
+      const captionNode = (position: 'above' | 'below') => captionPosition === position && (caption.text || caption.title) ? (
+        <>
+          {caption.text ? <p style={{ ...base, fontWeight: 'bold', textAlign: isIeee ? 'center' : 'left' }}>{caption.text}</p> : null}
+          {caption.title ? <p style={{ ...base, fontStyle: isIeee ? 'normal' : 'italic', textAlign: isIeee ? 'center' : 'left' }}>{caption.title}</p> : null}
+        </>
+      ) : null;
       return (
         <div key={index} style={{ ...base, textIndent: 0, marginTop: '12pt', marginBottom: '6pt' }}>
-          {!isIeee && figureNum != null && <p style={{ ...base, fontWeight: 'bold' }}>{metadata.lang === 'en' ? 'Figure' : 'Figura'} {figureNum}</p>}
-          {!isIeee && metadata.title && (
-            <p style={{ ...base, fontStyle: 'italic' }}>
-              {String(metadata.title).replace(/^Figura\s+\d+[\.:]?\s*/i, '').trim()}
-            </p>
-          )}
+          {captionNode('above')}
           {metadata.src ? (
             <Image
               src={metadata.src}
-              alt={metadata.title || 'Figura'}
+              alt={String(metadata.altText ?? caption.title ?? '')}
               width={PAGE_CONTENT_WIDTH}
               height={351}
               unoptimized
@@ -1137,21 +1080,13 @@ export function renderDocumentBlock({
               }}
             />
           ) : isErrorFigure ? (
-            <p style={{ ...base, textAlign: 'center', color: '#ef4444' }}>{metadata.note}</p>
-          ) : (
-            <p style={{ ...base, textAlign: 'center', color: '#9ca3af', fontStyle: 'italic' }}>
-              [Imagen no disponible]
-            </p>
-          )}
-          {metadata.note && !isErrorFigure && (
+            <p style={{ ...base, textAlign: 'center', color: '#ef4444' }}>{errorText}</p>
+          ) : null}
+          {captionNode('below')}
+          {note.text && !isErrorFigure && (
             <p style={{ ...base }}>
-              {isIeee ? 'Note: ' : <><em>Nota.</em> </>}
-              {renderInline(String(metadata.note).replace(/^(Nota|Note)\.?\s*/i, ''))}
-            </p>
-          )}
-          {isIeee && metadata.title && figureNum != null && (
-            <p style={{ ...base, textAlign: 'center' }}>
-              Fig. {figureNum}. {String(metadata.title).replace(/^(Figura|Figure|Fig\.)\s+\d+[\.:]?\s*/i, '').trim()}
+              {note.label ? <>{isIeee ? <strong>{note.label}</strong> : <em>{note.label}</em>}{' '}</> : null}
+              {renderInline(note.text)}
             </p>
           )}
         </div>

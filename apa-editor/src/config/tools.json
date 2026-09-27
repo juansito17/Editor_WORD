@@ -301,7 +301,10 @@
                                 "properties": {
                                     "type": { "type": "string" },
                                     "text": { "type": "string" },
-                                    "metadata": { "type": "object" }
+                                    "metadata": {
+                                        "type": "object",
+                                        "description": "Metadatos libres declarados por el modelo. Para presentación multilingüe usa documentPresentation (global) o presentation (por bloque): locale BCP-47, labels, numbering, word:{citationLcid:\"…\",documentLocale:\"…\"} y caption/note/títulos literales. Ejemplo Table/Figure: presentation:{caption:{label:\"Tableau\",number:\"auto\",title:\"…\",text:\"…\",tocEntry:\"…\",position:\"above\"},note:{label:\"Note.\",text:\"…\"}}. Canvas y Word preservan Unicode y no traducen ni infieren etiquetas por lang; locale/documentLocale se transfieren a Word sin una lista cerrada de idiomas y, si no declaras citationLcid, Word no recibe un LCID impuesto."
+                                    }
                                 }
                             },
                             "oldText": { "type": "string", "description": "Alias para search (replace_text legacy)" },

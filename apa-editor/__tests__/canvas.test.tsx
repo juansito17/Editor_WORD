@@ -239,10 +239,23 @@ describe('canvas workspace', () => {
   it('renderiza bloques del canvas con reglas visuales IEEE', async () => {
     const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
     const blocks = [
-      { type: 'Abstract', text: 'Summary [1].', metadata: { keywords: ['IEEE', 'canvas'] } },
+      {
+        type: 'Abstract',
+        text: 'Summary [1].',
+        metadata: {
+          keywords: ['IEEE', 'canvas'],
+          documentPresentation: {
+            labels: { abstract: 'Abstract-', keywords: 'Index Terms-' },
+          },
+        },
+      },
       { type: 'Heading1', text: 'Introduction' },
       { type: 'Paragraph', text: 'Body text [1].' },
-      { type: 'Table', text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |', metadata: { title: 'Table 1. Results' } },
+      {
+        type: 'Table',
+        text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |',
+        metadata: { presentation: { caption: { label: 'TABLE', number: 'I', title: 'RESULTS' } } },
+      },
       { type: 'Heading1', text: 'References' },
       { type: 'Reference', text: '[1] A. Author, "Title," Journal, 2024.' },
     ];
@@ -347,7 +360,6 @@ describe('canvas workspace', () => {
         block: {
           type: 'TitlePage',
           metadata: {
-            lang: 'en',
             title: 'Professional Paper',
             author: 'A. Author',
             affiliation: 'Example University',
@@ -355,6 +367,7 @@ describe('canvas workspace', () => {
             instructor: 'Student instructor',
             date: 'Student date',
             authorNote: 'No conflicts of interest.',
+            presentation: { labels: { authorNote: 'Author Note' } },
           },
         },
         index: 0,
@@ -375,10 +388,16 @@ describe('canvas workspace', () => {
   it('mantiene en canvas la numeración de tablas/figuras y los apéndices como Word', async () => {
     const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
     const blocks = [
-      { type: 'Table', text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |' },
+      {
+        type: 'Table',
+        text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |',
+        metadata: {
+          documentPresentation: { labels: { table: 'Tabla', figure: 'Figura' }, numbering: { table: 'auto', figure: 'auto' } },
+        },
+      },
       { type: 'Figure', metadata: {} },
-      { type: 'Appendix', text: 'Datos A' },
-      { type: 'Appendix', text: 'Datos B' },
+      { type: 'Appendix', text: 'Datos A', metadata: { presentation: { appendix: { text: 'Apéndice A' } } } },
+      { type: 'Appendix', text: 'Datos B', metadata: { presentation: { appendix: { text: 'Apéndice B' } } } },
     ];
     const html = renderToStaticMarkup(
       <>{blocks.map((block, index) => renderDocumentBlock({
@@ -396,6 +415,48 @@ describe('canvas workspace', () => {
     expect(html).toContain('Figura 1');
     expect(html).toContain('Apéndice A');
     expect(html).toContain('Apéndice B');
+  });
+
+  it('interpreta etiquetas Unicode decididas por el modelo sin traducirlas', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const blocks = [
+      {
+        type: 'Abstract',
+        text: '本稿の要約です。',
+        metadata: {
+          keywords: ['検証', '相互運用性'],
+          documentPresentation: {
+            locale: 'ja-JP',
+            labels: { abstract: '要旨', keywords: 'キーワード：', table: '表', figure: '図', note: '注.' },
+            numbering: { table: 'auto', figure: 'auto' },
+          },
+        },
+      },
+      {
+        type: 'Table',
+        text: '| 指標 | 値 |\n| --- | --- |\n| 精度 | 95 |',
+        metadata: { presentation: { caption: { title: '評価結果' }, note: { text: 'モデルが選択した注記。' } } },
+      },
+      { type: 'Figure', metadata: { presentation: { caption: { title: '構成' } } } },
+    ];
+    const html = renderToStaticMarkup(
+      <>{blocks.map((block, index) => renderDocumentBlock({
+        block,
+        index,
+        allBlocks: blocks,
+        blockHeights: [],
+        citationStyle: 'apa7',
+      }))}</>,
+    );
+
+    expect(html).toContain('要旨');
+    expect(html).toContain('キーワード：');
+    expect(html).toContain('表 1');
+    expect(html).toContain('図 1');
+    expect(html).toContain('注.');
+    expect(html).toContain('評価結果');
+    expect(html).not.toContain('Tabla');
+    expect(html).not.toContain('Table');
   });
 
   it('conserva una AuthorNote independiente en el cuerpo cuando el modelo no creó TitlePage', async () => {

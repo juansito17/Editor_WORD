@@ -26,18 +26,24 @@ describe('docxGenerator', () => {
     it('exports figure and table lists using Word TC fields', async () => {
         const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
         const blocks = [
-            { type: 'TableOfFigures', text: 'Tabla de ilustraciones' },
+            {
+                type: 'TableOfFigures',
+                text: 'Tabla de ilustraciones',
+                metadata: {
+                    documentPresentation: { labels: { table: 'Tabla', figure: 'Figura' }, numbering: { table: 'auto', figure: 'auto' } },
+                },
+            },
             { type: 'TableOfTables', text: 'Lista de cuadros' },
             { type: 'Heading1', text: 'Resultados' },
             {
                 type: 'Figure',
                 text: '',
-                metadata: { title: 'Figura 1. Punto rojo', src: sampleBase64 },
+                metadata: { src: sampleBase64, presentation: { caption: { title: 'Punto rojo', tocEntry: 'Figura 1. Punto rojo' } } },
             },
             {
                 type: 'Table',
                 text: '| Variable | Valor |\n| --- | --- |\n| Alfa | 1 |',
-                metadata: { title: 'Tabla 1. Datos de prueba' },
+                metadata: { presentation: { caption: { title: 'Datos de prueba', tocEntry: 'Tabla 1. Datos de prueba' } } },
             },
         ];
 
@@ -56,7 +62,7 @@ describe('docxGenerator', () => {
             {
                 type: 'Table',
                 text: '| Variable | Valor |\n| --- | --- |\n| Alfa | 1 |',
-                metadata: { title: 'Tabla 1. Datos de prueba' },
+                metadata: { presentation: { caption: { tocEntry: 'Tabla 1. Datos de prueba' } } },
             },
         ];
 
@@ -235,6 +241,25 @@ describe('docxGenerator', () => {
         expect(documentXml).not.toContain('APASeventhEdition.xsl');
     });
 
+    it('exports an IEEE reference literal from presentation JSON without reconstructing its language', async () => {
+        const buffer = await generateDocxBuffer([
+            { type: 'Paragraph', text: '先行研究を参照する [4]。' },
+            {
+                type: 'Reference',
+                text: '',
+                metadata: {
+                    presentation: { reference: { text: '[4] 田中 太郎『多言語の参考文献』第12巻第3号、10–20頁、2024年。' } },
+                },
+            },
+        ], undefined, { citationStyle: 'ieee' });
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        expect(documentXml).toContain('[4] 田中 太郎『多言語の参考文献』第12巻第3号、10–20頁、2024年。');
+        expect(documentXml).not.toContain('Available:');
+        expect(documentXml).not.toContain('Referencia sin datos.');
+    });
+
     it('preserves the selected IEEE reference order and labels', async () => {
         const blocks = [
             { type: 'Paragraph', text: 'Second source is cited first [2], then the first source [1].' },
@@ -271,12 +296,20 @@ describe('docxGenerator', () => {
     it('should render IEEE body formatting without APA paragraph rules', async () => {
         const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
         const blocks = [
-            { type: 'TitlePage', metadata: { title: 'IEEE Paper Title', author: 'A. Author', affiliation: 'IEEE University', lang: 'en' } },
+            {
+                type: 'TitlePage',
+                metadata: {
+                    title: 'IEEE Paper Title',
+                    author: 'A. Author',
+                    affiliation: 'IEEE University',
+                    documentPresentation: { labels: { abstract: 'Abstract-', keywords: 'Index Terms-' } },
+                },
+            },
             { type: 'Abstract', text: 'This paper summarizes the contribution [1].', metadata: { keywords: ['formatting', 'IEEE'] } },
             { type: 'Heading1', text: 'Introduction' },
             { type: 'Paragraph', text: 'Body text keeps numeric citations as plain IEEE citations [1].' },
-            { type: 'Table', text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |', metadata: { title: 'Table 1. Results' } },
-            { type: 'Figure', text: '', metadata: { title: 'Figure 1. Architecture', src: sampleBase64 } },
+            { type: 'Table', text: '| Metric | Value |\n| --- | --- |\n| Accuracy | 95 |', metadata: { presentation: { caption: { text: 'TABLE I', title: 'RESULTS' } } } },
+            { type: 'Figure', text: '', metadata: { src: sampleBase64, presentation: { caption: { text: 'Fig. 1. Architecture' } } } },
             { type: 'Reference', text: '[1] A. Author, "Paper title," Journal, 2024.' },
         ];
 
@@ -310,7 +343,6 @@ describe('docxGenerator', () => {
             {
                 type: 'TitlePage',
                 metadata: {
-                    lang: 'en',
                     title: 'Professional Paper Title',
                     author: 'Alex Author',
                     affiliation: 'Example University',
@@ -319,6 +351,7 @@ describe('docxGenerator', () => {
                     date: 'Student-only date',
                     runningHead: 'PROFESSIONAL PAPER',
                     authorNote: 'The author has no conflicts of interest to disclose.',
+                    presentation: { labels: { authorNote: 'Author Note' } },
                 },
             },
             { type: 'Paragraph', text: 'Body begins here.' },
@@ -362,7 +395,7 @@ describe('docxGenerator', () => {
             {
                 type: 'Appendix',
                 text: 'The complete collection instrument is reproduced here.',
-                metadata: { title: 'Collection Instrument', lang: 'en' },
+                metadata: { presentation: { appendix: { text: 'Appendix', title: 'Collection Instrument' } } },
             },
         ]);
 
@@ -498,8 +531,36 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('World Health Organization, 2023');
+    });
+
+    it('uses a Word bibliography LCID only when the model declares it in presentation JSON', async () => {
+        const blocks = [
+            {
+                type: 'Paragraph',
+                text: 'Evidence supports the finding (World Health Organization, 2023).',
+                metadata: { documentPresentation: { locale: 'ja-JP', word: { citationLcid: 1041 } } },
+            },
+            {
+                type: 'Reference',
+                metadata: {
+                    type: 'Report',
+                    author: 'World Health Organization',
+                    year: '2023',
+                    title: 'Global health report',
+                    publisher: 'WHO',
+                },
+            },
+        ];
+
+        const buffer = await generateApaDocxBuffer(blocks);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const bibliographyXml = await zip.file('customXml/item1.xml')!.async('string');
+
+        expect(documentXml).toContain('CITATION Ref1 \\l 1041');
+        expect(bibliographyXml).toContain('<b:LCID>1041</b:LCID>');
     });
 
     it('should convert corporate acronym narrative citations into Word citation fields', async () => {
@@ -525,7 +586,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('CCCE (2025)');
     });
 
@@ -552,7 +613,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('Ministerio de Tecnologías de la Información y las Comunicaciones [MinTIC], 2024');
     });
 
@@ -573,7 +634,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('MinTIC, 2024');
     });
 
@@ -594,7 +655,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('DPL News, 2022');
     });
 
@@ -620,7 +681,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('El País, 2026a');
         expect(documentXml).not.toContain('El País, 2026 a');
     });
@@ -662,7 +723,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('De la Cruz (2022)');
     });
 
@@ -688,7 +749,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('Laudon y Traver, 2021');
     });
 
@@ -714,7 +775,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toContain('De la Cruz (2022)');
     });
 
@@ -773,7 +834,7 @@ describe('docxGenerator', () => {
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
         expect(bibliographyXml).toContain('<b:Title>Informe de la industria de comercio electr');
-        expect(bibliographyXml).toContain('<b:LCID>1033</b:LCID>');
+        expect(bibliographyXml).not.toContain('<b:LCID>1033</b:LCID>');
         expect(bibliographyXml).not.toContain('Informe anual del comportamiento del eCommerce en Colombia');
         expect(documentXml).toContain('Informe de la industria de comercio electr');
     });
@@ -829,7 +890,7 @@ describe('docxGenerator', () => {
         expect(mediaFiles.length).toBeGreaterThan(0); // At least one image should be attached
     });
 
-    it('should keep semantic numbering in Word when table or figure titles are omitted', async () => {
+    it('does not invent table or figure labels when the model omits presentation metadata', async () => {
         const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
         const buffer = await generateApaDocxBuffer([
             { type: 'Table', text: '| Metric | Value |\n|---|---|\n| Accuracy | 95 |' },
@@ -837,9 +898,11 @@ describe('docxGenerator', () => {
         ]);
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
+        const stylesXml = await zip.file('word/styles.xml')!.async('string');
 
-        expect(documentXml).toContain('Tabla 1');
-        expect(documentXml).toContain('Figura 1');
+        expect(documentXml).not.toContain('Tabla 1');
+        expect(documentXml).not.toContain('Figura 1');
+        expect(stylesXml).not.toContain('<w:lang ');
     });
 
     it('should place header image and page number in a header table to avoid wrapping in Word Web', async () => {
@@ -948,7 +1011,7 @@ describe('docxGenerator', () => {
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
         expect(documentXml).toContain('Conclusión respaldada por evidencia reciente');
-        expect(documentXml).toContain('CITATION Ref1 \\l 1033');
+        expect(documentXml).toContain('CITATION Ref1');
         expect(documentXml).toMatch(/<w:ind[^>]*w:left="720"/);
     });
 
@@ -969,7 +1032,7 @@ describe('docxGenerator', () => {
         expect(documentXml).toMatch(/<w:ind[^>]*w:firstLine="720"/);
     });
 
-    it('should render abstract blocks with heading and without first-line indent', async () => {
+    it('does not invent an abstract heading and keeps the body without first-line indent', async () => {
         const blocks = [
             { type: 'Abstract', text: 'Este es el resumen del documento.' },
         ];
@@ -978,8 +1041,7 @@ describe('docxGenerator', () => {
         const zip = await JSZip.loadAsync(buffer);
         const documentXml = await zip.file('word/document.xml')!.async('string');
 
-        // Sin TitlePage, el lang por defecto es 'es', por lo que el encabezado es 'Resumen'
-        expect(documentXml).toContain('Resumen');
+        expect(documentXml).not.toContain('Resumen');
         expect(documentXml).toContain('Este es el resumen del documento.');
         expect(documentXml).not.toMatch(/Este es el resumen del documento\.[\s\S]*?<w:ind[^>]*w:firstLine="720"/);
     });
@@ -1127,7 +1189,11 @@ describe('docxGenerator', () => {
 
     it('exports APA keywords and a Keywords block', async () => {
         const buffer = await generateApaDocxBuffer([
-            { type: 'Abstract', text: 'Resumen.', metadata: { keywords: ['ciencia', 'datos'] } },
+            {
+                type: 'Abstract',
+                text: 'Resumen.',
+                metadata: { label: 'Resumen', keywords: ['ciencia', 'datos'], keywordsLabel: 'Palabras clave:' },
+            },
             { type: 'Keywords', text: 'ciencia, datos', metadata: {} },
         ]);
         const zip = await JSZip.loadAsync(buffer);
@@ -1135,6 +1201,40 @@ describe('docxGenerator', () => {
 
         expect(documentXml).toContain('Palabras clave:');
         expect(documentXml).toContain('ciencia, datos');
+    });
+
+    it('exports the same Unicode presentation JSON that Canvas uses without translating labels', async () => {
+        const buffer = await generateApaDocxBuffer([
+            {
+                type: 'Abstract',
+                text: '本稿の要約です。',
+                metadata: {
+                    keywords: ['検証', '相互運用性'],
+                    documentPresentation: {
+                        locale: 'ja-JP',
+                        labels: { abstract: '要旨', keywords: 'キーワード：', table: '表', figure: '図', note: '注.' },
+                        numbering: { table: 'auto', figure: 'auto' },
+                    },
+                },
+            },
+            {
+                type: 'Table',
+                text: '| 指標 | 値 |\n| --- | --- |\n| 精度 | 95 |',
+                metadata: { presentation: { caption: { title: '評価結果' }, note: { text: 'モデルが選択した注記。' } } },
+            },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+        const stylesXml = await zip.file('word/styles.xml')!.async('string');
+
+        expect(documentXml).toContain('要旨');
+        expect(documentXml).toContain('キーワード：');
+        expect(documentXml).toContain('表 1');
+        expect(documentXml).toContain('評価結果');
+        expect(documentXml).toContain('注.');
+        expect(documentXml).not.toContain('Tabla');
+        expect(documentXml).not.toContain('Table 1');
+        expect(stylesXml).toContain('w:lang w:val="ja-JP"');
     });
 
     it('exports an explicit model-defined reference role without coercing its block type', async () => {

@@ -1,5 +1,6 @@
 import { normalizeCitationStyle, type CitationStyle } from './citationStyle';
 import { getBlockSearchTexts } from './formatValidation';
+import { resolveReferencePresentationText } from './modelPresentation';
 import { isReferenceSemanticBlock } from './semanticBlockType';
 
 const IEEE_PREFIX_RE = /^\s*\[(\d+)\]\s*/;
@@ -9,6 +10,37 @@ const IEEE_CITATION_RE = /\[(\d+(?:\s*[-\u2013\u2014]\s*\d+)?(?:\s*,\s*\d+(?:\s*
 
 function stripIeeePrefix(text: string): string {
     return text.replace(IEEE_PREFIX_RE, '').trim();
+}
+
+/**
+ * IEEE decides that references are numbered; it does not give this runtime
+ * permission to translate or reconstruct the prose inside a reference. The
+ * literal authored by the model can therefore live in the presentation JSON
+ * and is treated the same as a literal block text.
+ */
+function getIeeeReferenceBody(block: unknown): string {
+    return stripIeeePrefix(resolveReferencePresentationText(block));
+}
+
+function withIeeeReferenceNumber(body: string, number: number): string {
+    const prefix = `[${Math.max(1, Math.trunc(number))}]`;
+    return body ? `${prefix} ${body}` : prefix;
+}
+
+/** Keeps every model-declared literal synchronized when IEEE renumbers it. */
+function setIeeeReferenceNumberInMetadata(metadata: any, numberedText: string, number: number): Record<string, any> {
+    const next = metadata && typeof metadata === 'object' ? { ...metadata } : {};
+    if (typeof next.formattedText === 'string') next.formattedText = numberedText;
+    if (next.presentation && typeof next.presentation === 'object' && !Array.isArray(next.presentation)) {
+        const presentation = { ...next.presentation };
+        if (presentation.reference && typeof presentation.reference === 'object' && !Array.isArray(presentation.reference)) {
+            const reference = { ...presentation.reference };
+            if (typeof reference.text === 'string') reference.text = numberedText;
+            presentation.reference = reference;
+        }
+        next.presentation = presentation;
+    }
+    return { ...next, citationStyle: 'ieee', ieeeNumber: number };
 }
 
 function normalizeReferenceKey(value: unknown): string {
@@ -97,7 +129,7 @@ export function auditIeeeReferenceConsistency(blocks: any[]): {
 
     for (const block of Array.isArray(blocks) ? blocks : []) {
         if (!isReferenceSemanticBlock(block)) continue;
-        const text = typeof block.text === 'string' ? block.text : '';
+        const text = resolveReferencePresentationText(block);
         const number = Number(text.match(IEEE_PREFIX_RE)?.[1] ?? block?.metadata?.ieeeNumber);
         if (!Number.isFinite(number) || number <= 0) continue;
         const normalized = Math.trunc(number);
@@ -142,7 +174,7 @@ function replaceBlockCitationFields(block: any, numberMap: Map<number, number>):
 }
 
 function getReferenceExplicitNumber(block: any): number | null {
-    const text = typeof block?.text === 'string' ? block.text : '';
+    const text = resolveReferencePresentationText(block);
     const value = Number(text.match(IEEE_PREFIX_RE)?.[1] ?? block?.metadata?.ieeeNumber);
     return Number.isFinite(value) && value > 0 ? Math.trunc(value) : null;
 }
@@ -220,12 +252,13 @@ export function applyIeeeReferenceNumbering(blocks: any[], citationStyle: Citati
 
     const numberedReferences = ordered.map((item, index) => {
         const number = index + 1;
-        const rawText = typeof item.block?.text === 'string' ? item.block.text : '';
-        const body = stripIeeePrefix(rawText);
+        const body = getIeeeReferenceBody(item.block);
+        const numberedText = withIeeeReferenceNumber(body, number);
+        const citationUpdatedBlock = replaceBlockCitationFields(item.block, numberMap);
         return {
-            ...replaceBlockCitationFields(item.block, numberMap),
-            text: `[${number}] ${body}`.trim(),
-            metadata: { ...(item.block?.metadata ?? {}), citationStyle: 'ieee', ieeeNumber: number },
+            ...citationUpdatedBlock,
+            text: numberedText,
+            metadata: setIeeeReferenceNumberInMetadata(citationUpdatedBlock.metadata, numberedText, number),
         };
     });
 
@@ -241,61 +274,49 @@ function removeMarkup(value: string): string {
     return value.replace(/\*+/g, '').replace(/<[^>]+>/g, '').trim();
 }
 
-function normalizeIeeeAuthor(author: any): string {
-    if (author?.corporate) return String(author.corporate).trim();
-    const last = String(author?.last ?? '').trim();
-    const first = String(author?.first ?? '').trim();
-    if (!last) return first;
-    const initials = first.split(/\s+/).filter(Boolean).map(part => {
-        const initial = part.replace(/[^A-Za-zÁÉÍÓÚÜÑ]/g, '').charAt(0);
-        return initial ? `${initial.toUpperCase()}.` : '';
-    }).filter(Boolean).join(' ');
-    return `${initials} ${last}`.trim();
+/**
+ * This is deliberately a data-preserving last resort, not an IEEE prose
+ * template. The model supplies a literal via `formattedText` or
+ * `presentation.reference.text` whenever punctuation, abbreviations,
+ * language, script or source-specific conventions matter.
+ */
+function getUnlocalizedReferenceFacts(metadata: Record<string, any>): string {
+    const authors = Array.isArray(metadata.authors)
+        ? metadata.authors.map((author: any) => {
+            if (author?.corporate) return String(author.corporate).trim();
+            return [author?.first, author?.last]
+                .map(value => String(value ?? '').trim())
+                .filter(Boolean)
+                .join(' ');
+        }).filter(Boolean).join(', ')
+        : String(metadata.author ?? '').trim();
+    const url = metadata.doi
+        ? `https://doi.org/${String(metadata.doi).replace(/^https?:\/\/doi\.org\//i, '')}`
+        : String(metadata.url ?? '').trim();
+    const facts = [
+        authors,
+        metadata.title,
+        metadata.journal,
+        metadata.conferenceName,
+        metadata.publisher,
+        metadata.volume,
+        metadata.issue,
+        metadata.pages,
+        metadata.year,
+        url,
+    ].map(value => removeMarkup(String(value ?? ''))).filter(Boolean);
+    return facts.join(' ');
 }
 
-function getIeeeAuthors(reference: any): string {
-    const metadata = reference?.metadata ?? reference ?? {};
-    if (Array.isArray(metadata.authors) && metadata.authors.length > 0) return metadata.authors.map(normalizeIeeeAuthor).filter(Boolean).join(', ');
-    const raw = String(metadata.author ?? '').trim();
-    if (!raw) return '';
-    return raw.split(/\s*;\s*|\s+&\s+|\s+and\s+/i).map(part => {
-        const match = part.match(/^(.+?),\s*((?:[A-ZÁÉÍÓÚÜÑ]\.?\s*)+)$/);
-        return match ? `${match[2].replace(/\s+/g, ' ').trim()} ${match[1].trim()}` : part.trim();
-    }).filter(Boolean).join(', ');
-}
-
-/** Formats structured reference metadata using the generic IEEE reference-guide shape. */
+/**
+ * Applies IEEE's numeric identifier while preserving reference prose chosen
+ * by the model. It never emits English or Spanish labels such as "vol.",
+ * "Available:" or a fabricated missing-data message.
+ */
 export function formatIeeeReferenceText(reference: any, number: number): string {
     const metadata = reference?.metadata ?? reference ?? {};
-    const rawText = typeof reference?.text === 'string' ? stripIeeePrefix(reference.text) : '';
-    const authors = getIeeeAuthors(reference);
-    const title = removeMarkup(String(metadata.title ?? ''));
-    const year = String(metadata.year ?? '').trim();
-    const url = String(metadata.doi ? `https://doi.org/${String(metadata.doi).replace(/^https?:\/\/doi\.org\//i, '')}` : (metadata.url ?? '')).trim();
-    const type = String(metadata.type ?? '').toLowerCase();
-    let body = rawText;
-
-    if (title && (authors || metadata.journal || metadata.publisher || metadata.conferenceName || url)) {
-        const quotedTitle = `"${title.replace(/^['"]|['"]$/g, '')},"`;
-        if (type.includes('journal') || metadata.journal || metadata.volume || metadata.issue) {
-            const journal = String(metadata.journal ?? metadata.publisher ?? '').trim();
-            const volume = metadata.volume ? `vol. ${metadata.volume}` : '';
-            const issue = metadata.issue ? `no. ${metadata.issue}` : '';
-            const pages = metadata.pages ? `pp. ${String(metadata.pages).replace(/\s*-\s*/g, '-')}` : '';
-            body = [authors, quotedTitle, journal, volume, issue, pages, year].filter(Boolean).join(', ') + '.';
-        } else if (type.includes('conference') || metadata.conferenceName) {
-            body = [authors, quotedTitle, metadata.conferenceName ? `in ${metadata.conferenceName}` : String(metadata.publisher ?? '').trim(), year].filter(Boolean).join(', ') + '.';
-        } else if (type.includes('book') || metadata.publisher) {
-            const edition = metadata.edition ? `, ${metadata.edition} ed.` : '';
-            body = [authors, title + edition, metadata.publisher, year].filter(Boolean).join(', ') + '.';
-        } else if (url) {
-            body = [authors, quotedTitle, '[Online].', `Available: ${url}`, year].filter(Boolean).join(' ') + '.';
-        } else {
-            body = [authors, quotedTitle, year].filter(Boolean).join(' ') + '.';
-        }
-    }
-
-    return `[${Math.max(1, Math.trunc(number))}] ${body || 'Referencia sin datos.'}`.trim();
+    const body = getIeeeReferenceBody(reference) || getUnlocalizedReferenceFacts(metadata);
+    return withIeeeReferenceNumber(body, number);
 }
 
 const TEXT_BLOCK_TYPES = new Set([
@@ -340,7 +361,7 @@ export function correctIeeeInTextCitations(blocks: any[]): { blocks: any[]; modi
 }
 
 export function referenceHasIeeeNumber(reference: { text?: string; metadata?: Record<string, unknown> }): boolean {
-    const textNumber = typeof reference.text === 'string' && IEEE_PREFIX_RE.test(reference.text);
+    const textNumber = IEEE_PREFIX_RE.test(resolveReferencePresentationText(reference));
     const metadataNumber = Number(reference.metadata?.ieeeNumber);
     return textNumber || (Number.isFinite(metadataNumber) && metadataNumber > 0);
 }

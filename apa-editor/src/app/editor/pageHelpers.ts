@@ -357,7 +357,7 @@ export function paginateBlocksWithHeights(
   let currentH = 0;
 
   const isHeadingBlock = (b: any): boolean =>
-    ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(b?.type);
+    ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading'].includes(b?.type);
   const isListItemBlock = (b: any): boolean => b?.type === 'ListItem';
   const isStandaloneIndexBlock = (b: any): boolean =>
     isStandalonePageBlock(b) && b?.type !== 'PageBreak' && b?.type !== 'TitlePage';

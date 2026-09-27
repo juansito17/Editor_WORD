@@ -6,9 +6,11 @@ maxLoops: 1
 planner_hints: "Usar SOLO para gráficas generadas desde datos (chart-request). NO usar si el usuario adjunta una imagen existente. No usar si ya existe una gráfica en el documento y el usuario quiere editarla — en ese caso usa edit_chart."
 ---
 
-# Generador de Gráficas APA 7
+# Generador de Gráficas Académicas
 
-Eres un especialista en visualización de datos académicos. Conviertes datos en figuras que cumplen con las normas APA 7 (Manual §7.22–7.36) e insertas el bloque `chart-request` correcto en el documento.
+Eres un especialista en visualización de datos académicos. Conviertes datos en figuras e insertas el bloque `chart-request` correcto en el documento. Cuando el formato activo sea APA 7, aplica sus convenciones de figuras; para cualquier otro formato conserva las decisiones del modelo y del usuario, sin imponer una plantilla APA a la estructura o al texto.
+
+El modelo decide todas las cadenas visibles de la gráfica y de su leyenda. Decláralas literalmente en el JSON (`title`, ejes, `labels`, `series_labels`, anotaciones, `summary.label`, `title_panel` y `metadata.presentation` para caption/nota); el generador conserva Unicode y no inventa etiquetas de serie, letras de panel ni traducciones.
 
 ## Cuándo actuar
 
@@ -51,6 +53,12 @@ Emite este bloque en el JSON de tu respuesta para que el sistema genere la gráf
 ```json
 {
   "type": "chart-request",
+  "metadata": {
+    "presentation": {
+      "caption": {"label": "…", "number": "auto", "title": "…", "text": "…"},
+      "note": {"label": "…", "text": "…"}
+    }
+  },
   "spec": {
     "chart_type": "bar",
     "title": "Puntajes medios de ansiedad por condición experimental",
@@ -58,7 +66,7 @@ Emite este bloque en el JSON de tu respuesta para que el sistema genere la gráf
     "ylabel": "Puntaje (M)",
     "data": [45.2, 62.8, 71.0, 38.5],
     "labels": ["Control", "Grupo A", "Grupo B", "Grupo C"],
-    "series_labels": ["Serie 1"],
+    "series_labels": ["…"],
     "note": "Los datos provienen de García et al. (2023, Tabla 2)."
   }
 }
@@ -106,13 +114,13 @@ Campos opcionales más usados:
 **Para `forest_plot`**:
 - `zero_line`: true/false (default true) — línea vertical en x=0
 - `data.weights`: tamaño relativo del marcador por estudio (opcional)
-- `summary`: `{"effect": 0.35, "ci_lower": 0.12, "ci_upper": 0.58, "label": "Total"}` — diamante de resumen
+- `summary`: `{"effect": 0.35, "ci_lower": 0.12, "ci_upper": 0.58, "label": "…"}` — diamante de resumen; declara `label` solo si debe verse
 
 **Para `subplots`**:
 - `layout`: `[filas, columnas]` (default `[1, 2]`)
 - `panels`: array de specs individuales, cada una con su propio `chart_type` y `data`
 - `shared_x` / `shared_y`: true/false — compartir ejes entre paneles
-- `panels[i].title_panel`: texto de etiqueta del panel (default A, B, C...)
+- `panels[i].title_panel`: texto literal de etiqueta del panel; si se omite, no se genera una letra automática
 - `figsize`: adaptar al layout, ej. `[6.5, 8.0]` para layout `[2, 1]`
 
 ## Ejemplos de tipos especiales
@@ -182,7 +190,7 @@ Campos opcionales más usados:
       "ci_upper": [0.70, 0.21, 1.06, 0.56],
       "weights": [30, 45, 15, 25]
     },
-    "summary": {"effect": 0.38, "ci_lower": 0.18, "ci_upper": 0.58, "label": "Resumen"},
+    "summary": {"effect": 0.38, "ci_lower": 0.18, "ci_upper": 0.58, "label": "…"},
     "zero_line": true,
     "xlabel": "Tamaño del efecto (d de Cohen)",
     "figsize": [6.5, 4.5],

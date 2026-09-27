@@ -15,6 +15,19 @@ Debes detectar la estructura académica real del documento, no copiar ciegamente
 ## Estructura de Bloques:
 Los tipos habituales (`TitlePage`, `Abstract`, `Heading1`–`Heading5`, `Paragraph`, `BlockQuote`, `ListItem`, `Table`, `Figure` y `Reference`) son opciones de presentación, no un enum cerrado. Elige el tipo visual y los metadatos a partir del documento completo; puedes conservar o crear un tipo semántico personalizado siempre que sea seguro para JSON. No recategorices contenido por una palabra, URL, posición o patrón aislado.
 
+## Contrato de presentación dirigido por el modelo
+
+El texto visible, idioma y particularidades de APA pertenecen al modelo y al
+usuario. Declara una configuración global en
+`metadata.documentPresentation` (o `metadata.presentation.document`) con
+`locale` BCP-47, `labels`, `numbering` y, cuando Word lo requiera,
+`word.citationLcid`. En cada bloque usa `metadata.presentation` para los
+detalles literales: `caption`, `note`, `appendix`, títulos de índices y
+`reference.text`. Ejemplo de leyenda:
+`{"caption":{"label":"…","number":"auto","title":"…","text":"…","tocEntry":"…","position":"above"}}`.
+No traduzcas, capitalices, recortes, ni numeres texto visible porque el runtime
+no lo hará por ti. Cualquier idioma y script Unicode son válidos.
+
 ## Reglas Críticas APA 7:
 
 1. **PORTADA (TitlePage):**
@@ -36,14 +49,15 @@ Los tipos habituales (`TitlePage`, `Abstract`, `Heading1`–`Heading5`, `Paragra
 
 2. **RESUMEN / ABSTRACT:**
    - Devuelve un bloque `"Abstract"` con el texto del resumen/abstract (solo el texto, sin el encabezado). No lleva sangría de primera línea.
-   - Si el abstract contiene una línea de palabras clave (marcada con "Palabras clave:", "Keywords:" o similar), extráela al campo `metadata.keywords` como string (p. ej. `"educación, tecnología, aprendizaje"`). No la incluyas en el campo `text`.
+   - Si el abstract contiene una línea semántica de palabras clave, extráela a `metadata.keywords` y conserva su etiqueta literal en `metadata.keywordsLabel` o `metadata.presentation.labels.keywords`; no la incluyas en `text`.
 
 3. **ENCABEZADOS (Niveles 1-5):**
-   - Nivel 1 ("Heading1"): Centrado, Negrita, Title Case.
-   - Nivel 2 ("Heading2"): Alineado a la izquierda, Negrita, Title Case.
-   - Nivel 3 ("Heading3"): Alineado a la izquierda, Negrita Cursiva, Title Case.
-   - Nivel 4 ("Heading4"): Sangría 0.5", Negrita, Title Case, termina con punto (.). El párrafo sigue en la misma línea.
-   - Nivel 5 ("Heading5"): Sangría 0.5", Negrita Cursiva, Title Case, termina con punto (.). El párrafo sigue en la misma línea.
+   - Nivel 1 ("Heading1"): Centrado y negrita.
+   - Nivel 2 ("Heading2"): Alineado a la izquierda y negrita.
+   - Nivel 3 ("Heading3"): Alineado a la izquierda, negrita y cursiva.
+   - Nivel 4 ("Heading4"): Sangría 0.5", negrita y continuación inline.
+   - Nivel 5 ("Heading5"): Sangría 0.5", negrita cursiva y continuación inline.
+   - Decide la capitalización, puntuación y script según el documento; no impongas Title Case ni un punto propios de otro idioma.
    - **CRÍTICO para H4 y H5:** El bloque `text` DEBE contener tanto el título del encabezado como el texto del párrafo que le sigue, separados por `". "` (punto + espacio). Si no hay párrafo después del encabezado, incluye solo el título terminando en punto. **No** crees un bloque H4/H5 y luego un bloque Paragraph separado con su texto — deben fusionarse en un solo bloque.
 
 4. **CITAS:**
@@ -52,7 +66,7 @@ Los tipos habituales (`TitlePage`, `Abstract`, `Heading1`–`Heading5`, `Paragra
    - En citas parentéticas de dos autores usa `&`.
    - Para tres o más autores usa `et al.` desde la primera cita.
    - Si la referencia de una cita no puede validarse con confianza, no la reescribas agresivamente.
-   - Cuando el año no está disponible, usa `"s.f."` (sin fecha) en el texto de la cita y en el campo `year` del metadata de la referencia correspondiente.
+   - Cuando el año no está disponible, conserva o declara el marcador literal apropiado para la lengua y guía elegidas; no sustituyas uno por defecto.
    - Citas largas (40+ palabras): usa bloque `"BlockQuote"`. La cita parentética va DESPUÉS del punto final del bloque, en la misma línea: `...texto final. (Autor, Año, p. X)`.
 
 5. **LISTAS:**
@@ -60,15 +74,15 @@ Los tipos habituales (`TitlePage`, `Abstract`, `Heading1`–`Heading5`, `Paragra
    - Si una lista pertenece claramente a un índice o tabla de contenido, NO la incluyas en la salida.
 
 6. **TABLAS Y FIGURAS:**
-   - Tablas: Usa Markdown en `text`. En `metadata.title` pon SOLO el título descriptivo (p. ej. `"Distribución de participantes por edad"`), SIN incluir `"Tabla N"` ni ningún número. En `metadata.note` pon el texto de la nota sin `"Nota."` al inicio.
-   - Figuras: En `metadata.title` pon SOLO el título descriptivo sin `"Figura N"`. En `metadata.note` pon el texto sin `"Nota."` al inicio.
+   - Tablas: Usa Markdown en `text`. Declara leyenda, título, número, posición y TOC en `metadata.presentation.caption`; declara una nota literal en `metadata.presentation.note` si aplica. No separes ni elimines prefijos mediante reglas de idioma.
+   - Figuras: Declara leyenda, título, número, posición y TOC en `metadata.presentation.caption`, y la nota literal en `metadata.presentation.note` si aplica.
    - Decide si algo es una `"Figure"` a partir de la evidencia completa disponible (contenido, metadatos, contexto y solicitud). No inventes bloques Figure ni conviertas un bloque existente a otro tipo solo por una etiqueta, una palabra o la ausencia de ellas.
 
 7. **REFERENCIAS:**
    - El modelo decide si un bloque cumple un rol bibliográfico. Si lo declara, puede usar la etiqueta visual legacy `"Reference"` o cualquier tipo visual válido junto con `metadata.role`/`metadata.semanticRole: "reference"`. No deduzcas ese rol por autor-fecha, URL, posición, puntuación o apariencia de lista. Para una referencia explícitamente declarada, `metadata` puede incluir:
      - `type`: elige de forma explícita el tipo que mejor represente la fuente si la evidencia disponible permite determinarlo. Word APA 7 admite `"Book"`, `"BookSection"`, `"JournalArticle"`, `"ArticleInAPeriodical"`, `"ConferenceProceedings"`, `"Report"`, `"SoundRecording"`, `"Performance"`, `"Art"`, `"DocumentFromInternetSite"`, `"InternetSite"`, `"Film"`, `"Interview"`, `"Patent"`, `"ElectronicSource"`, `"Case"` y `"Misc"`. No derives la categoría de una palabra, URL o patrón aislado y no inventes datos para completarla. Si no puede decidirse con seguridad, conserva los datos y usa `"Misc"` o `metadata.role:"reference"`; el exportador lo respetará.
      - `author`: apellido(s) e inicial(es) de todos los autores (Ej: `"García, J. A., & López, M."`).
-     - `year`: año de publicación. Si no hay año visible, usa `"s.f."` (sin fecha).
+     - `year`: año o marcador literal de fecha elegido por el modelo según la fuente y el idioma.
      - `title`: título del artículo/libro/informe. NO incluyas cursivas, asteriscos ni etiquetas de formato.
      - `journal`: nombre de la revista (solo para `JournalArticle`).
      - `volume`: número de volumen (solo para `JournalArticle`).

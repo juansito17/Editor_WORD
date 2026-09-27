@@ -33,17 +33,33 @@ describe('deterministic APA/IEEE normalization', () => {
     expect(normalized[0].text).toBe('La evidencia coincide con [1].');
   });
 
-  it('formats structured IEEE journal references deterministically', () => {
+  it('preserves a model-declared IEEE reference literal in any language', () => {
     expect(formatIeeeReferenceText({ metadata: {
-      author: 'Smith, J.',
-      title: 'A useful paper',
-      type: 'JournalArticle',
-      journal: 'Journal of Tests',
-      volume: '12',
-      issue: '3',
-      pages: '10-20',
-      year: '2024',
-    } }, 4)).toBe('[4] J. Smith, "A useful paper,", Journal of Tests, vol. 12, no. 3, pp. 10-20, 2024.');
+      presentation: {
+        reference: {
+          text: '[9] 田中 太郎『多言語の参考文献』第12巻第3号、10–20頁、2024年。',
+        },
+      },
+    } }, 4)).toBe('[4] 田中 太郎『多言語の参考文献』第12巻第3号、10–20頁、2024年。');
+  });
+
+  it('synchronizes numbered model literals so Canvas and DOCX see the same IEEE reference', () => {
+    const normalized = applyIeeeReferenceNumbering([
+      { type: 'Paragraph', text: 'La evidencia está documentada [2].' },
+      {
+        type: 'Reference',
+        text: '',
+        metadata: {
+          ieeeNumber: 2,
+          formattedText: '[2] Müller, A. Eine Quelle.',
+          presentation: { reference: { text: '[2] Müller, A. Eine Quelle.' } },
+        },
+      },
+    ], 'ieee');
+
+    expect(normalized[1].text).toBe('[1] Müller, A. Eine Quelle.');
+    expect(normalized[1].metadata.formattedText).toBe('[1] Müller, A. Eine Quelle.');
+    expect(normalized[1].metadata.presentation.reference.text).toBe('[1] Müller, A. Eine Quelle.');
   });
 
   it('adds APA same-author/year suffixes to references', () => {

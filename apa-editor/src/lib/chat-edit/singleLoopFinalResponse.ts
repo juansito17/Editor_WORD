@@ -248,22 +248,22 @@ export function buildCreationFallbackBlocks(params: {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 140);
-    const title = (firstLine || requestTitle || 'Informe académico')
+    const title = (firstLine || requestTitle)
         .replace(/^#{1,6}\s+/, '')
         .replace(/^\*{1,2}|\*{1,2}$/g, '')
         .trim()
-        .slice(0, 140) || 'Informe académico';
+        .slice(0, 140);
 
-    const blocks: any[] = [{
+    // This is a recovery path, not an authoring decision.  Preserve only
+    // literal text available from the request/model; do not invent a document
+    // language, a title, or presentation labels.
+    const blocks: any[] = title ? [{
         type: 'TitlePage',
-        metadata: {
-            lang: 'es',
-            title,
-        },
+        metadata: { title },
     }, {
         type: 'Heading1',
         text: title,
-    }];
+    }] : [];
 
     const bodyLines = cleanText
         .split(/\r?\n/)
@@ -298,7 +298,6 @@ export function buildCreationFallbackBlocks(params: {
             .map(citation => [citation.url, citation]),
     ).values());
     if (uniqueCitations.length > 0) {
-        blocks.push({ type: 'Heading1', text: 'Referencias' });
         for (const citation of uniqueCitations) {
             const citationTitle = citation.title?.trim() || '';
             blocks.push({
@@ -306,12 +305,10 @@ export function buildCreationFallbackBlocks(params: {
                 // not a classifier of arbitrary prose. Preserve it as a
                 // semantic role while keeping the visual label open.
                 type: 'BibliographicSource',
-                text: `${citationTitle || 'Fuente web sin título'}. (s. f.). ${citation.url}`,
+                text: [citationTitle, citation.url].filter(Boolean).join(' '),
                 metadata: {
                     semanticRole: 'reference',
-                    lang: 'es',
                     title: citationTitle || undefined,
-                    year: 's.f.',
                     url: citation.url,
                     incomplete: true,
                     source: 'codex-native',
@@ -320,7 +317,7 @@ export function buildCreationFallbackBlocks(params: {
         }
     }
 
-    return blocks.length > 2 ? blocks : [];
+    return blocks.length > 0 ? blocks : [];
 }
 
 function finalTextReportsPendingWork(text: string): boolean {

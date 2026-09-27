@@ -1,8 +1,10 @@
 """
 chart_generator.py
-Genera gráficas con estilo APA 7 usando matplotlib.
+Genera gráficas académicas usando matplotlib.
 Entrada: JSON por stdin con la especificación de la gráfica.
 Salida: base64 PNG por stdout.
+
+Las cadenas visibles se toman únicamente del JSON del modelo/usuario.
 
 Tipos soportados: bar, horizontal_bar, grouped_bar, stacked_bar, line, step,
 scatter, pie, histogram, boxplot, heatmap, area, stacked_area,
@@ -80,6 +82,19 @@ def get_colors(spec, n):
     return (APA_GRAYSCALE * ((n // len(APA_GRAYSCALE)) + 1))[:n]
 
 
+def get_series_labels(spec, count):
+    """Only render legend text explicitly supplied by the model/user JSON."""
+    raw_labels = spec.get('series_labels')
+    if not isinstance(raw_labels, list):
+        return [''] * count
+    return [str(raw_labels[index]) if index < len(raw_labels) and raw_labels[index] is not None else ''
+            for index in range(count)]
+
+
+def should_render_legend(spec, labels):
+    return bool(spec.get('legend', True)) and any(str(label).strip() for label in labels)
+
+
 def normalize_matrix(data, chart_type):
     if not isinstance(data, list) or len(data) == 0:
         raise ValueError(f'{chart_type}: data debe ser un array no vacío')
@@ -144,14 +159,14 @@ def parse_line_input(spec):
             if not isinstance(y, list) or len(y) == 0:
                 raise ValueError(f'line: series[{i}].data debe ser number[] no vacío')
             parsed.append({
-                'name': str(item.get('name', f'Serie {i + 1}')),
+                'name': str(item.get('name', '')),
                 'x': item.get('x', x_values),
                 'y': y,
             })
         return parsed, labels
 
     if isinstance(data, list) and len(data) > 0 and isinstance(data[0], list):
-        series_labels = spec.get('series_labels', [f'Serie {i + 1}' for i in range(len(data))])
+        series_labels = get_series_labels(spec, len(data))
         x_values = spec.get('x')
         parsed = []
         for i, row in enumerate(normalize_matrix(data, 'line')):
@@ -159,7 +174,7 @@ def parse_line_input(spec):
         return parsed, labels
 
     y_values = normalize_number_list(data, 'line')
-    return [{'name': str(spec.get('series_labels', ['Serie 1'])[0]), 'x': spec.get('x'), 'y': y_values}], labels
+    return [{'name': get_series_labels(spec, 1)[0], 'x': spec.get('x'), 'y': y_values}], labels
 
 
 def ensure_x_values(x_values, length):
@@ -325,7 +340,7 @@ def render_horizontal_bar(spec, ax):
 
 def render_grouped_bar(spec, ax):
     data = normalize_matrix(spec['data'], 'grouped_bar')
-    series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(data))])
+    series_labels = get_series_labels(spec, len(data))
     labels = spec.get('labels', [str(i) for i in range(len(data[0]))])
     x = np.arange(len(labels))
     n = len(data)
@@ -348,13 +363,13 @@ def render_grouped_bar(spec, ax):
         )
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    if spec.get('legend', True):
+    if should_render_legend(spec, series_labels):
         ax.legend(loc=spec.get('legend_loc', 'best'))
 
 
 def render_stacked_bar(spec, ax):
     data = normalize_matrix(spec['data'], 'stacked_bar')
-    series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(data))])
+    series_labels = get_series_labels(spec, len(data))
     labels = spec.get('labels', [str(i) for i in range(len(data[0]))])
     x = np.arange(len(labels))
     colors = get_colors(spec, len(data))
@@ -375,7 +390,7 @@ def render_stacked_bar(spec, ax):
             apply_value_labels_to_bars(ax, bars, str(spec.get('value_format', '{:.2g}')))
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    if spec.get('legend', True):
+    if should_render_legend(spec, series_labels):
         ax.legend(loc=spec.get('legend_loc', 'best'))
 
 
@@ -396,7 +411,7 @@ def render_line(spec, ax):
         y_values = item['y']
         x_values = ensure_x_values(item.get('x'), len(y_values))
         marker = markers[i] if show_markers else None
-        label = item['name'] if has_multiple else None
+        label = item['name'] if has_multiple and str(item['name']).strip() else None
 
         # Determinar error para esta serie
         yerr_i = None
@@ -436,7 +451,7 @@ def render_line(spec, ax):
     if labels:
         ax.set_xticks(range(len(labels)))
         ax.set_xticklabels(labels)
-    if has_multiple and spec.get('legend', True):
+    if has_multiple and should_render_legend(spec, [item['name'] for item in series_items]):
         ax.legend(loc=spec.get('legend_loc', 'best'))
 
 
@@ -444,7 +459,7 @@ def render_step(spec, ax):
     data = spec['data']
     if isinstance(data, list) and data and isinstance(data[0], list):
         matrix = normalize_matrix(data, 'step')
-        series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(matrix))])
+        series_labels = get_series_labels(spec, len(matrix))
         colors = get_colors(spec, len(matrix))
         for i, row in enumerate(matrix):
             x = ensure_x_values(spec.get('x'), len(row))
@@ -456,7 +471,7 @@ def render_step(spec, ax):
                 linewidth=float(spec.get('line_width', 1.2)),
                 label=series_labels[i]
             )
-        if spec.get('legend', True):
+        if should_render_legend(spec, series_labels):
             ax.legend(loc=spec.get('legend_loc', 'best'))
     else:
         values = normalize_number_list(data, 'step')
@@ -482,6 +497,7 @@ def render_scatter(spec, ax):
     if isinstance(data, dict) and isinstance(data.get('series'), list):
         series = data.get('series')
         colors = get_colors(spec, len(series))
+        series_labels = [str(item.get('name', '')) if isinstance(item, dict) else '' for item in series]
         for i, item in enumerate(series):
             if not isinstance(item, dict):
                 raise ValueError('scatter: cada serie debe ser objeto {x, y, name}')
@@ -499,9 +515,9 @@ def render_scatter(spec, ax):
                 linewidths=0.5,
                 s=size,
                 alpha=alpha,
-                label=str(item.get('name', f'Serie {i + 1}'))
+                label=series_labels[i] or None
             )
-        if spec.get('legend', True):
+        if should_render_legend(spec, series_labels):
             ax.legend(loc=spec.get('legend_loc', 'best'))
         return
 
@@ -600,12 +616,12 @@ def render_area(spec, ax):
     if isinstance(data, list) and data and isinstance(data[0], list):
         matrix = normalize_matrix(data, 'area')
         colors = get_colors(spec, len(matrix))
-        series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(matrix))])
+        series_labels = get_series_labels(spec, len(matrix))
         for i, row in enumerate(matrix):
             x = ensure_x_values(spec.get('x'), len(row))
             ax.fill_between(x, row, alpha=0.25, color=colors[i])
             ax.plot(x, row, color=colors[i], linewidth=float(spec.get('line_width', 1.2)), label=series_labels[i])
-        if spec.get('legend', True):
+        if should_render_legend(spec, series_labels):
             ax.legend(loc=spec.get('legend_loc', 'best'))
     else:
         values = normalize_number_list(data, 'area')
@@ -622,14 +638,14 @@ def render_area(spec, ax):
 def render_stacked_area(spec, ax):
     data = normalize_matrix(spec['data'], 'stacked_area')
     labels = spec.get('labels')
-    series_labels = spec.get('series_labels', [f'Serie {i+1}' for i in range(len(data))])
+    series_labels = get_series_labels(spec, len(data))
     x = ensure_x_values(spec.get('x'), len(data[0]))
     colors = get_colors(spec, len(data))
     ax.stackplot(x, data, labels=series_labels, colors=colors, alpha=0.75)
     if labels:
         ax.set_xticks(range(len(labels)))
         ax.set_xticklabels(labels)
-    if spec.get('legend', True):
+    if should_render_legend(spec, series_labels):
         ax.legend(loc=spec.get('legend_loc', 'best'))
 
 
@@ -866,7 +882,9 @@ def render_forest_plot(spec, ax):
         s_eff = summary.get('effect', 0)
         s_lo = summary.get('ci_lower', 0)
         s_hi = summary.get('ci_upper', 0)
-        s_label = summary.get('label', 'Resumen')
+        # The model/user owns visible chart labels.  Do not localize a missing
+        # summary label to Spanish (or any other language).
+        s_label = summary.get('label')
         diamond_y = 0
         diamond = plt.Polygon(
             [[s_lo, diamond_y], [s_eff, diamond_y + 0.3],
@@ -874,9 +892,10 @@ def render_forest_plot(spec, ax):
             closed=True, color='black'
         )
         ax.add_patch(diamond)
-        ax.text(-0.02, diamond_y, s_label, ha='right', va='center',
-                fontsize=9, fontfamily='serif', fontstyle='italic',
-                transform=ax.get_yaxis_transform())
+        if isinstance(s_label, str) and s_label.strip():
+            ax.text(-0.02, diamond_y, s_label, ha='right', va='center',
+                    fontsize=9, fontfamily='serif', fontstyle='italic',
+                    transform=ax.get_yaxis_transform())
         positions.append(diamond_y)
 
     ax.set_yticks([])
@@ -937,34 +956,36 @@ def render_subplots(spec, fig):
     else:
         axes_flat = [ax for row in axes for ax in row]
 
-    panel_labels = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-
     for idx, (panel, ax) in enumerate(zip(panels, axes_flat)):
         if not isinstance(panel, dict):
             continue
         panel_type = panel.get('chart_type', 'bar')
         renderer = RENDERERS.get(panel_type)
         if renderer is None:
-            ax.text(0.5, 0.5, f'Tipo "{panel_type}" no soportado',
-                    ha='center', va='center', transform=ax.transAxes, fontsize=9)
+            error_text = panel.get('error_text')
+            if isinstance(error_text, str) and error_text.strip():
+                ax.text(0.5, 0.5, error_text,
+                        ha='center', va='center', transform=ax.transAxes, fontsize=9)
             continue
 
         try:
             renderer(panel, ax)
-        except Exception as e:
-            ax.text(0.5, 0.5, f'Error: {e}',
-                    ha='center', va='center', transform=ax.transAxes, fontsize=8)
+        except Exception:
+            error_text = panel.get('error_text')
+            if isinstance(error_text, str) and error_text.strip():
+                ax.text(0.5, 0.5, error_text,
+                        ha='center', va='center', transform=ax.transAxes, fontsize=8)
 
         apply_apa_style(ax, fig)
         apply_axis_options(panel, ax)
 
-        # Etiqueta de panel en esquina superior izquierda
-        label_char = panel_labels[idx] if idx < len(panel_labels) else str(idx + 1)
-        panel_label = panel.get('title_panel', label_char)
-        ax.text(0.02, 0.97, panel_label,
-                transform=ax.transAxes,
-                fontsize=10, fontfamily='serif', fontstyle='italic',
-                va='top', ha='left')
+        # Panel labels are literal presentation data, never generated A/B/C.
+        panel_label = panel.get('title_panel')
+        if isinstance(panel_label, str) and panel_label.strip():
+            ax.text(0.02, 0.97, panel_label,
+                    transform=ax.transAxes,
+                    fontsize=10, fontfamily='serif', fontstyle='italic',
+                    va='top', ha='left')
 
     # Ocultar ejes sobrantes si panels < nrows*ncols
     for ax in axes_flat[len(panels):]:

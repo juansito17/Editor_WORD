@@ -5,7 +5,7 @@ const VALID_APA_BLOCK_TYPES = new Set([
     'TitlePage', 'AuthorNote', 'Abstract', 'Keywords', 'Title',
     'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6',
     'Heading', 'SectionHeader', 'Subheading', 'Paragraph', 'BlockQuote',
-    'Reference', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
+    'Reference', 'ReferenceHeading', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
     'Equation', 'Footnote', 'Endnote', 'Appendix', 'Note', 'Header', 'HeaderImage',
     'Caption', 'TableOfContents', 'TableOfFigures', 'TableOfTables', 'PageBreak',
     'chart-request', // bloque transitorio: el frontend lo convierte en Figure vía /api/generate-chart
@@ -31,13 +31,13 @@ export function verifyGeneratedBlocks(
         checks.push({ name: 'Conteo de bloques', result: 'ok', detail: `${finalBlocks.length} bloques generados` });
     }
 
-    // 2. Integridad de sección References
+    // 2. Integridad de sección bibliográfica
     if (editScope === 'references') {
         const refCount = finalBlocks.filter(isReferenceSemanticBlock).length;
         if (refCount === 0) {
-            checks.push({ name: 'Sección References', result: 'fail', detail: 'No se encontraron bloques de referencia explícitamente declarados en la sección de referencias' });
+            checks.push({ name: 'Sección bibliográfica', result: 'fail', detail: 'No se encontraron bloques de referencia explícitamente declarados en la sección bibliográfica' });
         } else {
-            checks.push({ name: 'Sección References', result: 'ok', detail: `${refCount} referencias en la lista` });
+            checks.push({ name: 'Sección bibliográfica', result: 'ok', detail: `${refCount} referencias en la lista` });
         }
     }
 

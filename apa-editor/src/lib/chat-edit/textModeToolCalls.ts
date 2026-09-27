@@ -33,8 +33,8 @@ export function buildTextToolDescriptions(tools: ToolDeclaration[], citationStyl
     const style = normalizeCitationStyle(citationStyle);
     const styleProfile = getCitationStyleProfile(style);
     const citationRule = style === 'ieee'
-        ? 'En IEEE, usa citas numericas [n] y referencias numeradas bajo References.'
-        : 'En APA 7, usa citas autor-fecha y referencias bajo Referencias.';
+        ? 'En IEEE, usa citas numericas [n] y referencias numeradas; la etiqueta bibliográfica literal se declara con type:"ReferenceHeading" o metadata.role:"reference-heading".'
+        : 'En APA 7, usa citas autor-fecha y declara la etiqueta bibliográfica literal con type:"ReferenceHeading" o metadata.role:"reference-heading".';
     const citationLookupRule = style === 'ieee'
         ? '- Si el usuario pide ubicar citas de referencias en el cuerpo, identifica el numero IEEE [n] y verifica los bloques relacionados con search_document/read_blocks antes del informe final.'
         : '- Si el usuario pide ubicar citas de referencias en el cuerpo, identifica autor/ano y verifica los bloques relacionados con search_document/read_blocks antes del informe final.';

@@ -1035,6 +1035,12 @@ export default function Home() {
       const errors: string[] = [];
 
       for (const { block, i } of chartRequests) {
+        const requestMetadata = block.metadata && typeof block.metadata === 'object' && !Array.isArray(block.metadata)
+          ? block.metadata
+          : {};
+        const requestPresentation = requestMetadata.presentation && typeof requestMetadata.presentation === 'object' && !Array.isArray(requestMetadata.presentation)
+          ? requestMetadata.presentation
+          : {};
         try {
           const res = await fetch('/api/generate-chart', {
             method: 'POST',
@@ -1043,13 +1049,18 @@ export default function Home() {
           });
           const json = await res.json();
           if (!res.ok || json.error) {
-            errors.push(json.error ?? 'Error desconocido');
+            const errorText = typeof json.error === 'string' ? json.error.trim() : '';
+            if (errorText) errors.push(errorText);
             newBlocks[i] = {
               type: 'Figure',
               metadata: {
-                title: block.spec?.title ?? 'Figura (error al generar)',
+                ...requestMetadata,
+                title: block.spec?.title ?? requestMetadata.title ?? '',
                 src: null,
-                note: `Error al generar la gráfica: ${json.error ?? 'Error desconocido'}`,
+                presentation: {
+                  ...requestPresentation,
+                  ...(errorText ? { errorText } : {}),
+                },
                 chartSpec: block.spec, // Guardamos el spec incluso si falló para reintentar
               },
             };
@@ -1057,22 +1068,28 @@ export default function Home() {
             newBlocks[i] = {
               type: 'Figure',
               metadata: {
-                title: block.spec?.title ?? '',
+                ...requestMetadata,
+                title: block.spec?.title ?? requestMetadata.title ?? '',
                 src: json.src,
-                note: block.spec?.note ?? json.note ?? null,
+                note: block.spec?.note ?? requestMetadata.note ?? json.note ?? null,
                 chartSpec: block.spec, // Guardamos el spec original
               },
             };
           }
         } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : 'Error de red';
-          errors.push(msg);
+          const errorText = err instanceof Error ? err.message.trim() : '';
+          if (errorText) errors.push(errorText);
           newBlocks[i] = {
             type: 'Figure',
             metadata: {
-              title: block.spec?.title ?? 'Figura (error al generar)',
+              ...requestMetadata,
+              title: block.spec?.title ?? requestMetadata.title ?? '',
               src: null,
-              note: `Error: ${msg}`,
+              presentation: {
+                ...requestPresentation,
+                ...(errorText ? { errorText } : {}),
+              },
+              chartSpec: block.spec,
             },
           };
         }
@@ -2769,12 +2786,12 @@ ${baseMsg}` : ''}`
     ? {
       title: 'Convertir a IEEE',
       description: 'Cambia citas autor-fecha a [n] y numera referencias por primera aparicion.',
-      prompt: 'Convierte el documento actual de APA 7 a IEEE. Cambia las citas intratextuales autor-fecha al formato numerico [n], numera y ordena las referencias por primera aparicion en el cuerpo, cambia el encabezado final a "References", conserva el contenido academico y aplica los cambios directamente sobre el documento.',
+      prompt: 'Convierte el documento actual de APA 7 a IEEE. Cambia las citas intratextuales autor-fecha al formato numerico [n], numera y ordena las referencias por primera aparicion en el cuerpo, conserva la etiqueta bibliográfica elegida por el documento o declárala explícitamente con type:"ReferenceHeading"/metadata.role:"reference-heading", conserva el contenido academico y aplica los cambios directamente sobre el documento.',
     }
     : {
       title: 'Convertir a APA 7',
       description: 'Vuelve de citas [n] a autor-fecha y normaliza la lista de referencias.',
-      prompt: 'Convierte el documento actual de IEEE a APA 7. Cambia las citas numericas [n] a citas autor-fecha APA 7, normaliza la lista final bajo el encabezado "Referencias", corrige puntuacion/capitalizacion/metadatos de referencias y aplica los cambios directamente sobre el documento.',
+      prompt: 'Convierte el documento actual de IEEE a APA 7. Cambia las citas numericas [n] a citas autor-fecha APA 7, normaliza la lista final con un encabezado bibliográfico explícitamente declarado (type:"ReferenceHeading"/metadata.role:"reference-heading"), corrige puntuacion/capitalizacion/metadatos de referencias y aplica los cambios directamente sobre el documento.',
     };
   const emptyChatSuggestions = hasDocumentContext
     ? [

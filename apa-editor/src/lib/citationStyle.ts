@@ -10,6 +10,7 @@ export type CitationStyleProfile = {
     value: CitationStyle;
     label: string;
     shortLabel: string;
+    /** Human-readable instruction, never a generated document label. */
     referenceHeading: string;
     fileSuffix: string;
     promptLabel: string;
@@ -21,13 +22,13 @@ export const CITATION_STYLE_PROFILES: Record<CitationStyle, CitationStyleProfile
         value: 'apa7',
         label: 'APA 7',
         shortLabel: 'APA',
-        referenceHeading: 'Referencias',
+        referenceHeading: 'encabezado bibliográfico declarado por el modelo',
         fileSuffix: 'APA7',
         promptLabel: 'APA 7ª edición',
         promptRules: [
             'El estilo activo es APA 7ª edición.',
             'Usa citas autor-fecha en el texto: (Apellido, año) o Apellido (año).',
-            'La lista final debe titularse "Referencias".',
+            'La etiqueta literal del encabezado bibliográfico la decide el modelo/usuario y se declara con type:"ReferenceHeading" o metadata.role:"reference-heading"; no la traduzcas ni la infieras.',
             'Las referencias deben estar en formato APA 7, con metadatos suficientes para Word cuando sea posible.',
         ].join('\n'),
     },
@@ -35,7 +36,7 @@ export const CITATION_STYLE_PROFILES: Record<CitationStyle, CitationStyleProfile
         value: 'ieee',
         label: 'IEEE',
         shortLabel: 'IEEE',
-        referenceHeading: 'References',
+        referenceHeading: 'encabezado bibliográfico declarado por el modelo',
         fileSuffix: 'IEEE',
         promptLabel: 'IEEE',
         promptRules: [
@@ -43,7 +44,7 @@ export const CITATION_STYLE_PROFILES: Record<CitationStyle, CitationStyleProfile
             'Usa citas numéricas entre corchetes en el cuerpo: [1], [2], [3].',
             'Escribe cada cita entre corchetes y separa las citas múltiples individualmente: [1], [3] o [1], [2], [3]. No uses rangos compactados como [1]-[3], ni citas autor-fecha.',
             'Numera las referencias por primera aparición de la cita en el cuerpo; las no citadas van al final en su orden actual.',
-            'La lista final debe titularse "References".',
+            'La etiqueta literal del encabezado bibliográfico la decide el modelo/usuario y se declara con type:"ReferenceHeading" o metadata.role:"reference-heading"; no la traduzcas ni la infieras.',
             'Cada referencia debe iniciar con su número: [1] A. Author, "Title," Venue, vol., no., pp., year, doi/url si aplica.',
             'Usa iniciales antes del apellido cuando sea posible: A. Author; conserva autores institucionales cuando correspondan.',
             'No ordenes la lista alfabéticamente en IEEE; el orden bibliográfico depende de la primera cita.',

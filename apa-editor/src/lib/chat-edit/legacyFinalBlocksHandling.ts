@@ -211,7 +211,7 @@ export async function handleLegacyFinalBlocks(params: {
                     'La respuesta anterior no inserto, modifico ni elimino ningun bloque.',
                     'En este intento debes aplicar la instruccion del usuario con ops quirurgicas, o devolver blocks:null con no_changes_needed:true si realmente no hay nada que cambiar.',
                     `Si debes insertar contenido al final, usa: {"op":"insert","after":${Math.max(0, (params.blocks?.length ?? 1) - 1)},"block":{...}}`,
-                    'Si debes insertar antes de Referencias, usa el indice del Heading1 "Referencias" mostrado en el documento o en el contexto de lectura.',
+                    'Si debes insertar antes de la bibliografía, usa el índice del bloque que el documento/modelo haya declarado explícitamente como ReferenceHeading o metadata.role:"reference-heading".',
                 ].join('\n'),
             };
         }

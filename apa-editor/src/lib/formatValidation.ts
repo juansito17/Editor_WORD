@@ -81,7 +81,7 @@ export const SUPPORTED_DOCUMENT_BLOCK_TYPES = new Set([
     'TitlePage', 'AuthorNote', 'Abstract', 'Keywords', 'Title',
     'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6',
     'Heading', 'SectionHeader', 'Subheading', 'Paragraph', 'BlockQuote',
-    'Reference', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
+    'Reference', 'ReferenceHeading', 'ListItem', 'Table', 'TableCaption', 'Figure', 'FigureCaption',
     'Equation', 'Footnote', 'Endnote', 'Appendix', 'Note', 'Header',
     'Caption', 'TableOfContents', 'TableOfFigures', 'TableOfTables',
     'HeaderImage', 'PageBreak', 'chart-request',
@@ -147,14 +147,44 @@ function hasMetadataValue(metadata: Record<string, unknown>, ...keys: string[]):
     });
 }
 
+function collectPresentationText(value: unknown, texts: string[], seen: Set<unknown>, depth = 0): void {
+    if (typeof value === 'string') {
+        if (value.length > 0) texts.push(value);
+        return;
+    }
+    if (!value || typeof value !== 'object' || depth > 8 || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+        value.forEach(item => collectPresentationText(item, texts, seen, depth + 1));
+        return;
+    }
+    Object.values(value).forEach(item => collectPresentationText(item, texts, seen, depth + 1));
+}
+
+/**
+ * Validation searches the same model-authored presentation JSON that Canvas
+ * and DOCX render. This makes a citation inside a literal caption, note or
+ * custom label visible to the format audit without assigning it a language.
+ */
 export function getBlockSearchTexts(block: any): string[] {
     if (!block || typeof block !== 'object') return [];
     const values: unknown[] = [block.text];
     const metadata = block.metadata;
     if (metadata && typeof metadata === 'object') {
-        values.push(metadata.note, metadata.caption, metadata.title, metadata.description, metadata.altText);
+        values.push(
+            metadata.note,
+            metadata.caption,
+            metadata.title,
+            metadata.description,
+            metadata.altText,
+            metadata.formattedText,
+            metadata.presentation,
+        );
     }
-    return values.filter((value): value is string => typeof value === 'string' && value.length > 0);
+    const texts: string[] = [];
+    const seen = new Set<unknown>();
+    values.forEach(value => collectPresentationText(value, texts, seen));
+    return Array.from(new Set(texts));
 }
 
 function replaceReferenceYear(text: string, oldYear: string, newYear: string): string {

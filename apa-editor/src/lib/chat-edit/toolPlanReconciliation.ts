@@ -20,8 +20,8 @@ export async function reconcileToolPlanWithAi(params: {
     const citationStyle = normalizeCitationStyle(params.citationStyle);
     const styleProfile = getCitationStyleProfile(citationStyle);
     const styleReferenceLabel = citationStyle === 'ieee'
-        ? 'IEEE: referencias numeradas [n] bajo el encabezado References, ordenadas por primera cita'
-        : 'APA 7: referencias autor-fecha bajo el encabezado Referencias, ordenadas alfabéticamente';
+        ? 'IEEE: referencias numeradas [n], ordenadas por primera cita; encabezado bibliográfico literal declarado por el modelo'
+        : 'APA 7: referencias autor-fecha, ordenadas alfabéticamente; encabezado bibliográfico literal declarado por el modelo';
     const styleCitationLabel = citationStyle === 'ieee'
         ? 'IEEE: citas numéricas [n], listas [1], [3] y rangos [1]-[3]'
         : 'APA 7: citas autor-fecha, parentéticas o narrativas según corresponda';
