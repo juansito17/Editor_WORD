@@ -74,6 +74,10 @@ describe('IEEE 830 SRS skill', () => {
     expect(names({ citationStyle: 'apa7', documentFormat: 'ieee830', includeSrsTemplateTool: true })).toContain('insert_srs_template');
     expect(names({ citationStyle: 'apa7', documentFormat: 'ieee830' })).not.toContain('insert_srs_template');
     expect(names({ citationStyle: 'apa7', documentFormat: 'apa7', includeSrsTemplateTool: true })).not.toContain('insert_srs_template');
+    // The requirement tool shares the same availability rule.
+    expect(names({ citationStyle: 'apa7', documentFormat: 'ieee830', includeSrsTemplateTool: true })).toContain('add_srs_requirement');
+    expect(names({ citationStyle: 'apa7', documentFormat: 'ieee830' })).not.toContain('add_srs_requirement');
+    expect(names({ citationStyle: 'apa7', documentFormat: 'ieee', includeSrsTemplateTool: true })).not.toContain('add_srs_requirement');
   });
 
   it('el contrato SRS no hereda maquetacion APA ni IEEE-paper, y APA/IEEE no heredan la estructura SRS', () => {

@@ -270,13 +270,30 @@ function headingLevel(block: any): number | null {
     return match ? Number(match[1]) : null;
 }
 
+/** A displayed section number ("3.2.1 ") the model may copy together with a heading shown with automatic numbering. */
+const DISPLAYED_SECTION_NUMBER_RE = /^\s*\d+(?:\.\d+)*\.?\s+(?=\S)/;
+
+/**
+ * Index of the heading whose text equals `heading`. When no heading matches
+ * exactly, a leading displayed section number is dropped and the remainder
+ * must identify exactly one heading; the match never guesses between several.
+ */
+function findHeadingStart(blocks: any[], heading: string, isHeading: (block: any) => boolean): number {
+    const matchesText = (wanted: string) => blocks
+        .map((block, index) => (isHeading(block) && normalizeTextForMatching(String(block?.text ?? '')) === wanted ? index : -1))
+        .filter(index => index !== -1);
+    const exact = matchesText(normalizeTextForMatching(heading));
+    if (exact.length > 0) return exact[0];
+    if (!DISPLAYED_SECTION_NUMBER_RE.test(heading)) return -1;
+    const withoutNumber = normalizeTextForMatching(heading.replace(DISPLAYED_SECTION_NUMBER_RE, ''));
+    if (!withoutNumber) return -1;
+    const candidates = matchesText(withoutNumber);
+    return candidates.length === 1 ? candidates[0] : -1;
+}
+
 export function findSectionByHeading(blocks: any[], heading: unknown): { start: number; end: number; level: number } | null {
     if (typeof heading !== 'string' || !heading.trim()) return null;
-    const wanted = normalizeTextForMatching(heading);
-    const start = blocks.findIndex(block => {
-        const level = headingLevel(block);
-        return level !== null && normalizeTextForMatching(String(block?.text ?? '')) === wanted;
-    });
+    const start = findHeadingStart(blocks, heading, block => headingLevel(block) !== null);
     if (start === -1) return null;
     const level = headingLevel(blocks[start]) ?? 1;
     let end = blocks.length - 1;
@@ -292,8 +309,7 @@ export function findSectionByHeading(blocks: any[], heading: unknown): { start: 
 
 export function findHeadingIndex(blocks: any[], heading: unknown): number {
     if (typeof heading !== 'string' || !heading.trim()) return -1;
-    const wanted = normalizeTextForMatching(heading);
-    return blocks.findIndex(block => headingLevel(block) !== null && normalizeTextForMatching(String(block?.text ?? '')) === wanted);
+    return findHeadingStart(blocks, heading, block => headingLevel(block) !== null);
 }
 
 export type ApplyOpStatus = 'applied' | 'skipped' | 'failed';

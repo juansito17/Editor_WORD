@@ -1,0 +1,66 @@
+export type MediaKind = 'image' | 'pdf' | 'document' | 'text' | 'audio' | 'video';
+/** Persist only references in conversations; data is populated on the server. */
+export interface MediaAttachment {
+    id: string;
+    name: string;
+    mimeType: string;
+    kind: MediaKind;
+    size: number;
+    data?: string;
+    extractedText?: string;
+    durationSeconds?: number;
+}
+export type MediaOperation = 'generate-image' | 'edit-image' | 'transcribe' | 'speech' | 'generate-video' | 'edit-video';
+export type MediaProvider = 'openai-api' | 'gemini-api' | 'zai';
+export type MediaJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+export interface MediaJob {
+    id: string;
+    provider: MediaProvider;
+    model: string;
+    operation: MediaOperation;
+    status: MediaJobStatus;
+    createdAt: string;
+    updatedAt: string;
+    inputIds: string[];
+    remoteId?: string;
+    remoteKind?: 'zai-video' | 'gemini-interaction' | 'gemini-file';
+    output?: MediaAttachment;
+    text?: string;
+    error?: string;
+}
+export type LLMEvent =
+    | { type: 'text'; text: string }
+    | { type: 'thought'; text: string }
+    | { type: 'tool-call'; call: unknown }
+    | { type: 'sources'; sources: Array<{ title: string; uri: string }>; provider: string }
+    | { type: 'media'; media: MediaAttachment; provider: string; model: string }
+    | { type: 'usage'; usage: unknown }
+    | { type: 'finish'; reason: string };
+
+export const MEDIA_MODELS: Record<MediaProvider, Partial<Record<MediaOperation, readonly string[]>>> = {
+    'openai-api': {
+        'generate-image': ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+        'edit-image': ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+        transcribe: ['gpt-transcribe'],
+        speech: ['gpt-4o-mini-tts'],
+    },
+    'gemini-api': {
+        'generate-image': ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'],
+        'edit-image': ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'],
+        transcribe: ['gemini-3.8-flash'],
+        speech: ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'],
+        'generate-video': ['gemini-omni-1.1-flash'],
+        'edit-video': ['gemini-omni-1.1-flash'],
+    },
+    zai: {
+        'generate-image': ['glm-image', 'cogview-4-250304'],
+        transcribe: ['glm-asr-2512'],
+        'generate-video': ['cogvideox-3'],
+    },
+};
+
+export function assertMediaOperation(provider: MediaProvider, operation: MediaOperation, model: string): void {
+    if (!MEDIA_MODELS[provider]?.[operation]?.includes(model)) {
+        throw new Error('El proveedor/modelo no admite esta operación. Cambia la selección manualmente.');
+    }
+}

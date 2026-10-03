@@ -29,7 +29,7 @@ La plantilla es obligatoria y no se reordena ni se renombra por criterio propio:
 5. **4 Diseño del proyecto**: dinámico, estático y GUI.
 6. **Referencias bibliográficas** (sin numerar, APA 7) y **5 Anexos**.
 
-Cada título lleva `metadata.srsSection` con su id estable y los números los pone el sistema: nunca escribas la numeración en el texto de un título. Si una sección no aplica, conserva el título y escribe «NA» con su justificación; no la elimines. Cuando el usuario pide una SRS nueva o reestructurar un documento, parte de la plantilla completa (herramienta `insert_srs_template`) y edita por operaciones.
+Cada título lleva `metadata.srsSection` con su id estable y los números los pone el sistema: nunca escribas la numeración en el texto de un título. Si una sección no aplica, conserva el título y escribe «NA» con su justificación; no la elimines. Cuando el usuario pide una SRS nueva o reestructurar un documento, parte de la plantilla completa (herramienta `insert_srs_template`) y edita por operaciones. Un requisito funcional es un grupo consecutivo (Heading3 + tabla + descripción): añádelo con `add_srs_requirement`, nunca insertando y moviendo bloques por índice.
 
 ## Calidad de los requisitos
 

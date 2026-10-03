@@ -24,7 +24,7 @@ import { describeDocumentPageMetrics } from '@/lib/documentPageMetrics';
 import type { DocumentFormat } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { resolveOpsAreSequential } from './opsContract';
-import { buildSrsSkeleton, insertMissingSrsSections, type SrsSkeletonOptions } from '@/lib/srsTemplate';
+import { buildSrsSkeleton, insertMissingSrsSections, insertSrsRequirement, type SrsRequirementInput, type SrsSkeletonOptions } from '@/lib/srsTemplate';
 
 export type SingleLoopEditDocumentResult = {
     blocks: any[];
@@ -165,6 +165,46 @@ export function handleSingleLoopInsertSrsTemplate(params: {
         message: result.wholeTemplate
             ? `Plantilla IEEE 830 completa insertada antes del contenido existente (${result.blocks.length - current.length} bloques nuevos). El contenido previo NO se modificó: muévelo o reescríbelo dentro de las secciones de la plantilla con edit_document (op move/modify) y elimina después solo lo que quede duplicado, sin perder información.`
             : `Secciones de la plantilla añadidas sin tocar el contenido existente: ${result.insertedIds.join(', ')}. Completa su contenido con edit_document.`,
+    };
+}
+
+/**
+ * Adds one functional requirement (heading + table + description) at its
+ * template position. The model provides the data; the runtime places the
+ * blocks, so there are no insertion indices to get wrong.
+ */
+export function handleSingleLoopAddSrsRequirement(params: {
+    callArgs: Record<string, any> | undefined;
+    blocks: any[];
+    sessionId: unknown;
+    snapshotMessage: string;
+    info: (message: string) => void;
+}): SingleLoopEditDocumentResult {
+    const args = params.callArgs ?? {};
+    const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
+    const input: SrsRequirementInput = {
+        id: text(args.id) ?? '',
+        name: text(args.name) ?? '',
+        description: text(args.description),
+        type: args.type === 'constraint' ? 'constraint' : args.type === 'requirement' ? 'requirement' : undefined,
+        priority: args.priority === 'high' || args.priority === 'medium' || args.priority === 'low' ? args.priority : undefined,
+        source: text(args.source),
+        heading: text(args.heading),
+        afterId: text(args.afterId),
+    };
+    const current = Array.isArray(params.blocks) ? params.blocks : [];
+    const result = insertSrsRequirement(current, input);
+    if (result.error || result.insertedAt === undefined) {
+        return { blocks: current, modified: false, message: `add_srs_requirement no insertó nada: ${result.error ?? 'error desconocido'}` };
+    }
+    if (typeof params.sessionId === 'string') snapshotVersion(params.sessionId, current, params.snapshotMessage);
+    const first = result.insertedAt;
+    const last = first + (result.insertedCount ?? 1) - 1;
+    params.info(`[single-loop add_srs_requirement] ${input.id} insertado en los bloques ${first}-${last}`);
+    return {
+        blocks: result.blocks,
+        modified: true,
+        message: `Requisito ${input.id.trim()} añadido en los bloques [${first}–${last}] (título, tabla de requisito y descripción), en su posición de 3.2. Los índices de los bloques posteriores se desplazaron ${last - first + 1}. No lo muevas ni lo reinsertes; si falta algo, ajústalo con edit_document (modify) sobre esos índices.`,
     };
 }
 
@@ -562,6 +602,19 @@ export function createSingleLoopToolDispatcher(params: {
 
         if (call.name === 'insert_srs_template') {
             const result = handleSingleLoopInsertSrsTemplate({
+                callArgs: call.args,
+                blocks: params.getBlocks() ?? [],
+                sessionId: params.sessionId,
+                snapshotMessage,
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'add_srs_requirement') {
+            const result = handleSingleLoopAddSrsRequirement({
                 callArgs: call.args,
                 blocks: params.getBlocks() ?? [],
                 sessionId: params.sessionId,

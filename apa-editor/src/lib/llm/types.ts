@@ -6,6 +6,7 @@
 import type { OpenAICodexTextVerbosity } from './providers/openai-codex';
 import type { CodexAgentToolCall, CodexNativeWebSearchEvent } from './providers/codex/agent-transport';
 import type { CodexOAuthCredentials } from './providers/codex/credentials';
+import type { MediaAttachment, LLMEvent } from '@/lib/media/types';
 export type {
     OpenAICodexModelId,
     OpenAICodexReasoningEffort,
@@ -48,6 +49,7 @@ export { DEEPSEEK_DEFAULT_MODEL } from './providers/deepseek';
 export interface LLMMessage {
     role: 'user' | 'assistant' | 'tool';
     content: string;
+    attachments?: MediaAttachment[];
     /**
      * Gemini function-calling parts (functionCall / functionResponse).
      * Cuando está presente, buildGeminiContents usa estas parts directamente
@@ -62,6 +64,7 @@ export interface LLMMessage {
 }
 
 export interface LLMStreamOptions {
+    onEvent?: (event: LLMEvent) => void | Promise<void>;
     images?: { data: string; mimeType: string }[];
     thinkingBudget?: number;
     /** Cuando es false, el proveedor no emite chunks \x00THOUGHT\x00. */

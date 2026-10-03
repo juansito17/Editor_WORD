@@ -353,3 +353,125 @@ export function insertMissingSrsSections(blocks: any[], options: SrsSkeletonOpti
 
     return { blocks: current, insertedIds, wholeTemplate: false };
 }
+
+// ── Adding a functional requirement ──────────────────────────────────────────
+
+export type SrsRequirementInput = {
+    /** Stable identifier without brackets, e.g. `RF-02`. */
+    id: string;
+    name: string;
+    /** Description paragraphs; blank lines separate paragraphs. */
+    description?: string;
+    type?: 'requirement' | 'constraint';
+    priority?: 'high' | 'medium' | 'low';
+    source?: string;
+    /** Heading text; defaults to the requirement name. */
+    heading?: string;
+    /** Identifier of the requirement after which the new group is placed; defaults to the last functional requirement. */
+    afterId?: string;
+};
+
+export type InsertSrsRequirementResult = {
+    blocks: any[];
+    /** Set when nothing was inserted. */
+    error?: string;
+    /** Index of the first inserted block. */
+    insertedAt?: number;
+    insertedCount?: number;
+};
+
+const cleanCell = (value: unknown) => (typeof value === 'string' ? value.replace(/\s*\r?\n\s*/g, ' ').replace(/\|/g, '/').trim() : '');
+const checkbox = (label: string, checked: boolean) => `${checked ? '☒' : '☐'} ${label}`;
+
+/** Heading, requirement table and description of one functional requirement, as the template lays them out. */
+export function buildSrsRequirementGroup(input: SrsRequirementInput): Block[] {
+    const id = cleanCell(input.id).replace(/[[\]\s]/g, '');
+    const name = cleanCell(input.name);
+    const type = input.type === 'constraint' ? 'constraint' : 'requirement';
+    const priority = input.priority === 'high' || input.priority === 'medium' || input.priority === 'low' ? input.priority : undefined;
+    const source = cleanCell(input.source);
+
+    const requirementTable = table(
+        [
+            ['Número de requisito', id],
+            ['Nombre de requisito', name || PLACEHOLDER_CELL],
+            ['Tipo', `${checkbox('Requisito', type === 'requirement')}   ${checkbox('Restricción', type === 'constraint')}`],
+            ['Fuente del requisito', source || PLACEHOLDER_CELL],
+            [
+                'Prioridad del requisito',
+                `${checkbox('Alta/Esencial', priority === 'high')}   ${checkbox('Media/Deseado', priority === 'medium')}   ${checkbox('Baja/Opcional', priority === 'low')}`,
+            ],
+        ],
+        { header: 'column', widths: [30, 70] },
+        'requirement-table',
+        { srsRequirement: { id, type, ...(priority ? { priority } : {}) } },
+    );
+
+    const description = typeof input.description === 'string' ? input.description.trim() : '';
+    const paragraphs = description
+        ? description.split(/\n{2,}/).map(part => part.replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean)
+        : [hint('descripción del requisito: entradas, proceso, salidas, validaciones y respuesta a situaciones anormales.')];
+
+    return [
+        {
+            type: 'Heading3',
+            text: cleanCell(input.heading) || name || 'Requisito funcional',
+            metadata: { srsSection: 'functional-requirement' },
+        },
+        requirementTable,
+        ...paragraphs.map(text => ({ type: 'Paragraph', text, metadata: { srsSection: 'functional-requirement-body' } })),
+    ];
+}
+
+function requirementIdOf(block: any): string {
+    const requirement = block?.metadata?.srsRequirement;
+    return requirement && typeof requirement === 'object' && typeof requirement.id === 'string' ? requirement.id.trim() : '';
+}
+
+/** First index at or after `from` that is a heading (the end of the content that belongs to the previous heading). */
+function nextHeadingIndex(blocks: any[], from: number): number {
+    let index = from;
+    while (index < blocks.length && !isHeadingBlock(blocks[index])) index += 1;
+    return index;
+}
+
+/**
+ * Inserts one functional requirement (heading + table + description) at its
+ * template position in a single deterministic step, so the model never has to
+ * compute insertion indices or move blocks afterwards. Existing blocks are not
+ * modified; a duplicated identifier or a missing section 3.2 inserts nothing.
+ */
+export function insertSrsRequirement(blocks: any[], input: SrsRequirementInput): InsertSrsRequirementResult {
+    const current = Array.isArray(blocks) ? [...blocks] : [];
+    const group = buildSrsRequirementGroup(input);
+    const id = requirementIdOf(group[1]);
+    if (!id) return { blocks: current, error: 'Falta el identificador del requisito (id, p. ej. RF-02, sin corchetes).' };
+    if (!cleanCell(input.name)) return { blocks: current, error: `Falta el nombre del requisito ${id} (name).` };
+    if (current.some(block => requirementIdOf(block) === id)) {
+        return { blocks: current, error: `Ya existe un requisito ${id}; no se insertó nada. Modifícalo con edit_document o usa otro identificador.` };
+    }
+
+    let insertAt = -1;
+    const afterId = cleanCell(input.afterId).replace(/[[\]\s]/g, '');
+    if (afterId) {
+        const anchor = current.findIndex(block => requirementIdOf(block) === afterId);
+        if (anchor === -1) return { blocks: current, error: `No existe el requisito ${afterId} indicado en afterId; no se insertó nada.` };
+        insertAt = nextHeadingIndex(current, anchor + 1);
+    } else {
+        const functional = current.findIndex(block => srsSectionOf(block) === 'functional-requirements');
+        if (functional === -1) {
+            return { blocks: current, error: 'El documento no tiene la sección «Requisitos funcionales» (srsSection "functional-requirements"); inserta antes la plantilla con insert_srs_template.' };
+        }
+        const nonFunctional = current.findIndex(block => srsSectionOf(block) === 'non-functional-requirements');
+        const limit = nonFunctional === -1 ? current.length : nonFunctional;
+        let last = -1;
+        for (let index = functional + 1; index < limit; index += 1) {
+            if (requirementIdOf(current[index])) last = index;
+        }
+        insertAt = nextHeadingIndex(current, (last === -1 ? functional : last) + 1);
+        if (insertAt > limit) insertAt = limit;
+    }
+
+    current.splice(insertAt, 0, ...group);
+    return { blocks: current, insertedAt: insertAt, insertedCount: group.length };
+}

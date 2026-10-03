@@ -88,10 +88,12 @@ Principio del repositorio que se respeta: el JSON del modelo es la fuente de ver
 | Rol del agente | [x] | `src/skills/Especialista_IEEE830.md`, `src/lib/chat-edit/singleLoopRuntime.ts` | `__tests__/ieee830Skill.test.ts` | Con SRS activa el rol es el especialista, no el editor de estilo |
 | Aviso de formato incorrecto | [x] | `buildSrsFormatMismatchRules` | `__tests__/ieee830Skill.test.ts` | Con otro formato activo la IA propone cambiar de formato en vez de mezclar |
 | Herramienta `insert_srs_template` | [x] | `src/lib/chat-edit/plannerToolDeclarations.ts`, `singleLoopToolHandlers.ts` | `__tests__/ieee830Skill.test.ts`, `__tests__/srsChatEdit.test.ts` | Solo con formato SRS; inserta las secciones que falten |
+| Herramienta `add_srs_requirement` | [x] | `insertSrsRequirement` en `src/lib/srsTemplate.ts`, `src/lib/chat-edit/singleLoopToolHandlers.ts` | `__tests__/srsChatEdit.test.ts`, `__tests__/ieee830Skill.test.ts` | Añade un requisito funcional (título + tabla + descripción) en su posición de 3.2 en un solo paso; rechaza ids repetidos y no inventa fuente ni prioridad |
+| Títulos con su número automático en operaciones por sección | [x] | `findSectionByHeading` en `src/lib/document-ops/applyOps.ts` | `__tests__/srsChatEdit.test.ts` | `1.1 Propósito` se resuelve a «Propósito» solo si la coincidencia exacta falla y el título es único |
 | Siembra del esqueleto al crear una SRS | [x] | `shouldSeedSrsTemplate` en `src/lib/chat-edit/singleLoopRouteRunner.ts` | `__tests__/srsChatEdit.test.ts` | Lienzo vacío + solicitud de creación; la IA edita por operaciones |
 | Fallback de creación | [x] | `resolveCreationFallback` en `src/lib/chat-edit/singleLoopFinalResponse.ts` | `__tests__/srsChatEdit.test.ts` | Devuelve el esqueleto en vez de una portada APA |
 | Estructuración (`format-apa`) | [x] | `src/app/api/format-apa/route.ts` | `__tests__/formatApaRoute.test.ts` | Actor y evaluador propios; conserva TOC y ficha |
-| Validación estructural | [x] | `src/lib/srsValidation.ts`, `src/lib/formatValidation.ts` | `__tests__/srsValidation.test.ts` | Avisos: portada, ficha, TOC, orden de secciones, numeración manual, marcadores, requisitos duplicados o incompletos |
+| Validación estructural | [x] | `src/lib/srsValidation.ts`, `src/lib/formatValidation.ts` | `__tests__/srsValidation.test.ts` | Avisos: portada, ficha, TOC, orden de secciones, numeración manual, marcadores, requisitos duplicados, incompletos o separados de su título |
 | Citas y referencias APA 7 | [x] | `src/lib/formatValidation.ts` | `__tests__/srsValidation.test.ts` | Se aplican las reglas de citas sin las de maquetación APA |
 | Calidad de requisitos y trazabilidad | [~] | `src/skills/Especialista_IEEE830.md` | `__tests__/ieee830Skill.test.ts` | Depende de la revisión con IA; el editor marca lagunas en vez de inventar |
 | Variantes de activación (`IEEE 830`, `IEEE-830`, `IEEE–830`, `IEEE830`) | [x] | Metadatos `triggers` de la skill | `__tests__/ieee830Skill.test.ts` | |
@@ -99,6 +101,7 @@ Principio del repositorio que se respeta: el JSON del modelo es la fuente de ver
 ## Límites conscientes
 
 - Las páginas de «Instrucciones» y el texto azul entre corchetes de la plantilla no se reproducen: son guía para quien la rellena. El esqueleto usa marcadores `[Completar: …]` que `validateSrs` avisa mientras no se sustituyan.
+- Los modelos varían entre ejecuciones: con un proveedor real (Gemini API) la creación de una SRS, el relleno de la portada y la ficha, la adición de requisitos y la redacción de 3.3.x salieron bien tras añadir `add_srs_requirement`; antes, encadenar inserciones y movimientos por índice dejó requisitos desordenados. No hay garantía equivalente para otros proveedores o modelos, y la validación solo avisa.
 - Importar un `.docx` SRS ajeno es con pérdida (extracción por Mammoth); solo los archivos exportados por la aplicación restauran estructura y formato mediante el estado embebido.
 - Numeración: Word calcula la lista multinivel y el canvas la replica con contadores. Los saltos de nivel (por ejemplo H1 → H3) se avisan en la validación porque el valor intermedio puede diferir. Se soportan `Heading1`–`Heading5`.
 - Las listas son solo con viñetas (sin numeradas ni anidadas) y no hay notas al pie reales de Word, igual que en el resto de formatos.

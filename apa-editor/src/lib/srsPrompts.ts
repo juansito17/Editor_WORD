@@ -51,6 +51,13 @@ ESTRUCTURA OBLIGATORIA (plantilla del curso; conserva el orden y los ids; cada t
 ${buildTemplateOutline()}
 - Si una sección no aplica, conserva el título y escribe «NA» con su justificación; no la elimines. Si falta información, deja un marcador "[Completar: qué falta]" en lugar de inventarla.
 - Para crear o reestructurar una SRS parte siempre de esta estructura completa y rellena solo lo que tengas; al editar, cambia únicamente lo pedido.
+- Portada y ficha: copia literalmente los datos que el usuario aportó — nombre del proyecto en TitlePage metadata.project, revisión en metadata.revision, autor/organización/fecha en metadata.author/organization/date y en la fila de la tabla de la ficha (Fecha | Revisión | Autor). Lo que no aportó queda vacío; no lo inventes.
+
+EDICIÓN SIN DESORDENAR LA ESTRUCTURA:
+- Un requisito funcional es siempre un grupo consecutivo: Heading3 + Table (srsRequirement) + Paragraph(s) de descripción. Para añadir uno usa la herramienta add_srs_requirement (un requisito por llamada); no lo insertes por partes ni lo muevas por índice con edit_document. Si no dispones de la herramienta, insértalo como UNA sola operación insert con los tres bloques en ese orden.
+- Los índices cambian tras cada inserción: no encadenes inserciones y movimientos por índice calculados de memoria; usa operaciones por sección (insert_after_section, insert_before_section) con el texto EXACTO del título SIN su número automático ("Alcance", no "1.2 Alcance"), o relee los bloques antes de la siguiente operación.
+- Al rellenar una tabla de la plantilla (ficha, personal, usuarios, requisito) conserva sus etiquetas, metadata.presentation.table y metadata.srsSection: cambia solo los valores de las celdas; no añadas una cabecera «Atributo | Detalle» ni cambies el tipo de tabla.
+- Tras editar, comprueba que cada tabla de requisito sigue justo debajo de su título y que no quedan descripciones sueltas ni marcadores de un requisito ya redactado.
 
 TIPOS SEMÁNTICOS:
 - Heading1–Heading5: títulos numerados automáticamente. Paragraph: texto continuo sin sangría de primera línea. BlockQuote: solo si se cita textualmente.
@@ -115,7 +122,7 @@ export function buildSrsOutlineContext(blocks: any[] | null | undefined): string
         lines.push(`[${index}] ${number} ${text}${typeof section === 'string' ? ` [${section}]` : ''}`);
     });
     if (lines.length === 0) return '';
-    return `\n\nNUMERACIÓN AUTOMÁTICA DE TÍTULOS (solo lectura; nunca escribas estos números en el text de un título):\n${lines.join('\n')}\n`;
+    return `\n\nNUMERACIÓN AUTOMÁTICA DE TÍTULOS (solo lectura; nunca escribas estos números en el text de un título; en operaciones por título usa el texto sin el número):\n${lines.join('\n')}\n`;
 }
 
 export function buildSrsSystemPrompt(skillBody?: string): string {

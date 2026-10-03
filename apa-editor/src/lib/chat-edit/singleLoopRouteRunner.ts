@@ -87,7 +87,7 @@ export async function runSingleLoopRoutePath(params: {
     const intentMessage = seedSrsTemplate
         ? `${params.intentMessage}
 
-[Sistema: la plantilla IEEE 830 completa ya está insertada en el documento. Completa con edit_document solo las secciones para las que el usuario aportó información; no escribas números en los títulos ni inventes requisitos o datos.]`
+[Sistema: la plantilla IEEE 830 completa ya está insertada en el documento y su esquema con índices está en el contexto, así que no necesitas leerla bloque a bloque. Con UNA edición agrupada (edit_document, modify por índice) rellena la portada (project, revision, autor) y la ficha con los datos que el usuario dio, y las secciones para las que aportó información; los requisitos funcionales nuevos se añaden con add_srs_requirement. No escribas números en los títulos ni inventes requisitos o datos; lo demás conserva su marcador [Completar].]`
         : params.intentMessage;
     const setCurrentBlocks = (nextBlocks: any[]) => {
         currentBlocks = nextBlocks;

@@ -31,6 +31,7 @@ const REVIEW_ONLY_BLOCKED_TOOL_NAMES = new Set([
     'fix_merged_words',
     'find_unused_references',
     'insert_srs_template',
+    'add_srs_requirement',
 ]);
 
 const THINKING_BUDGET_MAP: Record<string, number> = {

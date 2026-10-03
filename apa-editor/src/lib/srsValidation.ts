@@ -126,6 +126,22 @@ export function validateSrs(blocks: any[]): FormatIssue[] {
             push({ code: 'SRS_REQUIREMENT_INCOMPLETE', severity: 'warning', blockId, message: `El requisito ${id} no declara tipo (requirement/constraint) y prioridad (high/medium/low) en metadata.srsRequirement.`, fixable: true });
         }
     });
+    // A requirement table belongs right under its heading; a table preceded by body text usually means the group was split or shuffled.
+    safeBlocks.forEach((block, index) => {
+        const requirement = metadataOf(block).srsRequirement;
+        if (!requirement || typeof requirement !== 'object' || Array.isArray(requirement)) return;
+        const previous = safeBlocks[index - 1];
+        if (index > 0 && getSrsHeadingLevel(previous) === 0) {
+            const id = typeof (requirement as Record<string, unknown>).id === 'string' ? String((requirement as Record<string, unknown>).id).trim() : '';
+            push({
+                code: 'SRS_REQUIREMENT_ORPHAN',
+                severity: 'warning',
+                blockId: String(block.id ?? index),
+                message: `La tabla del requisito${id ? ` ${id}` : ''} no está justo debajo de su título; el requisito debe ir como título + tabla + descripción consecutivos.`,
+                fixable: true,
+            });
+        }
+    });
     for (const [id, count] of seenIds) {
         if (count > 1) {
             push({ code: 'SRS_REQUIREMENT_ID_DUPLICATE', severity: 'warning', message: `El identificador de requisito ${id} se repite en ${count} requisitos.`, fixable: true });

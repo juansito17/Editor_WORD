@@ -259,6 +259,23 @@ export function getAvailableToolDeclarations(options: {
                     organization: { type: 'string', description: 'Organización (portada). Opcional.' },
                 },
             },
+        }, {
+            name: 'add_srs_requirement',
+            description: 'Añade UN requisito funcional a la SRS (título + tabla de requisito + descripción) en su posición correcta de 3.2 en un solo paso, sin que calcules índices ni muevas bloques. Úsala para cada requisito nuevo en lugar de edit_document con insert/move: esas inserciones por índice dejan tablas y títulos desordenados. Rellena la tabla con lo que el usuario aportó; no inventes fuente ni prioridad (déjalas vacías si no las dio). Para cambiar un requisito existente usa edit_document (modify).',
+            parameters: {
+                type: 'object',
+                properties: {
+                    id: { type: 'string', description: 'Identificador estable sin corchetes, p. ej. RF-02. Debe ser único.' },
+                    name: { type: 'string', description: 'Nombre del requisito (también es el texto del título, salvo que indiques heading).' },
+                    description: { type: 'string', description: 'Descripción: entradas, proceso, salidas y validaciones, con una sola obligación y valores medibles. Separa párrafos con una línea en blanco.' },
+                    type: { type: 'string', enum: ['requirement', 'constraint'], description: 'requirement (por defecto) o constraint.' },
+                    priority: { type: 'string', enum: ['high', 'medium', 'low'], description: 'Prioridad solo si el usuario la indicó.' },
+                    source: { type: 'string', description: 'Fuente del requisito solo si el usuario la indicó.' },
+                    heading: { type: 'string', description: 'Texto del título si debe diferir del nombre. Sin numeración.' },
+                    afterId: { type: 'string', description: 'Identificador del requisito tras el cual insertar; por defecto, tras el último requisito funcional.' },
+                },
+                required: ['id', 'name'],
+            },
         }]
         : [];
 

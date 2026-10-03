@@ -94,6 +94,15 @@ describe('validateSrs through validateFormatting', () => {
         expect(codes(noId)).toContain('SRS_REQUIREMENT_ID_MISSING');
     });
 
+    it('flags a requirement table that is not directly under its heading', () => {
+        const blocks = completedSrs();
+        expect(codes(blocks)).not.toContain('SRS_REQUIREMENT_ORPHAN');
+        const tableIndex = blocks.findIndex((block: any) => block.metadata?.srsRequirement);
+        // Put a stray description between the heading and its table, as a shuffled edit would.
+        const shuffled = [...blocks.slice(0, tableIndex), { type: 'Paragraph', text: 'Descripción suelta.' }, ...blocks.slice(tableIndex)];
+        expect(codes(shuffled)).toContain('SRS_REQUIREMENT_ORPHAN');
+    });
+
     it('keeps APA 7 citation checks active in an SRS', () => {
         const blocks = completedSrs();
         blocks.push({
