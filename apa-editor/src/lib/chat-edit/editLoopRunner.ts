@@ -280,6 +280,7 @@ export async function runEditLoop(params: RunEditLoopParams): Promise<RunEditLoo
                 await llmOptions.onCodexWebSearchEvent?.(event);
                 if (event.kind === 'citation') {
                     nativeWebSearchCitations.set(event.citation.url, event.citation);
+                    await send({ llm_event: { type: 'sources', provider: 'openai-codex', sources: [{ title: event.citation.title || event.citation.url, uri: event.citation.url }] } });
                     return;
                 }
 

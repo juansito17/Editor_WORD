@@ -25,7 +25,7 @@ export async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
-    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean; citationStyle?: CitationStyle; documentFormat?: DocumentFormat; providerGenerationConfig?: ProviderGenerationConfig },
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; alternativeSearchApiKey?: string; aiProviderIsZai?: boolean; citationStyle?: CitationStyle; documentFormat?: DocumentFormat; providerGenerationConfig?: ProviderGenerationConfig },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         return runGrepSearchTool(call, blocks);

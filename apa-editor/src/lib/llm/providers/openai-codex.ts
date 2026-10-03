@@ -1,3 +1,5 @@
+import { buildResponsesInput } from '../responsesInput';
+import { attachLegacyImages } from '@/lib/media/messageImages';
 /**
  * openai-codex.ts — Proveedor LLM para GPT Codex (ChatGPT backend API).
  *
@@ -334,39 +336,8 @@ function buildCodexAttributionHeaders(): Record<string, string> {
  * El proveedor Codex usa el mismo formato que openai-responses.
  * Las imágenes (options.images) se adjuntan al último mensaje de usuario.
  */
-function buildCodexInput(
-    messages: LLMMessage[],
-    images?: { data: string; mimeType: string }[],
-): unknown[] {
-    const input: unknown[] = [];
-    const lastUserIndex = messages.reduce((acc, m, i) => m.role === 'user' ? i : acc, -1);
-
-    for (let i = 0; i < messages.length; i++) {
-        const msg = messages[i];
-        const isAssistant = msg.role === 'assistant';
-        
-        let toolId = (msg as any).toolCallId;
-        if (toolId && typeof toolId === 'string' && !toolId.startsWith('fc_')) {
-            toolId = 'fc_' + toolId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
-            (msg as any).toolCallId = toolId;
-        }
-
-        const content: unknown[] = [{ type: isAssistant ? 'output_text' : 'input_text', text: msg.content }];
-
-        // Adjuntar imágenes al último mensaje de usuario (formato OpenAI Responses API)
-        if (!isAssistant && i === lastUserIndex && images?.length) {
-            for (const img of images) {
-                content.push({
-                    type: 'input_image',
-                    image_url: `data:${img.mimeType};base64,${img.data}`,
-                });
-            }
-        }
-
-        input.push({ role: isAssistant ? 'assistant' : 'user', content });
-    }
-
-    return input;
+function buildCodexInput(messages: LLMMessage[], images?: { data: string; mimeType: string }[]): unknown[] {
+    return buildResponsesInput('', attachLegacyImages(messages, images));
 }
 
 export class OpenAICodexProvider implements LLMProvider {
@@ -615,11 +586,12 @@ export class OpenAICodexProvider implements LLMProvider {
 
         if (!response.body) throw new Error('Codex: response body no disponible para streaming');
         let emittedSessionId: string | undefined;
+        let finished = false;
         const toolAccumulator = new CodexAgentToolAccumulator();
         for await (const data of readSseData(response.body)) {
-            if (data === '[DONE]') break;
+            if (data === '[DONE]') { finished = true; break; }
             let event: any;
-            try { event = JSON.parse(data); } catch { continue; }
+            try { event = JSON.parse(data); } catch { throw new Error('Codex: evento de streaming inválido.'); }
             const type = typeof event.type === 'string' ? event.type : '';
             for (const webSearchEvent of parseCodexNativeWebSearchEvents(event)) {
                 try {
@@ -657,8 +629,10 @@ export class OpenAICodexProvider implements LLMProvider {
                     yield `${THOUGHT_CHUNK_PREFIX}${delta}`;
                 }
             } else if (type === 'response.completed') {
+                finished = true;
                 const usage = event.response?.usage;
                 if (usage) {
+                    yield `\x00USAGE\x00${JSON.stringify({ model: this.model, usage })}`;
                     const cached = usage.input_tokens_details?.cached_tokens || 0;
                     const input = (usage.input_tokens || 0) - cached;
                     (_options as any)?.onUsage?.({
@@ -682,6 +656,7 @@ export class OpenAICodexProvider implements LLMProvider {
                 throw buildCodexError(`Codex stream failed: ${errMsg}`);
             }
         }
+        if (!finished) throw new Error('Codex: stream incompleto.');
     }
 
     async complete(

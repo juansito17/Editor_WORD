@@ -60,7 +60,7 @@ describe('ZaiProvider', () => {
         });
     });
 
-    it('builds multimodal payloads and switches to an image-capable model', async () => {
+    it('builds multimodal payloads using the explicitly selected image-capable model', async () => {
         const mockBody = new ReadableStream({
             start(controller) {
                 controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"ok"}}]}\n'));
@@ -74,7 +74,7 @@ describe('ZaiProvider', () => {
             body: mockBody,
         });
 
-        const provider = new ZaiProvider('test-key', ['glm-5.1', 'glm-4.5v']);
+        const provider = new ZaiProvider('test-key', ['glm-4.5v']);
         await expect(
             provider.complete(
                 'system prompt',

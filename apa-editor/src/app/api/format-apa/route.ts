@@ -6,7 +6,7 @@ import { log, warn } from '@/lib/logger';
 import { runCitationCorrectionWithAi } from '@/lib/citationAiTools';
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { findSkill } from '@/lib/skills';
-import type { ZaiModelId, GeminiRestModelId } from '@/lib/llm/types';
+import type { ZaiModelId, GeminiRestModelId, ZaiEndpointId } from '@/lib/llm/types';
 import { normalizeGeminiRestFallbackModels, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '@/lib/llm';
 import type { AiProviderId } from '@/lib/llm';
 import { buildGeminiCliOptions } from '@/lib/llm/providers/gemini-cli';
@@ -17,6 +17,7 @@ import { normalizeSemanticBlockType } from '@/lib/semanticBlockType';
 import { isSrsFormat, resolveFormatSelection } from '@/lib/documentFormat';
 import { SRS_EVALUATOR_INSTRUCTIONS, SRS_STRUCTURER_INSTRUCTIONS, buildSrsStyleInstructions } from '@/lib/srsPrompts';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { automaticAccessConfig } from '@/lib/media/selectedAccess';
 
 // Estos bloques pueden representar contenido únicamente a través de metadata
 // (por ejemplo, una portada o una imagen de encabezado con `src`).
@@ -128,6 +129,10 @@ type FormatApaRequest = {
     ollamaBaseUrl?: string;
     ollamaModelId?: string;
     deepseekModel?: string;
+    openaiApiKey?: string;
+    anthropicApiKey?: string;
+    apiModel?: string;
+    zaiEndpointId?: ZaiEndpointId;
     citationStyle?: CitationStyle;
     documentFormat?: unknown;
     apaPaperType?: ApaPaperType;
@@ -170,7 +175,7 @@ function withTimeout<T>(promiseFactory: (signal: AbortSignal) => Promise<T> | T,
     });
 }
 
-async function invokeModel(
+async function invokeModelWithConfig(
     systemPrompt: string,
     prompt: string,
     provider: AiProviderId,
@@ -194,45 +199,13 @@ async function invokeModel(
     ollamaBaseUrl?: string,
     ollamaModelId?: string,
     deepseekModel?: string,
+    accessConfig: Record<string, unknown> = {},
 ): Promise<string> {
     if (provider === 'gemini-cli') {
         const { GeminiCliClient } = await import('@/lib/gemini-cli');
-        const { apiModelId, fallbackModelIds } = buildGeminiCliOptions(fallbackModels);
-        const client = new GeminiCliClient({ apiModelId, fallbackModelIds });
-        try {
-            const result = await client.generateContent(systemPrompt, [{ role: 'user', content: prompt }]);
-            return result.text;
-        } catch (error: any) {
-            if (!cliFallbackToApiEnabled || !apiKey || (error?.status !== 429 && !/rate limit|quota/i.test(error?.message ?? ''))) {
-                throw error;
-            }
-            warn('Gemini CLI exhausted during format-apa. Falling back to Gemini API.');
-            return invokeModel(
-                systemPrompt,
-                prompt,
-                'gemini-api',
-                apiKey,
-                githubToken,
-                copilotModel,
-                copilotReasoningEffort,
-                fallbackModels,
-                false,
-                _timeoutMs,
-                claudeCodePath,
-                claudeCodeModel,
-                zaiModels,
-                codexToken,
-                codexModel,
-                codexReasoningEffort,
-                codexNativeWebSearchEnabled,
-                codexNativeWebSearchMode,
-                codexNativeWebSearchAllowedDomains,
-                codexNativeWebSearchContextSize,
-                ollamaBaseUrl,
-                ollamaModelId,
-                deepseekModel,
-            );
-        }
+        const { apiModelId } = buildGeminiCliOptions(fallbackModels);
+        const client = new GeminiCliClient({ apiModelId, fallbackModelIds: [] });
+        return (await client.generateContent(systemPrompt, [{ role: 'user', content: prompt }])).text;
     }
 
     if (provider === 'gemini-api') {
@@ -240,6 +213,7 @@ async function invokeModel(
         const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey ?? '' },
+            signal: accessConfig.signal as AbortSignal | undefined,
             body: JSON.stringify({
                 systemInstruction: { parts: [{ text: systemPrompt }] },
                 contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -247,12 +221,14 @@ async function invokeModel(
         });
         if (!res.ok) throw withStatus(new Error(`Gemini API ${res.status}`), res.status);
         const json = await res.json();
+        const finishReason = json.candidates?.[0]?.finishReason;
+        if (json.promptFeedback?.blockReason || finishReason && finishReason !== 'STOP') throw new Error(`Gemini: ${json.promptFeedback?.blockReason || finishReason}. La respuesta no se completó.`);
         return json.candidates?.[0]?.content?.parts?.map((part: any) => part.text ?? '').join('') ?? '';
     }
 
     const { createProvider } = await import('@/lib/llm/factory');
-    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId, deepseekModel });
-    return llm.complete(systemPrompt, [{ role: 'user', content: prompt }]);
+    const llm = createProvider({ type: provider, apiKey, githubToken, copilotModel, copilotReasoningEffort, fallbackModels, cliFallbackToApiEnabled, claudeCodePath, claudeCodeModel, zaiModels, codexToken, codexModel, codexReasoningEffort, codexNativeWebSearchEnabled, codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize, ollamaBaseUrl, ollamaModelId, deepseekModel, ...accessConfig });
+    return llm.complete(systemPrompt, [{ role: 'user', content: prompt }], { signal: accessConfig.signal as AbortSignal | undefined });
 }
 
 // Pre-process text: split inline bullet lists ("â€¢ item1 â€¢ item2") into separate lines
@@ -403,6 +379,9 @@ function _actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
 }
 
 export async function POST(req: Request) {
+    const requestBody = automaticAccessConfig(await req.json()) as FormatApaRequest;
+    const accessConfig = { openaiApiKey: requestBody.openaiApiKey, anthropicApiKey: requestBody.anthropicApiKey, apiModel: requestBody.apiModel, zaiEndpointId: requestBody.zaiEndpointId, signal: req.signal };
+    const invokeModel = (...args: Parameters<typeof invokeModelWithConfig>) => { args[23] = accessConfig; return invokeModelWithConfig(...args); };
     const {
         text,
         blocks: rawBlocks,
@@ -436,7 +415,7 @@ export async function POST(req: Request) {
         citationStyle: rawCitationStyle,
         documentFormat: rawDocumentFormat,
         apaPaperType: rawApaPaperType,
-    } = await req.json() as FormatApaRequest;
+    } = requestBody;
     // The format owns structure; the citation style is the one it declares (the SRS cites with APA 7).
     const { documentFormat, citationStyle } = resolveFormatSelection({ documentFormat: rawDocumentFormat, citationStyle: rawCitationStyle });
     const isSrs = isSrsFormat(documentFormat);
@@ -490,6 +469,8 @@ export async function POST(req: Request) {
                         codexModel,
                         ollamaModelId,
                         deepseekModel,
+                        apiModel: requestBody.apiModel,
+                        zaiModels, zaiEndpointId: requestBody.zaiEndpointId,
                         structured: Boolean(structuredInputBlocks),
                     });
                     const chunkHash = generateHash(currentTextChunk, cacheContract);
@@ -668,6 +649,7 @@ export async function POST(req: Request) {
                         try {
                             const referenceReview = await withTimeout(
                                 (signal) => runReferenceCorrectionWithAi({
+                                    ...accessConfig,
                                     blocks: finalBlocks,
                                     provider,
                                     apiKey,
@@ -712,6 +694,7 @@ export async function POST(req: Request) {
                         try {
                             const citationReview = await withTimeout(
                                 (signal) => runCitationCorrectionWithAi({
+                                    ...accessConfig,
                                     blocks: finalBlocks,
                                     provider,
                                     apiKey,

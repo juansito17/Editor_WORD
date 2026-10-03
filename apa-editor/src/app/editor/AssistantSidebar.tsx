@@ -52,6 +52,9 @@ import {
   type ReasoningStep,
 } from './chatSidebarShared';
 import { parsePipeTableRows } from './pageHelpers';
+import { MediaJobCard, MediaPreview } from './MediaPanel';
+import type { MediaAttachment, MediaJob } from '@/lib/media/types';
+import { OfficialApiSettings } from './OfficialApiSettings';
 
 interface RestoreDialogState {
   id: string;
@@ -79,6 +82,12 @@ function formatDurationMs(durationMs?: number): string | null {
 }
 
 interface AssistantSidebarProps {
+  mediaControls?: React.ReactNode;
+  hasMediaAttachments?: boolean;
+  onMediaInsert?: (file: MediaAttachment) => void | Promise<void>;
+  onMediaAttach?: (file: MediaAttachment) => void;
+  onMediaJobUpdate?: (job: MediaJob) => void;
+  onFilesDrop?: (files: File[]) => void;
   isOpen: boolean;
   chatWidth: number;
   setChatWidth: React.Dispatch<React.SetStateAction<number>>;
@@ -150,6 +159,7 @@ interface AssistantSidebarProps {
 }
 
 export function AssistantSidebar({
+  mediaControls, hasMediaAttachments, onMediaInsert, onMediaAttach, onMediaJobUpdate, onFilesDrop,
   isOpen,
   chatWidth,
   setChatWidth,
@@ -222,6 +232,8 @@ export function AssistantSidebar({
   if (!isOpen) return null;
 
   const providerOptions: Array<{ value: AiProviderId; label: string }> = [
+    { value: 'openai-api', label: 'OpenAI API' },
+    { value: 'anthropic-api', label: 'Anthropic API' },
     { value: 'openai-codex', label: 'Codex' },
     { value: 'gemini-api', label: 'Gemini API' },
     { value: 'gemini-cli', label: 'Gemini CLI' },
@@ -263,6 +275,7 @@ export function AssistantSidebar({
         e.preventDefault();
         e.stopPropagation();
         setChatDropActive(false);
+        if (onFilesDrop) { onFilesDrop(Array.from(e.dataTransfer.files)); return; }
         const files = Array.from(e.dataTransfer.files).filter(file => file.type.startsWith('image/'));
         files.forEach(file => {
           const reader = new FileReader();
@@ -279,7 +292,7 @@ export function AssistantSidebar({
     >
       {chatDropActive && (
         <div className="absolute inset-0 z-40 flex items-center justify-center pointer-events-none rounded-sm border-2 border-dashed border-blue-400 bg-blue-50/70">
-          <p className="text-blue-600 font-semibold text-sm">Soltar imagen</p>
+          <p className="text-blue-600 font-semibold text-sm">Soltar archivo</p>
         </div>
       )}
 
@@ -408,6 +421,10 @@ export function AssistantSidebar({
                       ? <MessageProcessCard index={i} msg={msg} expandedThoughts={expandedThoughts} setExpandedThoughts={setExpandedThoughts} />
                       : null}
                     <MessageBody msg={msg} />
+                    {msg.attachments?.map(file => <MediaPreview key={file.id} attachment={file} onInsert={onMediaInsert} />)}
+                    {msg.mediaJobs?.map(job => <MediaJobCard key={job.id} initialJob={job} onUpdate={onMediaJobUpdate} onInsert={onMediaInsert} onAttach={onMediaAttach} />)}
+                    {msg.mediaJob && <MediaJobCard initialJob={msg.mediaJob} onUpdate={onMediaJobUpdate} onInsert={onMediaInsert} onAttach={onMediaAttach} />}
+                    {msg.sources && msg.sources.length > 0 && <div className="mt-2 border-t pt-2 text-xs"><p className="font-semibold">Fuentes</p>{msg.sources.map(source => /^https?:\/\//.test(source.uri) && <p key={source.uri}><a href={source.uri} target="_blank" rel="noreferrer" className="text-blue-700 underline">{source.title}</a>{source.kind === 'bibliographic' && ' · bibliográfica'}</p>)}</div>}
                     {isPendingPlanningMessage && (
                       <div className="mt-3 flex flex-wrap gap-2 border-t border-indigo-100 pt-3">
                         {msg.planApproval?.noChangesNeeded ? (
@@ -525,7 +542,9 @@ export function AssistantSidebar({
             </div>
           )}
 
-          <form onSubmit={e => e.preventDefault()} className="bg-white p-4 pt-2 border-t-0">
+          <form onSubmit={e => e.preventDefault()} className="max-h-[65vh] overflow-y-auto bg-white p-4 pt-2 border-t-0">
+            {mediaControls}
+            {(aiProvider === 'openai-api' || aiProvider === 'anthropic-api') && <details className="mb-2 rounded border p-2 text-xs"><summary>Acceso {aiProvider}</summary><OfficialApiSettings key={aiProvider} provider={aiProvider} /></details>}
             {chatAttachment && (
               <div className="flex items-center gap-2 mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-700 font-medium">
                 <Paperclip className="w-3.5 h-3.5 shrink-0" />
@@ -586,7 +605,7 @@ export function AssistantSidebar({
                   onValueChange={stableOnValueChange}
                   isChatting={isChatting}
                   placeholder={resultBlocksExist ? 'Edita, agrega o pregunta...' : 'Describe el documento a crear...'}
-                  hasAttachment={Boolean(chatAttachment || chatImageAttachment.length)}
+                  hasAttachment={Boolean(chatAttachment || chatImageAttachment.length || hasMediaAttachments)}
                   onStop={onStop}
                   onEnhancePrompt={onEnhancePrompt}
                   variant="embedded"
@@ -599,7 +618,7 @@ export function AssistantSidebar({
                     type="button"
                     title="Adjuntar archivo o imagen"
                     disabled={isChatting}
-                    onClick={() => setAttachMenuOpen(prev => !prev)}
+                    onClick={() => mediaControls ? document.getElementById('chat-media-files')?.click() : setAttachMenuOpen(prev => !prev)}
                     className="flex h-5 w-5 items-center justify-center rounded text-slate-500 transition-all hover:bg-white/70 hover:text-indigo-600 disabled:opacity-30"
                   >
                     {isLoadingAttachment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
@@ -658,7 +677,7 @@ export function AssistantSidebar({
                 <span className="text-slate-300">·</span>
 
                 <label className="flex min-w-0 flex-1 items-center gap-1">
-                  {aiProvider === 'ollama' ? (
+                  {aiProvider === 'openai-api' || aiProvider === 'anthropic-api' ? <span className="truncate text-slate-500">Modelo API ↑</span> : aiProvider === 'ollama' ? (
                     <input
                       value={ollamaModelInput}
                       disabled={isChatting}

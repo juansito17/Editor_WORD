@@ -37,6 +37,7 @@ import { zaiDefinition } from './providers/zai';
 import { openaiCodexDefinition } from './providers/openai-codex';
 import { ollamaDefinition } from './providers/ollama';
 import { deepseekDefinition } from './providers/deepseek';
+import { openaiApiDefinition, anthropicApiDefinition } from './providers/official-api';
 
 /**
  * Array central de providers disponibles.
@@ -51,6 +52,8 @@ export const PROVIDER_REGISTRY: ProviderDefinition[] = [
     openaiCodexDefinition,
     ollamaDefinition,
     deepseekDefinition,
+    openaiApiDefinition,
+    anthropicApiDefinition,
 ];
 
 /**
@@ -66,6 +69,8 @@ export const PROVIDER_IDS = [
     'openai-codex',
     'ollama',
     'deepseek',
+    'openai-api',
+    'anthropic-api',
 ] as const;
 
 export type AiProviderId = typeof PROVIDER_IDS[number];

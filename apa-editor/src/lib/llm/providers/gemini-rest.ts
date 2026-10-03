@@ -6,6 +6,7 @@ import type { LLMMessage, LLMProvider, LLMStreamOptions, GeminiRestModelId } fro
 import { DEFAULT_GEMINI_REST_FALLBACK_MODELS, collectStream } from '../types';
 import { readSseData } from '../streaming';
 import { normalizeFunctionTools } from '../toolPayloads';
+import { GeminiInteractionsProvider } from './gemini-interactions';
 
 type GeminiInlineImage = { data: string; mimeType: string };
 
@@ -21,8 +22,8 @@ export function sanitizeGeminiMessages(
 
     for (const message of messages) {
         // Messages with parts carry function calling state — never merge or skip them
-        if (message.parts && message.parts.length > 0) {
-            merged.push({ role: message.role, content: message.content, parts: message.parts });
+        if (message.parts?.length || message.attachments?.length) {
+            merged.push({ ...message });
             continue;
         }
 
@@ -30,7 +31,7 @@ export function sanitizeGeminiMessages(
         if (!content) continue;
 
         const previous = merged[merged.length - 1];
-        if (previous?.role === message.role && !previous.parts) {
+        if (previous?.role === message.role && !previous.parts && !previous.attachments?.length) {
             previous.content = `${previous.content}\n\n${content}`;
             continue;
         }
@@ -67,6 +68,7 @@ export function buildGeminiContents(
             // use them directly instead of wrapping content as text.
             if (message.parts && message.parts.length > 0) {
                 const parts: any[] = message.parts.filter((part: any) => !('reasoningContent' in part));
+                parts.push(...(message.attachments ?? []).map(item => ({ inlineData: { data: item.data, mimeType: item.mimeType } })));
                 // Still append images if this is the last user message
                 if (index === imageUserIndex && images?.length) {
                     for (const image of images) {
@@ -84,6 +86,7 @@ export function buildGeminiContents(
             }
 
             const parts: any[] = [];
+            parts.push(...(message.attachments ?? []).map(item => ({ inlineData: { data: item.data, mimeType: item.mimeType } })));
             if (index === imageUserIndex && images?.length) {
                 for (const image of images) {
                     parts.push({ inlineData: { data: image.data, mimeType: image.mimeType } });
@@ -120,7 +123,7 @@ export class GeminiRestProvider implements LLMProvider {
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
         const includeThoughts = options?.includeThoughts !== false;
-        const apiKeys = collectGeminiApiKeys(this.apiKey);
+        const apiKeys = collectGeminiApiKeys(this.apiKey).slice(0, 1);
         if (apiKeys.length === 0) {
             throw new Error('GEMINI_API_KEY/GOOGLE_API_KEY no configurada. Añade una API key en Configuración.');
         }
@@ -132,7 +135,7 @@ export class GeminiRestProvider implements LLMProvider {
             const authHeaders = parseGeminiAuth(apiKeys[keyIndex]!).headers;
             let retryCount = 0;
 
-            for (const model of this.fallbackModels) {
+            for (const model of this.fallbackModels.slice(0, 1)) {
                 const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
                 const thinkingConfig = buildGeminiThinkingConfig(model, options?.thinkingBudget);
                 const hasTools = Array.isArray(options?.tools) && options.tools.length > 0;
@@ -223,16 +226,19 @@ export class GeminiRestProvider implements LLMProvider {
                         await new Promise(resolve => setTimeout(resolve, backoffMs));
                         continue;
                     }
-                    if (res.status === 404) continue;
                     throw err;
                 }
 
                 let lastUsage: unknown = null;
+                let finished = false;
                 for await (const data of readSseData(res.body)) {
                     if (data === '[DONE]') break;
                     let chunk: any;
-                    try { chunk = JSON.parse(data); } catch { continue; }
+                    try { chunk = JSON.parse(data); } catch { throw new Error('Gemini: evento de streaming inválido.'); }
                     if (chunk.error) throw new Error(chunk.error.message ?? 'Gemini: error durante streaming');
+                    const reason = chunk.candidates?.[0]?.finishReason;
+                    if (chunk.promptFeedback?.blockReason || reason && reason !== 'STOP') throw new Error(`Gemini: respuesta rechazada o truncada (${reason || chunk.promptFeedback.blockReason}).`);
+                    if (reason === 'STOP') finished = true;
                     for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
                         if (part.functionCall) {
                             yield `\x00TOOL_CALL\x00${JSON.stringify({
@@ -248,6 +254,7 @@ export class GeminiRestProvider implements LLMProvider {
                     }
                     if (chunk.usageMetadata) lastUsage = chunk.usageMetadata;
                 }
+                if (!finished) throw new Error('Gemini: el stream terminó sin confirmar la finalización.');
                 if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
                 return;
             }
@@ -266,9 +273,10 @@ export const geminiRestDefinition = {
     label: 'Gemini API',
     extractConfig: (body: Record<string, unknown>) => ({
         apiKey: body.apiKey,
+        nativeWebSearchEnabled: body.nativeWebSearchEnabled,
         fallbackModels: Array.isArray(body.fallbackModels) ? body.fallbackModels : undefined,
     }),
-    instantiate: (config: Record<string, unknown>): LLMProvider => new GeminiRestProvider(
+    instantiate: (config: Record<string, unknown>): LLMProvider => config.nativeWebSearchEnabled === true ? new GeminiInteractionsProvider(config.apiKey as string, (config.fallbackModels as string[] | undefined)?.[0] || 'gemini-3.8-flash') : new GeminiRestProvider(
         config.apiKey as string | undefined,
         Array.isArray(config.fallbackModels) ? config.fallbackModels as GeminiRestModelId[] : undefined,
     ),

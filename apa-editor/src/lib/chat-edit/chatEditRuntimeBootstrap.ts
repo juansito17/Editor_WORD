@@ -27,6 +27,7 @@ import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export async function buildChatEditRuntimeBootstrap(params: {
     request: any;
+    signal?: AbortSignal;
     blocks: any[] | null | undefined;
     send: (data: object) => Promise<void>;
     maxHistoryTurns: number;
@@ -61,7 +62,9 @@ export async function buildChatEditRuntimeBootstrap(params: {
         deepseekModel: request.deepseekModel,
     });
 
-    const callModelForSummary = createProviderSummaryGenerator(providerGenerationConfig);
+    Object.assign(providerGenerationConfig, { automaticCapabilities: request.body.automaticCapabilities, managedWebSearchEnabled: request.body.managedWebSearchEnabled, attachments: request.body.attachments, openaiApiKey: request.body.openaiApiKey, anthropicApiKey: request.body.anthropicApiKey, apiModel: request.body.apiModel, nativeWebSearchEnabled: request.body.nativeWebSearchEnabled, zaiEndpointId: request.body.zaiEndpointId, zaiSearchApiKey: request.body.zaiSearchApiKey || process.env[request.body.automaticCapabilities ? 'ZAI_API_KEY' : 'ZAI_SEARCH_API_KEY'], alternativeSearchApiKey: request.body.alternativeSearchApiKey });
+
+    const callModelForSummary = createProviderSummaryGenerator(providerGenerationConfig, params.signal);
     const { messages: recentHistory, hasSummary } = await prepareHistory(
         Array.isArray(request.history) ? request.history : [],
         params.maxHistoryTurns,
@@ -74,7 +77,7 @@ export async function buildChatEditRuntimeBootstrap(params: {
     info(`[history] turns=${recentHistory.length} chars≈${recentHistory.reduce((s, m) => s + m.content.length, 0)} hasSummary=${hasSummary}`);
 
     const requestedChatMode = request.chatMode === 'plan' ? 'plan' : 'edit';
-    const userMessage = String(request.message);
+    const userMessage = typeof request.message === 'string' ? request.message : 'Analiza los archivos adjuntos.';
     const approvedPlanInstruction = buildApprovedPlanInstruction({ requestedChatMode, approvedPlan: request.approvedPlan });
     const imageNote = buildChatImageNote(request.chatImages, request.citationStyle);
     const currentUserIntent = approvedPlanInstruction || userMessage.trim();
@@ -114,14 +117,15 @@ export async function buildChatEditRuntimeBootstrap(params: {
     });
     await params.send({ reasoning_step: planStep });
 
-    const effectiveApiKey = (request.webSearchApiKey as string | undefined)?.trim()
-        || (request.bodyApiKey as string | undefined)?.trim()
-        || process.env.GEMINI_API_KEY;
+    const effectiveApiKey = request.body.automaticCapabilities
+        ? request.webSearchBackend === 'gemini-api' ? request.webSearchApiKey?.trim() || process.env.GEMINI_API_KEY : undefined
+        : (request.webSearchApiKey as string | undefined)?.trim() || process.env.GEMINI_SEARCH_API_KEY;
     const availablePlannerToolNames = new Set(
         getAvailableToolDeclarations({
             provider: request.provider,
             apiKey: effectiveApiKey,
             codexManagedWebSearchEnabled: Boolean(request.codexManagedWebSearchEnabled),
+            managedWebSearchEnabled: request.body.managedWebSearchEnabled,
             sessionId: typeof request.sessionId === 'string' ? request.sessionId : undefined,
             citationStyle: request.citationStyle,
         }).map(tool => tool.name),

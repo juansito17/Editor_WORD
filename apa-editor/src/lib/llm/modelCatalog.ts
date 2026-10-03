@@ -107,7 +107,12 @@ export function isWebSearchCompatibleModel(model: GeminiRestModelId): model is W
     return (WEB_SEARCH_MODEL_OPTIONS as readonly string[]).includes(model);
 }
 
+export const MODEL_CATALOG_VERIFIED_AT = '2026-10-02';
+export const OPENAI_API_MODEL_OPTIONS = ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna'] as const;
+export const ANTHROPIC_API_MODEL_OPTIONS = ['claude-sonnet-5-5', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-haiku-4-5'] as const;
+
 export const CODEX_MODEL_OPTIONS = [
+    'gpt-6.1-sol',
     'gpt-6-sol',
     'gpt-6-astra',
     'gpt-6-luna',

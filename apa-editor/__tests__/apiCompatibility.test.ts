@@ -29,7 +29,7 @@ describe('documented API compatibility', () => {
     afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
     it('preserves Gemini signatures, IDs and schema constraints through tool replay', async () => {
-        vi.mocked(fetch).mockResolvedValueOnce(response(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ functionCall: { id: 'fc1', name: 'lookup', args: { query: 'APA' } }, thoughtSignature: 'opaque-signature' }] } }] })}`));
+        vi.mocked(fetch).mockResolvedValueOnce(response(`data: ${JSON.stringify({ candidates: [{ finishReason: 'STOP', content: { parts: [{ functionCall: { id: 'fc1', name: 'lookup', args: { query: 'APA' } }, thoughtSignature: 'opaque-signature' }] } }] })}`));
         const provider = new GeminiRestProvider('key', ['gemini-3.8-flash']);
         const output = await chunks(provider.stream('long system '.repeat(3000), [{ role: 'user', content: 'find' }], { tools: [tool], maxOutputTokens: 1234 }));
         const call = parseNativeToolCallChunk(output[0])!;
@@ -54,11 +54,10 @@ describe('documented API compatibility', () => {
         expect(buildGeminiThinkingConfig('gemma-4-31b-it', 8192)).toBeUndefined();
     });
 
-    it('tries the next Gemini model when a model is unavailable to the account', async () => {
+    it('requires manual selection when a Gemini model is unavailable', async () => {
         vi.mocked(fetch).mockResolvedValueOnce(new Response('{"error":{"message":"model not found"}}', { status: 404 }));
-        vi.mocked(fetch).mockResolvedValueOnce(response('data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}'));
-        expect(await new GeminiRestProvider('key', ['gemini-3.8-flash', 'gemini-2.5-flash']).complete('sys', [{ role: 'user', content: 'hello' }])).toBe('ok');
-        expect(String(vi.mocked(fetch).mock.calls[1][0])).toContain('gemini-2.5-flash');
+        await expect(new GeminiRestProvider('key', ['gemini-3.8-flash', 'gemini-2.5-flash']).complete('sys', [{ role: 'user', content: 'hello' }])).rejects.toThrow('model not found');
+        expect(fetch).toHaveBeenCalledTimes(1);
     });
 
     it('reassembles streamed Z.ai tools, retains reasoning and reads usage-only frames', async () => {
@@ -116,7 +115,7 @@ describe('documented API compatibility', () => {
     });
 
     it('retains DeepSeek images and original IDs when replaying tool results', async () => {
-        vi.mocked(fetch).mockResolvedValueOnce(response('data: {"choices":[{"delta":{"content":"ok"}}]}'));
+        vi.mocked(fetch).mockResolvedValueOnce(response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}'));
         await new DeepSeekProvider('key').complete('sys', [
             { role: 'user', content: 'describe' },
             { role: 'assistant', content: 'checking', parts: [{ reasoningContent: 'reason' }, { functionCall: { id: 'fc1', name: 'lookup', args: {} } }] },

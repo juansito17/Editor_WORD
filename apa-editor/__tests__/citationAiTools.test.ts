@@ -191,7 +191,7 @@ describe('citationAiTools', () => {
         expect(result.explanation).toContain('citas declaradas explícitamente');
     });
 
-    it('should pass custom fallback order to Gemini CLI citation review', async () => {
+    it('should preserve the selected model without automatic fallbacks to Gemini CLI citation review', async () => {
         generateContentMock.mockResolvedValue({
             text: JSON.stringify({
                 explanation: 'Sin cambios.',
@@ -211,49 +211,17 @@ describe('citationAiTools', () => {
 
         expect(clientOptionsMock[0]).toEqual(expect.objectContaining({
             apiModelId: 'gemini-2.5-flash-lite',
-            fallbackModelIds: ['gemini-2.5-pro'],
+            fallbackModelIds: [],
         }));
     });
 
-    it('should fall back from Gemini CLI to Gemini API for citation review when enabled', async () => {
+    it('requires manual access selection after a CLI quota failure', async () => {
         const cliError = Object.assign(new Error('Rate Limit Exceeded'), { status: 429 });
         generateContentMock.mockRejectedValue(cliError);
-
-        const fetchMock = vi.fn().mockResolvedValue({
-            ok: true,
-            json: async () => ({
-                candidates: [
-                    {
-                        content: {
-                            parts: [
-                                {
-                                    text: JSON.stringify({
-                                        explanation: 'La API corrigió la cita.',
-                                        updates: [{ blockIndex: 0, newText: 'Texto corregido por API.' }],
-                                    }),
-                                },
-                            ],
-                        },
-                    },
-                ],
-            }),
-        });
-        vi.stubGlobal('fetch', fetchMock);
-
-        const result = await runCitationCorrectionWithAi({
-            blocks: [
-                { type: 'Paragraph', text: 'Texto base.' },
-                { type: 'Reference', text: 'Referencia base.' },
-            ],
-            provider: 'gemini-cli',
-            apiKey: 'test-key',
-            cliFallbackToApiEnabled: true,
-            fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'],
-            userMessage: 'corrige las citas del texto',
-        });
-
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(result.blocks[0].text).toBe('Texto corregido por API.');
+        const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+        const result = runCitationCorrectionWithAi({ blocks: [{ type: 'Paragraph', text: 'Texto base.' }, { type: 'Reference', text: 'Referencia base.' }], provider: 'gemini-cli', apiKey: 'test-key', cliFallbackToApiEnabled: true, userMessage: 'corrige' });
+        expect((await result).blocks[0].text).toBe('Texto base.');
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('should repair a non-JSON Gemini CLI response with a second structured pass', async () => {

@@ -3,8 +3,19 @@ import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
 import { getProviderCapabilities, type ProviderCapabilities } from '@/lib/llm/capabilities';
 
 export type ProviderGenerationConfig = {
+    automaticCapabilities?: boolean;
+    managedWebSearchEnabled?: boolean;
+    signal?: AbortSignal;
     provider: string | undefined;
     apiKey?: string;
+    attachments?: import('@/lib/media/types').MediaAttachment[];
+    openaiApiKey?: string;
+    anthropicApiKey?: string;
+    apiModel?: string;
+    nativeWebSearchEnabled?: boolean;
+    zaiSearchApiKey?: string;
+    alternativeSearchApiKey?: string;
+    zaiEndpointId?: import('@/lib/llm/types').ZaiEndpointId;
     githubToken?: string;
     copilotModel?: string;
     copilotReasoningEffort?: string;
@@ -41,6 +52,11 @@ export async function generateWithProvider(params: {
     const { createProvider } = await import('@/lib/llm');
     const llm = createProvider({
         type: params.provider,
+        openaiApiKey: params.openaiApiKey,
+        anthropicApiKey: params.anthropicApiKey,
+        apiModel: params.apiModel,
+        nativeWebSearchEnabled: params.nativeWebSearchEnabled,
+        zaiEndpointId: params.zaiEndpointId,
         apiKey: params.apiKey,
         githubToken: params.githubToken,
         copilotModel: params.copilotModel,
@@ -65,13 +81,14 @@ export async function generateWithProvider(params: {
     return llm.complete(params.systemPrompt, [{ role: 'user', content: params.prompt }], { signal: params.signal });
 }
 
-export function createProviderSummaryGenerator(params: Omit<Parameters<typeof generateWithProvider>[0], 'prompt' | 'systemPrompt' | 'signal'>) {
+export function createProviderSummaryGenerator(params: Omit<Parameters<typeof generateWithProvider>[0], 'prompt' | 'systemPrompt' | 'signal'>, requestSignal?: AbortSignal) {
     return (systemPrompt: string, prompt: string, signal?: AbortSignal) =>
         generateWithProvider({
             ...params,
+            nativeWebSearchEnabled: false,
             prompt,
             systemPrompt,
-            signal,
+            signal: signal && requestSignal ? AbortSignal.any([signal, requestSignal]) : signal ?? requestSignal,
         });
 }
 
@@ -127,6 +144,12 @@ export function buildProviderGenerationConfig(params: {
 export function toCreateProviderConfig(config: ProviderGenerationConfig): LLMProviderConfig {
     return {
         type: config.provider,
+        zaiModels: config.zaiModels,
+        zaiEndpointId: config.zaiEndpointId,
+        openaiApiKey: config.openaiApiKey,
+        anthropicApiKey: config.anthropicApiKey,
+        apiModel: config.apiModel,
+        nativeWebSearchEnabled: config.nativeWebSearchEnabled,
         apiKey: config.apiKey,
         githubToken: config.githubToken,
         copilotModel: config.copilotModel,

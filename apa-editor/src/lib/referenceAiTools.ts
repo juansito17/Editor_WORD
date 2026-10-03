@@ -1,9 +1,10 @@
 import { jsonrepair } from 'jsonrepair';
-import type { GeminiRestModelId, ZaiModelId } from '@/lib/llm/types';
+import type { GeminiRestModelId, ZaiModelId, ProviderAccessConfig } from '@/lib/llm/types';
 import { findSkill } from './skills';
 import { auditInTextCitations } from './citationCorrection';
 import { requiresReferenceReview } from './referenceReview';
 import { createProvider } from '@/lib/llm/factory';
+import { providerAccessConfig } from '@/lib/llm/modelSelection';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from './citationStyle';
 import { applyIeeeReferenceNumbering } from './ieeeReferences';
 import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
@@ -18,7 +19,7 @@ function countNetModifiedBlocks(previousBlocks: any[], nextBlocks: any[]): numbe
     }, 0);
 }
 
-type InvokeReferenceAiInput = {
+type InvokeReferenceAiInput = ProviderAccessConfig & {
     blocks: any[];
     provider?: string;
     apiKey?: string;
@@ -353,7 +354,7 @@ function getReferenceSystemPrompt(citationStyle: CitationStyle): string {
 async function invokeReferenceAi(input: InvokeReferenceAiInput): Promise<string> {
     const citationStyle = normalizeCitationStyle(input.citationStyle);
     const prompt = buildReferenceCorrectionPrompt(input.blocks, input.userMessage, input.lookupContext, input.disableEnrichment, citationStyle);
-    const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId, deepseekModel: input.deepseekModel });
+    const llm = createProvider({ ...providerAccessConfig(input), type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId, deepseekModel: input.deepseekModel });
     return llm.complete(getReferenceSystemPrompt(citationStyle), [{ role: 'user', content: prompt }], { signal: input.signal });
 }
 
@@ -363,7 +364,7 @@ async function parseReferenceAiResponse<T>(raw: string, input: InvokeReferenceAi
     } catch (parseError) {
         const repairPrompt = buildRepairPrompt(raw);
         try {
-            const llm = createProvider({ type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId, deepseekModel: input.deepseekModel });
+            const llm = createProvider({ ...providerAccessConfig(input), type: input.provider, apiKey: input.apiKey, githubToken: input.githubToken, copilotModel: input.copilotModel, copilotReasoningEffort: input.copilotReasoningEffort, fallbackModels: input.fallbackModels, cliFallbackToApiEnabled: input.cliFallbackToApiEnabled, claudeCodePath: input.claudeCodePath, claudeCodeModel: input.claudeCodeModel, zaiModels: input.zaiModels, codexToken: input.codexToken, codexModel: input.codexModel, codexReasoningEffort: input.codexReasoningEffort, codexTextVerbosity: input.codexTextVerbosity, codexNativeWebSearchEnabled: input.codexNativeWebSearchEnabled, codexNativeWebSearchMode: input.codexNativeWebSearchMode, codexNativeWebSearchAllowedDomains: input.codexNativeWebSearchAllowedDomains, codexNativeWebSearchContextSize: input.codexNativeWebSearchContextSize, ollamaBaseUrl: input.ollamaBaseUrl, ollamaModelId: input.ollamaModelId, deepseekModel: input.deepseekModel });
             const repairedRaw = await llm.complete(getReferenceSystemPrompt(normalizeCitationStyle(input.citationStyle)), [{ role: 'user', content: repairPrompt }], { signal: input.signal });
             return parseAiJson<T>(repairedRaw);
         } catch {

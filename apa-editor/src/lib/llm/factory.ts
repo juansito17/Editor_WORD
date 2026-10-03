@@ -1,8 +1,46 @@
 import type { LLMProvider } from './types';
-import { getProvider } from './registry';
+import { getProvider, PROVIDER_IDS } from './registry';
 import { ensureCodexAuthFileCredentials } from './providers/codex/auth-file';
+import { prepareMediaMessages, attachLegacyImages } from '@/lib/media/messages';
+import { collectStream } from './types';
+import { DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS } from './modelCatalog';
+import { selectedProviderModel } from './modelSelection';
+import { getModelCapabilities } from './capabilities';
+
+function manualSelectionConfig(type: string, config: Record<string, unknown>): Record<string, unknown> {
+    // Model and transport changes require a user selection, including CLI → API.
+    const defaults = type === 'gemini-cli' ? DEFAULT_GEMINI_CLI_FALLBACK_MODELS : DEFAULT_GEMINI_REST_FALLBACK_MODELS;
+    return { ...config, fallbackModels: [(config.fallbackModels as string[] | undefined)?.[0] || defaults[0]], cliFallbackToApiEnabled: false };
+}
+
+function withMedia(provider: LLMProvider, type: string, config: Record<string, unknown>): LLMProvider {
+    const stream = provider.stream.bind(provider);
+    const model = selectedProviderModel(type, config);
+    provider.stream = async function* (system, messages, options) {
+        let input = attachLegacyImages(messages, options?.images);
+        if (options?.attachments?.length) {
+            const index = input.findLastIndex(message => message.role === 'user' && !message.parts?.some(part => !!(part as { functionResponse?: unknown }).functionResponse));
+            input = input.map((message, i) => i === index ? { ...message, attachments: [...(message.attachments ?? []), ...options.attachments!] } : message);
+        }
+        const endpoint = type === 'ollama' ? String(config.baseUrl || config.ollamaBaseUrl || 'http://127.0.0.1:11434').replace(/\/$/, '') : config.zaiEndpointId as string;
+        input = await prepareMediaMessages(input, type, model, endpoint);
+        const limit = getModelCapabilities(type, model, endpoint).maxOutputTokens;
+        const maxOutputTokens = options?.maxOutputTokens && limit ? Math.min(options.maxOutputTokens, limit) : options?.maxOutputTokens;
+        for await (const chunk of stream(system, input, { ...options, maxOutputTokens, images: undefined, attachments: undefined, zaiEndpointId: options?.zaiEndpointId ?? config.zaiEndpointId as import('./types').ZaiEndpointId })) {
+            if (chunk.startsWith('\x00THOUGHT\x00')) await options?.onEvent?.({ type: 'thought', text: chunk.slice(9) });
+            else if (chunk.startsWith('\x00TOOL_CALL\x00')) await options?.onEvent?.({ type: 'tool-call', call: JSON.parse(chunk.slice(11)) });
+            else if (chunk.startsWith('\x00USAGE\x00')) await options?.onEvent?.({ type: 'usage', usage: JSON.parse(chunk.slice(7)) });
+            else await options?.onEvent?.({ type: 'text', text: chunk });
+            yield chunk;
+        }
+        if (!['openai-api', 'anthropic-api'].includes(type)) await options?.onEvent?.({ type: 'finish', reason: 'completed' });
+    };
+    provider.complete = (system, messages, options) => collectStream(provider.stream(system, messages, options));
+    return provider;
+}
 
 function prepareProviderAuth(type: string | undefined): void {
+    if (type && !(PROVIDER_IDS as readonly string[]).includes(type)) throw new Error('Proveedor desconocido. Selecciona un proveedor manualmente.');
     if (type === 'openai-codex') {
         ensureCodexAuthFileCredentials();
     }
@@ -29,9 +67,14 @@ export interface LLMProviderConfig {
  * solo requiere añadir su definition al registry, sin modificar este archivo.
  */
 export function createProvider(typeOrConfig: string | undefined | LLMProviderConfig, config?: Record<string, unknown>): LLMProvider {
+    // Historical spelling denotes the same access, not a provider fallback.
+    if (typeOrConfig === 'gemini-rest') typeOrConfig = 'gemini-api';
+    else if (typeOrConfig && typeof typeOrConfig === 'object' && typeOrConfig.type === 'gemini-rest') typeOrConfig = { ...typeOrConfig, type: 'gemini-api' };
     if (typeof typeOrConfig === 'string' || typeOrConfig === undefined) {
         prepareProviderAuth(typeOrConfig);
-        return getProvider(typeOrConfig).instantiate(config ?? {});
+        const definition = getProvider(typeOrConfig);
+        const selected = manualSelectionConfig(definition.id, config ?? {});
+        return withMedia(definition.instantiate(selected), definition.id, selected);
     }
     // Legacy: primer argumento es el objeto config
     // Normalizamos usando extractConfig para compatibilidad con claves del request body
@@ -44,5 +87,6 @@ export function createProvider(typeOrConfig: string | undefined | LLMProviderCon
     for (const [key, value] of Object.entries(extracted)) {
         if (value !== undefined) normalized[key] = value;
     }
-    return provider.instantiate(normalized);
+    const selected = manualSelectionConfig(provider.id, normalized);
+    return withMedia(provider.instantiate(selected), provider.id, selected);
 }

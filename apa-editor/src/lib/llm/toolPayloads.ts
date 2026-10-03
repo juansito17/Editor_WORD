@@ -1,4 +1,5 @@
 import type { LLMMessage, LLMStreamOptions } from './types';
+import { messageImages } from '@/lib/media/messageImages';
 
 type NativePart = {
     functionCall?: { id?: string; name: string; args?: Record<string, unknown> };
@@ -58,9 +59,10 @@ export function buildCompatibleMessages(system: string, messages: LLMMessage[], 
             result.push({ role: 'tool', tool_call_id: response.id ?? call?.id ?? `call_${index}`, name: response.name, content: typeof value === 'string' ? value : JSON.stringify(value) });
         }
         if (calls.length || responses.length) return;
-        if (!message.content.trim() && !(index === lastUser && images?.length)) return;
-        const content = index === lastUser && images?.length
-            ? [{ type: 'text' as const, text: message.content }, ...images.map(image => ({ type: 'image_url' as const, image_url: { url: `data:${image.mimeType};base64,${image.data}` } }))]
+        const turnImages = [...messageImages(message), ...(index === lastUser ? images ?? [] : [])];
+        if (!message.content.trim() && !turnImages.length && !message.attachments?.length) return;
+        const content = turnImages.length
+            ? [{ type: 'text' as const, text: message.content }, ...turnImages.map(image => ({ type: 'image_url' as const, image_url: { url: `data:${image.mimeType};base64,${image.data}` } }))]
             : message.content;
         result.push({ role: message.role, content, ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}), ...(reasoning !== undefined && message.role === 'assistant' ? { reasoning_content: reasoning } : {}) });
     });

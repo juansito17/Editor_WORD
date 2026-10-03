@@ -1,0 +1,166 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import mammoth from 'mammoth';
+import type { MediaAttachment, MediaKind, MediaJob } from './types';
+
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+export const MAX_GENERATED_BYTES = 100 * 1024 * 1024;
+const MAX_STORE_BYTES = 1024 * 1024 * 1024;
+export const MEDIA_MIME_TYPES: Record<string, MediaKind> = {
+    'image/png': 'image', 'image/jpeg': 'image', 'image/webp': 'image', 'image/gif': 'image',
+    'application/pdf': 'pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'document',
+    'text/plain': 'text', 'text/markdown': 'text', 'text/csv': 'text',
+    'audio/wav': 'audio', 'audio/x-wav': 'audio', 'audio/mpeg': 'audio', 'audio/mp4': 'audio', 'audio/ogg': 'audio', 'audio/webm': 'audio', 'audio/flac': 'audio',
+    'video/mp4': 'video', 'video/webm': 'video',
+};
+export class MediaError extends Error {
+    constructor(message: string, public status = 400) { super(message); }
+}
+function root() { return path.join(process.env.APA_EDITOR_STATE_DIR || path.join(process.cwd(), 'data'), 'media'); }
+function validateId(id: string) { if (!/^[a-f0-9]{64}$/.test(id)) throw new MediaError('Referencia de archivo inválida.'); }
+function jobPath(id: string) {
+    if (!/^[a-f0-9-]{36}$/.test(id)) throw new MediaError('Referencia de tarea inválida.');
+    return path.join(root(), 'jobs', `${id}.json`);
+}
+async function atomicJson(filename: string, value: unknown) {
+    await fs.mkdir(path.dirname(filename), { recursive: true });
+    const temp = `${filename}.${randomUUID()}.tmp`;
+    await fs.writeFile(temp, JSON.stringify(value), { mode: 0o600 });
+    await fs.rename(temp, filename);
+}
+let writeQueue: Promise<unknown> = Promise.resolve();
+function serialized<T>(action: () => Promise<T>): Promise<T> {
+    const operation = writeQueue.then(action, action);
+    writeQueue = operation.catch(() => {});
+    return operation;
+}
+function assertSignature(bytes: Buffer, mime: string) {
+    const prefix = bytes.subarray(0, 16);
+    const valid = mime === 'image/png' ? prefix.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+        : mime === 'image/jpeg' ? prefix[0] === 255 && prefix[1] === 216
+        : mime === 'image/gif' ? /^GIF8[79]a/.test(prefix.toString('ascii'))
+        : mime === 'image/webp' ? prefix.toString('ascii', 0, 4) === 'RIFF' && prefix.toString('ascii', 8, 12) === 'WEBP'
+        : mime === 'application/pdf' ? prefix.toString('ascii', 0, 5) === '%PDF-'
+        : mime.includes('wordprocessingml') ? prefix.toString('ascii', 0, 2) === 'PK'
+        : mime.includes('wav') ? prefix.toString('ascii', 0, 4) === 'RIFF' && prefix.toString('ascii', 8, 12) === 'WAVE'
+        : mime.endsWith('/mp4') ? prefix.toString('ascii', 4, 8) === 'ftyp'
+        : mime.endsWith('/webm') ? prefix.subarray(0, 4).equals(Buffer.from([26,69,223,163]))
+        : mime === 'audio/ogg' ? prefix.toString('ascii', 0, 4) === 'OggS'
+        : mime === 'audio/flac' ? prefix.toString('ascii', 0, 4) === 'fLaC'
+        : mime === 'audio/mpeg' ? prefix.toString('ascii', 0, 3) === 'ID3' || prefix[0] === 255 && (prefix[1] & 224) === 224
+        : true;
+    if (!valid) throw new MediaError('El contenido no coincide con el formato del archivo.', 415);
+}
+/** Duration from the actual WAV container, not client supplied metadata. */
+function audioDuration(bytes: Buffer, mime: string): number | undefined {
+    if (mime.endsWith('/mp4')) {
+        function box(start: number, end: number): number | undefined {
+            for (let offset = start; offset + 8 <= end;) {
+                const size = bytes.readUInt32BE(offset);
+                if (size < 8 || offset + size > end) return undefined;
+                const tag = bytes.toString('ascii', offset + 4, offset + 8);
+                if (tag === 'mvhd' && size >= 32) {
+                    const v1 = bytes[offset + 8] === 1;
+                    const base = offset + (v1 ? 28 : 20);
+                    if (base + (v1 ? 12 : 8) > offset + size) return undefined;
+                    const scale = bytes.readUInt32BE(base);
+                    const duration = v1 ? Number(bytes.readBigUInt64BE(base + 4)) : bytes.readUInt32BE(base + 4);
+                    if (scale && duration > 0) return duration / scale;
+                }
+                if (tag === 'moov') { const duration = box(offset + 8, offset + size); if (duration !== undefined) return duration; }
+                offset += size;
+            }
+            return undefined;
+        }
+        return box(0, bytes.length);
+    }
+    if (mime === 'audio/mpeg') {
+        let seconds = 0;
+        let frames = 0;
+        let offset = 0;
+        if (bytes.toString('ascii', 0, 3) === 'ID3' && bytes.length >= 10) {
+            offset = 10 + ((bytes[6] & 127) << 21 | (bytes[7] & 127) << 14 | (bytes[8] & 127) << 7 | bytes[9] & 127);
+            if (bytes[5] & 16) offset += 10;
+        }
+        while (offset + 4 <= bytes.length) {
+            const header = bytes.readUInt32BE(offset);
+            if ((header >>> 21) !== 2047) { offset++; continue; }
+            const version = header >>> 19 & 3;
+            const layer = header >>> 17 & 3;
+            const bitrateIndex = header >>> 12 & 15;
+            const rateIndex = header >>> 10 & 3;
+            if (version === 1 || layer !== 1 || bitrateIndex === 0 || bitrateIndex === 15 || rateIndex === 3) { offset++; continue; }
+            const rates = [44100, 48000, 32000];
+            const rate = rates[rateIndex] / (version === 3 ? 1 : version === 2 ? 2 : 4);
+            const bitrates = version === 3 ? [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320] : [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160];
+            const size = Math.floor((version === 3 ? 144 : 72) * bitrates[bitrateIndex] * 1000 / rate) + (header >>> 9 & 1);
+            if (offset + size > bytes.length) break;
+            seconds += (version === 3 ? 1152 : 576) / rate;
+            frames++; offset += size;
+        }
+        return frames ? seconds : undefined;
+    }
+    if (!mime.includes('wav')) return undefined;
+    let byteRate = 0;
+    for (let offset = 12; offset + 8 <= bytes.length;) {
+        const size = bytes.readUInt32LE(offset + 4);
+        const tag = bytes.toString('ascii', offset, offset + 4);
+        if (offset + 8 + size > bytes.length) break;
+        if (tag === 'fmt ' && size >= 16) byteRate = bytes.readUInt32LE(offset + 16);
+        if (tag === 'data' && byteRate) return size / byteRate;
+        offset += 8 + size + size % 2;
+    }
+    return undefined;
+}
+export async function saveMedia(bytes: Buffer, name: string, mimeType: string, generated = false): Promise<MediaAttachment> {
+    mimeType = mimeType.split(';')[0].toLowerCase();
+    const kind = MEDIA_MIME_TYPES[mimeType];
+    if (!kind) throw new MediaError('Formato de archivo no compatible.', 415);
+    if (!bytes.length || bytes.length > (generated ? MAX_GENERATED_BYTES : MAX_UPLOAD_BYTES)) throw new MediaError('El archivo excede el límite permitido o está vacío.', 413);
+    assertSignature(bytes, mimeType);
+    const id = createHash('sha256').update(mimeType).update(bytes).digest('hex');
+    const attachment: MediaAttachment = { id, name: path.basename(name).slice(0, 200), mimeType, kind, size: bytes.length, durationSeconds: audioDuration(bytes, mimeType) };
+    if (kind === 'text') {
+        try { attachment.extractedText = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch { throw new MediaError('El archivo de texto debe estar codificado en UTF-8.'); }
+    }
+    if (kind === 'document') {
+        try { attachment.extractedText = (await mammoth.extractRawText({ buffer: bytes })).value; }
+        catch { throw new MediaError('El archivo DOCX no contiene un documento válido.', 415); }
+    }
+    return serialized(async () => {
+        await fs.mkdir(root(), { recursive: true });
+        const filename = path.join(root(), `${id}.bin`);
+        if (!await fs.stat(filename).catch(() => null)) {
+            const files = (await fs.readdir(root())).filter(file => file.endsWith('.bin'));
+            const total = (await Promise.all(files.map(file => fs.stat(path.join(root(), file))))).reduce((sum, item) => sum + item.size, 0);
+            if (total + bytes.length > MAX_STORE_BYTES) throw new MediaError('El almacén de archivos está lleno. Elimina archivos que ya no necesites.', 507);
+            await fs.writeFile(filename, bytes, { flag: 'wx', mode: 0o600 });
+        }
+        await atomicJson(path.join(root(), `${id}.json`), attachment);
+        return attachment;
+    });
+}
+export async function readMedia(id: string): Promise<{ attachment: MediaAttachment; bytes: Buffer }> {
+    validateId(id);
+    try {
+        const [json, bytes] = await Promise.all([fs.readFile(path.join(root(), `${id}.json`), 'utf8'), fs.readFile(path.join(root(), `${id}.bin`))]);
+        return { attachment: JSON.parse(json), bytes };
+    } catch { throw new MediaError('Archivo no encontrado.', 404); }
+}
+export async function deleteMedia(id: string): Promise<void> {
+    validateId(id);
+    await serialized(async () => {
+        await Promise.all([fs.rm(path.join(root(), `${id}.json`), { force: true }), fs.rm(path.join(root(), `${id}.bin`), { force: true })]);
+    });
+}
+export async function saveJob(job: MediaJob): Promise<void> { await atomicJson(jobPath(job.id), job); }
+export async function readJob(id: string): Promise<MediaJob> {
+    try { return JSON.parse(await fs.readFile(jobPath(id), 'utf8')); }
+    catch (e) { if (e instanceof MediaError) throw e; throw new MediaError('Tarea no encontrada.', 404); }
+}
+export function mediaHttpError(error: unknown): Response {
+    return Response.json({ error: error instanceof Error ? error.message : 'Error de medios.' }, { status: error instanceof MediaError ? error.status : 500 });
+}

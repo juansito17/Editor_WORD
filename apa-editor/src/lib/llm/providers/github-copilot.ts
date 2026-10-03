@@ -1,7 +1,8 @@
-import { streamCopilotTextCompletion } from '@/lib/githubCopilot';
+import { streamCopilotMessages } from '@/lib/githubCopilot';
 import type { GitHubCopilotReasoningEffort } from '@/lib/githubCopilotModels';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
-import { messagesToPrompt, collectStream } from '../types';
+import { collectStream } from '../types';
+import { buildCompatibleMessages, normalizeFunctionTools } from '../toolPayloads';
 
 export class GitHubCopilotProvider implements LLMProvider {
     constructor(
@@ -15,15 +16,16 @@ export class GitHubCopilotProvider implements LLMProvider {
         messages: LLMMessage[],
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
-        const prompt = messagesToPrompt(messages);
-        yield* streamCopilotTextCompletion({
+        const tools = normalizeFunctionTools(options?.tools);
+        yield* streamCopilotMessages({
             githubToken: this.githubToken,
             model: this.model,
             reasoningEffort: this.reasoningEffort,
-            systemPrompt: system,
-            prompt,
+            messages: buildCompatibleMessages(system, messages, options?.images),
+            tools: tools.map(tool => ({ type: 'function', function: tool })),
+            toolChoice: tools.length ? 'auto' : undefined,
             temperature: 0.3,
-            maxTokens: options?.maxOutputTokens ?? 8192,
+            maxTokens: Math.min(options?.maxOutputTokens ?? 8192, 128000),
             signal: options?.signal ?? AbortSignal.timeout(300_000),
         });
     }

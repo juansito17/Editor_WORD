@@ -89,7 +89,8 @@ export async function embedWithCache(
     apiKey: string,
     taskType: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY' = 'RETRIEVAL_DOCUMENT',
 ): Promise<number[][]> {
-    const keys = await Promise.all(texts.map(text => hashText(`${GEMINI_EMBEDDING_MODEL}:${taskType}:${text}`)));
+    const account = await hashText(apiKey);
+    const keys = await Promise.all(texts.map(text => hashText(`${account}:${GEMINI_EMBED_BASE}:${GEMINI_EMBEDDING_MODEL}:${taskType}:${text}`)));
     const toFetch: { idx: number; text: string }[] = [];
     const result: (number[] | null)[] = texts.map((_, i) => {
         const cached = vectorCache.get(keys[i]);

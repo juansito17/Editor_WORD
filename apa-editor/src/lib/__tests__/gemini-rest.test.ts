@@ -40,7 +40,7 @@ describe('GeminiRestProvider', () => {
             return {
                 ok: true,
                 body: buildSseResponse([
-                    'data: {"candidates":[{"content":{"parts":[{"text":"Hola"}]}}]}\n',
+                    'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Hola"}]}}]}\n',
                     'data: [DONE]\n',
                 ]),
             } as Response;
@@ -89,7 +89,7 @@ describe('GeminiRestProvider', () => {
             return {
                 ok: true,
                 body: buildSseResponse([
-                    'data: {"candidates":[{"content":{"parts":[{"text":"Respuesta"}]}}]}\n',
+                    'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Respuesta"}]}}]}\n',
                     'data: [DONE]\n',
                 ]),
             } as Response;

@@ -1,0 +1,51 @@
+import type { LLMMessage } from '@/lib/llm/types';
+import { getModelCapabilities } from '@/lib/llm/capabilities';
+import type { MediaAttachment } from './types';
+import { readMedia, MediaError } from './store';
+
+export { messageImages, attachLegacyImages } from './messageImages';
+export async function prepareMediaMessages(messages: LLMMessage[], provider: string, model: string, endpoint?: string): Promise<LLMMessage[]> {
+    const capabilities = getModelCapabilities(provider, model, endpoint);
+    let nativeBytes = 0;
+    const prepared = await Promise.all(messages.map(async message => {
+        const attachments = await Promise.all((message.attachments ?? []).map(async reference => {
+            if (reference.id) {
+                const { attachment, bytes } = await readMedia(reference.id);
+                return { ...attachment, data: bytes.toString('base64') };
+            }
+            if (reference.kind !== 'image' || !reference.data) throw new MediaError('Adjunto sin referencia persistente.');
+            if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(reference.mimeType) || !/^[A-Za-z0-9+/]+={0,2}$/.test(reference.data) || reference.data.length > 14 * 1024 * 1024) throw new MediaError('Imagen no válida.', 415);
+            return reference;
+        }));
+        let content = message.content;
+        const native: MediaAttachment[] = [];
+        for (const attachment of attachments) {
+            if (attachment.kind === 'document' || attachment.kind === 'text') {
+                // Explicit sections retain coverage and are addressable by the model.
+                const text = attachment.extractedText ?? '';
+                const segments = text.match(/[\s\S]{1,12000}/g) ?? [];
+                content += `\n[Archivo ${attachment.name}; id=${attachment.id}; ${text.length} caracteres; ${segments.length} fragmentos de hasta 12000 caracteres]\n`;
+                if (text.length <= 24000) content += segments.map((segment, index) => `[fragmento ${index + 1}/${segments.length}]\n${segment}`).join('\n');
+                else content += 'El contenido completo está disponible mediante read_attachment(id, fragment). Consulta los fragmentos necesarios y declara qué cobertura leíste. No afirmes haber leído los fragmentos restantes.';
+            } else {
+                if (!capabilities.input.includes(attachment.kind as 'image' | 'pdf' | 'audio' | 'video')) throw new MediaError(`${provider}/${model} no admite ${attachment.kind}. Cambia de proveedor/modelo manualmente.`, 422);
+                if (attachment.size > 20 * 1024 * 1024) throw new MediaError('El adjunto supera el límite de entrada del editor.', 413);
+                native.push(attachment);
+                nativeBytes += attachment.data ? Math.ceil(attachment.data.length * 0.75) : attachment.size;
+            }
+        }
+        return { ...message, content, attachments: native };
+    }));
+    const max = provider === 'gemini-api' || provider === 'gemini-cli' ? 14 * 1024 * 1024 : 20 * 1024 * 1024;
+    if (nativeBytes > max) throw new MediaError(`Los adjuntos del historial exceden el límite conjunto de ${Math.floor(max / 1024 / 1024)} MB para ${provider}. Inicia una conversación nueva o quita archivos.`, 413);
+    return prepared;
+}
+
+export async function readAttachmentFragment(id: string, fragment: number) {
+    const { attachment } = await readMedia(id);
+    if (!['document', 'text'].includes(attachment.kind)) throw new MediaError('Este adjunto se envía nativamente; no contiene fragmentos de texto.', 422);
+    const text = attachment.extractedText ?? '';
+    const count = Math.max(1, Math.ceil(text.length / 12000));
+    if (!Number.isInteger(fragment) || fragment < 1 || fragment > count) throw new MediaError(`Fragmento inválido. Rango: 1 a ${count}.`);
+    return { id, name: attachment.name, fragment, fragments: count, startCharacter: (fragment - 1) * 12000, endCharacter: Math.min(fragment * 12000, text.length), totalCharacters: text.length, text: text.slice((fragment - 1) * 12000, fragment * 12000) };
+}

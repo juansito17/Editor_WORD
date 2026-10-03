@@ -26,7 +26,7 @@ function makeGeminiResponse(text: string, chunks: { title: string; uri: string }
 
 describe('webSearch()', () => {
   beforeEach(() => {
-    vi.stubEnv('GEMINI_API_KEY', 'test-api-key');
+    vi.stubEnv('GEMINI_SEARCH_API_KEY', 'test-api-key');
     resetGeminiSearchCooldownForTests();
   });
 
@@ -93,15 +93,15 @@ describe('webSearch()', () => {
     expect(result.sources[1].title).toBe('Purdue OWL');
   });
 
-  it('lanza error si GEMINI_API_KEY no está configurada', async () => {
+  it('lanza error si GEMINI_SEARCH_API_KEY no está configurada', async () => {
     vi.unstubAllEnvs();
     // Eliminar la variable del proceso también
-    const original = process.env.GEMINI_API_KEY;
-    delete process.env.GEMINI_API_KEY;
+    const original = process.env.GEMINI_SEARCH_API_KEY;
+    delete process.env.GEMINI_SEARCH_API_KEY;
 
-    await expect(webSearch('test')).rejects.toThrow('GEMINI_API_KEY no configurada');
+    await expect(webSearch('test')).rejects.toThrow('GEMINI_SEARCH_API_KEY no configurada');
 
-    if (original) process.env.GEMINI_API_KEY = original;
+    if (original) process.env.GEMINI_SEARCH_API_KEY = original;
   });
 
   it('lanza error si la consulta está vacía', async () => {
@@ -155,7 +155,7 @@ describe('webSearch()', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('busca coincidencias bibliográficas en Crossref sin requerir GEMINI_API_KEY', async () => {
+  it('busca coincidencias bibliográficas en Crossref sin requerir GEMINI_SEARCH_API_KEY', async () => {
     vi.unstubAllEnvs();
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
@@ -240,24 +240,12 @@ describe('webSearch()', () => {
     expect(timeoutSpy).toHaveBeenCalledWith(40_000);
   });
 
-  it('hace fallback al siguiente modelo cuando gemini-3.8-flash lanza TimeoutError', async () => {
+  it('mantiene el modelo seleccionado y propaga el timeout sin sustitución', async () => {
     const timeoutError = new DOMException('The operation timed out.', 'TimeoutError');
-
-    const fetchSpy = vi.spyOn(globalThis, 'fetch')
-      .mockRejectedValueOnce(timeoutError)
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(makeGeminiResponse('Resultado desde fallback')), { status: 200 })
-      );
-
-    const result = await webSearch('test timeout fallback');
-
-    expect(result.text).toBe('Resultado desde fallback');
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-
-    const [firstUrl] = fetchSpy.mock.calls[0] as [string, RequestInit];
-    const [secondUrl] = fetchSpy.mock.calls[1] as [string, RequestInit];
-    expect(firstUrl).toContain('models/gemini-3.8-flash:generateContent');
-    expect(secondUrl).toContain('models/gemini-3.7-flash:generateContent');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(timeoutError);
+    await expect(webSearch('test timeout')).rejects.toThrow('timed out');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0][0])).toContain('models/gemini-3.8-flash:generateContent');
   });
 
   it('lanza el último error si todos los modelos fallan por timeout', async () => {

@@ -1,6 +1,7 @@
 export const GITHUB_COPILOT_MODEL_OPTIONS = [
     // Auto y modelos publicados actualmente por GitHub Copilot.
     'auto',
+    'gpt-6.1-sol',
     'gpt-6-astra',
     'gpt-6-sol',
     'gpt-6-luna',
@@ -25,13 +26,10 @@ export const GITHUB_COPILOT_MODEL_OPTIONS = [
     'gpt-5.6-terra',
     'claude-fable-5',
     'claude-haiku-4.5',
-    'claude-opus-4.7',
     'claude-opus-4.8',
     'claude-sonnet-4.6',
+    'claude-sonnet-5.5',
     'claude-sonnet-5',
-    'gemini-3.5-flash',
-    'gemini-3.6-flash',
-    'kimi-k2.7-code',
 
 ] as const;
 
@@ -46,6 +44,7 @@ export const DEFAULT_GITHUB_COPILOT_REASONING_EFFORT: GitHubCopilotReasoningEffo
  * Non-reasoning models such as GPT-4.1 / GPT-4o should not receive this field.
  */
 export const COPILOT_REASONING_MODEL_IDS: ReadonlySet<string> = new Set([
+    'gpt-6.1-sol',
     'gpt-6-astra',
     'gpt-6-sol',
     'gpt-6-luna',
@@ -64,6 +63,7 @@ export const COPILOT_REASONING_MODEL_IDS: ReadonlySet<string> = new Set([
  * Se mantiene el esfuerzo de razonamiento compatible con el transporte actual.
  */
 export const COPILOT_XHIGH_MODEL_IDS: ReadonlySet<string> = new Set([
+    'gpt-6.1-sol',
     'gpt-6-astra',
     'gpt-6-sol',
     'gpt-6-luna',
@@ -76,8 +76,8 @@ export const COPILOT_XHIGH_MODEL_IDS: ReadonlySet<string> = new Set([
 
 const GITHUB_COPILOT_MODEL_ALIASES: Record<string, GitHubCopilotModelId> = {
     'gemini 3 flash': 'gemini-3.8-flash',
-    'gemini 3.5 flash': 'gemini-3.5-flash',
-    'gemini 3.6 flash': 'gemini-3.6-flash',
+    'gemini 3.5 flash': 'gemini-3.8-flash',
+    'gemini 3.6 flash': 'gemini-3.8-flash',
     'gemini 3.1 pro': 'gemini-3.8-flash',
     'gemini 3.5 pro': 'gemini-3.8-flash',
     'gemini 2.5 pro': 'gemini-3.8-flash',
@@ -97,6 +97,10 @@ const GITHUB_COPILOT_MODEL_ALIASES: Record<string, GitHubCopilotModelId> = {
 };
 
 const GITHUB_COPILOT_LEGACY_MODEL_ALIASES: Record<string, GitHubCopilotModelId> = {
+    'claude-opus-4.7': 'claude-opus-5.5',
+    'gemini-3.5-flash': 'gemini-3.8-flash',
+    'gemini-3.6-flash': 'gemini-3.8-flash',
+    'kimi-k2.7-code': 'kimi-k3',
     'claude-opus-4.5': 'claude-opus-5',
     'claude-opus-4.6': 'claude-opus-5',
     'claude-sonnet-4.5': 'claude-sonnet-5',
@@ -116,7 +120,7 @@ const GITHUB_COPILOT_LEGACY_MODEL_ALIASES: Record<string, GitHubCopilotModelId> 
     'gpt-5.3-codex-spark': 'gpt-5.3-codex',
     'gpt-5.4-codex': 'gpt-5.3-codex',
     'gemini-3.5-pro': 'gemini-3.8-flash',
-    'gemini-3.1-flash-lite': 'gemini-3.5-flash',
+    'gemini-3.1-flash-lite': 'gemini-3.8-flash',
     'raptor-mini-preview': 'mai-code-1.1-flash',
     'grok-code-fast-1': 'gpt-5.3-codex',
 };
@@ -139,6 +143,8 @@ export function normalizeGitHubCopilotModel(input?: unknown): GitHubCopilotModel
     if (GITHUB_COPILOT_MODEL_OPTIONS.includes(value as GitHubCopilotModelId)) {
         return value as GitHubCopilotModelId;
     }
+    // Authenticated catalogs may introduce IDs before the dated static list.
+    if (/^(?:gpt-\d|claude-|gemini-\d|kimi-|mai-)[a-zA-Z0-9._-]*$/.test(value)) return value as GitHubCopilotModelId;
 
     return DEFAULT_GITHUB_COPILOT_MODEL;
 }

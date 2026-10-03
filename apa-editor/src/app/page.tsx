@@ -30,6 +30,9 @@ import { DocumentPages } from './editor/DocumentPages';
 import { RestoreCheckpointDialog } from './editor/RestoreCheckpointDialog';
 import { SettingsModal } from './editor/SettingsModal';
 import { AssistantSidebar } from './editor/AssistantSidebar';
+import { MediaPanel } from './editor/MediaPanel';
+import { readOfficialConfig, readSearchConfig, uploadMediaFile } from '@/lib/media/clientConfig';
+import type { MediaAttachment, MediaJob } from '@/lib/media/types';
 import { resolveSessionLastMessageAt, SidebarSessionCard, sortSidebarSessions } from './editor/EditorSidebarHistory';
 import { SidebarNavButton } from './editor/SidebarNavButton';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
@@ -385,6 +388,7 @@ export default function Home() {
   const chatImageRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const [chatAttachment, setChatAttachment] = useState<{ name: string; text: string } | null>(null);
+  const [mediaAttachments, setMediaAttachments] = useState<MediaAttachment[]>([]);
   const [chatImageAttachment, setChatImageAttachment] = useState<{ name: string; data: string; mimeType: string }[]>([]);
   const [isLoadingAttachment, setIsLoadingAttachment] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
@@ -878,19 +882,12 @@ export default function Home() {
     setSettingsSectionsOpen(prev => ({ ...prev, [section]: !prev[section] }));
   };
 
-  const getAuxiliaryApiKey = () => apiKeyInput.trim();
 
   const getEffectiveApiKeyForRequest = () => {
-    if (aiProvider === 'gemini-api') return getAuxiliaryApiKey();
-    if (aiProvider === 'github-copilot') return getAuxiliaryApiKey();
-    if (aiProvider === 'gemini-cli' && (cliUseApiForWebTools || cliFallbackToApiEnabled)) return getAuxiliaryApiKey();
+    if (aiProvider === 'gemini-api') return apiKeyInput.trim() || undefined;
     if (aiProvider === 'zai') return zaiApiKeyInput.trim() || undefined;
     if (aiProvider === 'deepseek') return deepseekApiKeyInput.trim() || undefined;
-    if (aiProvider === 'ollama') return 'ollama-local'; // Ollama no usa key real, pero previene errores de validación
-    // Para otros proveedores (claude-code, etc.): enviar la key auxiliar si está configurada,
-    // ya que la búsqueda web siempre requiere Gemini API key independientemente del proveedor principal.
-    const auxKey = getAuxiliaryApiKey();
-    return auxKey || undefined;
+    return undefined;
   };
 
   const handleClearCache = async () => {
@@ -1672,6 +1669,8 @@ export default function Home() {
           documentFormat,
           apaPaperType,
           provider: aiProvider,
+          ...readOfficialConfig(aiProvider),
+          zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: githubCopilotTokenInput.trim() || undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
@@ -1696,8 +1695,7 @@ export default function Home() {
           chatMode,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek' || (aiProvider === 'openai-codex' && codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) || aiProvider === 'github-copilot' || aiProvider === 'claude-code') ? getAuxiliaryApiKey() || undefined : undefined,
-          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : webSearchBackend,
+          ...readSearchConfig(aiProvider),
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
@@ -1780,10 +1778,10 @@ export default function Home() {
     const form = new FormData();
     form.append('file', file);
     try {
-      const res = await fetch('/api/extract-reference', { method: 'POST', body: form });
+      const res = await fetch('/api/media', { method: 'POST', body: form });
       const data = await res.json();
       if (!res.ok) { alert(data.error ?? 'Error al leer el PDF.'); return; }
-      setChatAttachment({ name: file.name, text: data.text });
+      setMediaAttachments(prev => [...prev, data.attachment]);
     } catch {
       alert('No se pudo procesar el PDF.');
     } finally {
@@ -1966,7 +1964,25 @@ export default function Home() {
     modeOverride?: 'plan' | 'edit',
     approvedPlan?: { originalRequest: string; planText: string }
   ) => {
-    if ((!message.trim() && !chatAttachment && !chatImageAttachment.length) || isChatting) return;
+    if ((!message.trim() && !chatAttachment && !chatImageAttachment.length && !mediaAttachments.length) || isChatting) return;
+    setIsChatting(true);
+    let submittedAttachments = [...mediaAttachments];
+    try {
+      for (const image of chatImageAttachment) {
+        const decoded = Uint8Array.from(atob(image.data), char => char.charCodeAt(0));
+        submittedAttachments.push(await uploadMediaFile(new File([decoded], image.name, { type: image.mimeType })));
+      }
+      const preflight = await fetch('/api/media/validate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: aiProvider, ...readOfficialConfig(aiProvider), message, attachments: submittedAttachments, history: chatThread.map(({ role, content, attachments, images }) => ({ role, content, attachments, images })), zaiModels: [zaiModel], zaiEndpointId: localStorage.getItem('apa-zai-endpoint') || 'zai-global', deepseekModel, codexModel: codexModelInput, copilotModel: githubCopilotModel, ollamaModelId: ollamaModelInput, ollamaBaseUrl, fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : geminiApiFallbackModels }),
+      });
+      if (!preflight.ok) throw new Error((await preflight.json()).error);
+    } catch (error) {
+      setIsChatting(false);
+      chatInputAreaRef.current?.setValue(message);
+      alert((error as Error).message);
+      return;
+    }
 
     const solvingComment = solvingCommentRef.current;
     const relatedComments = relatedCommentsCacheRef.current;
@@ -1979,10 +1995,10 @@ export default function Home() {
     const userMsg = attachment
       ? `[PDF adjunto: "${attachment.name}"]
 
-${attachment.text.slice(0, 8000)}${baseMsg ? `
+${attachment.text}${baseMsg ? `
 
 ${baseMsg}` : ''}`
-      : baseMsg || (imageCount > 0 ? `[${imageCount === 1 ? '1 imagen adjunta' : `${imageCount} imágenes adjuntas`}]` : '');
+      : baseMsg || (submittedAttachments.length ? 'Analiza los archivos adjuntos.' : imageCount > 0 ? 'Analiza las imágenes adjuntas.' : '');
 
     const capturedSelection = canvasSelection;
     const previousBlocks = result?.blocks ?? [];
@@ -2001,15 +2017,13 @@ ${baseMsg}` : ''}`
       role: 'user',
       content: displayMsg,
       selectionPreview: capturedSelection?.selectedText,
-      images: chatImageAttachment.length > 0 ? [...chatImageAttachment] : undefined,
+      attachments: submittedAttachments.length ? submittedAttachments : undefined,
     }]);
 
     // Captured reference to pass onto fetch before setting to null
     const imageToUpload = chatImageAttachment.length > 0 ? chatImageAttachment.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
     if (imageToUpload) lastSentImagesRef.current = imageToUpload; // guardar para resolución de tokens en el cliente
 
-    setChatAttachment(null);
-    setChatImageAttachment([]);
     setCanvasSelection(null);
     setIsChatting(true);
 
@@ -2024,6 +2038,7 @@ ${baseMsg}` : ''}`
 
     streamingActiveRef.current = true;
 
+    let chatRequestFailed = false;
     try {
       const response = await fetch('/api/chat-edit', {
         method: 'POST',
@@ -2034,8 +2049,11 @@ ${baseMsg}` : ''}`
           citationStyle,
           documentFormat,
           message: userMsg,
-          history: chatThread.map(m => ({ role: m.role, content: m.content })),
+          history: chatThread.map(m => ({ role: m.role, content: m.content, attachments: m.attachments, images: m.images })),
+          attachments: submittedAttachments,
           provider: aiProvider,
+          ...readOfficialConfig(aiProvider),
+          zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
           apiKey: getEffectiveApiKeyForRequest(),
           githubToken: githubCopilotTokenInput.trim() || undefined,
           copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
@@ -2063,8 +2081,7 @@ ${baseMsg}` : ''}`
           approvedPlan,
           ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
           ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          webSearchApiKey: ((aiProvider === 'zai' && zaiWebSearchBackend === 'gemini') || aiProvider === 'ollama' || aiProvider === 'deepseek' || (aiProvider === 'openai-codex' && codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) || aiProvider === 'github-copilot' || aiProvider === 'claude-code') ? getAuxiliaryApiKey() || undefined : undefined,
-          webSearchBackend: aiProvider === 'zai' ? zaiWebSearchBackend : webSearchBackend,
+          ...readSearchConfig(aiProvider),
           codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
           codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
           codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
@@ -2075,7 +2092,7 @@ ${baseMsg}` : ''}`
           codexNativeWebSearchAllowedDomains: aiProvider === 'openai-codex' ? parseCodexAllowedDomainsInput(codexNativeWebSearchAllowedDomainsInput) : undefined,
           codexNativeWebSearchContextSize: aiProvider === 'openai-codex' ? codexNativeWebSearchContextSize : undefined,
           streaming: localStorage.getItem('apa-streaming') !== 'false',
-          chatImage: imageToUpload ?? [],
+          chatImage: [],
           selectionContext: capturedSelection ?? undefined,
           userMemory: (() => { try { return JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]'); } catch { return []; } })(),
           solvingComment: solvingComment ?? undefined,
@@ -2123,6 +2140,15 @@ ${baseMsg}` : ''}`
           if (!line.startsWith('data: ')) continue;
           try {
             const payload = JSON.parse(line.slice(6));
+            if (payload.error) chatRequestFailed = true;
+            if (payload.llm_event?.type === 'media-job') {
+              const job = payload.llm_event.job;
+              setChatthread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, mediaJobs: [...new Map([...(item.mediaJobs || []), job].map(job => [job.id, job])).values()] } : item));
+            }
+            if (payload.llm_event?.type === 'sources') {
+              const sources = payload.llm_event.sources.filter((source: any) => /^https?:\/\//.test(source.uri));
+              setChatthread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, sources: [...new Map([...(item.sources || []), ...sources].map((source: any) => [source.uri, source])).values()] as any } : item));
+            }
 
             if (payload.error === 'rate_limit') {
               const wait = payload.waitSeconds ?? 15;
@@ -2652,6 +2678,7 @@ ${baseMsg}` : ''}`
 
       setTimeout(scrollToBottom, 100);
     } catch (error: any) {
+      chatRequestFailed = true;
       if (error?.name === 'AbortError') {
         setChatthread(prev => {
           const last = prev[prev.length - 1];
@@ -2675,6 +2702,8 @@ ${baseMsg}` : ''}`
         });
       }
     } finally {
+      if (!chatRequestFailed) { setChatAttachment(null); setChatImageAttachment([]); setMediaAttachments([]); }
+      else chatInputAreaRef.current?.setValue(message);
       abortControllerRef.current = null;
       streamingActiveRef.current = false;
       setIsChatting(false);
@@ -2737,8 +2766,10 @@ ${baseMsg}` : ''}`
           prompt: currentValue,
           documentFormat,
           citationStyle,
-          history: chatThread.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '' })),
+          history: chatThread.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '', attachments: m.attachments, images: m.images })),
           provider: aiProvider,
+          ...readOfficialConfig(aiProvider),
+          zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
           apiKey: aiProvider === 'gemini-api' ? apiKeyInput : aiProvider === 'zai' ? zaiApiKeyInput : aiProvider === 'deepseek' ? deepseekApiKeyInput : undefined,
           githubToken: githubCopilotTokenInput,
           copilotModel: githubCopilotModel,
@@ -2751,10 +2782,10 @@ ${baseMsg}` : ''}`
           codexToken: codexTokenInput,
           codexModel: codexModelInput,
           codexReasoningEffort: codexReasoningEffort,
-          codexNativeWebSearchEnabled: codexNativeWebSearchEnabled,
-          codexNativeWebSearchMode: codexNativeWebSearchMode,
-          codexNativeWebSearchAllowedDomains: codexNativeWebSearchAllowedDomainsInput ? codexNativeWebSearchAllowedDomainsInput.split(',').map(d => d.trim()) : undefined,
-          codexNativeWebSearchContextSize: codexNativeWebSearchContextSize,
+          codexNativeWebSearchEnabled: aiProvider === 'openai-codex' ? codexNativeWebSearchEnabled : undefined,
+          codexNativeWebSearchMode: aiProvider === 'openai-codex' ? codexNativeWebSearchMode : undefined,
+          codexNativeWebSearchAllowedDomains: aiProvider === 'openai-codex' ? parseCodexAllowedDomainsInput(codexNativeWebSearchAllowedDomainsInput) : undefined,
+          codexNativeWebSearchContextSize: aiProvider === 'openai-codex' ? codexNativeWebSearchContextSize : undefined,
           ollamaBaseUrl: ollamaBaseUrl,
           ollamaModelId: ollamaModelInput,
           deepseekModel: deepseekModel,
@@ -3425,6 +3456,20 @@ ${baseMsg}` : ''}`
 
         {/* Sidebar: Comentarios (Eliminado del sidebar fijo para pasarlo al layout de página) */}
         <AssistantSidebar
+          hasMediaAttachments={mediaAttachments.length > 0}
+          mediaControls={<MediaPanel attachments={mediaAttachments} onChange={setMediaAttachments} provider={aiProvider} model={aiProvider === 'zai' ? zaiModel : aiProvider === 'deepseek' ? deepseekModel : aiProvider === 'github-copilot' ? githubCopilotModel : aiProvider === 'claude-code' ? claudeCodeModel : aiProvider === 'openai-codex' ? codexModelInput : aiProvider === 'ollama' ? ollamaModelInput : aiProvider === 'gemini-cli' ? getGeminiCliPrimaryModel() : aiProvider === 'gemini-api' ? getGeminiApiPrimaryModel() : String(readOfficialConfig(aiProvider).apiModel || '')} endpoint={typeof window !== 'undefined' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : 'zai-global'} disabled={isChatting} />}
+          onMediaJobUpdate={job => setChatthread(prev => prev.map(message => message.mediaJob?.id === job.id ? { ...message, mediaJob: job } : message.mediaJobs?.some(item => item.id === job.id) ? { ...message, mediaJobs: message.mediaJobs.map(item => item.id === job.id ? job : item) } : message))}
+          onMediaAttach={file => setMediaAttachments(prev => prev.some(item => item.id === file.id) ? prev : [...prev, file])}
+          onMediaInsert={async file => {
+            if (isChatting) return;
+            const response = await fetch(`/api/media?id=${file.id}`);
+            if (!response.ok) { alert('No se pudo recuperar la imagen.'); return; }
+            const blob = await response.blob();
+            const src = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(blob); });
+            saveCheckpoint();
+            pushCanvasRevision([...(result?.blocks ?? []), { type: 'Figure', text: '', metadata: { src, title: file.name, mediaId: file.id } }], 'Insertar imagen generada');
+          }}
+          onFilesDrop={files => { if (isChatting) return; void (async () => { try { for (const file of files) { const attachment = await uploadMediaFile(file); setMediaAttachments(prev => [...prev, attachment]); } } catch (error) { alert((error as Error).message); } })(); }}
           isOpen={isChatOpen}
           chatWidth={chatWidth}
           setChatWidth={setChatWidth}

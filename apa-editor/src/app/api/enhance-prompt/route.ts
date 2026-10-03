@@ -41,6 +41,10 @@ export async function POST(req: Request) {
         const { createProvider } = await import('@/lib/llm/factory');
         const llm = createProvider({
             type: provider as AiProviderId,
+            openaiApiKey: body.openaiApiKey,
+            anthropicApiKey: body.anthropicApiKey,
+            apiModel: body.apiModel,
+            zaiEndpointId: body.zaiEndpointId,
             apiKey,
             githubToken,
             copilotModel,

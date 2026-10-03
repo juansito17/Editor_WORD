@@ -14,6 +14,8 @@ import { runLegacyMultiStageLoop } from './legacyMultiStageLoop';
 import { sendChatEditStreamError } from './streamErrorHandling';
 import { runLegacyAfterLoopResponse } from './legacyAfterLoopResponse';
 import type { ToolExecutionRecord } from './toolExecutionTracker';
+import { preflightChatMedia } from '@/lib/media/preflight';
+import { mediaHttpError } from '@/lib/media/store';
 
 const MAX_HISTORY_TURNS = 20;
 const HISTORY_TOKEN_BUDGET = 64_000;
@@ -67,7 +69,10 @@ export async function createChatEditResponse(req: Request) {
         documentFormat,
     } = request;
 
-    if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
+    try { await preflightChatMedia(body); }
+    catch (error) { return mediaHttpError(error); }
+
+    if (!message && !(Array.isArray(chatImages) && chatImages.length) && !body.attachments?.length) {
         return new Response(sse({ error: 'Message is required' }), {
             status: 400,
             headers: { 'Content-Type': 'text/event-stream' },
@@ -86,11 +91,13 @@ export async function createChatEditResponse(req: Request) {
         try {
             const runtime = await buildChatEditRuntimeBootstrap({
                 request,
+                signal: req.signal,
                 blocks,
                 send,
                 maxHistoryTurns: MAX_HISTORY_TURNS,
                 historyTokenBudget: HISTORY_TOKEN_BUDGET,
             });
+            runtime.providerGenerationConfig.signal = req.signal;
             const {
                 providerGenerationConfig,
                 callModelForSummary,
@@ -154,7 +161,7 @@ export async function createChatEditResponse(req: Request) {
             let inTextCitationValidationRequested = false;
             let correctInTextCitationRequested = false;
             let auditInTextCitationRequested = false;
-            if (shouldUseSingleLoop(provider)) {
+            if (body.automaticCapabilities || shouldUseSingleLoop(provider) || body.attachments?.length || history?.some((item: any) => item.attachments?.length)) {
                 try {
                     await runSingleLoopRoutePath({
                         provider,
@@ -226,7 +233,7 @@ export async function createChatEditResponse(req: Request) {
                 citationStyle,
                 documentFormat,
                 sessionId: typeof sessionId === 'string' ? sessionId : undefined,
-                recentHistory: recentHistory.map((m: any) => ({ role: m.role, content: m.content })),
+                recentHistory: recentHistory.map((m: any) => ({ role: m.role, content: m.content, attachments: m.attachments, images: m.images })),
                 intentMessage,
                 selectedText: (selectionContext as { selectedText?: string } | null)?.selectedText ?? '',
                 docTitle,
@@ -267,7 +274,7 @@ export async function createChatEditResponse(req: Request) {
                 loopDetectionState,
                 webSearchPrimaryModel: webSearchPrimaryModel as WebSearchModelId | undefined,
                 provider,
-                webSearchBackend: webSearchBackend === 'zai' ? 'zai' : 'auto',
+                webSearchBackend: webSearchBackend || 'auto',
                 solvingComment,
                 compressedComments,
                 consecutiveEmptyRounds,
@@ -356,7 +363,7 @@ export async function createChatEditResponse(req: Request) {
                 planOnly,
                 loopExitReason,
                 executedToolNames,
-                recentHistory: recentHistory.map((m: any) => ({ role: m.role, content: m.content })),
+                recentHistory: recentHistory.map((m: any) => ({ role: m.role, content: m.content, attachments: m.attachments, images: m.images })),
                 chatImages,
                 claudeCodeSessionId: claudeCodeSessionId as string | undefined,
                 codexSessionId: codexSessionId as string | undefined,

@@ -14,7 +14,7 @@ import {
     searchWithAlternativeProvider,
     type WebSearchNormalizedResult,
 } from '@/lib/webSearchProviders';
-import { hasGeminiApiKey, parseGeminiAuth } from '@/lib/geminiAuth';
+import { parseGeminiAuth } from '@/lib/geminiAuth';
 import { ZaiProvider } from '@/lib/llm/providers/zai';
 
 
@@ -40,7 +40,7 @@ export type SearchProgressEvent =
     | { type: 'enriching'; url: string }
     | { type: 'provider_fallback'; from: string; to: string };
 
-export type WebSearchBackend = 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
+export type WebSearchBackend = 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai' | 'serper' | 'brave' | 'crossref' | 'disabled';
 export type WebSearchMode = 'google' | 'public' | 'zai' | 'disabled';
 
 // ── Domain tier policy ────────────────────────────────────────────────────────
@@ -325,25 +325,9 @@ export function extractRelevantPassages(text: string, query: string, maxChars = 
     return out.trim();
 }
 
-async function extractRelevantExcerpt(text: string, query: string, apiKey?: string): Promise<string> {
-    const inputText = text.slice(0, 6000);
-    if (apiKey?.trim() && inputText.length > 1500) {
-        try {
-            const prompt = `Extrae 2-4 oraciones del siguiente texto que contengan la información más relevante para: "${query}". Prioriza autores, fechas y datos clave. TEXTO: ${inputText}`;
-            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`, {
-                method: 'POST',
-                headers: parseGeminiAuth(apiKey).headers,
-                body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { temperature: 0, maxOutputTokens: 300 } }),
-                signal: AbortSignal.timeout(4_000),
-            });
-            if (res.ok) {
-                const json = await res.json();
-                const extracted: string = json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-                if (extracted.trim().length > 50) return extracted.trim().slice(0, 900);
-            }
-        } catch { }
-    }
-    return extractRelevantPassages(inputText, query, 900);
+async function extractRelevantExcerpt(text: string, query: string, _apiKey?: string): Promise<string> {
+    // Local extraction avoids forwarding a search credential to a chat endpoint.
+    return extractRelevantPassages(text.slice(0, 6000), query, 900);
 }
 
 async function enrichWebSearchResult(result: Awaited<ReturnType<typeof webSearch>>, query: string, apiKey?: string, onProgress?: (event: SearchProgressEvent) => void): Promise<SearchContextResult> {
@@ -380,17 +364,26 @@ export async function performWebSearch(
     preferredModel?: WebSearchModelId,
     onProgress?: (event: SearchProgressEvent) => void,
     backend: WebSearchBackend = 'auto',
-    allowPublicCrossRefFallback: boolean = true,
+    allowPublicCrossRefFallback: boolean = false,
 ): Promise<{ result: SearchContextResult; mode: WebSearchMode }> {
+    if (backend === 'disabled') throw new Error('El acceso seleccionado no ofrece esta búsqueda. Cambia de acceso manualmente.');
     const queries = dedupeSearchQueries(Array.isArray(queryOrQueries) ? queryOrQueries : [queryOrQueries]);
     if (queries.length === 0) throw new Error('La consulta de búsqueda no puede estar vacía.');
     const fallbackOrigin = backend === 'zai' ? 'zai' : 'gemini';
-    const hasGeminiKey = backend !== 'zai' && hasGeminiApiKey(apiKey);
+    const hasGeminiKey = backend !== 'zai' && !!(apiKey?.trim() || process.env.GEMINI_SEARCH_API_KEY?.trim());
     const alternativeProvider = getAvailableAlternativeProvider();
+
+    if (['serper', 'brave', 'crossref'].includes(backend)) {
+        const entries = await Promise.all(queries.map(async query => ({ query, result: backend === 'crossref' ? await publicReferenceSearch(query) : normalizedToSearchContextResult(await searchWithAlternativeProvider(query, apiKey, backend as 'serper' | 'brave')) })));
+        info(`performWebSearch: mode=${backend === 'crossref' ? 'public' : 'google'}`);
+        return { result: mergeWebSearchResults(entries), mode: backend === 'crossref' ? 'public' : 'google' };
+    }
 
     if (backend === 'zai') {
         try {
-            const zaiProvider = new ZaiProvider(apiKey);
+            const searchKey = apiKey?.trim() || process.env.ZAI_SEARCH_API_KEY?.trim();
+            if (!searchKey) throw new Error('ZAI_SEARCH_API_KEY no configurada para búsqueda.');
+            const zaiProvider = new ZaiProvider(searchKey);
             const settled = await Promise.allSettled(queries.map(async (query, i) => {
                 onProgress?.({ type: 'query_start', query, index: i, total: queries.length });
                 const result = await zaiProvider.webSearch(query, { count: 8 });
@@ -402,7 +395,8 @@ export async function performWebSearch(
                 info('performWebSearch: mode=zai');
                 return { result: await enrichWebSearchResult(mergeWebSearchResults(entries), entries[0].query, undefined, onProgress), mode: 'zai' };
             }
-        } catch (error) { warn('performWebSearch: ZAI failed', error); }
+        } catch (error) { if (!allowPublicCrossRefFallback) throw error; warn('performWebSearch: ZAI failed', error); }
+        if (!allowPublicCrossRefFallback) throw new Error('Z.ai no completó la búsqueda. Cambia el servicio manualmente.');
     }
 
     // Gemini CLI OAuth search (100% gratuito)
@@ -421,8 +415,10 @@ export async function performWebSearch(
                 return { result: enrichedResult, mode: 'google' };
             }
         } catch (err) {
+            if (!allowPublicCrossRefFallback) throw err;
             warn('performWebSearch: Gemini CLI search failed, continuing fallback', err);
         }
+        if (!allowPublicCrossRefFallback) throw new Error('Gemini CLI no completó la búsqueda. Cambia el servicio manualmente.');
     }
 
     // Gemini API REST (Google AI Studio con API Key)
@@ -445,6 +441,7 @@ export async function performWebSearch(
         }
     }
 
+    if (!allowPublicCrossRefFallback) throw new Error('El servicio seleccionado no completó la búsqueda. Cambia el servicio manualmente.');
     if (alternativeProvider) {
         onProgress?.({ type: 'provider_fallback', from: fallbackOrigin, to: alternativeProvider.name });
         try {

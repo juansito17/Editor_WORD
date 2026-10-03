@@ -48,7 +48,7 @@ La comprobación `npm run smoke:agentic-loop` necesita un servidor activo y un p
 Las credenciales y opciones de los proveedores se gestionan desde la aplicación. Las variables de entorno locales van en `.env.local`, que no se versiona.
 
 - `VERBOSE=true`: activa registros detallados; también disponible con `npm run dev:verbose`.
-- `GEMINI_QUOTA_COOLDOWN_MS`: espera tras un error de cuota de Gemini Search; por defecto, `600000` ms. Durante la espera se usa el fallback bibliográfico público cuando aplica.
+- `GEMINI_QUOTA_COOLDOWN_MS`: espera opcional tras un error de cuota de Gemini Search. El cambio de servicio es manual; no se sustituye por búsqueda bibliográfica automáticamente.
 - `CROSSREF_CONTACT_EMAIL`: correo real opcional para identificar las consultas en el polite pool de Crossref.
 
 `data/` guarda sesiones, imágenes y versiones de documentos. `.cache/` guarda resultados reutilizables y benchmarks. Ambas carpetas son locales y están ignoradas por Git. No deben borrarse como parte de una limpieza de código sin revisar su contenido.
@@ -62,5 +62,6 @@ Las credenciales y opciones de los proveedores se gestionan desde la aplicación
 - [Plantilla y mapeo IEEE 830 (SRS)](../docs/references/ieee830/README.md)
 - [Catálogo de modelos y fuentes oficiales](docs/model-catalog.md)
 - [Contratos API, cambios de compatibilidad y fuentes](docs/api-integrations.md)
+- [Integraciones multimodales, credenciales separadas y diagnóstico sin consumo](docs/provider-media-integrations.md)
 
 El formato del documento (`apa7`, `ieee`, `ieee830`) se elige en Configuración y gobierna estructura, página, tipografía y prompts; el estilo de citas es un eje aparte. IEEE 830 es un formato propio (plantilla SRS en A4, numeración multinivel, cabecera y pie, tablas de requisitos) que cita con APA 7; su esqueleto lo genera `src/lib/srsTemplate.ts`. La matriz de cobertura documenta sus límites y la relación con ISO/IEC/IEEE 29148:2018.

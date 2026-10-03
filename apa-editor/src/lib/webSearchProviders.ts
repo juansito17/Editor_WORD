@@ -74,12 +74,12 @@ const SerperProvider: SearchProvider = {
 const BraveProvider: SearchProvider = {
     name: 'brave',
 
-    isAvailable(_userApiKey?: string): boolean {
-        return !!process.env.BRAVE_SEARCH_API_KEY?.trim();
+    isAvailable(userApiKey?: string): boolean {
+        return !!(userApiKey?.trim() || process.env.BRAVE_SEARCH_API_KEY?.trim());
     },
 
-    async search(query: string, _userApiKey?: string): Promise<WebSearchNormalizedResult> {
-        const apiKey = process.env.BRAVE_SEARCH_API_KEY?.trim();
+    async search(query: string, userApiKey?: string): Promise<WebSearchNormalizedResult> {
+        const apiKey = userApiKey?.trim() || process.env.BRAVE_SEARCH_API_KEY?.trim();
         if (!apiKey) throw new Error('BRAVE_SEARCH_API_KEY no configurada.');
 
         const url = new URL('https://api.search.brave.com/res/v1/web/search');
@@ -167,8 +167,9 @@ export function getAvailableAlternativeProvider(userApiKey?: string): SearchProv
 export async function searchWithAlternativeProvider(
     query: string,
     userApiKey?: string,
+    selectedProvider?: 'serper' | 'brave',
 ): Promise<WebSearchNormalizedResult> {
-    const provider = getAvailableAlternativeProvider(userApiKey);
+    const provider = selectedProvider ? ALTERNATIVE_SEARCH_PROVIDERS.find(item => item.name === selectedProvider) : getAvailableAlternativeProvider(userApiKey);
     if (!provider) {
         throw new Error('No hay proveedores de búsqueda alternativos configurados (SERPER_API_KEY o BRAVE_SEARCH_API_KEY).');
     }

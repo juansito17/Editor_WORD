@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { OfficialApiSettings } from './OfficialApiSettings';
 import { CheckCircle, ChevronDown, Loader2, RefreshCw, X } from 'lucide-react';
 import { type AiProviderId } from '@/lib/llm/registry';
 import { fetchOllamaModels } from '@/lib/llm/providers/ollama';
@@ -182,84 +183,6 @@ function ToggleRow({
       >
         <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${value ? 'translate-x-5' : 'translate-x-0'}`} />
       </button>
-    </div>
-  );
-}
-
-function AuxiliaryWebSearchFields({
-  apiKeyInput,
-  setApiKeyInput,
-  webSearchBackend,
-  setWebSearchBackend,
-  webSearchPrimaryModel,
-  setWebSearchPrimaryModel,
-  hideBackendSelector = false,
-  apiKeyLabel = 'API Key para búsqueda web (Google AI Studio)',
-}: {
-  apiKeyInput: string;
-  setApiKeyInput: React.Dispatch<React.SetStateAction<string>>;
-  webSearchBackend: 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
-  setWebSearchBackend: React.Dispatch<React.SetStateAction<'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai'>>;
-  webSearchPrimaryModel: WebSearchModelId;
-  setWebSearchPrimaryModel: React.Dispatch<React.SetStateAction<WebSearchModelId>>;
-  hideBackendSelector?: boolean;
-  apiKeyLabel?: string;
-}) {
-  return (
-    <div className="flex flex-col gap-2.5">
-      {!hideBackendSelector && (
-        <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-neutral-700" htmlFor="web-search-backend">
-            Motor de búsqueda web (Internet)
-          </label>
-          <select
-            id="web-search-backend"
-            value={webSearchBackend}
-            onChange={e => {
-              const val = e.target.value as any;
-              setWebSearchBackend(val);
-              localStorage.setItem('apa-web-search-backend', val);
-            }}
-            className="w-full border border-neutral-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-          >
-            <option value="auto">Automático (Gemini CLI si disponible / API Key)</option>
-            <option value="gemini-cli">Gemini CLI (OAuth Gratuito con Google Search)</option>
-            <option value="gemini-api">Gemini API (Google AI Studio con API Key)</option>
-            <option value="zai">ZAI Web Search (GLM / Zhipu)</option>
-          </select>
-          <p className="text-[11px] text-neutral-500">
-            Selecciona si deseas realizar búsquedas con Gemini CLI OAuth (gratuito) o tu API Key de pago.
-          </p>
-        </div>
-      )}
-      <div className="flex flex-col gap-1.5">
-        <label className="text-xs font-medium text-neutral-700" htmlFor="api-key-input">
-          {apiKeyLabel}
-        </label>
-        <input
-          id="api-key-input"
-          type="password"
-          value={apiKeyInput}
-          onChange={e => setApiKeyInput(e.target.value)}
-          placeholder="AIzaSy..."
-          className="w-full border border-neutral-300 rounded-lg px-2.5 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400"
-        />
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <label className="text-xs font-medium text-neutral-700" htmlFor="web-search-primary-model">
-          Modelo auxiliar para búsquedas web (Google)
-        </label>
-        <select
-          id="web-search-primary-model"
-          value={webSearchPrimaryModel}
-          onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
-          className="w-full border border-neutral-300 rounded-lg px-2.5 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-        >
-          {WEB_SEARCH_MODEL_OPTIONS.map(model => (
-            <option key={model} value={model}>{model}</option>
-          ))}
-        </select>
-      </div>
     </div>
   );
 }
@@ -562,6 +485,8 @@ export function SettingsModal(props: SettingsModalProps) {
                     ['openai-codex', 'GPT Codex', 'Usa el backend de ChatGPT (chatgpt.com).'],
                     ['ollama', 'Ollama (local/cloud)', 'Modelos locales o cloud: llama, gemma, deepseek y más. Sin API key.'],
                     ['deepseek', 'DeepSeek', 'DeepSeek Chat y Reasoner vía API oficial. OpenAI-compatible.'],
+                    ['openai-api', 'OpenAI API oficial', 'Responses API, con una clave independiente del acceso Codex.'],
+                    ['anthropic-api', 'Anthropic API oficial', 'Messages API, con una clave independiente de Claude Code.'],
                   ].map(([value, title, description], index) => (
                     <label key={value} className={`flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all ${index === 0 ? 'mt-3' : ''}`}>
                       <input
@@ -595,6 +520,7 @@ export function SettingsModal(props: SettingsModalProps) {
               </button>
               {settingsSectionsOpen.access && (
                 <div className="px-4 pb-4 flex flex-col gap-3 border-t border-neutral-100">
+                  {(aiProvider === 'openai-api' || aiProvider === 'anthropic-api') && <OfficialApiSettings key={aiProvider} provider={aiProvider} />}
                   {aiProvider === 'gemini-api' && (
                     <>
                       <div className="flex flex-col gap-1.5 mt-3">
@@ -663,90 +589,8 @@ export function SettingsModal(props: SettingsModalProps) {
                         </p>
                       </div>
 
-                      {/* 2. Configuración de Búsqueda Web para Gemini CLI */}
-                      <div className="rounded-xl border border-neutral-200 p-3.5 flex flex-col gap-3 bg-neutral-50/60">
-                        <div className="flex flex-col gap-1">
-                          <label className="text-sm font-medium text-neutral-800" htmlFor="gemini-cli-web-search-source">
-                            Motor de Búsqueda Web
-                          </label>
-                          <p className="text-xs text-neutral-500">
-                            Define cómo busca información en internet Gemini CLI cuando se solicita una búsqueda web.
-                          </p>
-                        </div>
-                        <select
-                          id="gemini-cli-web-search-source"
-                          value={cliUseApiForWebTools || webSearchBackend === 'gemini-api' ? 'gemini-api' : 'gemini-cli'}
-                          onChange={e => {
-                            const val = e.target.value as 'gemini-cli' | 'gemini-api';
-                            setCliUseApiForWebTools(val === 'gemini-api');
-                            setWebSearchBackend(val);
-                          }}
-                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                        >
-                          <option value="gemini-cli">🌐 Búsqueda web por Gemini CLI (OAuth - Gratuita, sin API Key)</option>
-                          <option value="gemini-api">🔑 Búsqueda web por Gemini API oficial (Google AI Studio con API Key)</option>
-                        </select>
 
-                        {/* Opciones cuando se elige búsqueda por Gemini API */}
-                        {(cliUseApiForWebTools || webSearchBackend === 'gemini-api') && (
-                          <div className="flex flex-col gap-3 pt-2.5 border-t border-neutral-200">
-                            <div className="flex flex-col gap-1.5">
-                              <label className="text-xs font-medium text-neutral-700" htmlFor="cli-web-search-api-key">
-                                API Key para búsqueda web (Google AI Studio)
-                              </label>
-                              <input
-                                id="cli-web-search-api-key"
-                                type="password"
-                                value={apiKeyInput}
-                                onChange={e => setApiKeyInput(e.target.value)}
-                                placeholder="AIzaSy..."
-                                className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                              />
-                            </div>
-                            <div className="flex flex-col gap-1.5">
-                              <label className="text-xs font-medium text-neutral-700" htmlFor="cli-web-search-model">
-                                Modelo auxiliar para búsqueda web (Google)
-                              </label>
-                              <select
-                                id="cli-web-search-model"
-                                value={webSearchPrimaryModel}
-                                onChange={e => setWebSearchPrimaryModel(e.target.value as WebSearchModelId)}
-                                className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                              >
-                                {WEB_SEARCH_MODEL_OPTIONS.map(model => (
-                                  <option key={model} value={model}>{model}</option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* 3. Fallback de contingencia ante límites de cuota */}
-                      <div className="rounded-xl border border-neutral-200 p-3.5 flex flex-col gap-3">
-                        <ToggleRow
-                          title="Respaldo de emergencia con Gemini API"
-                          detail="Si todos los modelos de Gemini CLI agotan su cuota OAuth temporalmente, continuar la respuesta por Gemini API."
-                          value={cliFallbackToApiEnabled}
-                          onToggle={() => setCliFallbackToApiEnabled(v => !v)}
-                          className="p-0"
-                        />
-                        {cliFallbackToApiEnabled && !(cliUseApiForWebTools || webSearchBackend === 'gemini-api') && (
-                          <div className="flex flex-col gap-1.5 pt-2 border-t border-neutral-100">
-                            <label className="text-xs font-medium text-neutral-700" htmlFor="cli-fallback-api-key">
-                              API Key para respaldo (Google AI Studio)
-                            </label>
-                            <input
-                              id="cli-fallback-api-key"
-                              type="password"
-                              value={apiKeyInput}
-                              onChange={e => setApiKeyInput(e.target.value)}
-                              placeholder="AIzaSy..."
-                              className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                            />
-                          </div>
-                        )}
-                      </div>
+                      <p className="text-xs text-neutral-500">Ante límites o incompatibilidades, cambia el modelo o proveedor manualmente. La solicitud y sus archivos se conservan.</p>
                     </div>
                   )}
 
@@ -813,14 +657,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       )}
                       <div className="mt-2 pt-3 border-t border-neutral-100">
                         <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
-                        <AuxiliaryWebSearchFields
-                          apiKeyInput={apiKeyInput}
-                          setApiKeyInput={setApiKeyInput}
-                          webSearchBackend={webSearchBackend}
-                          setWebSearchBackend={setWebSearchBackend}
-                          webSearchPrimaryModel={webSearchPrimaryModel}
-                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
-                        />
+
                       </div>
                     </>
                   )}
@@ -832,14 +669,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-effort-level-input">Nivel de esfuerzo</label><select id="claude-effort-level-input" value={claudeEffortLevel} onChange={e => setClaudeEffortLevel(e.target.value as 'low' | 'normal' | 'high')} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo (más barato)</option><option value="normal">Normal</option><option value="high">Alto (más costoso)</option></select></div>
                       <div className="mt-2 pt-3 border-t border-neutral-100">
                         <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
-                        <AuxiliaryWebSearchFields
-                          apiKeyInput={apiKeyInput}
-                          setApiKeyInput={setApiKeyInput}
-                          webSearchBackend={webSearchBackend}
-                          setWebSearchBackend={setWebSearchBackend}
-                          webSearchPrimaryModel={webSearchPrimaryModel}
-                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
-                        />
+
                       </div>
                     </>
                   )}
@@ -848,36 +678,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     <>
                       <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-model-input">Modelo Z.AI</label><select id="zai-model-input" value={zaiModel} onChange={e => setZaiModel(e.target.value as ZaiModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{ZAI_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model.replace('glm-', 'GLM-').replace('-', ' ')}</option>)}</select></div>
                       <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="zai-api-key-input">API Key (Z.AI / BigModel)</label><input id="zai-api-key-input" type="password" value={zaiApiKeyInput} onChange={e => setZaiApiKeyInput(e.target.value)} placeholder="..." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
-                      <div className="flex flex-col gap-1.5 mt-3">
-                        <label className="text-sm font-medium text-neutral-700" htmlFor="zai-web-search-backend">Búsqueda web del editor</label>
-                        <select
-                          id="zai-web-search-backend"
-                          value={zaiWebSearchBackend}
-                          onChange={e => {
-                            const value = e.target.value === 'gemini' ? 'gemini' : DEFAULT_ZAI_WEB_SEARCH_BACKEND;
-                            setZaiWebSearchBackend(value);
-                            localStorage.setItem('apa-zai-web-search-backend', value);
-                          }}
-                          className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
-                        >
-                          <option value="zai">Z.AI Web Search nativa</option>
-                          <option value="gemini">Gemini API (auxiliar)</option>
-                        </select>
-                        <p className="text-xs text-neutral-500">Elige si la herramienta <code className="bg-neutral-100 px-1 rounded">web_search</code> usa el buscador nativo de Z.AI o el backend auxiliar de Gemini.</p>
-                      </div>
-                      {zaiWebSearchBackend === 'gemini' && (
-                        <div className="pl-3 border-l-2 border-blue-400 py-1 mt-1">
-                          <AuxiliaryWebSearchFields
-                            apiKeyInput={apiKeyInput}
-                            setApiKeyInput={setApiKeyInput}
-                            webSearchBackend={webSearchBackend}
-                            setWebSearchBackend={setWebSearchBackend}
-                            webSearchPrimaryModel={webSearchPrimaryModel}
-                            setWebSearchPrimaryModel={setWebSearchPrimaryModel}
-                            hideBackendSelector={true}
-                          />
-                        </div>
-                      )}
+
                     </>
                   )}
 
@@ -947,14 +748,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       </div>
                       <div className="mt-2 pt-3 border-t border-neutral-100">
                         <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
-                        <AuxiliaryWebSearchFields
-                          apiKeyInput={apiKeyInput}
-                          setApiKeyInput={setApiKeyInput}
-                          webSearchBackend={webSearchBackend}
-                          setWebSearchBackend={setWebSearchBackend}
-                          webSearchPrimaryModel={webSearchPrimaryModel}
-                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
-                        />
+
                       </div>
                     </>
                   )}
@@ -998,14 +792,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       </div>
                       <div className="mt-2 pt-3 border-t border-neutral-100">
                         <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
-                        <AuxiliaryWebSearchFields
-                          apiKeyInput={apiKeyInput}
-                          setApiKeyInput={setApiKeyInput}
-                          webSearchBackend={webSearchBackend}
-                          setWebSearchBackend={setWebSearchBackend}
-                          webSearchPrimaryModel={webSearchPrimaryModel}
-                          setWebSearchPrimaryModel={setWebSearchPrimaryModel}
-                        />
+
                       </div>
                     </>
                   )}
@@ -1092,93 +879,6 @@ export function SettingsModal(props: SettingsModalProps) {
                         <p className="text-xs text-neutral-500">El token escrito aquí solo se usa como override temporal y no se guarda en el navegador.</p>
                       </div>
 
-                      {/* Búsqueda Web Gestionada (Editor) */}
-                      <div className="flex flex-col gap-2">
-                        <ToggleRow
-                          title="Búsqueda web gestionada (Editor)"
-                          detail="Usa web_search del editor (Google/CrossRef) cuando Codex la pida."
-                          value={codexManagedWebSearchEnabled}
-                          onToggle={() => {
-                            const next = !codexManagedWebSearchEnabled;
-                            setCodexManagedWebSearchEnabled(next);
-                            if (next) {
-                              setCodexNativeWebSearchEnabled(false);
-                            }
-                          }}
-                          className="rounded-xl border border-neutral-200"
-                        />
-                        {codexManagedWebSearchEnabled && (
-                          <div className="pl-3 border-l-2 border-blue-400 py-1">
-                            <AuxiliaryWebSearchFields
-                              apiKeyInput={apiKeyInput}
-                              setApiKeyInput={setApiKeyInput}
-                              webSearchBackend={webSearchBackend}
-                              setWebSearchBackend={setWebSearchBackend}
-                              webSearchPrimaryModel={webSearchPrimaryModel}
-                              setWebSearchPrimaryModel={setWebSearchPrimaryModel}
-                            />
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Búsqueda Web Nativa (Codex) */}
-                      <div className="flex flex-col gap-2">
-                        <ToggleRow
-                          title="Búsqueda web nativa (Codex)"
-                          detail="Inyecta web_search nativo en el payload de Codex."
-                          value={codexNativeWebSearchEnabled}
-                          onToggle={() => {
-                            const next = !codexNativeWebSearchEnabled;
-                            setCodexNativeWebSearchEnabled(next);
-                            if (next) {
-                              setCodexManagedWebSearchEnabled(false);
-                            }
-                          }}
-                          className="rounded-xl border border-neutral-200"
-                        />
-                        {codexNativeWebSearchEnabled && (
-                          <div className="grid gap-2 pl-3 border-l-2 border-blue-400 py-1">
-                            <div className="flex gap-3">
-                              <div className="flex-1 flex flex-col gap-1">
-                                <label className="text-xs font-medium text-neutral-600" htmlFor="codex-native-web-search-mode">Modo</label>
-                                <select
-                                  id="codex-native-web-search-mode"
-                                  value={codexNativeWebSearchMode}
-                                  onChange={e => { const value = e.target.value as CodexNativeWebSearchMode; setCodexNativeWebSearchMode(value); localStorage.setItem('apa-codex-native-web-search-mode', value); }}
-                                  className="w-full border border-neutral-300 rounded-lg px-2 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                                >
-                                  <option value="cached">Cached</option>
-                                  <option value="live">Live</option>
-                                </select>
-                              </div>
-                              <div className="flex-1 flex flex-col gap-1">
-                                <label className="text-xs font-medium text-neutral-600" htmlFor="codex-native-web-search-context-size">Contexto</label>
-                                <select
-                                  id="codex-native-web-search-context-size"
-                                  value={codexNativeWebSearchContextSize}
-                                  onChange={e => { const value = e.target.value as CodexNativeWebSearchContextSize; setCodexNativeWebSearchContextSize(value); localStorage.setItem('apa-codex-native-web-search-context-size', value); }}
-                                  className="w-full border border-neutral-300 rounded-lg px-2 py-1.5 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-                                >
-                                  <option value="low">Bajo</option>
-                                  <option value="medium">Medio</option>
-                                  <option value="high">Alto</option>
-                                </select>
-                              </div>
-                            </div>
-                            <div className="flex flex-col gap-1">
-                              <label className="text-xs font-medium text-neutral-600" htmlFor="codex-native-web-search-domains">Dominios permitidos</label>
-                              <textarea
-                                id="codex-native-web-search-domains"
-                                value={codexNativeWebSearchAllowedDomainsInput}
-                                onChange={e => { setCodexNativeWebSearchAllowedDomainsInput(e.target.value); localStorage.setItem('apa-codex-native-web-search-domains', e.target.value); }}
-                                placeholder="scholar.google.com, crossref.org"
-                                rows={2}
-                                className="w-full border border-neutral-300 rounded-lg px-2 py-1.5 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 resize-y"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>
                     </>
                   )}
                 </div>
@@ -1235,12 +935,6 @@ export function SettingsModal(props: SettingsModalProps) {
               )}
             </div>
 
-            {aiProvider === 'gemini-cli' && (
-              <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
-                <button onClick={() => toggleSettingsSection('fallback')} className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"><div><p className="text-sm font-medium">Fallback de Gemini CLI</p><p className="text-xs text-neutral-500">{geminiCliFallbackModels.length} modelo(s) activo(s).</p></div><ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.fallback ? 'rotate-180' : ''}`} /></button>
-                {settingsSectionsOpen.fallback && <div className="px-4 pb-4 flex flex-col gap-2 border-t border-neutral-100"><p className="text-xs text-neutral-500 mt-3">Selecciona el orden de modelos que Gemini CLI puede intentar cuando OAuth responda con límite o indisponibilidad.</p>{GEMINI_CLI_MODEL_OPTIONS.map(model => <label key={model} className="flex items-start gap-3 p-2 rounded-lg border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all"><input type="checkbox" checked={geminiCliFallbackModels.includes(model)} onChange={() => toggleGeminiCliFallbackModel(model)} className="mt-0.5 accent-blue-600" /><div><p className="text-sm font-medium">{model}</p><p className="text-xs text-neutral-500">{geminiCliFallbackModels[0] === model ? 'Activo · prioridad alta' : geminiCliFallbackModels.includes(model) ? 'Activo' : 'Desactivado'}</p></div></label>)}</div>}
-              </div>
-            )}
 
             <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
               <button onClick={() => toggleSettingsSection('behavior')} className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"><div><p className="text-sm font-medium">Comportamiento</p><p className="text-xs text-neutral-500">streaming y forma de respuesta.</p></div><ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.behavior ? 'rotate-180' : ''}`} /></button>

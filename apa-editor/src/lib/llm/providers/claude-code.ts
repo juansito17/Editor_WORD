@@ -1,4 +1,5 @@
 import { streamClaudeCode } from '@/lib/claude-code';
+import { messageImages } from '@/lib/media/messageImages';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 
@@ -24,7 +25,7 @@ export class ClaudeCodeProvider implements LLMProvider {
             prompt: lastMsg?.content ?? '',
             claudeCodePath: this.claudeCodePath,
             modelId: this.modelId,
-            images: options?.images,
+            images: [...messages.flatMap(messageImages), ...(options?.images ?? [])],
             includeThoughts: options?.includeThoughts,
             signal: options?.signal,
             history,

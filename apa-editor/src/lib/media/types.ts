@@ -16,13 +16,16 @@ export type MediaJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'c
 export interface MediaJob {
     id: string;
     provider: MediaProvider;
+    accessProvider?: MediaProvider;
     model: string;
     operation: MediaOperation;
     status: MediaJobStatus;
     createdAt: string;
     updatedAt: string;
     inputIds: string[];
+    requestHash?: string;
     remoteId?: string;
+    remoteInputFile?: { name: string; uri: string };
     remoteKind?: 'zai-video' | 'gemini-interaction' | 'gemini-file';
     output?: MediaAttachment;
     text?: string;
@@ -32,8 +35,9 @@ export type LLMEvent =
     | { type: 'text'; text: string }
     | { type: 'thought'; text: string }
     | { type: 'tool-call'; call: unknown }
-    | { type: 'sources'; sources: Array<{ title: string; uri: string }>; provider: string }
+    | { type: 'sources'; sources: Array<{ title: string; uri: string; kind?: 'web' | 'bibliographic' }>; provider: string }
     | { type: 'media'; media: MediaAttachment; provider: string; model: string }
+    | { type: 'media-job'; job: MediaJob }
     | { type: 'usage'; usage: unknown }
     | { type: 'finish'; reason: string };
 

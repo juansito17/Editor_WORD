@@ -166,7 +166,7 @@ describe('referenceAiTools', () => {
         expect(createMessageMock).toHaveBeenCalledTimes(2);
     });
 
-    it('should pass custom fallback order to Gemini CLI reference review', async () => {
+    it('should preserve the selected model without automatic fallbacks to Gemini CLI reference review', async () => {
         createMessageMock.mockImplementation(mockCliTextResponse(JSON.stringify({
             explanation: 'Sin cambios.',
             updates: [],
@@ -184,7 +184,7 @@ describe('referenceAiTools', () => {
 
         expect(clientOptionsMock[0]).toEqual(expect.objectContaining({
             apiModelId: 'gemini-2.5-flash-lite',
-            fallbackModelIds: ['gemini-2.5-pro'],
+            fallbackModelIds: [],
         }));
     });
 
@@ -613,66 +613,12 @@ describe('referenceAiTools', () => {
         expect(result.explanation).toContain('rollback conservador');
     });
 
-    it('should fall back from Gemini CLI to Gemini API for reference review when enabled', async () => {
+    it('requires manual access selection after a CLI quota failure', async () => {
         const cliError = Object.assign(new Error('Rate Limit Exceeded'), { status: 429 });
-        createMessageMock.mockImplementation(() => {
-            throw cliError;
-        });
-
-        const encoder = new TextEncoder();
-        const streamPayload = [
-            `data: ${JSON.stringify({
-                candidates: [
-                    {
-                        content: {
-                            parts: [
-                                {
-                                    text: JSON.stringify({
-                                        explanation: 'La API corrigio la referencia.',
-                                        updates: [{ blockIndex: 1, newText: 'Referencia corregida por API.' }],
-                                    }),
-                                },
-                            ],
-                        },
-                    },
-                ],
-            })}`,
-            'data: [DONE]',
-            '',
-        ].join('\n');
-        const fetchMock = vi.fn().mockResolvedValue({
-            ok: true,
-            body: {
-                getReader: () => {
-                    let consumed = false;
-                    return {
-                        read: async () => {
-                            if (consumed) return { done: true, value: undefined };
-                            consumed = true;
-                            return { done: false, value: encoder.encode(streamPayload) };
-                        },
-                        releaseLock: () => {},
-                        cancel: async () => {},
-                    };
-                },
-            },
-            text: async () => '',
-        });
-        vi.stubGlobal('fetch', fetchMock);
-
-        const result = await runReferenceCorrectionWithAi({
-            blocks: [
-                { type: 'Paragraph', text: 'Texto base.' },
-                { type: 'Reference', text: 'Referencia base.' },
-            ],
-            provider: 'gemini-cli',
-            apiKey: 'test-key',
-            cliFallbackToApiEnabled: true,
-            fallbackModels: ['gemini-2.5-flash-lite', 'gemini-2.5-pro'],
-            userMessage: 'corrige las referencias',
-        });
-
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(result.blocks[1].text).toBe('Referencia corregida por API.');
+        createMessageMock.mockImplementation(() => { throw cliError; });
+        const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+        const result = runReferenceCorrectionWithAi({ blocks: [{ type: 'Paragraph', text: 'Texto base.' }, { type: 'Reference', text: 'Referencia base.' }], provider: 'gemini-cli', apiKey: 'test-key', cliFallbackToApiEnabled: true, userMessage: 'corrige' });
+        await expect(result).rejects.toThrow('Rate Limit Exceeded');
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });

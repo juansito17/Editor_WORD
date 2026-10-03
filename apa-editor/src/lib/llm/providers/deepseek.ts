@@ -8,6 +8,7 @@ import {
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 
 import { info, warn } from '../../logger';
+import { messageImages } from '@/lib/media/messageImages';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 import { readSseData } from '../streaming';
@@ -117,10 +118,11 @@ function buildRawDeepSeekMessages(
         const content = String(msg.content ?? '');
         if (!content.trim() && msg.role === 'assistant') continue;
         const rawMessage: RawDeepSeekMessage = { role: msg.role as RawDeepSeekMessage['role'], content };
-        if (index === lastUserIdx && images?.length) {
+        const turnImages = [...messageImages(msg), ...(index === lastUserIdx ? images ?? [] : [])];
+        if (turnImages.length) {
             rawMessage.content = [
                 { type: 'text', text: content },
-                ...images.map(image => ({
+                ...turnImages.map(image => ({
                     type: 'image_url' as const,
                     image_url: { url: `data:${image.mimeType};base64,${image.data}` },
                 })),
@@ -209,10 +211,11 @@ async function* streamRawDeepSeek(params: {
     let inputTokens = 0;
     let outputTokens = 0;
     let cacheHitTokens = 0;
+    let finished = false;
     for await (const data of readSseData(response.body)) {
-        if (data === '[DONE]') break;
+        if (data === '[DONE]') { finished = true; break; }
         let chunk: any;
-        try { chunk = JSON.parse(data); } catch { continue; }
+        try { chunk = JSON.parse(data); } catch { throw new Error('DeepSeek: evento de streaming inválido.'); }
         if (chunk.error) throw new Error(`DeepSeek: ${chunk.error.message ?? 'Error durante streaming'}`);
         // Usage (from stream_options)
         if (chunk.usage) {
@@ -221,6 +224,9 @@ async function* streamRawDeepSeek(params: {
             if (chunk.usage.prompt_cache_hit_tokens) cacheHitTokens = chunk.usage.prompt_cache_hit_tokens;
         }
 
+        const finishReason = chunk.choices?.[0]?.finish_reason;
+        if (['length', 'content_filter', 'insufficient_system_resource'].includes(finishReason)) throw new Error(`DeepSeek: respuesta incompleta (${finishReason}).`);
+        if (finishReason) finished = true;
         const delta = chunk.choices?.[0]?.delta;
         if (!delta) continue;
 
@@ -255,16 +261,16 @@ async function* streamRawDeepSeek(params: {
         }
 
         // Finish
-        const finishReason = chunk.choices?.[0]?.finish_reason;
         if (finishReason === 'tool_calls' || (finishReason && pendingToolCalls.size > 0)) {
             for (const [, tc] of pendingToolCalls) {
-                let parsedArgs: unknown = {};
-                try { parsedArgs = JSON.parse(tc.args); } catch { parsedArgs = {}; }
+                let parsedArgs: unknown = tc.args;
+                try { parsedArgs = JSON.parse(tc.args); } catch { /* retain for repair */ }
                 yield `\x00TOOL_CALL\x00${JSON.stringify({ id: tc.id, name: tc.name, args: parsedArgs })}\n`;
             }
             pendingToolCalls.clear();
         }
     }
+    if (!finished) throw new Error('DeepSeek: stream incompleto.');
     for (const call of pendingToolCalls.values()) {
         let args: unknown = call.args;
         try { args = JSON.parse(call.args); } catch { /* preserve repairable arguments */ }
@@ -521,11 +527,12 @@ function buildAiSdkMessages(
             continue;
         }
 
-        if (isLastUserTurn && images?.length) {
+        const turnImages = [...messageImages(msg), ...(isLastUserTurn ? images ?? [] : [])];
+        if (turnImages.length) {
             result.push({
                 role: 'user',
                 content: [
-                    ...images.map(image => ({
+                    ...turnImages.map(image => ({
                         type: 'image' as const,
                         image: `data:${image.mimeType};base64,${image.data}`,
                     })),
@@ -628,7 +635,7 @@ export class DeepSeekProvider implements LLMProvider {
 
         const includeThoughts = options?.includeThoughts !== false;
         const modelInfo = DEEPSEEK_MODEL_CATALOG[this.model];
-        const hasImages = Boolean(options?.images?.length);
+        const hasImages = Boolean(options?.images?.length || messages.some(message => messageImages(message).length));
         if (hasImages && !modelInfo.supportsImages) {
             throw new Error(`DeepSeek: el modelo ${this.model} no soporta entrada de imágenes en la API actual. Usa Gemini/Z.AI para tareas con imágenes o elimina los adjuntos.`);
         }
@@ -721,6 +728,7 @@ export class DeepSeekProvider implements LLMProvider {
             }
 
             if (part.type === 'finish') {
+                if (['length', 'content-filter', 'error'].includes(part.finishReason)) throw new Error(`DeepSeek: respuesta incompleta (${part.finishReason}).`);
                 yield `\x00USAGE\x00${JSON.stringify({
                     model: this.model,
                     usage: normalizeAiSdkUsage(part.totalUsage ?? {}),

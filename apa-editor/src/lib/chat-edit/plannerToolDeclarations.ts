@@ -136,6 +136,7 @@ export function getAvailableToolDeclarations(options: {
     provider?: ToolPlannerProvider;
     apiKey?: string;
     codexManagedWebSearchEnabled?: boolean;
+    managedWebSearchEnabled?: boolean;
     sessionId?: string;
     citationStyle?: CitationStyle;
     documentFormat?: DocumentFormat;
@@ -147,6 +148,7 @@ export function getAvailableToolDeclarations(options: {
     const isSrs = isSrsFormat(documentFormat);
     const styleProfile = getCitationStyleProfile(style);
     const baseTools = loadBaseTools().filter(tool => {
+        if (tool.name === 'web_search' && options.managedWebSearchEnabled === false) return false;
         if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
             return false;
         }
@@ -279,7 +281,12 @@ export function getAvailableToolDeclarations(options: {
         }]
         : [];
 
-    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool, ...srsTemplateTool, ...versionTools];
+    const attachmentTool: ToolDeclaration = {
+        name: 'read_attachment',
+        description: 'Lee un fragmento de un archivo DOCX o de texto adjunto, usando el id y los números de fragmento indicados en el contexto. Declara los fragmentos leídos.',
+        parameters: { type: 'object', properties: { id: { type: 'string' }, fragment: { type: 'integer' } }, required: ['id', 'fragment'] },
+    };
+    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool, attachmentTool, ...srsTemplateTool, ...versionTools];
 }
 
 export function normalizePlannerTextArg(value: unknown): string | null {

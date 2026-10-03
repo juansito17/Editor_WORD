@@ -87,14 +87,14 @@ describe('githubCopilot utils', () => {
     });
 
     it('accepts current Gemini model ids and migrates retired ids', () => {
-        expect(normalizeGitHubCopilotModel('gemini-3.6-flash')).toBe('gemini-3.6-flash');
-        expect(normalizeGitHubCopilotModel('gemini-3.5-flash')).toBe('gemini-3.5-flash');
+        expect(normalizeGitHubCopilotModel('gemini-3.6-flash')).toBe('gemini-3.8-flash');
+        expect(normalizeGitHubCopilotModel('gemini-3.5-flash')).toBe('gemini-3.8-flash');
         expect(normalizeGitHubCopilotModel('gemini-3.5-pro')).toBe('gemini-3.8-flash');
     });
 
     it('normalizes friendly Gemini model names from the UI to supported ids', () => {
-        expect(normalizeGitHubCopilotModel('gemini 3.6 flash')).toBe('gemini-3.6-flash');
-        expect(normalizeGitHubCopilotModel('gemini 3.5 flash')).toBe('gemini-3.5-flash');
+        expect(normalizeGitHubCopilotModel('gemini 3.6 flash')).toBe('gemini-3.8-flash');
+        expect(normalizeGitHubCopilotModel('gemini 3.5 flash')).toBe('gemini-3.8-flash');
         expect(normalizeGitHubCopilotModel('gemini 3.5 pro')).toBe('gemini-3.8-flash');
     });
 

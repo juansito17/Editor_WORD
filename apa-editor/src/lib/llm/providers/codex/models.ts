@@ -1,4 +1,5 @@
 import { DEFAULT_CODEX_MODEL_ID } from '../../modelCatalog';
+import { createHash } from 'node:crypto';
 export { DEFAULT_CODEX_MODEL_ID } from '../../modelCatalog';
 
 export type CodexModelInfo = {
@@ -14,6 +15,7 @@ const OPENCLAW_CODEX_CONTEXT_WINDOW = 272_000;
 const OPENCLAW_CODEX_MAX_OUTPUT_TOKENS = 128_000;
 
 export const STATIC_CODEX_MODELS: CodexModelInfo[] = [
+    { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', reasoning: true, input: ['text', 'image'], contextWindow: 1_050_000, maxOutputTokens: 128_000 },
     { id: 'gpt-6-sol', label: 'GPT-6 Sol', reasoning: true, input: ['text', 'image'], contextWindow: 1_050_000, maxOutputTokens: 128_000 },
     { id: 'gpt-6-astra', label: 'GPT-6 Astra', reasoning: true, input: ['text', 'image'], contextWindow: 1_050_000, maxOutputTokens: 128_000 },
     { id: 'gpt-6-luna', label: 'GPT-6 Luna', reasoning: true, input: ['text', 'image'], contextWindow: 1_050_000, maxOutputTokens: 128_000 },
@@ -40,7 +42,7 @@ const LEGACY_MODEL_ALIASES: Record<string, string> = {
     'gpt-5.3-codex-spark': 'gpt-5.3-codex',
 };
 
-let cachedDynamicModels: { fetchedAt: number; models: CodexModelInfo[] } | null = null;
+const dynamicModelCache = new Map<string, { fetchedAt: number; models: CodexModelInfo[] }>();
 
 function parseConfiguredModels(value: string | undefined): CodexModelInfo[] {
     if (!value?.trim()) return [];
@@ -84,19 +86,19 @@ export async function discoverCodexModels(options?: {
     baseUrl?: string;
     fetchImpl?: typeof fetch;
     cacheTtlMs?: number;
+    onSource?: (source: 'static' | 'authenticated') => void;
 }): Promise<CodexModelInfo[]> {
     const configured = parseConfiguredModels(process.env.OPENAI_CODEX_MODELS);
     const fallback = configured.length > 0 ? configured : STATIC_CODEX_MODELS;
     const cacheTtlMs = options?.cacheTtlMs ?? 10 * 60_000;
-    if (cachedDynamicModels && Date.now() - cachedDynamicModels.fetchedAt < cacheTtlMs) {
-        return cachedDynamicModels.models;
-    }
-
     const token = options?.token?.trim();
-    if (!token) return fallback;
+    if (!token) { options?.onSource?.('static'); return fallback; }
 
     const fetchImpl = options?.fetchImpl ?? fetch;
     const baseUrl = (options?.baseUrl ?? 'https://chatgpt.com/backend-api/codex').replace(/\/+$/, '');
+    const cacheKey = createHash('sha256').update(`codex:${baseUrl}:${token}`).digest('hex');
+    const cachedDynamicModels = dynamicModelCache.get(cacheKey);
+    if (cachedDynamicModels && Date.now() - cachedDynamicModels.fetchedAt < cacheTtlMs) { options?.onSource?.('authenticated'); return cachedDynamicModels.models; }
     try {
         const res = await fetchImpl(`${baseUrl}/models`, {
             headers: {
@@ -108,7 +110,7 @@ export async function discoverCodexModels(options?: {
             },
             signal: AbortSignal.timeout(10_000),
         });
-        if (!res.ok) return fallback;
+        if (!res.ok) { options?.onSource?.('static'); return fallback; }
         const parsed = await res.json() as unknown;
         const records = Array.isArray(parsed)
             ? parsed
@@ -118,10 +120,13 @@ export async function discoverCodexModels(options?: {
                     ? (parsed as { models: unknown[] }).models
                     : [];
         const models = records.map(normalizeModelRecord).filter((item): item is CodexModelInfo => Boolean(item));
-        if (models.length === 0) return fallback;
-        cachedDynamicModels = { fetchedAt: Date.now(), models };
+        if (models.length === 0) { options?.onSource?.('static'); return fallback; }
+        if (dynamicModelCache.size >= 100) dynamicModelCache.delete(dynamicModelCache.keys().next().value!);
+        dynamicModelCache.set(cacheKey, { fetchedAt: Date.now(), models });
+        options?.onSource?.('authenticated');
         return models;
     } catch {
+        options?.onSource?.('static');
         return fallback;
     }
 }

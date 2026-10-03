@@ -8,7 +8,7 @@
 
 import { warn } from './logger';
 
-export type HistoryMessage = { role: string; content: string };
+export type HistoryMessage = { role: string; content: string; attachments?: import('./media/types').MediaAttachment[]; images?: { name?: string; data: string; mimeType: string }[] };
 
 /** Caracteres estimados por token (heurística estándar para modelos LLM). */
 const CHARS_PER_TOKEN = 4;
@@ -64,10 +64,11 @@ export function limitHistoryTurns(
     const recent = messages.slice(sliceStart);
 
     // Si no hubo corte o el corte incluye el primer par, devolver directamente
-    if (sliceStart <= 2 || firstPair.length === 0) return recent;
+    const omitted = messages.slice(firstPair.length, sliceStart).filter(message => message.attachments?.length || message.images?.length);
+    if (sliceStart <= 2 || firstPair.length === 0) return [...messages.slice(0, sliceStart).filter(message => message.attachments?.length || message.images?.length), ...recent];
 
     // Combinar: primer par + recent (el primer par ya no está en recent)
-    return [...firstPair, ...recent];
+    return [...firstPair, ...omitted, ...recent];
 }
 
 // ── Resumación del historial antiguo ─────────────────────────────────────────
@@ -145,15 +146,17 @@ export async function prepareHistory(
     try {
         const summary = await summarizeHistory(toSummarize, callModel);
         const summaryMessage: HistoryMessage = {
-            role: 'assistant',
+            role: toSummarize.some(message => message.attachments?.length || message.images?.length) ? 'user' : 'assistant',
             content: `[Resumen de conversación previa]\n${summary}`,
+            attachments: toSummarize.flatMap(message => message.attachments ?? []),
+            images: toSummarize.flatMap(message => message.images ?? []),
         };
         return {
             messages: [summaryMessage, ...toKeep],
             hasSummary: true,
         };
     } catch (err) {
-        warn('[historyUtils] summarizeHistory falló, descartando mitad antigua:', err);
-        return { messages: toKeep, hasSummary: false };
+        warn('[historyUtils] summarizeHistory falló, conservando el historial:', err);
+        return { messages: limited, hasSummary: false };
     }
 }

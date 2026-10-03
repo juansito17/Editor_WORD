@@ -109,3 +109,8 @@ export const PROVIDER_UI_REGISTRY: ProviderUIDefinition[] = [
 export function getProviderUI(id: string | undefined): ProviderUIDefinition | undefined {
     return PROVIDER_UI_REGISTRY.find(p => p.id === id);
 }
+
+PROVIDER_UI_REGISTRY.push(
+    { id: 'ollama', label: 'Ollama', description: 'Servidor local', localStorageKeys: { ollamaBaseUrl: 'apa-ollama-base-url', ollamaModelId: 'apa-ollama-model' }, defaults: {}, buildPayload: config => ({ ollamaBaseUrl: config.ollamaBaseUrl, ollamaModelId: config.ollamaModelId }) },
+    ...(['openai-api', 'anthropic-api'] as const).map(id => ({ id, label: id === 'openai-api' ? 'OpenAI API' : 'Anthropic API', description: 'Acceso oficial con credencial independiente', localStorageKeys: {}, defaults: {}, buildPayload: (config: Record<string, unknown>) => ({ apiModel: config.apiModel, [id === 'openai-api' ? 'openaiApiKey' : 'anthropicApiKey']: config[id === 'openai-api' ? 'openaiApiKey' : 'anthropicApiKey'] }) })),
+);

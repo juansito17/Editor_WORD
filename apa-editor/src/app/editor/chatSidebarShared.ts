@@ -56,6 +56,10 @@ export interface ChatMessage {
   activityLabel?: string;
   selectionPreview?: string;
   images?: ChatImageAttachment[];
+  attachments?: import('@/lib/media/types').MediaAttachment[];
+  mediaJob?: import('@/lib/media/types').MediaJob;
+  mediaJobs?: import('@/lib/media/types').MediaJob[];
+  sources?: Array<{ title: string; uri: string; kind?: 'web' | 'bibliographic' }>;
   reasoningSteps?: ReasoningStep[];
   taskPlan?: TaskPlan;
   verificationResult?: VerificationResult;

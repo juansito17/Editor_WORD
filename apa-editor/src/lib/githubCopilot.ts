@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { readSseData } from './llm/streaming';
+import { FunctionCallAccumulator, type CompatibleMessage } from './llm/toolPayloads';
 import {
     DEFAULT_GITHUB_COPILOT_MODEL,
     type GitHubCopilotReasoningEffort,
@@ -19,6 +21,7 @@ type CachedCopilotToken = {
     token: string;
     expiresAt: number;
     updatedAt: number;
+    accountHash?: string;
 };
 
 type ResolvedGitHubToken = {
@@ -26,10 +29,7 @@ type ResolvedGitHubToken = {
     source: string;
 };
 
-type CopilotChatMessage = {
-    role: 'system' | 'user' | 'assistant' | 'tool';
-    content: string;
-};
+type CopilotChatMessage = CompatibleMessage;
 
 type CopilotFunctionTool = {
     type: 'function';
@@ -260,10 +260,13 @@ export async function resolveCopilotApiToken(params: {
     cachePath?: string;
 }): Promise<{ token: string; expiresAt: number; source: string; baseUrl: string }> {
     const env = params.env ?? process.env;
-    const cachePath = params.cachePath?.trim() || resolveCopilotTokenCachePath(env);
+    const githubAuth = resolveGitHubTokenFromSources({ githubToken: params.githubToken, env });
+    const accountHash = githubAuth ? createHash('sha256').update(githubAuth.token).digest('hex') : undefined;
+    const defaultCachePath = resolveCopilotTokenCachePath(env);
+    const cachePath = params.cachePath?.trim() || (accountHash ? defaultCachePath.replace(/\.json$/, `.${accountHash}.json`) : defaultCachePath);
     const cached = await loadCachedToken(cachePath);
 
-    if (cached && isTokenUsable(cached)) {
+    if (cached && isTokenUsable(cached) && (!accountHash || cached.accountHash === accountHash)) {
         return {
             token: cached.token,
             expiresAt: cached.expiresAt,
@@ -272,10 +275,6 @@ export async function resolveCopilotApiToken(params: {
         };
     }
 
-    const githubAuth = resolveGitHubTokenFromSources({
-        githubToken: params.githubToken,
-        env,
-    });
     if (!githubAuth) {
         throw new Error('GitHub Copilot requiere un GITHUB_TOKEN o GH_TOKEN para obtener un token nuevo cuando no hay uno válido en cache.');
     }
@@ -298,6 +297,7 @@ export async function resolveCopilotApiToken(params: {
         token: parsed.token,
         expiresAt: parsed.expiresAt,
         updatedAt: Date.now(),
+        accountHash,
     };
     await saveCachedToken(cachePath, payload);
 
@@ -482,4 +482,28 @@ export async function* streamCopilotTextCompletion(options: {
             if (text) yield text;
         }
     }
+}
+
+/** Native stream used by the editor: retains messages and tool-call IDs. */
+export async function* streamCopilotMessages(options: CreateCopilotChatCompletionOptions): AsyncGenerator<string> {
+    const { urls, init } = await createCopilotRequestInit(options, true);
+    const response = await fetchCopilotCompletionResponse(urls, init);
+    if (!response.body) throw new Error('Copilot no devolvió un stream.');
+    const calls = new FunctionCallAccumulator();
+    let finished = false;
+    for await (const data of readSseData(response.body)) {
+        if (data === '[DONE]') { finished = true; break; }
+        const event = JSON.parse(data);
+        if (event.error) throw new Error(`Copilot: ${event.error.message || 'Error de streaming'}`);
+        const choice = event.choices?.[0];
+        if (typeof choice?.delta?.content === 'string') yield choice.delta.content;
+        if (choice?.delta?.tool_calls) calls.add(choice.delta.tool_calls);
+        if (choice?.finish_reason) {
+            if (['length', 'content_filter'].includes(choice.finish_reason)) throw new Error(`Copilot: ${choice.finish_reason}`);
+            finished = true;
+        }
+        if (event.usage) yield `\x00USAGE\x00${JSON.stringify(event.usage)}`;
+    }
+    if (!finished) throw new Error('Copilot: stream incompleto.');
+    yield* calls.drain();
 }

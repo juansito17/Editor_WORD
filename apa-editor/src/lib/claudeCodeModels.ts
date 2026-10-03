@@ -1,4 +1,5 @@
 export const CLAUDE_CODE_MODEL_OPTIONS = [
+    'claude-sonnet-5-5',
     'claude-fable-5-1',
     'claude-opus-5-5',
     'claude-fable-5',

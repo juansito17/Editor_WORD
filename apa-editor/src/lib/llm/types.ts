@@ -46,6 +46,15 @@ export {
 export type { DeepSeekModelId } from './providers/deepseek';
 export { DEEPSEEK_DEFAULT_MODEL } from './providers/deepseek';
 
+/** Independent official chat credentials and the explicitly selected Z.ai access. */
+export interface ProviderAccessConfig {
+    openaiApiKey?: string;
+    anthropicApiKey?: string;
+    apiModel?: string;
+    nativeWebSearchEnabled?: boolean;
+    zaiEndpointId?: ZaiEndpointId;
+}
+
 export interface LLMMessage {
     role: 'user' | 'assistant' | 'tool';
     content: string;
@@ -64,6 +73,7 @@ export interface LLMMessage {
 }
 
 export interface LLMStreamOptions {
+    attachments?: MediaAttachment[];
     onEvent?: (event: LLMEvent) => void | Promise<void>;
     images?: { data: string; mimeType: string }[];
     thinkingBudget?: number;

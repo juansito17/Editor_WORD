@@ -1,3 +1,4 @@
+import type { WebSearchBackend } from '@/lib/searchService';
 import { addStep, type ReasoningStep, type ThinkingChain } from '@/lib/thinkingChain';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { TaskComplexity } from '@/lib/taskClassifier';
@@ -74,7 +75,7 @@ export async function runLegacyToolExecutionRound(params: {
     provider: string;
     codexManagedWebSearchEnabled: boolean;
     sessionId?: string;
-    webSearchBackend: 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
+    webSearchBackend: WebSearchBackend;
     zaiApiKey?: string;
     citationStyle: CitationStyle;
     send: (data: object) => Promise<void>;

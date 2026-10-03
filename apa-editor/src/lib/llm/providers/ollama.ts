@@ -157,7 +157,7 @@ async function* parseNdjsonStream(
             try {
                 yield JSON.parse(trimmed) as OllamaChatResponse;
             } catch {
-                warn(`[Ollama] Línea NDJSON malformada omitida: ${trimmed.slice(0, 80)}`);
+                throw new Error('Ollama: evento de streaming inválido.');
             }
         }
     }
@@ -167,7 +167,7 @@ async function* parseNdjsonStream(
         try {
             yield JSON.parse(buffer.trim()) as OllamaChatResponse;
         } catch {
-            // ignore trailing malformed data
+            throw new Error('Ollama: evento final de streaming inválido.');
         }
     }
 }
@@ -275,6 +275,7 @@ export class OllamaProvider implements LLMProvider {
         const reader = res.body.getReader();
         let thinkingStarted = false;
         let thinkingFinished = false;
+        let finished = false;
 
         try {
             for await (const chunk of parseNdjsonStream(reader)) {
@@ -303,6 +304,8 @@ export class OllamaProvider implements LLMProvider {
 
                 // Fin del stream
                 if (chunk.done) {
+                    if (chunk.done_reason && chunk.done_reason !== 'stop') throw new Error(`Ollama: respuesta truncada (${chunk.done_reason}).`);
+                    finished = true;
                     yield `\x00USAGE\x00${JSON.stringify({ model: this.modelId, usage: {
                         prompt_tokens: chunk.prompt_eval_count ?? 0,
                         completion_tokens: chunk.eval_count ?? 0,
@@ -311,6 +314,7 @@ export class OllamaProvider implements LLMProvider {
                     break;
                 }
             }
+            if (!finished) throw new Error('Ollama: stream incompleto.');
         } finally {
             await reader.cancel().catch(() => {});
             reader.releaseLock();

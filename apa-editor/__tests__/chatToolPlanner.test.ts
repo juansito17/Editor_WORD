@@ -1029,29 +1029,17 @@ describe('chat tool planner', () => {
         });
 
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');
-        await performWebSearch('consulta pública');
+        await performWebSearch('consulta pública', undefined, undefined, undefined, 'crossref');
 
         expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('performWebSearch: mode=public'));
     });
 
-    it('should fallback to public search when Gemini quota is exhausted', async () => {
+    it('requires manual service selection when Gemini search quota is exhausted', async () => {
         const referenceTools = await import('@/lib/referenceTools');
-        const quotaError = Object.assign(new Error('You exceeded your current quota, please check your plan and billing details'), { status: 429 });
-        vi.mocked(referenceTools.webSearch).mockRejectedValueOnce(quotaError);
-        vi.mocked(referenceTools.publicReferenceSearch).mockResolvedValue({
-            text: 'Resultados públicos por fallback.',
-            sources: [{ title: 'Crossref', uri: 'https://doi.org/10.1000/fallback' }],
-        });
-
+        vi.mocked(referenceTools.webSearch).mockRejectedValue(Object.assign(new Error('quota exceeded'), { status: 429 }));
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');
-        const result = await performWebSearch('consulta con cuota agotada', 'test-key');
-
-        expect(referenceTools.webSearch).toHaveBeenCalledTimes(1);
-        expect(referenceTools.publicReferenceSearch).toHaveBeenCalledTimes(1);
-        expect(result.mode).toBe('public');
-        expect(result.result.sources).toEqual([
-            { title: 'Crossref', uri: 'https://doi.org/10.1000/fallback' },
-        ]);
+        await expect(performWebSearch('consulta con cuota agotada', 'test-key')).rejects.toThrow('manualmente');
+        expect(referenceTools.publicReferenceSearch).not.toHaveBeenCalled();
     });
 
     it('should not fallback to CrossRef public search when enrichment is disabled', async () => {
@@ -1062,11 +1050,10 @@ describe('chat tool planner', () => {
         });
 
         const { performWebSearch } = await import('../src/app/api/chat-edit/route');
-        const result = await performWebSearch('consulta sin crossref', undefined, undefined, undefined, 'auto', false);
+        await expect(performWebSearch('consulta sin crossref', undefined, undefined, undefined, 'auto', false)).rejects.toThrow('manualmente');
 
         expect(referenceTools.publicReferenceSearch).not.toHaveBeenCalled();
-        expect(result.mode).toBe('disabled');
-        expect(result.result.sources).toEqual([]);
+
     });
 
     it('should allow general web questions without a loaded document', async () => {

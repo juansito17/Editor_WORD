@@ -431,12 +431,12 @@ export async function searchViaGeminiCli(query: string, preferredModel?: string)
 export async function webSearch(query: string, userApiKey?: string, preferredModel?: WebSearchModelId): Promise<WebSearchResult> {
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
   if (geminiSearchCooldownUntil > Date.now()) throw new Error('Gemini Search cooldown activo por cuota agotada');
-  const apiKeys = collectGeminiApiKeys(userApiKey);
-  if (apiKeys.length === 0) throw new Error('GEMINI_API_KEY no configurada');
+  const apiKeys = collectGeminiApiKeys(userApiKey || process.env.GEMINI_SEARCH_API_KEY, {} as NodeJS.ProcessEnv).slice(0, 1);
+  if (apiKeys.length === 0) throw new Error('GEMINI_SEARCH_API_KEY no configurada para búsqueda');
   const authHeaders = parseGeminiAuth(apiKeys[0]!).headers;
   const models = preferredModel
-    ? [preferredModel, ...DEFAULT_WEB_SEARCH_MODELS.filter(candidate => candidate !== preferredModel)]
-    : DEFAULT_WEB_SEARCH_MODELS;
+    ? [preferredModel]
+    : DEFAULT_WEB_SEARCH_MODELS.slice(0, 1);
   let lastError: unknown;
   for (const model of models) {
     try {

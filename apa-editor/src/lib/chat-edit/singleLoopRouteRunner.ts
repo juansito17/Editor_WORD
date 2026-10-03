@@ -121,6 +121,7 @@ export async function runSingleLoopRoutePath(params: {
     const boundExecuteTool = buildSingleLoopToolDispatcher({
         provider: params.provider,
         providerGenerationConfig: params.providerGenerationConfig,
+        attachmentIds: singleLoopRuntime.editorMessages.flatMap(message => message.attachments?.map(attachment => attachment.id) ?? []),
         bodyApiKey: params.bodyApiKey,
         getBlocks: () => currentBlocks!,
         setBlocks: setCurrentBlocks,
@@ -155,6 +156,8 @@ export async function runSingleLoopRoutePath(params: {
             llmOptions: {
                 thinkingBudget: singleLoopRuntime.thinkingBudgetForLoop,
                 images: params.chatImages,
+                onEvent: event => params.send({ llm_event: event }),
+                signal: params.providerGenerationConfig.signal,
                 includeThoughts: params.provider !== 'openai-codex',
                 maxOutputTokens: 384_000,
             },

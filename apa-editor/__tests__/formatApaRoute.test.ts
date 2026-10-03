@@ -415,7 +415,7 @@ describe('format-apa route', () => {
         }));
     });
 
-    it('should fall back from Gemini CLI to Gemini API when enabled', async () => {
+    it('requires manual access selection after a CLI quota failure', async () => {
         const cliError = Object.assign(new Error('Rate Limit Exceeded'), { status: 429 });
         generateContentMock.mockRejectedValue(cliError);
 
@@ -470,8 +470,9 @@ describe('format-apa route', () => {
 
         expect(response.status).toBe(200);
         expect(generateContentMock).toHaveBeenCalled();
-        expect(fetchMock).toHaveBeenCalledTimes(2);
-        expect(finalPayload.blocks[0].text).toBe('Texto verificado por REST.');
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(finalPayload).toBeUndefined();
+        expect(payloads.some(payload => String(payload.error).includes('Rate Limit Exceeded'))).toBe(true);
     });
 
     it('should preserve complete title page metadata and normalize aliases from AI output', async () => {

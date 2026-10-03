@@ -297,6 +297,7 @@ function extractAgentTextMessage(content: unknown): string {
 }
 
 export class ZaiProvider implements LLMProvider {
+    configuredEndpoint?: ZaiEndpointId;
     private detectedEndpoint: ZaiEndpointId | null = null;
     private availableModels: ZaiModelId[] = [...DEFAULT_ZAI_MODELS];
 
@@ -328,7 +329,7 @@ export class ZaiProvider implements LLMProvider {
         }
 
         if (sawOnlyUnauthorized) {
-            warn('ZAI: no se pudo distinguir el endpoint por respuestas 401; usando zai-global para devolver un error claro de autenticación.');
+            warn('ZAI: no se pudo distinguir el endpoint por respuestas 401; usando zai-global para devolver un error claro de autenticaciÃ³n.');
             this.detectedEndpoint = DEFAULT_ZAI_ENDPOINT;
             return this.detectedEndpoint;
         }
@@ -390,48 +391,13 @@ export class ZaiProvider implements LLMProvider {
     }
 
     private resolveModel(requestedModel: ZaiModelId, hasImages: boolean): ZaiModelId {
-        if (hasImages) {
-            if (supportsImageInput(requestedModel)) return requestedModel;
-
-            const preferredVisionModel =
-                this.availableModels.find(model => supportsImageInput(model))
-                ?? ZAI_VISION_FALLBACK_ORDER.find(model => supportsImageInput(model));
-
-            if (preferredVisionModel) {
-                log(`ZAI: cambiando automáticamente ${requestedModel} → ${preferredVisionModel} para soportar imágenes.`);
-                return preferredVisionModel;
-            }
-        }
-
-        if (this.availableModels.includes(requestedModel)) {
-            return requestedModel;
-        }
-
-        for (const model of ZAI_TEXT_FALLBACK_ORDER) {
-            if (this.availableModels.includes(model)) {
-                log(`ZAI: fallback de modelo ${requestedModel} → ${model}`);
-                return model;
-            }
-        }
-
-        return this.availableModels[0] ?? DEFAULT_ZAI_MODELS[0];
+        if (hasImages && !supportsImageInput(requestedModel)) throw new Error('El modelo Z.AI no admite imágenes. Cambia el modelo manualmente.');
+        return requestedModel;
     }
 
     private buildModelsToTry(primaryModel: ZaiModelId, hasImages: boolean): ZaiModelId[] {
-        const candidates = [primaryModel];
-        const fallbackOrder = hasImages ? ZAI_VISION_FALLBACK_ORDER : ZAI_TEXT_FALLBACK_ORDER;
-
-        for (const model of fallbackOrder) {
-            if (hasImages && !supportsImageInput(model)) continue;
-            if (!candidates.includes(model)) candidates.push(model);
-        }
-
-        for (const model of this.availableModels) {
-            if (hasImages && !supportsImageInput(model)) continue;
-            if (!candidates.includes(model)) candidates.push(model);
-        }
-
-        return candidates;
+        void hasImages;
+        return [primaryModel];
     }
 
     private getEndpointUrl(endpointId: ZaiEndpointId): string {
@@ -453,59 +419,19 @@ export class ZaiProvider implements LLMProvider {
     ): AsyncGenerator<string> {
         const apiKey = this.apiKey?.trim() || process.env.ZAI_API_KEY;
         if (!apiKey) {
-            throw new Error('ZAI_API_KEY no configurada. Añade tu API key de Z.AI en Configuración o .env.local.');
+            throw new Error('ZAI_API_KEY no configurada. AÃ±ade tu API key de Z.AI en ConfiguraciÃ³n o .env.local.');
         }
 
         // Mantener un endpoint estable por defecto evita saltar entre variantes
         // con buckets de rate limit distintos. Si el caller necesita otro, puede
-        // pasarlo explícitamente en options.zaiEndpointId.
-        const endpointId = options?.zaiEndpointId ?? DEFAULT_ZAI_ENDPOINT;
+        // pasarlo explÃ­citamente en options.zaiEndpointId.
+        const endpointId = options?.zaiEndpointId ?? this.configuredEndpoint ?? DEFAULT_ZAI_ENDPOINT;
         this.detectedEndpoint = endpointId;
 
-        const hasImages = Boolean(options?.images?.length);
+        const hasImages = Boolean(options?.images?.length) || messages.some(message => message.attachments?.some(item => item.kind === 'image'));
         const requestedModel = this.availableModels[0] || DEFAULT_ZAI_MODELS[0];
         const primaryModel = this.resolveModel(requestedModel, hasImages);
-        const modelsToTry = this.buildModelsToTry(primaryModel, hasImages);
-        const endpointUrl = this.getEndpointUrl(endpointId);
-
-        const maxRateLimitRetries = 3;
-        const baseDelayMs = 1500;
-        let lastError: unknown;
-
-        for (const candidate of modelsToTry) {
-            let lastRateLimitError: unknown;
-            for (let attempt = 0; attempt < maxRateLimitRetries; attempt += 1) {
-                if (attempt > 0) {
-                    const delay = baseDelayMs * 2 ** (attempt - 1);
-                    log(`ZAI: reintentando ${candidate} en ${delay}ms (${attempt + 1}/${maxRateLimitRetries})`);
-                    await new Promise(resolve => setTimeout(resolve, delay));
-                }
-
-                try {
-                    yield* this.executeStreamRequest(apiKey, endpointUrl, candidate, system, messages, options);
-                    return;
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : '';
-                    if (message.includes('429') || message.includes('Límite de tasa')) {
-                        lastRateLimitError = error;
-                        continue;
-                    }
-                    if (message.includes('1211') || message.toLowerCase().includes('unknown model')) {
-                        log(`ZAI: modelo ${candidate} no disponible en este endpoint, probando siguiente.`);
-                        lastRateLimitError = null;
-                        break;
-                    }
-                    throw error;
-                }
-            }
-
-            if (lastRateLimitError) {
-                lastError = lastRateLimitError;
-                log(`ZAI: rate limit persistente en ${candidate}; intentando siguiente modelo.`);
-            }
-        }
-
-        throw lastError ?? new Error('ZAI: no se pudo completar la solicitud con ningún modelo disponible.');
+        yield* this.executeStreamRequest(apiKey, this.getEndpointUrl(endpointId), primaryModel, system, messages, options);
     }
 
     private async *executeStreamRequest(
@@ -560,8 +486,9 @@ export class ZaiProvider implements LLMProvider {
         }
         let lastUsage: unknown;
         const calls = new FunctionCallAccumulator();
+        let finished = false;
         for await (const data of readSseData(res.body)) {
-            if (data === '[DONE]') break;
+            if (data === '[DONE]') { finished = true; break; }
             let chunk: {
                 error?: { message?: string };
                 choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Parameters<FunctionCallAccumulator['add']>[0] }; finish_reason?: string }>;
@@ -571,6 +498,10 @@ export class ZaiProvider implements LLMProvider {
             if (chunk.error) throw new Error(`ZAI: ${chunk.error.message ?? 'Error durante streaming'}`);
             if (chunk.usage) lastUsage = chunk.usage;
             const choice = chunk.choices?.[0];
+            if (choice?.finish_reason) {
+                if (!['stop', 'tool_calls'].includes(choice.finish_reason)) throw new Error(`ZAI: respuesta incompleta o rechazada (${choice.finish_reason}).`);
+                finished = true;
+            }
             const delta = choice?.delta;
             if (includeThoughts && delta?.reasoning_content) yield `\x00THOUGHT\x00${delta.reasoning_content}`;
             if (delta?.content) yield delta.content;
@@ -578,6 +509,7 @@ export class ZaiProvider implements LLMProvider {
             if (choice?.finish_reason === 'tool_calls') yield* calls.drain();
         }
         yield* calls.drain();
+        if (!finished) throw new Error('ZAI: el stream terminó sin confirmar la finalización.');
         if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
     }
     async complete(system: string, messages: LLMMessage[], options?: LLMStreamOptions): Promise<string> {
@@ -587,12 +519,12 @@ export class ZaiProvider implements LLMProvider {
     async translate(text: string, options: ZaiTranslationOptions): Promise<string> {
         const apiKey = this.apiKey?.trim() || process.env.ZAI_API_KEY;
         if (!apiKey) {
-            throw new Error('ZAI_API_KEY no configurada. Añade tu API key de Z.AI en Configuración o .env.local.');
+            throw new Error('ZAI_API_KEY no configurada. AÃ±ade tu API key de Z.AI en ConfiguraciÃ³n o .env.local.');
         }
 
         const trimmedText = text.trim();
         if (!trimmedText) {
-            throw new Error('ZAI: el texto a traducir no puede estar vacío.');
+            throw new Error('ZAI: el texto a traducir no puede estar vacÃ­o.');
         }
 
         const response = await fetch(ZAI_AGENT_CHAT_URL, {
@@ -646,7 +578,7 @@ export class ZaiProvider implements LLMProvider {
 
         const translatedText = textParts.join('\n').trim();
         if (!translatedText) {
-            throw new Error('ZAI: Translation Agent devolvió una respuesta vacía.');
+            throw new Error('ZAI: Translation Agent devolviÃ³ una respuesta vacÃ­a.');
         }
 
         return translatedText;
@@ -655,12 +587,12 @@ export class ZaiProvider implements LLMProvider {
     async webSearch(query: string, options?: ZaiWebSearchOptions): Promise<ZaiWebSearchResult> {
         const apiKey = this.apiKey?.trim() || process.env.ZAI_API_KEY;
         if (!apiKey) {
-            throw new Error('ZAI_API_KEY no configurada. Añade tu API key de Z.AI en Configuración o .env.local.');
+            throw new Error('ZAI_API_KEY no configurada. AÃ±ade tu API key de Z.AI en ConfiguraciÃ³n o .env.local.');
         }
 
         const trimmedQuery = query.trim();
         if (!trimmedQuery) {
-            throw new Error('ZAI: la consulta de búsqueda no puede estar vacía.');
+            throw new Error('ZAI: la consulta de bÃºsqueda no puede estar vacÃ­a.');
         }
 
         const response = await fetch(ZAI_WEB_SEARCH_URL, {
@@ -753,9 +685,10 @@ export const zaiDefinition = {
     extractConfig: (body: Record<string, unknown>) => ({
         apiKey: body.apiKey,
         zaiModels: Array.isArray(body.zaiModels) ? body.zaiModels : undefined,
+        zaiEndpointId: body.zaiEndpointId,
     }),
-    instantiate: (config: Record<string, unknown>): LLMProvider => new ZaiProvider(
+    instantiate: (config: Record<string, unknown>): LLMProvider => Object.assign(new ZaiProvider(
         config.apiKey as string | undefined,
         Array.isArray(config.zaiModels) ? config.zaiModels as ZaiModelId[] : undefined,
-    ),
+    ), { configuredEndpoint: config.zaiEndpointId as ZaiEndpointId | undefined }),
 };

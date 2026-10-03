@@ -20,6 +20,7 @@ type RuntimeOptions = {
     codexManagedWebSearchEnabled?: boolean;
     webSearchBackend?: WebSearchBackend;
     zaiApiKey?: string;
+    alternativeSearchApiKey?: string;
 };
 
 type RunWebSearchToolParams = {
@@ -85,8 +86,8 @@ export async function runWebSearchTool(params: RunWebSearchToolParams): Promise<
     const webSearchBackend = runtimeOptions?.webSearchBackend
         ?? (runtimeOptions?.provider === 'zai' ? 'zai' : 'auto');
     const webSearchApiKey = webSearchBackend === 'zai'
-        ? runtimeOptions?.zaiApiKey?.trim() || apiKey
-        : apiKey;
+        ? runtimeOptions?.zaiApiKey?.trim()
+        : ['serper', 'brave'].includes(webSearchBackend) ? runtimeOptions?.alternativeSearchApiKey : apiKey;
     const isZaiProvider = runtimeOptions?.provider === 'zai';
     const disableEnrichmentForZai = isZaiProvider ? true : (disableEnrichment ?? false);
     const disableWebSearchForZai = isZaiProvider ? true : (disableEnrichment ?? false);
@@ -151,7 +152,7 @@ export async function runWebSearchTool(params: RunWebSearchToolParams): Promise<
             webSearchPrimaryModel,
             onSearchProgress,
             webSearchBackend,
-            !disableEnrichmentForZai,
+            false,
         );
 
         if (plannerQuery && shouldRetryPlannerWebSearchWithGeneratedQueries(plannerQuery, userMessage, result)) {
@@ -177,16 +178,17 @@ export async function runWebSearchTool(params: RunWebSearchToolParams): Promise<
                     webSearchPrimaryModel,
                     onSearchProgress,
                     webSearchBackend,
-                    !disableEnrichmentForZai,
+                    false,
                 ));
             }
         }
 
         await send({ status: 'thinking' });
+        await send({ llm_event: { type: 'sources', provider: webSearchBackend, sources: result.sources.map(source => ({ ...source, kind: mode === 'public' ? 'bibliographic' : 'web' })) } });
         return buildWebSearchContext(result, mode);
     } catch (e) {
         await send({ status: 'thinking' });
         warn('web_search tool failed:', e);
-        return 'La búsqueda web no pudo completarse. Responde con la información que tengas disponible.';
+        return `La búsqueda seleccionada no pudo completarse: ${e instanceof Error ? e.message : 'error'}. Solicita cambiar el servicio manualmente; no inventes fuentes.`;
     }
 }

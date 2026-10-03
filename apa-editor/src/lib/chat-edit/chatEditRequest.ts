@@ -1,6 +1,7 @@
 import { type CitationStyle } from '@/lib/citationStyle';
 import { resolveFormatSelection, type DocumentFormat } from '@/lib/documentFormat';
 import { resolveCodexToken, resolveGithubToken } from './requestContextUtils';
+import { automaticAccessConfig } from '@/lib/media/selectedAccess';
 
 export async function parseChatEditRequest(req: Request): Promise<{
     body: any;
@@ -48,7 +49,7 @@ export async function parseChatEditRequest(req: Request): Promise<{
     citationStyle: CitationStyle;
     documentFormat: DocumentFormat;
 }> {
-    const body = await req.json();
+    const body = automaticAccessConfig(await req.json());
     const {
         message,
         history,

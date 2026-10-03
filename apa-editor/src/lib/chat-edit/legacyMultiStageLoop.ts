@@ -1,3 +1,4 @@
+import type { WebSearchBackend } from '@/lib/searchService';
 import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { EditScope, SectionInfo } from '@/lib/prompts';
@@ -88,7 +89,7 @@ export async function runLegacyMultiStageLoop(params: {
     loopDetectionState: unknown;
     webSearchPrimaryModel?: WebSearchModelId;
     provider: string;
-    webSearchBackend: 'auto' | 'gemini-cli' | 'gemini-api' | 'gemini' | 'zai';
+    webSearchBackend: WebSearchBackend;
     solvingComment: unknown;
     compressedComments: unknown;
     consecutiveEmptyRounds: number;
@@ -337,7 +338,7 @@ export async function runLegacyMultiStageLoop(params: {
             codexManagedWebSearchEnabled: Boolean(params.codexManagedWebSearchEnabled),
             sessionId: params.sessionId,
             webSearchBackend: params.webSearchBackend,
-            zaiApiKey: params.bodyApiKey,
+            zaiApiKey: params.providerGenerationConfig.zaiSearchApiKey,
             citationStyle: params.citationStyle,
             send: params.send,
             executeTool,
@@ -396,7 +397,7 @@ export async function runLegacyMultiStageLoop(params: {
                     codexManagedWebSearchEnabled: Boolean(params.codexManagedWebSearchEnabled),
                     sessionId: params.sessionId,
                     webSearchBackend: params.webSearchBackend,
-                    zaiApiKey: params.bodyApiKey,
+                    zaiApiKey: params.providerGenerationConfig.zaiSearchApiKey,
                     citationStyle: params.citationStyle,
                     documentFormat: params.documentFormat,
                     providerGenerationConfig: params.providerGenerationConfig,
