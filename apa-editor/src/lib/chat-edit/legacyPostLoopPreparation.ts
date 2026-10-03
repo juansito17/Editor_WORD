@@ -1,6 +1,7 @@
 import type { ThinkingChain } from '@/lib/thinkingChain';
 import type { EditScope, SectionInfo } from '@/lib/prompts';
 import type { CitationStyle } from '@/lib/citationStyle';
+import type { DocumentFormat } from '@/lib/documentFormat';
 import { buildPublicReferenceLookupContext } from './referenceLookupContext';
 import { buildLongFormDraftContext, runLongFormSubagents } from './longFormRunner';
 import { buildCurrentPendingItems } from './pendingItems';
@@ -37,6 +38,7 @@ export async function prepareLegacyPostLoopState(params: {
     info: (message: string) => void;
     warn: (...args: unknown[]) => void;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): Promise<{
     shouldReturn: boolean;
     webContext: string;
@@ -70,11 +72,12 @@ export async function prepareLegacyPostLoopState(params: {
             docTitle: params.docTitle,
             toolContextStr,
             citationStyle: params.citationStyle,
+            documentFormat: params.documentFormat,
             send: params.send,
             ...params.providerGenerationConfig,
         });
 
-        longFormDraftContext = buildLongFormDraftContext(longFormSubagentResult);
+        longFormDraftContext = buildLongFormDraftContext(longFormSubagentResult, params.documentFormat);
     }
 
     const getCurrentPendingItems = () => buildCurrentPendingItems({

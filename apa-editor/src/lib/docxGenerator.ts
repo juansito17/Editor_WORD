@@ -1,32 +1,32 @@
-import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, ImageRun, HeadingLevel, VerticalAlign, TabStopType, CommentRangeStart, CommentRangeEnd, CommentReference } from 'docx';
+import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, HeightRule, ShadingType, TableLayoutType, ImageRun, HeadingLevel, VerticalAlign, TabStopType, CommentRangeStart, CommentRangeEnd, CommentReference } from 'docx';
+import { parsePipeTableRows } from './pipeTable';
+import { getImageDimensions } from './imageDimensions';
+import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
+import { resolveDocxFormatProfile, type DocxFormatProfile } from './docxFormatProfile';
+import {
+    SRS_BULLETS_NUMBERING_REFERENCE,
+    SRS_HEADINGS_NUMBERING_REFERENCE,
+    SRS_TEXT_WIDTH_TWIPS,
+    buildSrsHeadersFooters,
+    buildSrsNumbering,
+    buildSrsPageProperties,
+    buildSrsStyles,
+    buildSrsTitlePageParagraphs,
+    buildSrsTocFieldXml,
+} from './docxSrs';
+import {
+    computeSrsStructure,
+    getSrsBodyIndentTwips,
+    getSrsHeadingLayout,
+    getSrsHeadingLevel,
+    isSrsHeadingNumbered,
+} from './srsNumbering';
+import { SRS_PALETTE, SRS_SYMBOL_FONT_FAMILY, hasDeclaredCaption, resolveSrsTablePresentation, srsWordColor } from './srsStyle';
 import sharp from 'sharp';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
 import { normalizeApaPaperType, normalizeCitationStyle, type ApaPaperType, type CitationStyle } from './citationStyle';
 
-/** Lee ancho y alto en píxeles de un buffer PNG o JPEG sin dependencias externas. */
-function getImageDimensions(buf: Buffer): { width: number; height: number } | null {
-    try {
-        // PNG: firma 8 bytes, luego chunk IHDR con width@16 height@20
-        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-            return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
-        }
-        // JPEG: buscar marcador SOF (0xFF 0xC0/C1/C2) que contiene height y width
-        if (buf[0] === 0xff && buf[1] === 0xd8) {
-            let i = 2;
-            while (i < buf.length - 8) {
-                if (buf[i] !== 0xff) break;
-                const marker = buf[i + 1];
-                const len = buf.readUInt16BE(i + 2);
-                if ((marker >= 0xc0 && marker <= 0xc3) || marker === 0xc9 || marker === 0xca) {
-                    return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
-                }
-                i += 2 + len;
-            }
-        }
-    } catch { /* ignorar */ }
-    return null;
-}
 import JSZip from 'jszip';
 import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
@@ -905,78 +905,15 @@ function buildTableBlock(
     tagMap: Map<string, string>,
     sourceTagMap: Map<string, string>,
     presentationContext: ReturnType<typeof resolveDocumentPresentation>,
-    citationStyle: CitationStyle = 'apa7',
+    profile: DocxFormatProfile,
 ): any[] {
     const text = block.text || '';
     const m = block.metadata || {};
-    const isIeee = citationStyle === 'ieee';
+    const isIeee = profile.isIeee;
     const citationLcid = resolveWordCitationLcid(presentationContext);
     const citationPresentation = resolveCitationPresentation(block);
-    const runSize = isIeee ? 16 : 24;
-    const paragraphSpacing = isIeee
-        ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
-        : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
-
-    const splitPipeCells = (line: string): string[] => {
-        const trimmed = line.trim();
-        if (!trimmed.includes('|')) return [];
-        const normalized = trimmed.replace(/^\|/, '').replace(/\|$/, '');
-        return normalized.split('|').map(cell => cell.trim()).filter(Boolean);
-    };
-
-    const isSeparatorCell = (cell: string): boolean => {
-        const trimmed = cell.trim();
-        if (!trimmed) return false;
-        const withoutColons = trimmed.replace(/:/g, '');
-        return withoutColons.length >= 3 && [...withoutColons].every(ch => ch === '-');
-    };
-
-    const parsePipeTableRows = (input: string): string[][] | null => {
-        const lines = input
-            .split('\n')
-            .map(line => line.trim())
-            .filter(line => line.length > 0 && line.includes('|'));
-
-        if (lines.length >= 2) {
-            const header = splitPipeCells(lines[0]);
-            const separatorIndex = lines.findIndex((line, index) => {
-                if (index === 0) return false;
-                const cells = splitPipeCells(line);
-                if (cells.length === 0) return false;
-                return cells.every(isSeparatorCell);
-            });
-
-            if (header.length >= 2 && separatorIndex > 0) {
-                const parsedRows = lines
-                    .slice(separatorIndex + 1)
-                    .map(splitPipeCells)
-                    .filter(row => row.length >= header.length)
-                    .map(row => row.slice(0, header.length));
-
-                if (parsedRows.length > 0) {
-                    return [header, ...parsedRows];
-                }
-            }
-        }
-
-        const compactTokens = input.split('|').map(token => token.trim()).filter(Boolean);
-        const firstSeparatorIndex = compactTokens.findIndex(isSeparatorCell);
-        if (firstSeparatorIndex <= 1) return null;
-
-        const header = compactTokens.slice(0, firstSeparatorIndex);
-        let cursor = firstSeparatorIndex;
-        while (cursor < compactTokens.length && isSeparatorCell(compactTokens[cursor])) cursor++;
-
-        const dataTokens = compactTokens.slice(cursor);
-        if (header.length < 2 || dataTokens.length < header.length) return null;
-
-        const parsedRows: string[][] = [header];
-        for (let i = 0; i + header.length <= dataTokens.length; i += header.length) {
-            parsedRows.push(dataTokens.slice(i, i + header.length));
-        }
-
-        return parsedRows.length > 1 ? parsedRows : null;
-    };
+    const runSize = profile.table.runSize;
+    const paragraphSpacing = profile.table.spacing;
 
     const rows = parsePipeTableRows(text) ?? [];
 
@@ -985,7 +922,7 @@ function buildTableBlock(
             children: parseMarkdownAndCitationRuns(
                 text,
                 tagMap,
-                { font: 'Times New Roman', size: runSize },
+                { font: profile.font, size: runSize },
                 citationLcid,
                 citationPresentation,
                 sourceTagMap,
@@ -1016,7 +953,7 @@ function buildTableBlock(
                     return new TableCell({
                         children: [
                             new Paragraph({
-                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: 'Times New Roman', size: runSize, bold: isHeader }, citationLcid, citationPresentation, sourceTagMap),
+                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: profile.font, size: runSize, bold: isHeader }, citationLcid, citationPresentation, sourceTagMap),
                                 alignment,
                                 spacing: paragraphSpacing,
                             })
@@ -1056,7 +993,7 @@ function buildTableBlock(
                 style: 'Caption',
                 children: [
                     ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'T')] : []),
-                    ...(caption.text ? [new TextRun({ text: caption.text, font: 'Times New Roman', size: runSize, bold: true })] : []),
+                    ...(caption.text ? [new TextRun({ text: caption.text, font: profile.font, size: runSize, bold: true })] : []),
                 ],
                 spacing: paragraphSpacing,
                 alignment: captionAlignment,
@@ -1064,7 +1001,7 @@ function buildTableBlock(
         }
         if (caption.title) {
             paragraphs.push(new Paragraph({
-                children: [new TextRun({ text: caption.title, font: 'Times New Roman', size: runSize, italics: !isIeee })],
+                children: [new TextRun({ text: caption.title, font: profile.font, size: runSize, italics: !isIeee })],
                 spacing: paragraphSpacing,
                 alignment: captionAlignment,
             }));
@@ -1078,8 +1015,8 @@ function buildTableBlock(
     if (caption.position === 'below') docxContent.push(...buildCaptionParagraphs());
     if (note.text) {
         const noteRuns = [
-            ...(note.label ? [new TextRun({ text: `${note.label} `, font: 'Times New Roman', size: runSize, italics: !isIeee })] : []),
-            ...parseCitationRuns(note.text, tagMap, { font: 'Times New Roman', size: runSize }, citationLcid, citationPresentation, sourceTagMap),
+            ...(note.label ? [new TextRun({ text: `${note.label} `, font: profile.font, size: runSize, italics: !isIeee })] : []),
+            ...parseCitationRuns(note.text, tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
@@ -1087,9 +1024,9 @@ function buildTableBlock(
     if (Array.isArray(m.specificNotes)) {
         for (const sn of m.specificNotes as Array<{ sup: string; text: string }>) {
             const snRuns = [
-                new TextRun({ text: sn.sup, font: 'Times New Roman', size: runSize, superScript: true, italics: !isIeee }),
-                new TextRun({ text: ' ', font: 'Times New Roman', size: runSize }),
-                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: 'Times New Roman', size: runSize }, citationLcid, citationPresentation, sourceTagMap),
+                new TextRun({ text: sn.sup, font: profile.font, size: runSize, superScript: true, italics: !isIeee }),
+                new TextRun({ text: ' ', font: profile.font, size: runSize }),
+                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
             ];
             docxContent.push(new Paragraph({ children: snRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
         }
@@ -1098,28 +1035,144 @@ function buildTableBlock(
     return docxContent;
 }
 
+/**
+ * IEEE 830 (SRS) table: thin grid, optional shaded header row or label
+ * column (`metadata.presentation.table`), fixed column widths over the text
+ * width, repeatable header row and ☐/☒ glyphs in a symbol font. Empty cells
+ * are kept (the template's forms rely on them).
+ */
+function buildSrsTableBlock(
+    block: any,
+    tableIndex: number,
+    tagMap: Map<string, string>,
+    sourceTagMap: Map<string, string>,
+    presentationContext: ReturnType<typeof resolveDocumentPresentation>,
+    profile: DocxFormatProfile,
+): any[] {
+    const text = block.text || '';
+    const citationLcid = resolveWordCitationLcid(presentationContext);
+    const citationPresentation = resolveCitationPresentation(block);
+    const font = profile.font;
+    const size = profile.table.runSize;
+    const rows = parsePipeTableRows(text) ?? [];
+    const afterTable = new Paragraph({ children: [], spacing: { before: 0, after: 120, line: 240, lineRule: 'auto' } });
+
+    if (rows.length === 0) {
+        return text
+            ? [new Paragraph({
+                children: parseMarkdownAndCitationRuns(text, tagMap, { font, size }, citationLcid, citationPresentation, sourceTagMap),
+                spacing: profile.bodySpacing,
+            })]
+            : [];
+    }
+
+    const options = resolveSrsTablePresentation(block);
+    const columnCount = rows[0].length;
+    const rawWidths = options.widths.length === columnCount && options.widths.some(width => width > 0)
+        ? options.widths
+        : Array.from({ length: columnCount }, () => 1);
+    const widthSum = rawWidths.reduce((sum, width) => sum + width, 0);
+    const columnWidths = rawWidths.map(width => Math.round((SRS_TEXT_WIDTH_TWIPS * width) / widthSum));
+    columnWidths[columnWidths.length - 1] += SRS_TEXT_WIDTH_TWIPS - columnWidths.reduce((sum, width) => sum + width, 0);
+
+    const gridBorder = { style: BorderStyle.SINGLE, size: 4, color: srsWordColor(SRS_PALETTE.gridBorder) };
+    const alignments = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT } as const;
+    const runsFor = (cell: string, bold: boolean) => cell
+        .split(/([\u2610\u2611\u2612])/)
+        .filter(piece => piece !== '')
+        .flatMap(piece => /^[\u2610\u2611\u2612]$/.test(piece)
+            ? [new TextRun({ text: piece, font: SRS_SYMBOL_FONT_FAMILY, size, bold })]
+            : parseMarkdownAndCitationRuns(piece, tagMap, { font, size, bold, color: '000000' }, citationLcid, citationPresentation, sourceTagMap));
+
+    const tableRows = rows.map((cells: string[], rowIndex: number) => {
+        const isHeaderRow = options.header === 'row' && rowIndex === 0;
+        const rowHeight = options.rowHeightsPt[rowIndex];
+        return new TableRow({
+            tableHeader: isHeaderRow,
+            cantSplit: true,
+            ...(rowHeight ? { height: { value: Math.round(rowHeight * 20), rule: HeightRule.ATLEAST } } : {}),
+            children: cells.map((cell: string, columnIndex: number) => {
+                const isLabelCell = options.header === 'column' && columnIndex === 0;
+                const fill = isHeaderRow ? srsWordColor(SRS_PALETTE.headerShade) : isLabelCell ? srsWordColor(SRS_PALETTE.labelShade) : undefined;
+                return new TableCell({
+                    width: { size: columnWidths[columnIndex], type: WidthType.DXA },
+                    margins: { top: 60, bottom: 60, left: 100, right: 100 },
+                    verticalAlign: VerticalAlign.TOP,
+                    ...(fill ? { shading: { type: ShadingType.CLEAR, fill, color: 'auto' } } : {}),
+                    children: [new Paragraph({
+                        children: runsFor(cell, isHeaderRow || isLabelCell),
+                        alignment: alignments[options.align[columnIndex] ?? 'left'],
+                        spacing: profile.table.spacing,
+                    })],
+                });
+            }),
+        });
+    });
+
+    const table = new Table({
+        width: { size: SRS_TEXT_WIDTH_TWIPS, type: WidthType.DXA },
+        columnWidths,
+        layout: TableLayoutType.FIXED,
+        borders: { top: gridBorder, bottom: gridBorder, left: gridBorder, right: gridBorder, insideHorizontal: gridBorder, insideVertical: gridBorder },
+        rows: tableRows,
+    });
+
+    const caption = hasDeclaredCaption(block)
+        ? resolveCaptionPresentation(block, presentationContext, 'table', tableIndex)
+        : { text: '', title: '', label: '', number: '', tocEntry: '', position: '' };
+    const note = resolveNotePresentation(block, presentationContext);
+    const captionBelow = caption.position === 'below';
+    const captionParagraphs: Paragraph[] = caption.text || caption.title || caption.tocEntry
+        ? [new Paragraph({
+            style: 'Caption',
+            alignment: AlignmentType.CENTER,
+            keepNext: !captionBelow,
+            spacing: { before: captionBelow ? 60 : 120, after: captionBelow ? 120 : 60, line: 240, lineRule: 'auto' },
+            children: [
+                ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'T')] : []),
+                ...(caption.text ? [new TextRun({ text: caption.text, font, size: profile.figure.runSize, bold: true })] : []),
+                ...(caption.title ? [new TextRun({ text: `${caption.text ? ' ' : ''}${caption.title}`, font, size: profile.figure.runSize })] : []),
+            ],
+        })]
+        : [];
+    const noteParagraphs: Paragraph[] = note.text
+        ? [new Paragraph({
+            spacing: { before: 0, after: 120, line: 240, lineRule: 'auto' },
+            children: [
+                ...(note.label ? [new TextRun({ text: `${note.label} `, font, size: profile.figure.runSize, bold: true })] : []),
+                ...parseCitationRuns(note.text, tagMap, { font, size: profile.figure.runSize }, citationLcid, citationPresentation, sourceTagMap),
+            ],
+        })]
+        : [];
+
+    return [
+        ...(captionBelow ? [] : captionParagraphs),
+        table,
+        ...(captionBelow ? captionParagraphs : []),
+        ...noteParagraphs,
+        ...(captionBelow || noteParagraphs.length > 0 ? [] : [afterTable]),
+    ];
+}
+
 async function buildFigureBlock(
     block: any,
     figureIndex: number,
     tagMap: Map<string, string> = new Map(),
     sourceTagMap: Map<string, string> = new Map(),
     presentationContext: ReturnType<typeof resolveDocumentPresentation>,
-    citationStyle: CitationStyle = 'apa7',
+    profile: DocxFormatProfile,
 ): Promise<any[]> {
     const m = block.metadata || {};
     const docxContent = [];
-    const isIeee = citationStyle === 'ieee';
     const citationLcid = resolveWordCitationLcid(presentationContext);
     const citationPresentation = resolveCitationPresentation(block);
-    const runSize = isIeee ? 20 : 24;
-    const paragraphSpacing = isIeee
-        ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
-        : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
+    const runSize = profile.figure.runSize;
+    const paragraphSpacing = profile.figure.spacing;
 
     const caption = resolveCaptionPresentation(block, presentationContext, 'figure', figureIndex);
     const note = resolveNotePresentation(block, presentationContext);
     const alternativeText = resolveImageAlternativeText(block);
-    const captionAlignment = isIeee ? AlignmentType.CENTER : AlignmentType.LEFT;
+    const captionAlignment = profile.figure.centeredCaptions ? AlignmentType.CENTER : AlignmentType.LEFT;
     const buildCaptionParagraphs = (): Paragraph[] => {
         const paragraphs: Paragraph[] = [];
         if (caption.text || caption.tocEntry) {
@@ -1127,7 +1180,7 @@ async function buildFigureBlock(
                 style: 'Caption',
                 children: [
                     ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'F')] : []),
-                    ...(caption.text ? [new TextRun({ text: caption.text, font: 'Times New Roman', size: runSize, bold: true })] : []),
+                    ...(caption.text ? [new TextRun({ text: caption.text, font: profile.font, size: runSize, bold: true })] : []),
                 ],
                 spacing: paragraphSpacing,
                 alignment: captionAlignment,
@@ -1135,7 +1188,7 @@ async function buildFigureBlock(
         }
         if (caption.title) {
             paragraphs.push(new Paragraph({
-                children: [new TextRun({ text: caption.title, font: 'Times New Roman', size: runSize, italics: !isIeee })],
+                children: [new TextRun({ text: caption.title, font: profile.font, size: runSize, italics: profile.figure.italicCaptionTitle })],
                 spacing: paragraphSpacing,
                 alignment: captionAlignment,
             }));
@@ -1163,8 +1216,8 @@ async function buildFigureBlock(
             const imgType: 'png' | 'jpg' | 'gif' | 'bmp' = needsConversion ? 'png' : (
                 ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/bmp': 'bmp' } as Record<string, 'png'|'jpg'|'gif'|'bmp'>)[mime] ?? 'png'
             );
-            const MAX_W = 624; // 6.5in × 96dpi — ancho máximo APA en página carta con márgenes 1in (igual que canvas)
-            const MAX_H = 816; // ~8.5in × 96dpi — alto máximo (página carta menos márgenes)
+            const MAX_W = profile.figure.maxWidthPx; // APA/IEEE: 6.5in × 96dpi (carta, márgenes 1in, igual que canvas); SRS: ancho de texto A4
+            const MAX_H = profile.figure.maxHeightPx;
             const dims = getImageDimensions(buffer);
             // No upscale: respetar tamaño natural si es menor que MAX_W
             const naturalW = (dims && dims.width > 0) ? dims.width : MAX_W;
@@ -1232,8 +1285,8 @@ async function buildFigureBlock(
 
     if (note.text) {
         const noteRuns = [
-            ...(note.label ? [new TextRun({ text: `${note.label} `, font: 'Times New Roman', size: runSize, italics: !isIeee })] : []),
-            ...parseCitationRuns(note.text, tagMap, { font: 'Times New Roman', size: runSize }, citationLcid, citationPresentation, sourceTagMap),
+            ...(note.label ? [new TextRun({ text: `${note.label} `, font: profile.font, size: runSize, italics: profile.figure.italicCaptionTitle })] : []),
+            ...parseCitationRuns(note.text, tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
@@ -1483,28 +1536,49 @@ function getIeeeReferenceNumberForExport(block: any): number {
     return Number.isFinite(value) && value > 0 ? Math.trunc(value) : Number.MAX_SAFE_INTEGER;
 }
 
+/** Decodes the HeaderImage block into the buffer/type pair `ImageRun` needs; undefined when it is not a usable image. */
+function decodeHeaderLogo(headerImageBlock: any): { data: Buffer; type: 'png' | 'jpg' | 'gif' | 'bmp' } | undefined {
+    const source = headerImageBlock?.metadata?.src;
+    if (typeof source !== 'string' || !source || source.startsWith('__')) return undefined;
+    try {
+        const mime = source.match(/^data:(image\/[^;]+);base64,/)?.[1] ?? 'image/png';
+        const typeMap: Record<string, 'png' | 'jpg' | 'gif' | 'bmp'> = {
+            'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/bmp': 'bmp', 'image/webp': 'png',
+        };
+        const data = Buffer.from(source.includes(',') ? source.split(',')[1] : source, 'base64');
+        return data.length > 0 ? { data, type: typeMap[mime] ?? 'png' } : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 export async function generateDocxBuffer(
     blocks: any[],
     docComments?: Array<{ text: string; blockIndices: number[]; selection: string; author?: string; date?: string }>,
-    options: { citationStyle?: CitationStyle; apaPaperType?: ApaPaperType } = {},
+    options: { citationStyle?: CitationStyle; documentFormat?: DocumentFormat; apaPaperType?: ApaPaperType } = {},
 ): Promise<Buffer> {
-    const citationStyle = normalizeCitationStyle(options.citationStyle);
+    // The format owns structure and layout; the SRS cites with APA 7.
+    const documentFormat = normalizeDocumentFormat(options.documentFormat, options.citationStyle);
+    const isSrs = isSrsFormat(documentFormat);
+    const citationStyle = isSrs ? 'apa7' : normalizeCitationStyle(options.citationStyle);
     blocks = Array.isArray(blocks) ? blocks : [];
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
     const declaredPaperType = titlePageBlock?.metadata?.paperType;
     const apaPaperType = declaredPaperType === 'student' || declaredPaperType === 'professional'
         ? declaredPaperType
         : normalizeApaPaperType(options.apaPaperType);
-    const isIeee = citationStyle === 'ieee';
-    const isProfessionalApa = citationStyle === 'apa7' && apaPaperType === 'professional';
-    const bodyRunSize = isIeee ? 20 : 24;
-    const bodySpacing = isIeee
-        ? { line: 240, lineRule: 'auto' as const, before: 0, after: 0 }
-        : { line: 480, lineRule: 'auto' as const, before: 0, after: 0 };
     // Export is a renderer, not an implicit editor.  Format-specific tools and
     // validation can suggest or apply corrections when the model chooses them,
     // while Word preserves the exact semantic block order sent by the canvas.
     const presentationContext = resolveDocumentPresentation(blocks);
+    const docxProfile = resolveDocxFormatProfile(documentFormat, citationStyle, presentationContext);
+    const isIeee = docxProfile.isIeee;
+    const isProfessionalApa = !isSrs && citationStyle === 'apa7' && apaPaperType === 'professional';
+    const baseFont = docxProfile.font;
+    const bodyRunSize = docxProfile.bodyRunSize;
+    const bodySpacing = docxProfile.bodySpacing;
+    // Heading numbers are computed once over the original block order.
+    const srsStructure = isSrs ? computeSrsStructure(blocks) : null;
     const wordCitationLcid = resolveWordCitationLcid(presentationContext);
     const wordDocumentLocale = resolveWordDocumentLocale(presentationContext);
     const titlePageAuthorNote = isProfessionalApa
@@ -1525,6 +1599,7 @@ export async function generateDocxBuffer(
             : '')
         : '';
     let tableCount = 0;
+    let srsCaptionedTableCount = 0;
     let figureCount = 0;
     let appendixCount = 0;
     // Equation blocks: collected during block rendering for OMML post-processing
@@ -1669,7 +1744,7 @@ export async function generateDocxBuffer(
     });
 
     const APA_HEADING_SPACING = bodySpacing;
-    const APA_HEADING_RUN = { font: 'Times New Roman', size: bodyRunSize, color: '000000' };
+    const APA_HEADING_RUN = { font: baseFont, size: bodyRunSize, color: '000000' };
 
     // Pre-resolve figure blocks (async) before building the Document synchronously
     const resolvedFigureBlocks = new Map<number, any[]>();
@@ -1677,28 +1752,63 @@ export async function generateDocxBuffer(
         const b = documentBlocks[i];
         if (b.type === 'Figure') {
             figureCount++;
-            resolvedFigureBlocks.set(i, await buildFigureBlock(b, figureCount, tagMap, sourceTagMap, presentationContext, citationStyle));
+            resolvedFigureBlocks.set(i, await buildFigureBlock(b, figureCount, tagMap, sourceTagMap, presentationContext, docxProfile));
         }
     }
     figureCount = 0; // reset for the flatMap pass below
 
+    // IEEE 830 (SRS): page, styles, heading numbering and header/footer bands of the template.
+    const srsDocxConfig = isSrs ? (() => {
+        const headerPresentation = presentationContext.header;
+        const footerPresentation = presentationContext.footer;
+        const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : undefined);
+        const logo = decodeHeaderLogo(headerImageBlock);
+        const headerFooter = buildSrsHeadersFooters({
+            profile: docxProfile,
+            hasCover: Boolean(titlePageBlock),
+            logo: logo ? {
+                ...logo,
+                ...(headerImageAlternativeText.name || headerImageAlternativeText.description || headerImageAlternativeText.title
+                    ? { altText: {
+                        name: headerImageAlternativeText.name,
+                        ...(headerImageAlternativeText.description ? { description: headerImageAlternativeText.description } : {}),
+                        ...(headerImageAlternativeText.title ? { title: headerImageAlternativeText.title } : {}),
+                    } }
+                    : {}),
+            } : undefined,
+            title: text(headerPresentation.title),
+            revisionLabel: text(headerPresentation.revisionLabel),
+            revision: text(titlePageBlock?.metadata?.revision),
+            pageLabel: text(headerPresentation.pageLabel),
+            footerText: text(footerPresentation.text),
+        });
+        return {
+            styles: buildSrsStyles(docxProfile),
+            numbering: buildSrsNumbering(),
+            properties: buildSrsPageProperties(Boolean(titlePageBlock)),
+            headers: headerFooter.headers,
+            footers: headerFooter.footers,
+        };
+    })() : null;
+
     const doc = new Document({
+        ...(srsDocxConfig ? { numbering: srsDocxConfig.numbering } : {}),
         ...(wordCommentDefs.length > 0 ? {
             comments: {
                 children: wordCommentDefs.map(cd => ({
                     id: cd.id,
                     author: cd.author,
                     date: cd.date,
-                    children: [new Paragraph({ children: [new TextRun({ text: cd.text, font: 'Times New Roman', size: 24 })] })],
+                    children: [new Paragraph({ children: [new TextRun({ text: cd.text, font: baseFont, size: 24 })] })],
                 })),
             },
         } : {}),
-        styles: {
+        styles: srsDocxConfig ? srsDocxConfig.styles : {
             default: {
                 // Estilo Normal del documento: 12pt TNR para todos los runs sin formato explícito,
                 // incluidos los campos CITATION (SimpleField) que no aceptan runProps propios.
                 document: {
-                    run: { font: 'Times New Roman', size: bodyRunSize, color: '000000' },
+                    run: { font: baseFont, size: bodyRunSize, color: '000000' },
                     paragraph: { spacing: bodySpacing },
                 },
                 heading1: {
@@ -1746,7 +1856,7 @@ export async function generateDocxBuffer(
                     name: 'Caption',
                     basedOn: 'Normal',
                     quickFormat: true,
-                    run: { font: 'Times New Roman', size: 24 },
+                    run: { font: baseFont, size: 24 },
                     paragraph: {
                         spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
                         alignment: AlignmentType.LEFT,
@@ -1760,7 +1870,7 @@ export async function generateDocxBuffer(
                     name: i === 0 ? 'toc 1' : 'TDC1',
                     basedOn: 'Normal',
                     quickFormat: true,
-                    run: { font: 'Times New Roman', size: 24 },
+                    run: { font: baseFont, size: 24 },
                     paragraph: {
                         spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
                         tabStops: [{ type: TabStopType.RIGHT, leader: 'dot' as any, position: 9350 }],
@@ -1771,7 +1881,7 @@ export async function generateDocxBuffer(
                     name: i === 0 ? 'toc 2' : 'TDC2',
                     basedOn: 'Normal',
                     quickFormat: true,
-                    run: { font: 'Times New Roman', size: 24 },
+                    run: { font: baseFont, size: 24 },
                     paragraph: {
                         spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
                         indent: { left: 360 },
@@ -1783,7 +1893,7 @@ export async function generateDocxBuffer(
                     name: i === 0 ? 'toc 3' : 'TDC3',
                     basedOn: 'Normal',
                     quickFormat: true,
-                    run: { font: 'Times New Roman', size: 24 },
+                    run: { font: baseFont, size: 24 },
                     paragraph: {
                         spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
                         indent: { left: 720 },
@@ -1796,7 +1906,7 @@ export async function generateDocxBuffer(
                     name: i === 0 ? 'TOC Heading' : 'Ttulo TDC',
                     basedOn: 'Normal',
                     quickFormat: true,
-                    run: { font: 'Times New Roman', size: 24, bold: true },
+                    run: { font: baseFont, size: 24, bold: true },
                     paragraph: {
                         spacing: { line: 480, lineRule: 'auto' as const, before: 0, after: 0 },
                         alignment: AlignmentType.CENTER,
@@ -1805,7 +1915,7 @@ export async function generateDocxBuffer(
             ],
         },
         sections: [{
-            headers: (() => {
+            headers: srsDocxConfig ? srsDocxConfig.headers : (() => {
                 const excludeFirstPage = headerImageBlock?.metadata?.excludeFirstPage === true;
 
                 // Word Web can wrap a tabbed page number under an inline header image.
@@ -1854,9 +1964,9 @@ export async function generateDocxBuffer(
                     // APA 7 §2.8: professional papers include running head (ALL CAPS, flush left)
                     if (runningHead) {
                         if (leftChildren.length > 0) {
-                            leftChildren.push(new TextRun({ text: ' ', font: 'Times New Roman', size: 24 }));
+                            leftChildren.push(new TextRun({ text: ' ', font: baseFont, size: 24 }));
                         }
-                        leftChildren.push(new TextRun({ text: runningHead, font: 'Times New Roman', size: 24 }));
+                        leftChildren.push(new TextRun({ text: runningHead, font: baseFont, size: 24 }));
                     }
 
                     return new Table({
@@ -1906,7 +2016,7 @@ export async function generateDocxBuffer(
                                                 children: [
                                                     new TextRun({
                                                         children: [PageNumber.CURRENT],
-                                                        font: 'Times New Roman',
+                                                        font: baseFont,
                                                         size: 24,
                                                     }),
                                                 ],
@@ -1929,7 +2039,8 @@ export async function generateDocxBuffer(
 
                 return headers;
             })(),
-            properties: {
+            ...(srsDocxConfig?.footers ? { footers: srsDocxConfig.footers } : {}),
+            properties: srsDocxConfig ? srsDocxConfig.properties : {
                 titlePage: headerImageBlock?.metadata?.excludeFirstPage === true,
                 page: {
                     margin: {
@@ -1959,6 +2070,17 @@ export async function generateDocxBuffer(
                 // --- Special Handling for Title Page ---
                 if (effectiveBlock.type === 'TitlePage') {
                     const m = effectiveBlock.metadata || {};
+                    if (isSrs) {
+                        return buildSrsTitlePageParagraphs({
+                            profile: docxProfile,
+                            title: renderTitlePageValue(m.title) || '',
+                            projectLabel: typeof m.projectLabel === 'string' ? m.projectLabel.trim() : '',
+                            project: renderTitlePageValue(m.project),
+                            revisionLabel: typeof m.revisionLabel === 'string' ? m.revisionLabel.trim() : '',
+                            revision: renderTitlePageValue(m.revision),
+                            extraLines: [m.organization, m.author ?? m.authors, m.date ?? m.fecha].map(renderTitlePageValue).filter(Boolean),
+                        });
+                    }
                     if (isIeee) {
                         return [
                             ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.title) || '', { bold: true, size: 24, spacing: bodySpacing }),
@@ -2005,7 +2127,10 @@ export async function generateDocxBuffer(
 
                 if (effectiveBlock.type === 'Table') {
                     tableCount++;
-                    return buildTableBlock(effectiveBlock, tableCount, tagMap, sourceTagMap, presentationContext, citationStyle);
+                    if (isSrs && hasDeclaredCaption(effectiveBlock)) srsCaptionedTableCount++;
+                    return isSrs
+                        ? buildSrsTableBlock(effectiveBlock, srsCaptionedTableCount, tagMap, sourceTagMap, presentationContext, docxProfile)
+                        : buildTableBlock(effectiveBlock, tableCount, tagMap, sourceTagMap, presentationContext, docxProfile);
                 }
 
                 if (effectiveBlock.type === 'Appendix') {
@@ -2017,20 +2142,39 @@ export async function generateDocxBuffer(
                     const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
                     const needsPageBreak = Boolean(previousBlock && previousBlock.type !== 'PageBreak');
 
+                    if (isSrs) {
+                        const appendixIndent = { left: getSrsBodyIndentTwips(srsStructure?.depths[effectiveBlock.__originalIndex] ?? 0) };
+                        const appendixHeading = [appendix.text, appendix.title].filter(Boolean).join(' ');
+                        return [
+                            ...(appendixHeading ? [new Paragraph({
+                                children: [new TextRun({ text: appendixHeading, font: baseFont, size: bodyRunSize, bold: true })],
+                                spacing: { before: 240, after: 60, line: 240, lineRule: 'auto' },
+                                indent: appendixIndent,
+                                keepNext: true,
+                            })] : []),
+                            ...(appendixBody ? [new Paragraph({
+                                children: parseMarkdownAndCitationRuns(appendixBody, tagMap, { font: baseFont, size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap),
+                                alignment: AlignmentType.LEFT,
+                                indent: appendixIndent,
+                                spacing: bodySpacing,
+                            })] : []),
+                        ];
+                    }
+
                     return [
                         ...(needsPageBreak ? [new Paragraph({ children: [new PageBreak()], spacing: bodySpacing })] : []),
                         ...(appendix.text ? [new Paragraph({
-                            children: [new TextRun({ text: appendix.text, font: 'Times New Roman', size: bodyRunSize, bold: true })],
+                            children: [new TextRun({ text: appendix.text, font: baseFont, size: bodyRunSize, bold: true })],
                             alignment: AlignmentType.CENTER,
                             spacing: bodySpacing,
                         })] : []),
                         ...(appendix.title ? [new Paragraph({
-                            children: [new TextRun({ text: appendix.title, font: 'Times New Roman', size: bodyRunSize, bold: true })],
+                            children: [new TextRun({ text: appendix.title, font: baseFont, size: bodyRunSize, bold: true })],
                             alignment: AlignmentType.CENTER,
                             spacing: bodySpacing,
                         })] : []),
                         ...(appendixBody ? [new Paragraph({
-                            children: parseMarkdownAndCitationRuns(appendixBody, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap),
+                            children: parseMarkdownAndCitationRuns(appendixBody, tagMap, { font: baseFont, size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap),
                             alignment: AlignmentType.LEFT,
                             indent: { firstLine: 720 },
                             spacing: bodySpacing,
@@ -2049,7 +2193,7 @@ export async function generateDocxBuffer(
                     return [
                         ...(needsPageBreakBefore ? [new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } })] : []),
                         new Paragraph({
-                            children: [new TextRun({ text: TOF_PLACEHOLDER, font: 'Times New Roman', size: 24 })],
+                            children: [new TextRun({ text: TOF_PLACEHOLDER, font: baseFont, size: 24 })],
                             spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
                         }),
                         new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } }),
@@ -2062,7 +2206,7 @@ export async function generateDocxBuffer(
                     return [
                         ...(needsPageBreakBefore ? [new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } })] : []),
                         new Paragraph({
-                            children: [new TextRun({ text: TOT_PLACEHOLDER, font: 'Times New Roman', size: 24 })],
+                            children: [new TextRun({ text: TOT_PLACEHOLDER, font: baseFont, size: 24 })],
                             spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
                         }),
                         new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } }),
@@ -2078,7 +2222,7 @@ export async function generateDocxBuffer(
                         // Placeholder: será reemplazado por el w:sdt completo (título + campo TOC) vía JSZip.
                         // El título va DENTRO del SDT para que Word lo detecte como parte del control.
                         new Paragraph({
-                            children: [new TextRun({ text: TOC_PLACEHOLDER, font: 'Times New Roman', size: 24 })],
+                            children: [new TextRun({ text: TOC_PLACEHOLDER, font: baseFont, size: 24 })],
                             spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 },
                         }),
                         // Salto de página al final para que el contenido del cuerpo empiece en página nueva
@@ -2115,7 +2259,7 @@ export async function generateDocxBuffer(
                 // Base text format
                 const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading'].includes(effectiveBlock.type);
                 const isItalic = !isIeee && ['Heading3', 'Heading5'].includes(effectiveBlock.type);
-                const baseRunProps = { font: 'Times New Roman' as const, size: bodyRunSize, bold: isBold, italics: isItalic, color: '000000' };
+                const baseRunProps = { font: baseFont, size: bodyRunSize, bold: isBold, italics: isItalic, color: '000000' };
                 const citationPresentation = resolveCitationPresentation(effectiveBlock);
                 const inlineHeadingPresentation = resolveInlineHeadingPresentation(effectiveBlock);
 
@@ -2141,6 +2285,34 @@ export async function generateDocxBuffer(
                         paragraphOptions.style = 'Bibliography';
                     }
                     paragraphOptions.indent = { left: 720, hanging: 720 };
+                } else if (isSrs && (getSrsHeadingLevel(effectiveBlock) > 0 || effectiveBlock.type === 'Paragraph' || effectiveBlock.type === 'ListItem')) {
+                    const srsIndex = typeof block.__originalIndex === 'number' ? block.__originalIndex : -1;
+                    const depth = srsStructure?.depths[srsIndex] ?? 0;
+                    const headingLevel = getSrsHeadingLevel(effectiveBlock);
+                    const srsRuns = parseMarkdownAndCitationRuns(text, tagMap, { font: baseFont, size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap);
+                    if (headingLevel > 0) {
+                        const layout = getSrsHeadingLayout(headingLevel);
+                        paragraphOptions.heading = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3, HeadingLevel.HEADING_4, HeadingLevel.HEADING_5][headingLevel - 1];
+                        paragraphOptions.alignment = AlignmentType.LEFT;
+                        paragraphOptions.keepNext = true;
+                        paragraphOptions.spacing = { before: 240, after: 60, line: 240, lineRule: 'auto' };
+                        paragraphOptions.children = [new TextRun({ text, font: baseFont, size: layout.fontSizePt * 2, bold: true, color: '000000' })];
+                        if (isSrsHeadingNumbered(effectiveBlock)) {
+                            paragraphOptions.numbering = { reference: SRS_HEADINGS_NUMBERING_REFERENCE, level: headingLevel - 1 };
+                        } else {
+                            paragraphOptions.indent = { left: layout.textAtTwips, hanging: layout.textAtTwips - layout.numberAtTwips };
+                        }
+                    } else if (effectiveBlock.type === 'ListItem') {
+                        paragraphOptions.numbering = { reference: SRS_BULLETS_NUMBERING_REFERENCE, level: Math.min(depth, 5) };
+                        paragraphOptions.keepLines = true;
+                        paragraphOptions.alignment = AlignmentType.LEFT;
+                        paragraphOptions.spacing = { ...bodySpacing, after: 40 };
+                        paragraphOptions.children = srsRuns;
+                    } else {
+                        paragraphOptions.alignment = AlignmentType.LEFT;
+                        paragraphOptions.indent = { left: getSrsBodyIndentTwips(depth) };
+                        paragraphOptions.children = srsRuns;
+                    }
                 } else switch (effectiveBlock.type) {
                     case 'Title':
                     case 'Heading1':
@@ -2174,14 +2346,14 @@ export async function generateDocxBuffer(
                             paragraphOptions.children = [
                                 ...(inlineHeadingPresentation.heading ? [new TextRun({
                                     text: inlineHeadingPresentation.heading,
-                                    font: 'Times New Roman',
+                                    font: baseFont,
                                     size: bodyRunSize,
                                     bold: true,
                                     italics: !isIeee && effectiveBlock.type === 'Heading5',
                                     color: '000000',
                                 })] : []),
                                 ...(continuationText
-                                    ? parseMarkdownAndCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap)
+                                    ? parseMarkdownAndCitationRuns(continuationText, tagMap, { font: baseFont, size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap)
                                     : []),
                             ];
                         } else {
@@ -2194,7 +2366,7 @@ export async function generateDocxBuffer(
                             paragraphOptions.children = [
                                 new TextRun({
                                     text: text.slice(0, dotIdx + 1),
-                                    font: 'Times New Roman',
+                                    font: baseFont,
                                     size: bodyRunSize,
                                     bold: true,
                                     italics: !isIeee && effectiveBlock.type === 'Heading5',
@@ -2202,17 +2374,17 @@ export async function generateDocxBuffer(
                                 }),
                                 new TextRun({
                                     text: ' ',
-                                    font: 'Times New Roman',
+                                    font: baseFont,
                                     size: bodyRunSize,
                                     color: '000000'
                                 }),
-                                ...parseMarkdownAndCitationRuns(continuationText, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap),
+                                ...parseMarkdownAndCitationRuns(continuationText, tagMap, { font: baseFont, size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap),
                             ];
                             } else {
                             paragraphOptions.children = [
                                 new TextRun({
                                     text,
-                                    font: 'Times New Roman',
+                                    font: baseFont,
                                     size: bodyRunSize,
                                     bold: true,
                                     italics: !isIeee && effectiveBlock.type === 'Heading5',
@@ -2245,10 +2417,10 @@ export async function generateDocxBuffer(
                             const paragraphs = [
                                 new Paragraph({
                                     children: [
-                                        ...(abstractLabel ? [new TextRun({ text: `${abstractLabel} `, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })] : []),
+                                        ...(abstractLabel ? [new TextRun({ text: `${abstractLabel} `, font: baseFont, size: bodyRunSize, bold: true, color: '000000' })] : []),
                                         ...(citationPresentation.declared
-                                            ? parseMarkdownAndCitationRuns(text, tagMap, { font: 'Times New Roman', size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap)
-                                            : [new TextRun({ text, font: 'Times New Roman', size: bodyRunSize, color: '000000' })]),
+                                            ? parseMarkdownAndCitationRuns(text, tagMap, { font: baseFont, size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap)
+                                            : [new TextRun({ text, font: baseFont, size: bodyRunSize, color: '000000' })]),
                                     ],
                                     alignment: AlignmentType.JUSTIFIED,
                                     spacing: bodySpacing,
@@ -2257,8 +2429,8 @@ export async function generateDocxBuffer(
                             if (kwStr) {
                                 paragraphs.push(new Paragraph({
                                     children: [
-                                        ...(keywordsLabel ? [new TextRun({ text: `${keywordsLabel} `, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })] : []),
-                                        new TextRun({ text: kwStr, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                        ...(keywordsLabel ? [new TextRun({ text: `${keywordsLabel} `, font: baseFont, size: bodyRunSize, bold: true, color: '000000' })] : []),
+                                        new TextRun({ text: kwStr, font: baseFont, size: bodyRunSize, color: '000000' }),
                                     ],
                                     alignment: AlignmentType.JUSTIFIED,
                                     spacing: bodySpacing,
@@ -2268,15 +2440,15 @@ export async function generateDocxBuffer(
                         }
                         const keywordsParagraph = kwStr ? new Paragraph({
                             children: [
-                                ...(keywordsLabel ? [new TextRun({ text: `${keywordsLabel} `, font: 'Times New Roman', size: bodyRunSize, italics: true, color: '000000' })] : []),
-                                new TextRun({ text: kwStr, font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                                ...(keywordsLabel ? [new TextRun({ text: `${keywordsLabel} `, font: baseFont, size: bodyRunSize, italics: true, color: '000000' })] : []),
+                                new TextRun({ text: kwStr, font: baseFont, size: bodyRunSize, color: '000000' }),
                             ],
                             spacing: bodySpacing,
                             indent: { firstLine: 720 },
                         }) : null;
                         return [
                             ...(abstractLabel ? [new Paragraph({
-                                children: [new TextRun({ text: abstractLabel, font: 'Times New Roman', size: bodyRunSize, bold: true, color: '000000' })],
+                                children: [new TextRun({ text: abstractLabel, font: baseFont, size: bodyRunSize, bold: true, color: '000000' })],
                                 alignment: AlignmentType.CENTER,
                                 spacing: bodySpacing,
                             })] : []),
@@ -2290,7 +2462,7 @@ export async function generateDocxBuffer(
                         paragraphOptions.keepLines = true; // Keep each list item together (multi-line)
                         // Prepend bullet character
                         paragraphOptions.children = [
-                            new TextRun({ text: '\u2022\t', font: 'Times New Roman', size: bodyRunSize, color: '000000' }),
+                            new TextRun({ text: '\u2022\t', font: baseFont, size: bodyRunSize, color: '000000' }),
                             ...parseMarkdownAndCitationRuns(text, tagMap, baseRunProps, wordCitationLcid, citationPresentation, sourceTagMap)
                         ];
                         break;
@@ -2303,7 +2475,7 @@ export async function generateDocxBuffer(
                             number: effectiveBlock.metadata?.number ?? null,
                         });
                         paragraphOptions.alignment = AlignmentType.CENTER;
-                        paragraphOptions.children = [new TextRun({ text: eqPlaceholderText(eqIdx), font: 'Times New Roman', size: bodyRunSize })];
+                        paragraphOptions.children = [new TextRun({ text: eqPlaceholderText(eqIdx), font: baseFont, size: bodyRunSize })];
                         break;
                     }
                     case 'Paragraph':
@@ -2324,12 +2496,12 @@ export async function generateDocxBuffer(
                     wrapped.push(...paragraphOptions.children);
                     for (const cNum of commentNums) {
                         wrapped.push(new CommentRangeEnd(cNum));
-                        wrapped.push(new TextRun({ children: [new CommentReference(cNum)], font: 'Times New Roman', size: 24 }));
+                        wrapped.push(new TextRun({ children: [new CommentReference(cNum)], font: baseFont, size: 24 }));
                     }
                     paragraphOptions.children = wrapped;
                 }
 
-                if (isReferenceHeadingBlock(effectiveBlock)) {
+                if (!isSrs && isReferenceHeadingBlock(effectiveBlock)) {
                     const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
                     const needsPageBreak = previousBlock
                         && !['TitlePage', 'PageBreak', 'TableOfContents', 'TableOfFigures', 'TableOfTables'].includes(previousBlock.type);
@@ -2353,7 +2525,9 @@ export async function generateDocxBuffer(
     const hasEquations = equationBlocks.length > 0;
     const hasTables = blocks.some((b: any) => b.type === 'Table');
     const hasFigures = blocks.some((b: any) => b.type === 'Figure');
-    const needsLosslessCustomState = hasModelDefinedBlocks(blocks);
+    // The SRS always embeds its state so that re-importing restores the format.
+    const needsLosslessCustomState = hasModelDefinedBlocks(blocks) || isSrs;
+    const embeddedState = { blocks, comments: docComments || [], ...(isSrs ? { documentFormat } : {}) };
     // IEEE previously skipped bibliography embedding because its legacy exporter
     // did not create native Word citation fields.  Keep that fast path only
     // when no model-declared source IDs need to be linked by Word.
@@ -2367,7 +2541,7 @@ export async function generateDocxBuffer(
         }
         await applyWordDocumentLocale(zip, wordDocumentLocale);
         if (needsLosslessCustomState) {
-            await attachEmbeddedEditorState(zip, { blocks, comments: docComments || [] });
+            await attachEmbeddedEditorState(zip, embeddedState);
         }
         return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
     }
@@ -2377,7 +2551,7 @@ export async function generateDocxBuffer(
             const zip = await JSZip.loadAsync(rawBuffer);
             await applyWordDocumentLocale(zip, wordDocumentLocale);
             if (needsLosslessCustomState) {
-                await attachEmbeddedEditorState(zip, { blocks, comments: docComments || [] });
+                await attachEmbeddedEditorState(zip, embeddedState);
             }
             return Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
         }
@@ -2523,7 +2697,7 @@ export async function generateDocxBuffer(
     zip.file('customXml/_rels/item1.xml.rels', itemRelsXml);
 
     // 4b. customXml/item2.xml — canvas block data for lossless round-trip re-import
-    await attachEmbeddedEditorState(zip, { blocks, comments: docComments || [] });
+    await attachEmbeddedEditorState(zip, embeddedState);
 
     // 5. [Content_Types].xml — add Override ONLY for itemProps1 (item1.xml is covered by Default xml)
     const contentTypesFile = zip.file('[Content_Types].xml');
@@ -2666,11 +2840,14 @@ export async function generateDocxBuffer(
         // 8. Replace TOC placeholder with Word TOC field (dirty=true → Word updates on open)
         if (hasToc) {
             const tocBlock = blocks.find((block: any) => block?.type === 'TableOfContents');
-            const tocXml = buildTocFieldXml({
+            const tocArgs = {
                 locale: resolvePresentationLocale(tocBlock, presentationContext),
                 title: resolveNavigationTitle(tocBlock, presentationContext, 'tableOfContents'),
                 instruction: resolveNavigationInstruction(tocBlock, 'tableOfContents'),
-            });
+            };
+            const tocXml = isSrs
+                ? buildSrsTocFieldXml({ ...tocArgs, font: baseFont })
+                : buildTocFieldXml(tocArgs);
             docXml = replacePlaceholderParagraph(docXml, TOC_PLACEHOLDER, tocXml);
         }
 

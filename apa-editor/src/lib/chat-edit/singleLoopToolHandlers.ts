@@ -20,9 +20,11 @@ import { fixMergedWordsWithCodex, type MergedWordsFixResult } from '@/lib/merged
 import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupContext';
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { WebSearchModelId } from '@/lib/referenceTools';
-import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import { describeDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import type { DocumentFormat } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { resolveOpsAreSequential } from './opsContract';
+import { buildSrsSkeleton, insertMissingSrsSections, type SrsSkeletonOptions } from '@/lib/srsTemplate';
 
 export type SingleLoopEditDocumentResult = {
     blocks: any[];
@@ -51,6 +53,7 @@ export function handleSingleLoopEditDocument(params: {
     snapshotMessage: string;
     warn: (message: string) => void;
     info: (message: string) => void;
+    documentFormat?: DocumentFormat;
 }): SingleLoopEditDocumentResult {
     const rawOps: any[] = Array.isArray(params.callArgs?.ops) ? params.callArgs.ops : [];
     if (rawOps.length === 0) {
@@ -82,7 +85,7 @@ export function handleSingleLoopEditDocument(params: {
     const appliedOps = countAppliedOpsForDisplay(rawOps.length, changedUnits, applyResult.warnings);
     const structuredResults = formatApplyOpResults(applyResult.results);
     const modified = changedUnits > 0;
-    const pageMetrics = `\n\nMETRICAS DESPUES DE EDITAR:\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(applyResult.blocks))}`;
+    const pageMetrics = `\n\nMETRICAS DESPUES DE EDITAR:\n${describeDocumentPageMetrics(applyResult.blocks, params.documentFormat)}`;
 
     if (modified && typeof params.sessionId === 'string') {
         snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
@@ -111,6 +114,57 @@ export function handleSingleLoopEditDocument(params: {
         blocks: applyResult.blocks,
         modified,
         message: `Operaciones aplicadas con exito. ${appliedOps}/${rawOps.length} operaciones ejecutadas (${changedUnits} cambio(s) internos).${applyResult.warnings?.length ? ' Advertencias: ' + applyResult.warnings.join('; ') : ''}${structuredResults}${pageMetrics}`,
+    };
+}
+
+/**
+ * Deterministic IEEE 830 template insertion. An empty document receives the
+ * complete template; a document with content only receives the sections it
+ * lacks (existing blocks are never modified or removed).
+ */
+export function handleSingleLoopInsertSrsTemplate(params: {
+    callArgs: Record<string, any> | undefined;
+    blocks: any[];
+    sessionId: unknown;
+    snapshotMessage: string;
+    info: (message: string) => void;
+}): SingleLoopEditDocumentResult {
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+    const options: SrsSkeletonOptions = {
+        projectName: text(params.callArgs?.projectName),
+        revision: text(params.callArgs?.revision),
+        author: text(params.callArgs?.author),
+        date: text(params.callArgs?.date),
+        organization: text(params.callArgs?.organization),
+    };
+    const current = Array.isArray(params.blocks) ? params.blocks : [];
+
+    if (current.length === 0) {
+        const blocks = buildSrsSkeleton(options);
+        params.info(`[single-loop insert_srs_template] plantilla completa insertada (${blocks.length} bloques)`);
+        return {
+            blocks,
+            modified: true,
+            message: `Plantilla IEEE 830 insertada: ${blocks.length} bloques (portada, ficha del documento, contenido y secciones 1 a 5). Ahora completa con edit_document solo las secciones para las que tengas información, sin escribir números en los títulos ni inventar datos; las secciones sin información conservan su marcador [Completar: …] o se marcan «NA» con justificación.`,
+        };
+    }
+
+    const result = insertMissingSrsSections(current, options);
+    if (result.insertedIds.length === 0) {
+        return {
+            blocks: current,
+            modified: false,
+            message: 'El documento ya contiene todas las secciones de la plantilla IEEE 830; no se insertó nada. Revisa o completa su contenido con edit_document.',
+        };
+    }
+    if (typeof params.sessionId === 'string') snapshotVersion(params.sessionId, current, params.snapshotMessage);
+    params.info(`[single-loop insert_srs_template] secciones añadidas: ${result.insertedIds.join(', ')}`);
+    return {
+        blocks: result.blocks,
+        modified: true,
+        message: result.wholeTemplate
+            ? `Plantilla IEEE 830 completa insertada antes del contenido existente (${result.blocks.length - current.length} bloques nuevos). El contenido previo NO se modificó: muévelo o reescríbelo dentro de las secciones de la plantilla con edit_document (op move/modify) y elimina después solo lo que quede duplicado, sin perder información.`
+            : `Secciones de la plantilla añadidas sin tocar el contenido existente: ${result.insertedIds.join(', ')}. Completa su contenido con edit_document.`,
     };
 }
 
@@ -482,6 +536,7 @@ export function createSingleLoopToolDispatcher(params: {
     disableEnrichment: boolean;
     referenceContentContext: string;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
     webSearchPrimaryModel: WebSearchModelId | undefined;
     delegate: (call: ToolCall, blocks: any[], webSearchPrimaryModel: WebSearchModelId | undefined) => Promise<string>;
     warn: (message: string) => void;
@@ -497,6 +552,20 @@ export function createSingleLoopToolDispatcher(params: {
                 sessionId: params.sessionId,
                 snapshotMessage,
                 warn: params.warn,
+                info: params.info,
+                documentFormat: params.documentFormat,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'insert_srs_template') {
+            const result = handleSingleLoopInsertSrsTemplate({
+                callArgs: call.args,
+                blocks: params.getBlocks() ?? [],
+                sessionId: params.sessionId,
+                snapshotMessage,
                 info: params.info,
             });
             params.setBlocks(result.blocks);

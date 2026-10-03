@@ -23,6 +23,10 @@ import {
 } from '@/lib/chat-edit/longFormSubagentUtils';
 import { generateWithProvider, type ProviderGenerationConfig } from '@/lib/chat-edit/providerGeneration';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
+
+const SRS_SECTION_WRITER_PROMPT = 'Eres un redactor técnico experto en especificaciones de requisitos de software IEEE 830. Escribe texto formal, preciso y sin relleno; los requisitos deben ser verificables, con identificador estable y una sola obligación. No inventes requisitos ni datos. Si usas fuentes externas, cita con APA 7.';
+const SRS_CONTENT_EXPANDER_PROMPT = 'Eres un redactor técnico de especificaciones de requisitos de software IEEE 830. Responde unicamente JSON valido con bloques completos que conserven la estructura de la plantilla (metadata.srsSection) y sin numeros escritos en los titulos. Citas y referencias en APA 7.';
 
 export async function runLongFormSubagents(params: {
     plan: LongFormSubagentPlan;
@@ -53,6 +57,7 @@ export async function runLongFormSubagents(params: {
     signal?: AbortSignal;
     toolContextStr?: string;
     citationStyle?: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): Promise<{ draft: string; plan: LongFormSubagentPlan; runId: string; failedSections: number }> {
     const plan = params.plan;
     const send = async (data: object) => {
@@ -65,7 +70,9 @@ export async function runLongFormSubagents(params: {
     const topic = (params.docTitle || params.userMessage).trim();
     const citationStyle = normalizeCitationStyle(params.citationStyle);
     const styleProfile = getCitationStyleProfile(citationStyle);
-    const systemPrompt = citationStyle === 'ieee'
+    const systemPrompt = isSrsFormat(normalizeDocumentFormat(params.documentFormat, citationStyle))
+        ? SRS_SECTION_WRITER_PROMPT
+        : citationStyle === 'ieee'
         ? `Eres un redactor academico experto en ${styleProfile.promptLabel}. Escribe texto formal, coherente y sin relleno. ${styleProfile.promptRules}`
         : findSkill('section_writer')?.body ?? 'Eres un redactor academico experto en APA 7. Escribe texto formal, coherente y sin relleno. Por defecto usa citas parenteticas (Autor, Año); usa narrativa solo si el usuario lo exige. Para tres o mas autores usa et al. desde la primera cita.';
     const chunks: string[] = new Array(plan.sections.length).fill('');
@@ -212,7 +219,7 @@ export async function runLongFormSubagents(params: {
     };
 }
 
-export function buildLongFormDraftContext(result: Awaited<ReturnType<typeof runLongFormSubagents>>): string {
+export function buildLongFormDraftContext(result: Awaited<ReturnType<typeof runLongFormSubagents>>, documentFormat?: DocumentFormat): string {
     return [
         '\n\nBORRADOR PRELIMINAR GENERADO POR SUBAGENTES (planner + writers por seccion):',
         result.draft,
@@ -221,7 +228,9 @@ export function buildLongFormDraftContext(result: Awaited<ReturnType<typeof runL
         result.failedSections > 0
             ? `Secciones con fallback por error: ${result.failedSections}.`
             : 'Todas las secciones se generaron sin fallos terminales.',
-        'INSTRUCCION: convierte este borrador en bloques APA validos y mantenlo integro, sin comprimirlo en un resumen.',
+        isSrsFormat(documentFormat)
+            ? 'INSTRUCCION: convierte este borrador en bloques validos de la plantilla IEEE 830 (con metadata.srsSection y sin numeros en los titulos) y mantenlo integro, sin comprimirlo en un resumen.'
+            : 'INSTRUCCION: convierte este borrador en bloques APA validos y mantenlo integro, sin comprimirlo en un resumen.',
     ].join('\n');
 }
 
@@ -236,6 +245,7 @@ export async function runLongFormExpansionPass(params: {
     send: (data: object) => Promise<void>;
     warn: (...args: unknown[]) => void;
     citationStyle?: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): Promise<any[] | null> {
     const { finalBlocks, plan, draftContext } = params;
     if (!finalBlocks || !plan || !draftContext) return finalBlocks;
@@ -260,7 +270,9 @@ export async function runLongFormExpansionPass(params: {
         'BLOQUES ACTUALES (JSON):',
         JSON.stringify(finalBlocks),
         'Reglas:',
-        `- Manten ${styleProfile.label} en tipos de bloque, citas y referencias.`,
+        isSrsFormat(normalizeDocumentFormat(params.documentFormat, citationStyle))
+            ? '- Manten la estructura de la plantilla IEEE 830 (metadata.srsSection, titulos sin numeros escritos) y APA 7 en citas y referencias.'
+            : `- Manten ${styleProfile.label} en tipos de bloque, citas y referencias.`,
         '- No resumas. No elimines contenido util existente.',
         '- Amplia desarrollo argumental con coherencia y continuidad tematica.',
         '- Devuelve SOLO JSON puro con formato: {"blocks":[...]}.',
@@ -270,7 +282,9 @@ export async function runLongFormExpansionPass(params: {
         const expandedRaw = await generateWithProvider({
             ...params.providerGenerationConfig,
             prompt: expansionPrompt,
-            systemPrompt: citationStyle === 'ieee'
+            systemPrompt: isSrsFormat(normalizeDocumentFormat(params.documentFormat, citationStyle))
+                ? SRS_CONTENT_EXPANDER_PROMPT
+                : citationStyle === 'ieee'
                 ? `Eres un redactor academico ${styleProfile.label}. Responde unicamente JSON valido con bloques completos. ${styleProfile.promptRules}`
                 : findSkill('content_expander')?.body ?? 'Eres un redactor academico APA 7. Responde unicamente JSON valido con bloques completos.',
         });

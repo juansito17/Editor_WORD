@@ -19,6 +19,7 @@ import type { ToolCall } from './plannerToolDeclarations';
 import type { ProviderGenerationConfig } from './providerGeneration';
 import type { EditScope } from '@/lib/prompts';
 import type { CitationStyle } from '@/lib/citationStyle';
+import type { DocumentFormat } from '@/lib/documentFormat';
 
 export async function planLegacyToolCallsForRound(params: {
     loopCount: number;
@@ -32,6 +33,7 @@ export async function planLegacyToolCallsForRound(params: {
     effectiveApiKey?: string;
     bodyApiKey?: string;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
     memoryContext: string;
     docHeadings: string[];
     blockCount?: number;
@@ -95,6 +97,7 @@ export async function planLegacyToolCallsForRound(params: {
         effectiveApiKey: params.effectiveApiKey,
         bodyApiKey: params.bodyApiKey,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
         memoryContext: params.memoryContext,
         executedToolNames: params.executedToolNames,
         docHeadings: params.docHeadings,

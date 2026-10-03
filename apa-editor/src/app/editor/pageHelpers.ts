@@ -1,4 +1,5 @@
 import { APA_PAGE_CONTENT_HEIGHT, estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
+import { LETTER_PAGE_GEOMETRY, getDocumentFormatProfile, type PageGeometry } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import {
   CODEX_MODEL_OPTIONS,
@@ -165,74 +166,7 @@ export function generateId(): string {
   });
 }
 
-function splitPipeCells(line: string): string[] {
-  const trimmed = line.trim();
-  if (!trimmed.includes('|')) return [];
-  const normalized = trimmed.replace(/^\|/, '').replace(/\|$/, '');
-  return normalized
-    .split('|')
-    .map(cell => cell.trim())
-    .filter(Boolean);
-}
-
-function isMarkdownSeparatorCell(cell: string): boolean {
-  const trimmed = cell.trim();
-  if (!trimmed) return false;
-  const withoutColons = trimmed.replace(/:/g, '');
-  return withoutColons.length >= 3 && [...withoutColons].every(ch => ch === '-');
-}
-
-export function parsePipeTableRows(text: string): string[][] | null {
-  const lines = text
-    .split('\n')
-    .map(line => line.trim())
-    .filter(line => line.length > 0 && line.includes('|'));
-
-  if (lines.length >= 2) {
-    const header = splitPipeCells(lines[0]);
-    const separatorIndex = lines.findIndex((line, index) => {
-      if (index === 0) return false;
-      const cells = splitPipeCells(line);
-      if (cells.length === 0) return false;
-      return cells.every(isMarkdownSeparatorCell);
-    });
-
-    if (header.length >= 2 && separatorIndex > 0) {
-      const rows = lines
-        .slice(separatorIndex + 1)
-        .map(splitPipeCells)
-        .filter(row => row.length >= header.length)
-        .map(row => row.slice(0, header.length));
-
-      if (rows.length > 0) {
-        return [header, ...rows];
-      }
-    }
-  }
-
-  const compactTokens = text
-    .split('|')
-    .map(token => token.trim())
-    .filter(Boolean);
-  const firstSeparatorIndex = compactTokens.findIndex(isMarkdownSeparatorCell);
-  if (firstSeparatorIndex <= 1) return null;
-
-  const header = compactTokens.slice(0, firstSeparatorIndex);
-  let cursor = firstSeparatorIndex;
-  while (cursor < compactTokens.length && isMarkdownSeparatorCell(compactTokens[cursor])) {
-    cursor += 1;
-  }
-
-  const dataTokens = compactTokens.slice(cursor);
-  if (header.length < 2 || dataTokens.length < header.length) return null;
-
-  const rows: string[][] = [header];
-  for (let i = 0; i + header.length <= dataTokens.length; i += header.length) {
-    rows.push(dataTokens.slice(i, i + header.length));
-  }
-
-  return rows.length > 1 ? rows : null;
-}
+export { parsePipeTableRows } from '@/lib/pipeTable';
 
 export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
 
@@ -333,26 +267,50 @@ export function normalizeChatSession(session: ChatSession): ChatSession {
   };
 }
 
-export function estimateBlockHeight(block: any): number {
+export function estimateBlockHeight(block: any, geometry: PageGeometry = LETTER_PAGE_GEOMETRY): number {
   switch (block.type) {
     case 'PageBreak':
     case 'TableOfContents':
     case 'TableOfFigures':
     case 'TableOfTables':
     case 'TitlePage':
-      return PAGE_CONTENT_HEIGHT;
+      return geometry.contentHeightPx;
     default: {
-      return estimateBlockPageHeight(block);
+      return estimateBlockPageHeight(block, geometry);
     }
   }
+}
+
+export type PaginationOptions = {
+  geometry?: PageGeometry;
+  /** APA starts the reference list on a new page; the SRS keeps it in the flow. */
+  pageBreakBeforeReferences?: boolean;
+  /** APA starts every appendix on a new page; the SRS numbers its annexes as ordinary sections. */
+  pageBreakBeforeAppendix?: boolean;
+};
+
+/** Pagination rules of a document format (geometry and format-specific page breaks). */
+export function getPaginationOptions(format?: unknown): PaginationOptions {
+  const profile = getDocumentFormatProfile(format);
+  const isSrs = profile.family === 'srs';
+  return {
+    geometry: profile.page,
+    pageBreakBeforeReferences: !isSrs,
+    pageBreakBeforeAppendix: !isSrs,
+  };
 }
 
 export function paginateBlocksWithHeights(
   blocks: any[],
   measuredHeights: number[],
+  options: PaginationOptions = {},
 ): any[][] {
-  const lineH = 32;
-  const cpl = 76;
+  const geometry = options.geometry ?? LETTER_PAGE_GEOMETRY;
+  const pageBreakBeforeReferences = options.pageBreakBeforeReferences !== false;
+  const pageBreakBeforeAppendix = options.pageBreakBeforeAppendix !== false;
+  const pageHeight = geometry.contentHeightPx;
+  const lineH = geometry.lineHeightPx;
+  const cpl = geometry.charsPerLine;
   const pages: any[][] = [[]];
   let currentH = 0;
 
@@ -388,11 +346,11 @@ export function paginateBlocksWithHeights(
   };
 
   const getH = (block: any, originalIdx: number): number => {
-    if (block?.type === 'TitlePage') return PAGE_CONTENT_HEIGHT;
-    if (isStandaloneIndexBlock(block)) return PAGE_CONTENT_HEIGHT;
+    if (block?.type === 'TitlePage') return pageHeight;
+    if (isStandaloneIndexBlock(block)) return pageHeight;
     if (typeof block?._splitHeight === 'number') return block._splitHeight;
     const measured = measuredHeights[originalIdx];
-    return measured && measured > 0 ? measured : estimateBlockHeight(block);
+    return measured && measured > 0 ? measured : estimateBlockHeight(block, geometry);
   };
 
   const trySplit = (
@@ -509,7 +467,7 @@ export function paginateBlocksWithHeights(
     // An Appendix is a semantic section, not a visual heading.  Start its
     // selected position on a fresh canvas page so that the preview matches the
     // page break emitted by the DOCX exporter without moving the block.
-    if (block?.type === 'Appendix') {
+    if (block?.type === 'Appendix' && pageBreakBeforeAppendix) {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
         pages.push([]);
@@ -535,7 +493,7 @@ export function paginateBlocksWithHeights(
     // A model-selected references heading carries the usual format-specific
     // page break. A bare Reference remains at the position the model chose;
     // the renderer does not synthesize a bibliography section around it.
-    if (isReferencesHeading(block, originalIdx)) {
+    if (pageBreakBeforeReferences && isReferencesHeading(block, originalIdx)) {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
         pages.push([]);
@@ -552,8 +510,8 @@ export function paginateBlocksWithHeights(
       (isHeading || isListItem) && Boolean(nextBlock) && (isHeading || isListItemBlock(nextBlock));
     const needed = h + (needsCompanion ? getH(nextBlock, nextItem.originalIdx) : 0);
 
-    if (currentH + needed > PAGE_CONTENT_HEIGHT && pages[pages.length - 1].length > 0) {
-      const remaining = PAGE_CONTENT_HEIGHT - currentH;
+    if (currentH + needed > pageHeight && pages[pages.length - 1].length > 0) {
+      const remaining = pageHeight - currentH;
 
       if (needsCompanion && nextItem) {
         const companionAvailable = remaining - h;

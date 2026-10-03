@@ -616,6 +616,54 @@ describe('format-apa route', () => {
         });
     });
 
+    it('structures an SRS with its own actor/evaluator, keeps the contents block and never uses APA layout prompts', async () => {
+        const blocks = [
+            { type: 'TitlePage', metadata: { title: 'Especificación', project: 'Demo', revision: '1', srsSection: 'cover' } },
+            { type: 'TableOfContents', metadata: { srsSection: 'table-of-contents' } },
+            { type: 'Heading1', text: 'Introducción', metadata: { srsSection: 'introduction' } },
+            { type: 'Paragraph', text: 'Texto del propósito.' },
+        ];
+        generateContentMock
+            .mockResolvedValueOnce({ text: JSON.stringify({ blocks }) })
+            .mockResolvedValueOnce({ text: JSON.stringify({ blocks }) });
+
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const response = await POST(new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                text: 'Convierte esto en una SRS.',
+                documentFormat: 'ieee830',
+                citationStyle: 'ieee',
+                apaPaperType: 'professional',
+                disableEnrichment: true,
+                disableRefCorrection: true,
+                disableCitationCorrection: true,
+            }),
+        }));
+        const payloads = extractSsePayloads(await response.text());
+        const finalPayload = payloads.findLast(payload => Array.isArray(payload.blocks));
+        const modelPrompts = generateContentMock.mock.calls
+            .flatMap(call => [String(call[0] ?? ''), String(call[1]?.[0]?.content ?? '')])
+            .join('\n');
+
+        expect(response.status).toBe(200);
+        expect(modelPrompts).toContain('# Estructurador IEEE 830 (Actor)');
+        expect(modelPrompts).toContain('verificador estructural de una SRS IEEE 830');
+        expect(modelPrompts).toContain('metadata.srsSection');
+        expect(modelPrompts).toContain('Estilo bibliográfico activo: APA 7');
+        // the APA paper layout skills and the paper type never reach an SRS
+        expect(modelPrompts).not.toContain('Editor Estructural APA 7');
+        expect(modelPrompts).not.toContain('Tipo de trabajo APA activo');
+        expect(modelPrompts).not.toContain('# Editor Estructural IEEE (Actor)');
+        expect(modelPrompts).not.toContain('NO incluyas tabla de contenido');
+        expect(finalPayload.citationStyle).toBe('apa7');
+        expect(finalPayload.documentFormat).toBe('ieee830');
+        expect(finalPayload.blocks.map((block: any) => block.type)).toEqual(['TitlePage', 'TableOfContents', 'Heading1', 'Paragraph']);
+        // the SRS validator (not the APA one) produced the compliance report
+        expect(finalPayload.issues.some((issue: any) => String(issue.code).startsWith('APA_TITLE'))).toBe(false);
+    });
+
     it('should tolerate fenced JSON and extra prose from the actor and evaluator', async () => {
         generateContentMock
             .mockResolvedValueOnce({

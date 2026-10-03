@@ -14,6 +14,8 @@ import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle,
 import { applyIeeeReferenceNumbering } from '@/lib/ieeeReferences';
 import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormatting } from '@/lib/formatValidation';
 import { normalizeSemanticBlockType } from '@/lib/semanticBlockType';
+import { isSrsFormat, resolveFormatSelection } from '@/lib/documentFormat';
+import { SRS_EVALUATOR_INSTRUCTIONS, SRS_STRUCTURER_INSTRUCTIONS, buildSrsStyleInstructions } from '@/lib/srsPrompts';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 // Estos bloques pueden representar contenido únicamente a través de metadata
@@ -127,6 +129,7 @@ type FormatApaRequest = {
     ollamaModelId?: string;
     deepseekModel?: string;
     citationStyle?: CitationStyle;
+    documentFormat?: unknown;
     apaPaperType?: ApaPaperType;
 };
 
@@ -431,9 +434,12 @@ export async function POST(req: Request) {
         ollamaModelId,
         deepseekModel,
         citationStyle: rawCitationStyle,
+        documentFormat: rawDocumentFormat,
         apaPaperType: rawApaPaperType,
     } = await req.json() as FormatApaRequest;
-    const citationStyle = normalizeCitationStyle(rawCitationStyle);
+    // The format owns structure; the citation style is the one it declares (the SRS cites with APA 7).
+    const { documentFormat, citationStyle } = resolveFormatSelection({ documentFormat: rawDocumentFormat, citationStyle: rawCitationStyle });
+    const isSrs = isSrsFormat(documentFormat);
     const apaPaperType = normalizeApaPaperType(rawApaPaperType);
     const citationStyleProfile = getCitationStyleProfile(citationStyle);
     const fallbackModels = normalizeGeminiRestFallbackModels(rawFallbackModels);
@@ -475,6 +481,7 @@ export async function POST(req: Request) {
                     const cacheContract = JSON.stringify({
                         version: 'model-authoritative-v3',
                         citationStyle,
+                        documentFormat,
                         apaPaperType,
                         evaluator: !disableEvaluator,
                         provider,
@@ -496,15 +503,19 @@ export async function POST(req: Request) {
 
                     sendEvent({ status: `Analizando (Actor) parte ${i + 1} de ${chunks.length}...` });
 
-                    const activeStyleInstructions = citationStyle === 'apa7'
+                    const activeStyleInstructions = isSrs
+                        ? `${citationStyleProfile.promptRules}\n\n${buildSrsStyleInstructions()}`
+                        : citationStyle === 'apa7'
                         ? citationStyleProfile.promptRules
                         : IEEE_STYLE_INSTRUCTIONS;
-                    const actorInstructions = citationStyle === 'apa7'
+                    const actorInstructions = isSrs
+                        ? SRS_STRUCTURER_INSTRUCTIONS
+                        : citationStyle === 'apa7'
                         ? (findSkill('internal_structurer_actor')?.body ?? `Actúa como un editor experto en estilo ${citationStyleProfile.promptLabel}.`)
                         : IEEE_STRUCTURER_INSTRUCTIONS;
                     const prompt = [
                         `Estilo bibliográfico activo: ${citationStyleProfile.label}`,
-                        citationStyle === 'apa7' ? `Tipo de trabajo APA activo: ${apaPaperType === 'professional' ? 'profesional' : 'estudiante'}. Conserva o crea metadata.paperType con ese valor.` : '',
+                        citationStyle === 'apa7' && !isSrs ? `Tipo de trabajo APA activo: ${apaPaperType === 'professional' ? 'profesional' : 'estudiante'}. Conserva o crea metadata.paperType con ese valor.` : '',
                         activeStyleInstructions,
                         actorInstructions,
                         structuredInputBlocks
@@ -558,15 +569,19 @@ export async function POST(req: Request) {
                         if (shouldRunEvaluator) {
                             sendEvent({ status: `Auditando (Evaluador) parte ${i + 1} de ${chunks.length}...` });
                             try {
-                                const evaluatorSkill = citationStyle === 'apa7'
+                                const evaluatorSkill = citationStyle === 'apa7' && !isSrs
                                     ? findSkill('internal_structurer_evaluator')
                                     : undefined;
-                                const verificationPrompt = `${citationStyle === 'apa7'
+                                const verificationPrompt = `${isSrs
+                                    ? SRS_EVALUATOR_INSTRUCTIONS
+                                    : citationStyle === 'apa7'
                                     ? (evaluatorSkill?.body ?? 'Eres un verificador estricto de APA 7.')
                                     : IEEE_EVALUATOR_INSTRUCTIONS}\n\nJSON CRUDO A VERIFICAR:\n${JSON.stringify({ blocks: actorBlocks }, null, 2)}`;
 
                                 const verificationResult = await invokeModel(
-                                    citationStyle === 'apa7'
+                                    isSrs
+                                        ? SRS_EVALUATOR_INSTRUCTIONS
+                                        : citationStyle === 'apa7'
                                         ? `Eres un Agente Verificador APA cuidadoso. Corrige solo ruido estructural inequívoco, HTML residual o duplicados exactos; conserva índices, tablas de contenido y todo contenido sustantivo. Responde solamente con el objeto JSON auditado. No reescribas, resumas, elimines ni reordenes el cuerpo salvo para la corrección específica solicitada. Si hay TitlePage, verifica sus datos sin inventar campos. Para cada referencia explícitamente declarada, conserva el tipo visual y verifica metadata.type compatible con Word APA 7 solo cuando exista. ${PRESENTATION_JSON_INSTRUCTIONS} ${REFERENCE_TYPE_INSTRUCTIONS}`
                                         : IEEE_EVALUATOR_INSTRUCTIONS,
                                     verificationPrompt,
@@ -821,13 +836,14 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                     ? applyIeeeReferenceNumbering(finalBlocks, citationStyle)
                     : applyApaReferenceYearSuffixes(finalBlocks);
 
-                const validation = validateFormatting(finalBlocks, { citationStyle, apaPaperType });
+                const validation = validateFormatting(finalBlocks, { citationStyle, documentFormat, apaPaperType });
                 sendEvent({
                     status: 'Completado',
                     blocks: finalBlocks,
                     issues: validation.issues,
                     complianceStatus: validation.status,
                     citationStyle,
+                    documentFormat,
                     apaPaperType,
                     resolvedCommentIds: resolvedCommentIds.length > 0 ? resolvedCommentIds : undefined,
                 });

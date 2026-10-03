@@ -2,9 +2,30 @@ import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { EditScope, SectionInfo } from '@/lib/prompts';
 import type { CitationStyle } from '@/lib/citationStyle';
+import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
+import { buildSrsSkeleton } from '@/lib/srsTemplate';
 import { runAndFinalizeSingleLoop } from './singleLoopFinalResponse';
 import { buildSingleLoopRuntime, buildSingleLoopToolDispatcher } from './singleLoopRuntime';
 import type { TaskType } from '@/lib/taskClassifier';
+
+/**
+ * An SRS is never invented from a blank canvas: when the user asks to create
+ * one and the canvas is empty, the deterministic template is seeded first.
+ */
+export function shouldSeedSrsTemplate(params: {
+    documentCreationRequested: boolean;
+    hasDocument: boolean;
+    reviewOnly: boolean;
+    planOnly: boolean;
+    documentFormat?: DocumentFormat;
+    citationStyle?: CitationStyle;
+}): boolean {
+    return params.documentCreationRequested
+        && !params.hasDocument
+        && !params.reviewOnly
+        && !params.planOnly
+        && isSrsFormat(normalizeDocumentFormat(params.documentFormat, params.citationStyle));
+}
 
 export async function runSingleLoopRoutePath(params: {
     provider: string;
@@ -27,6 +48,7 @@ export async function runSingleLoopRoutePath(params: {
     complexity: string;
     providerGenerationConfig: any;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
     bodyApiKey?: string;
     send: (data: object) => Promise<void>;
     disableEnrichment: boolean;
@@ -48,6 +70,25 @@ export async function runSingleLoopRoutePath(params: {
     params.info('[single-loop] Starting single-LLM-loop path');
     let blocksModifiedByTools = false;
     let currentBlocks = params.blocks;
+
+    // An SRS is never invented from a blank canvas: the deterministic template
+    // is placed first and the model edits it by operations, so the structure is
+    // always the template's. Marking the blocks as modified makes the final
+    // response return the document even if the model adds nothing.
+    const seedSrsTemplate = shouldSeedSrsTemplate(params);
+    if (seedSrsTemplate) {
+        currentBlocks = buildSrsSkeleton();
+        params.setBlocks(currentBlocks);
+        blocksModifiedByTools = true;
+        params.info('[single-loop] plantilla IEEE 830 sembrada en el lienzo vacío');
+    }
+    const hasDocument = seedSrsTemplate ? true : params.hasDocument;
+    const documentCreationRequested = seedSrsTemplate ? false : params.documentCreationRequested;
+    const intentMessage = seedSrsTemplate
+        ? `${params.intentMessage}
+
+[Sistema: la plantilla IEEE 830 completa ya está insertada en el documento. Completa con edit_document solo las secciones para las que el usuario aportó información; no escribas números en los títulos ni inventes requisitos o datos.]`
+        : params.intentMessage;
     const setCurrentBlocks = (nextBlocks: any[]) => {
         currentBlocks = nextBlocks;
         params.setBlocks(nextBlocks);
@@ -60,12 +101,12 @@ export async function runSingleLoopRoutePath(params: {
         effectiveApiKey: params.effectiveApiKey,
         codexManagedWebSearchEnabled: params.codexManagedWebSearchEnabled,
         sessionId: params.sessionId,
-        intentMessage: params.intentMessage,
-        hasDocument: params.hasDocument,
-        documentCreationRequested: params.documentCreationRequested,
+        intentMessage,
+        hasDocument,
+        documentCreationRequested,
         sectionInfo: params.sectionInfo,
         editScope: params.editScope,
-        blocks: params.blocks,
+        blocks: currentBlocks,
         selectionContext: params.selectionContext,
         focalIndices: params.focalIndices,
         reviewOnly: params.reviewOnly,
@@ -74,6 +115,7 @@ export async function runSingleLoopRoutePath(params: {
         complexity: params.complexity,
         providerGenerationConfig: params.providerGenerationConfig,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
     });
 
     const boundExecuteTool = buildSingleLoopToolDispatcher({
@@ -92,6 +134,7 @@ export async function runSingleLoopRoutePath(params: {
         disableEnrichment: params.disableEnrichment,
         referenceContentContext: params.referenceContentContext,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
         webSearchPrimaryModel: params.webSearchPrimaryModel,
         executeTool: params.executeTool,
         docTitle: params.docTitle,
@@ -115,7 +158,7 @@ export async function runSingleLoopRoutePath(params: {
                 includeThoughts: params.provider !== 'openai-codex',
                 maxOutputTokens: 384_000,
             },
-            blocks: params.blocks!,
+            blocks: currentBlocks!,
             maxLoops: params.dynamicMaxLoops,
             send: params.send,
             executeTool: boundExecuteTool,
@@ -128,8 +171,9 @@ export async function runSingleLoopRoutePath(params: {
         getBlocksModifiedByTools: () => blocksModifiedByTools,
         markBlocksModifiedByTools: () => { blocksModifiedByTools = true; },
         reviewOnly: params.reviewOnly,
-        hasDocument: params.hasDocument,
-        documentCreationRequested: params.documentCreationRequested,
+        hasDocument,
+        documentCreationRequested,
+        documentFormat: params.documentFormat,
         taskType: params.taskType,
         sectionInfo: params.sectionInfo,
         sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,

@@ -3,13 +3,20 @@ import Image from 'next/image';
 import { FileText, MessageSquare } from 'lucide-react';
 import { CommentCard } from '../CommentSidebar';
 import {
-  PAGE_CONTENT_WIDTH,
   estimateBlockHeight,
+  getPaginationOptions,
   paginateBlocksWithHeights,
   type Comment,
 } from './pageHelpers';
 import type { ApaPaperType } from '@/lib/citationStyle';
+import { getDocumentFormatProfile, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
 import { resolveDocumentPresentation, resolveImageAlternativeText } from '@/lib/modelPresentation';
+import { SrsPageFooter, SrsPageHeader } from './SrsPageChrome';
+
+/** The SRS header band (logo + title) is taller than the top margin; Word pushes the body down by the same amount. */
+const SRS_HEADER_ALLOWANCE_PX = 14;
+/** Header/footer distance from the page edge (1.25 cm, as in the template). */
+const SRS_HEADER_FOOTER_DISTANCE_PX = 47;
 
 interface DocumentPagesProps {
   result: { blocks: any[] } | null;
@@ -22,7 +29,11 @@ interface DocumentPagesProps {
   changedBlockTexts: Map<number, string>;
   autoResolvedIds: Set<string>;
   citationStyleLabel?: string;
+  /** Document format; when omitted it is derived from `citationStyleLabel` for compatibility. */
+  format?: DocumentFormat;
   apaPaperType?: ApaPaperType;
+  /** Offered in the empty Canvas of a format that has a deterministic starting template. */
+  onCreateTemplate?: () => void;
   renderBlock: (
     block: any,
     index: number,
@@ -66,13 +77,20 @@ export function DocumentPages({
   changedBlockTexts,
   autoResolvedIds,
   citationStyleLabel = 'APA 7',
+  format,
   apaPaperType = 'student',
+  onCreateTemplate,
   renderBlock,
   onSelectComment,
   onSolveComment,
   onCompleteComment,
 }: DocumentPagesProps) {
-  const isIeee = citationStyleLabel.toLowerCase() === 'ieee';
+  const formatProfile = getDocumentFormatProfile(
+    normalizeDocumentFormat(format, citationStyleLabel.toLowerCase() === 'ieee' ? 'ieee' : 'apa7'),
+  );
+  const isSrs = formatProfile.family === 'srs';
+  const geometry = formatProfile.page;
+  const paginationOptions = getPaginationOptions(formatProfile.id);
   const documentPresentation = resolveDocumentPresentation(result?.blocks ?? []);
   const documentLanguage = documentPresentation.locale || undefined;
   const declaredColumns = Number(documentPresentation.layout.columns ?? documentPresentation.word.columns);
@@ -87,20 +105,25 @@ export function DocumentPages({
   const marginInches = Number.isFinite(declaredMargin) && declaredMargin >= 0.2 && declaredMargin <= 3
     ? declaredMargin
     : 1;
+  // The SRS page margins come from the template (A4, 3 cm / 2.5 cm); the other
+  // formats keep the declared or default one-inch margin.
+  const pagePadding = isSrs
+    ? `${geometry.marginPx.top + SRS_HEADER_ALLOWANCE_PX}px ${geometry.marginPx.right}px ${geometry.marginPx.bottom}px ${geometry.marginPx.left}px`
+    : `${marginInches}in`;
   const declaredFontSize = Number(documentPresentation.typography.fontSizePt ?? documentPresentation.word.fontSizePt);
   const fontSizePt = Number.isFinite(declaredFontSize) && declaredFontSize >= 6 && declaredFontSize <= 72
     ? declaredFontSize
-    : (isIeee ? 10 : 12);
+    : formatProfile.typography.fontSizePt;
   const declaredLineHeight = Number(documentPresentation.typography.lineHeight ?? documentPresentation.word.lineHeight);
   const lineHeight = Number.isFinite(declaredLineHeight) && declaredLineHeight >= 0.8 && declaredLineHeight <= 4
     ? declaredLineHeight
-    : (isIeee ? 1.2 : 2);
+    : formatProfile.typography.lineHeight;
   const declaredFontFamily = documentPresentation.typography.fontFamily ?? documentPresentation.word.fontFamily;
   const fontFamily = typeof declaredFontFamily === 'string' && declaredFontFamily.trim().length > 0
     ? declaredFontFamily
-    : "'Times New Roman', 'Times', serif";
+    : formatProfile.typography.fontFamily;
   const titlePageMetadata = result?.blocks?.find((block: any) => block.type === 'TitlePage')?.metadata ?? {};
-  const runningHead = !isIeee && apaPaperType === 'professional'
+  const runningHead = formatProfile.family === 'apa' && apaPaperType === 'professional'
     ? String(titlePageMetadata.runningHead ?? '')
     : '';
   if (!result?.blocks) {
@@ -117,6 +140,15 @@ export function DocumentPages({
               <p className="mt-1 max-w-sm text-sm text-slate-400">
                 Sube contenido o pega texto base para previsualizar el documento con estructura {citationStyleLabel}.
               </p>
+              {onCreateTemplate ? (
+                <button
+                  type="button"
+                  onClick={onCreateTemplate}
+                  className="mt-5 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"
+                >
+                  Crear plantilla SRS
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
@@ -144,7 +176,11 @@ export function DocumentPages({
   const headerBlock = result.blocks.find((block: any) => block.type === 'HeaderImage');
   const headerSrc = headerBlock?.metadata?.src;
   const headerAlternativeText = resolveImageAlternativeText(headerBlock);
-  const pages = paginateBlocksWithHeights(result.blocks, blockHeights);
+  // The SRS cover page carries no header or footer; the first page is the
+  // cover only when the document actually starts with a cover block.
+  const hasSrsCover = isSrs && result.blocks.some((block: any) => block.type === 'TitlePage');
+  const showSrsBands = (pageIndex: number) => isSrs && (!hasSrsCover || pageIndex > 0);
+  const pages = paginateBlocksWithHeights(result.blocks, blockHeights, paginationOptions);
 
   return (
     <>
@@ -155,7 +191,7 @@ export function DocumentPages({
           left: '-9999px',
           visibility: 'hidden',
           pointerEvents: 'none',
-          width: `${PAGE_CONTENT_WIDTH}px`,
+          width: `${geometry.contentWidthPx}px`,
           fontFamily,
           fontSize: `${fontSizePt}pt`,
           lineHeight,
@@ -170,6 +206,9 @@ export function DocumentPages({
             ref={element => {
               blockMeasureRefs.current[index] = element;
             }}
+            // SRS blocks carry vertical margins; without a block formatting context
+            // they collapse through the wrapper and the measured height misses them.
+            style={isSrs ? { display: 'flow-root' } : undefined}
           >
             {renderBlock(block, index, undefined)}
           </div>
@@ -182,21 +221,51 @@ export function DocumentPages({
           key={pageIndex}
           className={`grid w-full items-start gap-8 animate-in fade-in duration-500 max-xl:grid-cols-1 ${
             comments.length > 0
-              ? 'max-w-[1180px] grid-cols-[minmax(0,816px)_minmax(0,320px)]'
-              : 'max-w-204 grid-cols-1 justify-items-center'
+              ? (isSrs ? 'max-w-[1158px] grid-cols-[minmax(0,794px)_minmax(0,320px)]' : 'max-w-[1180px] grid-cols-[minmax(0,816px)_minmax(0,320px)]')
+              : (isSrs ? 'max-w-[794px] grid-cols-1 justify-items-center' : 'max-w-204 grid-cols-1 justify-items-center')
           }`}
           data-testid={`document-page-${pageIndex + 1}`}
         >
           <div className="flex flex-col items-center gap-3">
-            <div className="flex w-204 items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+            <div
+              className={`flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 ${isSrs ? '' : 'w-204'}`}
+              style={isSrs ? { width: `${geometry.widthPx}px` } : undefined}
+            >
               <span>Pagina {pageIndex + 1}</span>
-              <span>Carta - {citationStyleLabel}</span>
+              <span>{geometry.sizeLabel} - {citationStyleLabel}</span>
             </div>
           <div
-            className="relative min-h-264 w-204 shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)]"
-            style={{ padding: `${marginInches}in` }}
+            className={`relative shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)] ${isSrs ? '' : 'min-h-264 w-204'}`}
+            style={isSrs
+              ? { padding: pagePadding, width: `${geometry.widthPx}px`, minHeight: `${geometry.heightPx}px` }
+              : { padding: pagePadding }}
+            data-page-format={formatProfile.id}
           >
-            {headerSrc &&
+            {showSrsBands(pageIndex) ? (
+              <SrsPageHeader
+                top={SRS_HEADER_FOOTER_DISTANCE_PX}
+                left={geometry.marginPx.left}
+                width={geometry.contentWidthPx}
+                logoSrc={headerSrc && !(pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) ? headerSrc : undefined}
+                logoAlt={headerAlternativeText.description}
+                title={typeof documentPresentation.header.title === 'string' ? documentPresentation.header.title : undefined}
+                revisionLabel={typeof documentPresentation.header.revisionLabel === 'string' ? documentPresentation.header.revisionLabel : undefined}
+                revision={typeof titlePageMetadata.revision === 'string' ? titlePageMetadata.revision : undefined}
+                pageLabel={typeof documentPresentation.header.pageLabel === 'string' ? documentPresentation.header.pageLabel : undefined}
+                pageNumber={pageIndex + 1}
+                fontFamily={fontFamily}
+              />
+            ) : null}
+            {showSrsBands(pageIndex) ? (
+              <SrsPageFooter
+                bottom={SRS_HEADER_FOOTER_DISTANCE_PX}
+                left={geometry.marginPx.left}
+                width={geometry.contentWidthPx}
+                text={typeof documentPresentation.footer.text === 'string' ? documentPresentation.footer.text : undefined}
+                fontFamily={fontFamily}
+              />
+            ) : null}
+            {!isSrs && headerSrc &&
               !headerSrc.startsWith('__') &&
               !(pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) && (
                 <Image
@@ -216,7 +285,7 @@ export function DocumentPages({
                 />
               )}
 
-            {runningHead && (
+            {!isSrs && runningHead && (
               <div
                 style={{
                   position: 'absolute',
@@ -232,6 +301,7 @@ export function DocumentPages({
               </div>
             )}
 
+            {!isSrs && (
             <div
               style={{
                 position: 'absolute',
@@ -245,6 +315,7 @@ export function DocumentPages({
             >
               {pageIndex + 1}
             </div>
+            )}
 
             <div className="w-full text-neutral-800 relative">
               <div
@@ -363,7 +434,7 @@ export function DocumentPages({
                     ? block._splitHeight
                     : blockHeights[globalIdx] && blockHeights[globalIdx] > 0
                       ? blockHeights[globalIdx]
-                      : estimateBlockHeight(block);
+                      : estimateBlockHeight(block, geometry);
 
                 return (
                   <div

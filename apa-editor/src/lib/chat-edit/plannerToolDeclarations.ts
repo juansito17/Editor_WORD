@@ -5,6 +5,46 @@ import { info } from '@/lib/logger';
 import { loadSkills } from '@/lib/skills';
 import { hasRunnableEditOps } from '@/lib/chat-edit/toolExecutionTracker';
 import { getCitationStyleProfile, normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
+
+/** Tools that change citations, references or document blocks: in an SRS they must respect its identifiers and structure. */
+const SRS_GUARDED_TOOLS = new Set([
+    'edit_document',
+    'correct_in_text_citations',
+    'enforce_parenthetical_citations',
+    'correct_references',
+    'audit_in_text_citations',
+    'find_unused_references',
+    'fix_merged_words',
+]);
+const SRS_GUARD_NOTE = 'En una SRS IEEE 830 no alteres identificadores de requisito (RF-01), la numeración automática de los títulos ni la estructura de la plantilla (metadata.srsSection).';
+
+/** Skills whose rules are APA *layout* or IEEE-paper citations; in an SRS only their reference/citation rules apply. */
+const SRS_APA_LAYOUT_SKILLS = new Set([
+    'Especialista_APA7',
+    'Motor_de_Estructuracion_Actor',
+    'Motor_de_Estructuracion_Evaluator',
+    'Redactor_Academico',
+    'Expansor_de_Contenido',
+    'Analizador_y_Resumidor',
+]);
+
+function adaptSkillDescriptionForFormat(skillName: string, description: string, format: DocumentFormat): string {
+    const formatProfile = getDocumentFormatProfile(format);
+    const isSrs = isSrsFormat(format);
+    if (skillName === 'Especialista_IEEE830') {
+        return isSrs
+            ? `${description}\n\nEl formato activo es IEEE 830: esta skill gobierna la estructura obligatoria de la plantilla SRS y la calidad de los requisitos; las citas y referencias usan APA 7.`
+            : `${description}\n\nSolo aplica cuando el formato activo es IEEE 830 (SRS). El formato activo es ${formatProfile.label}: no mezcles la estructura SRS con él; pide al usuario que cambie el formato en Configuración antes de crear o reestructurar una SRS (sí puedes evaluar requisitos ya escritos sin modificar la estructura).`;
+    }
+    if (isSrs && SRS_APA_LAYOUT_SKILLS.has(skillName)) {
+        return `${description}\n\nEl formato activo es IEEE 830 (SRS): usa esta skill solo para citas y referencias APA 7; no apliques su maquetación (portada académica, resumen, encabezados centrados, doble espacio, sangría de primera línea).`;
+    }
+    if (isSrs && skillName === 'Especialista_IEEE') {
+        return `${description}\n\nEl formato activo es IEEE 830 (SRS), que cita con APA 7: no uses citas numéricas [n] ni referencias IEEE.`;
+    }
+    return description;
+}
 
 export interface ToolCall {
     name: string;
@@ -42,13 +82,6 @@ function loadBaseTools(): ToolDeclaration[] {
 
 function adaptToolDescriptionForStyle(tool: ToolDeclaration, citationStyle: CitationStyle): string {
     if (citationStyle !== 'ieee') return tool.description;
-    if (tool.name === 'skill_Especialista_IEEE830') {
-        return [
-            tool.description,
-            'Esta habilidad gobierna la estructura SRS y la calidad de los requisitos; IEEE bibliográfico solo se aplica a citas, referencias y presentación cuando corresponda.',
-        ].join(' ');
-    }
-
     const ieeeDescriptions: Record<string, string> = {
         web_search: [
             'Busca fuentes reales, datos actualizados o informacion factual para sostener contenido nuevo en IEEE.',
@@ -105,8 +138,13 @@ export function getAvailableToolDeclarations(options: {
     codexManagedWebSearchEnabled?: boolean;
     sessionId?: string;
     citationStyle?: CitationStyle;
+    documentFormat?: DocumentFormat;
+    /** Only the single loop applies document mutations by itself; the legacy loop cannot run this tool. */
+    includeSrsTemplateTool?: boolean;
 }): ToolDeclaration[] {
     const style = normalizeCitationStyle(options.citationStyle);
+    const documentFormat = normalizeDocumentFormat(options.documentFormat, options.citationStyle);
+    const isSrs = isSrsFormat(documentFormat);
     const styleProfile = getCitationStyleProfile(style);
     const baseTools = loadBaseTools().filter(tool => {
         if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
@@ -115,7 +153,7 @@ export function getAvailableToolDeclarations(options: {
         return true;
     }).map(tool => ({
         ...tool,
-        description: `${adaptToolDescriptionForStyle(tool, style)}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`,
+        description: `${adaptToolDescriptionForStyle(tool, style)}${isSrs && SRS_GUARDED_TOOLS.has(tool.name) ? `\n\n${SRS_GUARD_NOTE}` : ''}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`,
     }));
 
     // Inyectar Skills dinámicas como herramientas virtuales (Progressive Disclosure)
@@ -125,12 +163,10 @@ export function getAvailableToolDeclarations(options: {
     // choose a specialized skill when the user's request explicitly calls for
     // it (including format conversion or mixed-format documents).
     const skillTools: ToolDeclaration[] = skills.map(skill => {
-        const isIeee830Skill = skill.metadata.name === 'Especialista_IEEE830';
-        const description = isIeee830Skill
-            ? `${skill.metadata.description}\n\nIEEE 830 / ISO/IEC/IEEE 29148 define la estructura SRS y la calidad de requisitos. El estilo bibliográfico activo (${styleProfile.label}) solo orienta citas, referencias y presentación; no sustituye ni altera la estructura SRS.`
-            : style === 'ieee'
-                ? `${adaptToolDescriptionForStyle({ name: `skill_${skill.metadata.name}`, description: skill.metadata.description, parameters: { type: 'object', properties: {} } }, style)}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`
-                : skill.metadata.description;
+        const baseDescription = style === 'ieee'
+            ? `${adaptToolDescriptionForStyle({ name: `skill_${skill.metadata.name}`, description: skill.metadata.description, parameters: { type: 'object', properties: {} } }, style)}\n\nEstilo bibliográfico activo: ${styleProfile.label}. ${styleProfile.promptRules}`
+            : skill.metadata.description;
+        const description = adaptSkillDescriptionForFormat(skill.metadata.name, baseDescription, documentFormat);
         return {
         name: `skill_${skill.metadata.name}`,
         description,
@@ -209,7 +245,24 @@ export function getAvailableToolDeclarations(options: {
         ]
         : [];
 
-    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool, ...versionTools];
+    const srsTemplateTool: ToolDeclaration[] = isSrs && options.includeSrsTemplateTool
+        ? [{
+            name: 'insert_srs_template',
+            description: 'Inserta en el documento la plantilla IEEE 830 (SRS) de forma determinista: con el lienzo vacío crea la plantilla completa (portada, ficha del documento, contenido, secciones 1 a 5); en un documento existente añade solo las secciones que faltan en su posición de la plantilla sin modificar ni borrar lo que ya hay (si el documento no tiene estructura SRS coloca la plantilla completa antes de su contenido, que debes mover a las secciones con edit_document). Úsala al crear o reestructurar una SRS ANTES de redactar; nunca inventes la estructura a mano.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    projectName: { type: 'string', description: 'Nombre del proyecto (portada). Opcional; no lo inventes.' },
+                    revision: { type: 'string', description: 'Revisión del documento (portada y ficha). Opcional.' },
+                    author: { type: 'string', description: 'Autor (ficha del documento). Opcional.' },
+                    date: { type: 'string', description: 'Fecha (ficha del documento). Opcional.' },
+                    organization: { type: 'string', description: 'Organización (portada). Opcional.' },
+                },
+            },
+        }]
+        : [];
+
+    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool, ...srsTemplateTool, ...versionTools];
 }
 
 export function normalizePlannerTextArg(value: unknown): string | null {

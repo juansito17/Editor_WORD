@@ -125,6 +125,33 @@ describe('parse-document route', () => {
         expect(mammoth.convertToHtml).not.toHaveBeenCalled();
     });
 
+    it('returns the document format of an exported SRS so the editor can restore it', async () => {
+        const mammoth = await import('mammoth');
+        const JSZip = await import('jszip');
+        const embeddedData = Buffer.from(JSON.stringify({
+            blocks: [{ type: 'Heading1', text: 'Introducción' }],
+            comments: [],
+            documentFormat: 'ieee830',
+        })).toString('base64');
+        const zip = {
+            file: vi.fn((path: string) => path === 'customXml/item2.xml'
+                ? { async: vi.fn().mockResolvedValue(`<apa:blocks><apa:data>${embeddedData}</apa:data></apa:blocks>`) }
+                : null),
+        };
+        vi.mocked(JSZip.default.loadAsync).mockResolvedValue(zip as any);
+        vi.mocked(mammoth.extractRawText).mockResolvedValue({ value: 'texto' } as any);
+
+        const { POST } = await import('../src/app/api/parse-document/route');
+        const form = new FormData();
+        form.append('file', new File([new Uint8Array([1, 2, 3])], 'srs.docx', {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        }));
+        const payload = await (await POST(new Request('http://localhost/api/parse-document', { method: 'POST', body: form }))).json();
+
+        expect(payload.documentFormat).toBe('ieee830');
+        expect(payload.blocks).toEqual([{ type: 'Heading1', text: 'Introducción' }]);
+    });
+
     it('should return 500 when mammoth fails', async () => {
         const mammoth = await import('mammoth');
         vi.mocked(mammoth.extractRawText).mockRejectedValue(new Error('parse failed'));

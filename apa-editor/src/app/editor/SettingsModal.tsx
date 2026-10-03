@@ -33,7 +33,8 @@ import {
   type GitHubCopilotModelId,
   type GitHubCopilotReasoningEffort,
 } from '@/lib/githubCopilotModels';
-import { getCitationStyleOptions, type ApaPaperType, type CitationStyle } from '@/lib/citationStyle';
+import { type ApaPaperType } from '@/lib/citationStyle';
+import { getCitationStyleForFormat, getDocumentFormatOptions, getDocumentFormatProfile, type DocumentFormat } from '@/lib/documentFormat';
 
 type BoolSetter = React.Dispatch<React.SetStateAction<boolean>>;
 type StringSetter = React.Dispatch<React.SetStateAction<string>>;
@@ -60,8 +61,8 @@ interface SettingsModalProps {
   apiKeySaved: boolean;
   aiProvider: AiProviderId;
   setAiProvider: React.Dispatch<React.SetStateAction<AiProviderId>>;
-  citationStyle: CitationStyle;
-  setCitationStyle: React.Dispatch<React.SetStateAction<CitationStyle>>;
+  documentFormat: DocumentFormat;
+  setDocumentFormat: React.Dispatch<React.SetStateAction<DocumentFormat>>;
   apaPaperType: ApaPaperType;
   setApaPaperType: React.Dispatch<React.SetStateAction<ApaPaperType>>;
   settingsSectionsOpen: Record<string, boolean>;
@@ -271,8 +272,8 @@ export function SettingsModal(props: SettingsModalProps) {
     apiKeySaved,
     aiProvider,
     setAiProvider,
-    citationStyle,
-    setCitationStyle,
+    documentFormat,
+    setDocumentFormat,
     apaPaperType,
     setApaPaperType,
     settingsSectionsOpen,
@@ -1191,26 +1192,31 @@ export function SettingsModal(props: SettingsModalProps) {
               >
                 <div>
                   <p className="text-sm font-medium">Formato del documento</p>
-                  <p className="text-xs text-neutral-500">{getCitationStyleOptions().find(option => option.value === citationStyle)?.label ?? 'APA 7'}</p>
+                  <p className="text-xs text-neutral-500">{getDocumentFormatProfile(documentFormat).label}</p>
                 </div>
                 <ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.format ? 'rotate-180' : ''}`} />
               </button>
               {settingsSectionsOpen.format && (
                 <div className="px-4 pb-4 border-t border-neutral-100">
                   <div className="flex flex-col gap-1.5 mt-3">
-                    <label className="text-sm font-medium text-neutral-700" htmlFor="citation-style-input">Estilo bibliográfico</label>
+                    <label className="text-sm font-medium text-neutral-700" htmlFor="document-format-input">Formato del documento</label>
                     <select
-                      id="citation-style-input"
-                      value={citationStyle}
-                      onChange={event => setCitationStyle(event.target.value as CitationStyle)}
+                      id="document-format-input"
+                      value={documentFormat}
+                      onChange={event => setDocumentFormat(event.target.value as DocumentFormat)}
                       className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"
                     >
-                      {getCitationStyleOptions().map(option => (
+                      {getDocumentFormatOptions().map(option => (
                         <option key={option.value} value={option.value}>{option.label}</option>
                       ))}
                     </select>
+                    <p className="text-xs text-neutral-500">
+                      {documentFormat === 'ieee830'
+                        ? 'Plantilla de especificación de requisitos de software en A4, con títulos numerados. Las citas y referencias usan APA 7.'
+                        : `Las citas y referencias usan ${getCitationStyleForFormat(documentFormat) === 'ieee' ? 'IEEE' : 'APA 7'}.`}
+                    </p>
                   </div>
-                  {citationStyle === 'apa7' && (
+                  {documentFormat === 'apa7' && (
                     <div className="flex flex-col gap-1.5 mt-3">
                       <label className="text-sm font-medium text-neutral-700" htmlFor="apa-paper-type-input">Tipo de trabajo APA</label>
                       <select

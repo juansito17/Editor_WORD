@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
-import { buildMainEditorPrompt, selectPromptVariant, type AgentRole, type EditScope, type SectionInfo } from '@/lib/prompts';
+import { buildMainEditorPrompt, getMainSystemPrompt, selectPromptVariant, type AgentRole, type EditScope, type SectionInfo } from '@/lib/prompts';
 import { createProvider } from '@/lib/llm';
 import { findSkill } from '@/lib/skills';
 import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
+import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
 import type { TaskType } from '@/lib/taskClassifier';
 import { collectLegacyEditorStream } from './legacyEditorStream';
 import { handleLegacyFinalBlocks } from './legacyFinalBlocksHandling';
@@ -73,6 +74,7 @@ export async function runLegacyFinalGeneration(params: {
     info: (message: string) => void;
     warn: (...args: unknown[]) => void;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): Promise<'completed' | 'returned'> {
     let retryGenContext = '';
     let generationAttempt = 0;
@@ -131,6 +133,7 @@ export async function runLegacyFinalGeneration(params: {
             reviewOnly: params.reviewOnly,
             planOnly: params.planOnly,
             citationStyle: params.citationStyle,
+            documentFormat: params.documentFormat,
         }) + retryGenContext;
 
         const thinkingBudget = resolveLegacyGenerationThinkingBudget({
@@ -140,7 +143,9 @@ export async function runLegacyFinalGeneration(params: {
         params.info(`[gen] attempt=${generationAttempt} provider=${params.provider} variant=${selectPromptVariant(params.provider)} complexity=${params.complexity} thinkingBudget=${thinkingBudget}`);
 
         const styleProfile = getCitationStyleProfile(params.citationStyle);
-        const systemPrompt = params.citationStyle === 'ieee'
+        const systemPrompt = isSrsFormat(normalizeDocumentFormat(params.documentFormat, params.citationStyle))
+            ? getMainSystemPrompt(params.citationStyle, params.documentFormat)
+            : params.citationStyle === 'ieee'
             ? `Eres un editor asistente experto en ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. Responde siempre con la informacion disponible. ${styleProfile.promptRules}\n\n## Ortografia espanola\nEscribes en espanol. Respeta estrictamente la separacion de palabras:\n- Separa SIEMPRE las palabras de los numeros con un espacio: "en 2018", "de 300", "a 5", "con 17", "recibe 2", "obtiene 4".\n- Separa SIEMPRE las comas de la palabra siguiente con un espacio.\n- NUNCA escribas palabras pegadas a digitos ni comas sin espacio posterior. Revisa cada bloque antes de emitirlo.`
             : findSkill('main_editor')?.body ?? "Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. Responde siempre con la informacion disponible. Usa citas intratextuales parenteticas (Autor, Ano) salvo instruccion explicita del usuario en contra. Para tres o mas autores usa et al. desde la primera cita.\n\n## Ortografia espanola\nEscribes en espanol. Respeta estrictamente la separacion de palabras:\n- Separa SIEMPRE las palabras de los numeros con un espacio: \"en 2018\", \"de 300\", \"a 5\", \"con 17\", \"recibe 2\", \"obtiene 4\".\n- Separa SIEMPRE las comas de la palabra siguiente con un espacio: \"(Autor, 2020)\", \"et al., 2023\", \"(MinTIC, 2024)\".\n- NUNCA escribas palabras pegadas a digitos ni comas sin espacio posterior. Revisa cada bloque antes de emitirlo.";
         const effectiveSystemPrompt = buildLegacyEffectiveSystemPrompt({
@@ -277,6 +282,7 @@ export async function runLegacyFinalGeneration(params: {
             send: params.send,
             warn: params.warn,
             citationStyle: params.citationStyle,
+            documentFormat: params.documentFormat,
         });
 
         const referenceFinalGuardResult = await runLegacyReferenceFinalGuards({
@@ -308,6 +314,7 @@ export async function runLegacyFinalGeneration(params: {
             effectiveMessage: params.effectiveMessage,
             callModelForSummary: params.callModelForSummary,
             send: params.send,
+            documentFormat: params.documentFormat,
         });
         await sendLegacyFinalResponse({
             provider: params.provider,

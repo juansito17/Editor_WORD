@@ -1,6 +1,6 @@
 # Editor Word
 
-Editor académico con asistencia de IA, revisión de citas y referencias, generación de gráficas y exportación a Word. La aplicación está construida con Next.js, React y TypeScript.
+Editor académico con asistencia de IA, revisión de citas y referencias, generación de gráficas y exportación a Word. Soporta tres formatos de documento: APA 7, IEEE (paper) e IEEE 830 (SRS, con la plantilla del curso en A4), tanto en el lienzo como en la exportación a Word. La aplicación está construida con Next.js, React y TypeScript.
 
 ## Inicio rápido
 
@@ -35,7 +35,7 @@ Editor_WORD/
 │   ├── examples/         # Ejemplos de uso de integraciones
 │   ├── scripts/          # Benchmarks y comprobaciones manuales
 │   └── public/           # Recursos estáticos de la aplicación
-├── docs/references/apa/  # Manuales y material de consulta APA
+├── docs/references/      # Manuales APA y plantilla IEEE 830 (SRS)
 ├── package.json          # Comandos comunes desde la raíz
 └── README.md
 ```
@@ -66,3 +66,4 @@ Las dependencias y su lockfile se mantienen en `apa-editor/`; el paquete raíz s
 - [Cobertura IEEE 830](apa-editor/docs/ieee830-coverage-checklist.md)
 - [Auditoría técnica](apa-editor/docs/bug-audit-2026-07-13.md)
 - [Material de consulta APA](docs/references/apa/README.md)
+- [Plantilla y mapeo IEEE 830 (SRS)](docs/references/ieee830/README.md)

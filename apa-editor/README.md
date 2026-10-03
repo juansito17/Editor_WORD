@@ -26,6 +26,7 @@ python -m pip install -r requirements.txt
 - `src/lib/gemini-cli/`: cliente Gemini utilizado por la aplicación.
 - `src/config/tools.json`: declaraciones de herramientas del asistente.
 - `src/skills/`: instrucciones académicas cargadas por el asistente.
+- `src/lib/documentFormat.ts`: registro de formatos y geometría de página; `srsTemplate.ts`, `srsNumbering.ts`, `srsValidation.ts`, `srsPrompts.ts` y `docxSrs.ts` implementan el formato IEEE 830.
 - `__tests__/` y `src/lib/__tests__/`: pruebas automatizadas; los datos de prueba están en `__tests__/fixtures/`.
 - `scripts/`: utilidades de desarrollo; `scripts/smoke/` contiene comprobaciones manuales contra el servidor.
 - `examples/`: ejemplos aislados de las integraciones.
@@ -58,7 +59,8 @@ Las credenciales y opciones de los proveedores se gestionan desde la aplicación
 - [Cobertura y límites de IEEE 830](docs/ieee830-coverage-checklist.md)
 - [Auditoría técnica](docs/bug-audit-2026-07-13.md)
 - [Manuales APA](../docs/references/apa/README.md)
+- [Plantilla y mapeo IEEE 830 (SRS)](../docs/references/ieee830/README.md)
 - [Catálogo de modelos y fuentes oficiales](docs/model-catalog.md)
 - [Contratos API, cambios de compatibilidad y fuentes](docs/api-integrations.md)
 
-IEEE 830 se enruta a una revisión SRS dedicada, independiente del estilo de citas IEEE. La matriz de cobertura documenta sus límites y la relación con ISO/IEC/IEEE 29148:2018.
+El formato del documento (`apa7`, `ieee`, `ieee830`) se elige en Configuración y gobierna estructura, página, tipografía y prompts; el estilo de citas es un eje aparte. IEEE 830 es un formato propio (plantilla SRS en A4, numeración multinivel, cabecera y pie, tablas de requisitos) que cita con APA 7; su esqueleto lo genera `src/lib/srsTemplate.ts`. La matriz de cobertura documenta sus límites y la relación con ISO/IEC/IEEE 29148:2018.

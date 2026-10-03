@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type JSZip from 'jszip';
+import { isDocumentFormat, type DocumentFormat } from './documentFormat';
 import { isSemanticBlockType } from './semanticBlockType';
 
 export type EmbeddedEditorComment = {
@@ -14,6 +15,11 @@ export type EmbeddedEditorComment = {
 export type EmbeddedEditorState = {
     blocks: unknown[];
     comments: EmbeddedEditorComment[];
+    /**
+     * Document format of an exported SRS, so re-importing the file restores it.
+     * Absent for APA/IEEE exports, which rely on the editor's own setting.
+     */
+    documentFormat?: DocumentFormat;
 };
 
 export const EDITOR_STATE_SCHEMA_URI = 'urn:apa-editor:blocks';
@@ -45,7 +51,7 @@ function unescapeXmlText(value: string): string {
 function normalizeEmbeddedState(value: unknown): EmbeddedEditorState | null {
     const candidate = Array.isArray(value)
         ? { blocks: value, comments: [] }
-        : value as { blocks?: unknown; comments?: unknown };
+        : value as { blocks?: unknown; comments?: unknown; documentFormat?: unknown };
     if (!candidate || typeof candidate !== 'object') return null;
     if (!Array.isArray(candidate.blocks)) return null;
     const blocks = candidate.blocks;
@@ -78,9 +84,13 @@ function normalizeEmbeddedState(value: unknown): EmbeddedEditorState | null {
             || item.blockIndices.some(index => !Number.isInteger(index) || Number(index) < 0 || Number(index) >= blocks.length);
     })) return null;
 
+    const documentFormat = !Array.isArray(value) && isDocumentFormat(candidate.documentFormat)
+        ? candidate.documentFormat
+        : undefined;
     return {
         blocks,
         comments: comments as EmbeddedEditorComment[],
+        ...(documentFormat ? { documentFormat } : {}),
     };
 }
 
@@ -88,6 +98,7 @@ export function serializeEmbeddedEditorState(state: EmbeddedEditorState): string
     const payload = Buffer.from(JSON.stringify({
         blocks: state.blocks,
         comments: state.comments,
+        ...(state.documentFormat ? { documentFormat: state.documentFormat } : {}),
     }), 'utf-8').toString('base64');
 
     return [

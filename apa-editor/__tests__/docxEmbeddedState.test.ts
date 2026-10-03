@@ -46,6 +46,25 @@ describe('docxEmbeddedState', () => {
         expect(parseEmbeddedEditorStateXml(serializeEmbeddedEditorState(state))).toEqual(state);
     });
 
+    it('round-trips the document format of an SRS and ignores an unknown one', () => {
+        const state = {
+            blocks: [{ type: 'Heading1', text: 'Introducción' }],
+            comments: [],
+            documentFormat: 'ieee830' as const,
+        };
+        expect(parseEmbeddedEditorStateXml(serializeEmbeddedEditorState(state))).toEqual(state);
+
+        const unknown = serializeEmbeddedEditorState({ ...state, documentFormat: 'mla' as any });
+        expect(parseEmbeddedEditorStateXml(unknown)).toEqual({ blocks: state.blocks, comments: [] });
+    });
+
+    it('keeps files exported before the format existed readable', () => {
+        const legacy = { blocks: [{ type: 'Paragraph', text: 'x' }], comments: [] };
+        const parsed = parseEmbeddedEditorStateXml(serializeEmbeddedEditorState(legacy));
+        expect(parsed).toEqual(legacy);
+        expect(parsed).not.toHaveProperty('documentFormat');
+    });
+
     it('attaches the editor state as a valid customXml part in a docx zip', async () => {
         const zip = new JSZip();
         zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types></Types>');

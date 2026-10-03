@@ -4,9 +4,11 @@ import {
     type ApaPaperType,
     type CitationStyle,
 } from './citationStyle';
+import { isSrsFormat, normalizeDocumentFormat } from './documentFormat';
 import { auditIeeeReferenceConsistency } from './ieeeReferences';
 import { resolveCitationPresentation, resolveDocumentPresentation } from './modelPresentation';
 import { isReferenceSemanticBlock, isSemanticBlockType } from './semanticBlockType';
+import { validateSrs } from './srsValidation';
 
 export type FormatIssue = {
     code: string;
@@ -287,10 +289,21 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
         }
     }
 
+    validateApaBlocks(blocks, issues, { structure: true });
+    validateApaSameAuthorYear(blocks, issues);
+}
+
+/**
+ * Citation and reference rules of APA 7. They apply wherever the document
+ * cites with APA, including an SRS (`structure: false` skips the rules that
+ * belong to the APA paper layout: the introduction heading and the generic
+ * template-marker check, which the SRS validator replaces).
+ */
+function validateApaBlocks(blocks: any[], issues: FormatIssue[], options: { structure: boolean }): void {
     for (const [index, block] of blocks.entries()) {
         const blockId = String(block?.id ?? index);
         let blockHasPlaceholder = false;
-        if (isRedundantApaIntroductionHeading(block, index, blocks) && !isApaLayoutSuppressed(block)) {
+        if (options.structure && isRedundantApaIntroductionHeading(block, index, blocks) && !isApaLayoutSuppressed(block)) {
             issues.push({
                 code: 'APA_INTRODUCTION_HEADING_REDUNDANT',
                 severity: 'warning',
@@ -307,7 +320,7 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
             }
         }
         for (const text of getBlockSearchTexts(block)) {
-            if (!blockHasPlaceholder && !isReferenceSemanticBlock(block) && containsTemplateMarker(text)) {
+            if (options.structure && !blockHasPlaceholder && !isReferenceSemanticBlock(block) && containsTemplateMarker(text)) {
                 issues.push({
                     code: 'APA_PLACEHOLDER_CONTENT',
                     severity: 'warning',
@@ -325,7 +338,9 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
             }
         }
     }
+}
 
+function validateApaSameAuthorYear(blocks: any[], issues: FormatIssue[]): void {
     for (const [key, group] of collectSameAuthorYearGroups(blocks)) {
         const hasPlainCitation = blocks.some(block => getBlockSearchTexts(block).some(text => {
             const author = key.split('|')[0];
@@ -335,6 +350,13 @@ function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue
             issues.push({ code: 'APA_SAME_AUTHOR_YEAR_AMBIGUOUS', severity: 'warning', message: `Hay varias referencias del mismo autor y año (${group.baseYear}); las citas deben usar sufijos a/b/c.`, fixable: true });
         }
     }
+}
+
+/** SRS structure and requirement quality, plus APA 7 citations and references. */
+function validateSrsDocument(blocks: any[], issues: FormatIssue[]): void {
+    issues.push(...validateSrs(blocks));
+    validateApaBlocks(blocks, issues, { structure: false });
+    validateApaSameAuthorYear(blocks, issues);
 }
 
 function collectSameAuthorYearGroups(blocks: any[]): Map<string, { baseYear: string; count: number }> {
@@ -481,9 +503,10 @@ function validateExplicitCitationContracts(blocks: any[], issues: FormatIssue[])
 
 export function validateFormatting(
     blocks: any[],
-    options: { citationStyle?: CitationStyle; apaPaperType?: ApaPaperType } = {},
+    options: { citationStyle?: CitationStyle; documentFormat?: unknown; apaPaperType?: ApaPaperType } = {},
 ): FormatValidationResult {
-    const citationStyle = normalizeCitationStyle(options.citationStyle);
+    const documentFormat = normalizeDocumentFormat(options.documentFormat, options.citationStyle);
+    const citationStyle = isSrsFormat(documentFormat) ? 'apa7' : normalizeCitationStyle(options.citationStyle);
     const declaredPaperType = (Array.isArray(blocks) ? blocks : [])
         .find(block => block?.type === 'TitlePage')?.metadata?.paperType;
     const paperType = declaredPaperType === 'student' || declaredPaperType === 'professional'
@@ -502,7 +525,9 @@ export function validateFormatting(
 
     validateExplicitCitationContracts(Array.isArray(blocks) ? blocks : [], issues);
 
-    if (citationStyle === 'ieee') validateIeee(blocks, issues);
+    const safeBlocks = Array.isArray(blocks) ? blocks : [];
+    if (isSrsFormat(documentFormat)) validateSrsDocument(safeBlocks, issues);
+    else if (citationStyle === 'ieee') validateIeee(blocks, issues);
     else validateApa(blocks, paperType, issues);
 
     const status: FormatComplianceStatus = issues.some(issue => issue.severity === 'error')

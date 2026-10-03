@@ -13,6 +13,8 @@ import { extractJsonObject, robustJsonParse } from '@/lib/jsonUtils';
 import { recoverJsonFromFinalText, splitFinalResponse } from './finalResponseParsing';
 import { runEditLoop, type RunEditLoopParams, type RunEditLoopResult } from './editLoopRunner';
 import { resolveOpsAreSequential } from './opsContract';
+import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
+import { buildSrsSkeleton } from '@/lib/srsTemplate';
 
 export function formatSingleLoopExplanationText(explanationText: string, reviewOnly: boolean): string {
     if (!explanationText) return explanationText;
@@ -70,6 +72,7 @@ export async function runAndFinalizeSingleLoop(params: {
     reviewOnly: boolean;
     hasDocument: boolean;
     documentCreationRequested?: boolean;
+    documentFormat?: DocumentFormat;
     taskType: TaskType;
     sectionInfo?: SectionInfo | null;
     sessionId?: string;
@@ -115,15 +118,17 @@ export async function runAndFinalizeSingleLoop(params: {
         } catch (parseErr: any) {
             warn(`[single-loop] JSON parse error: ${parseErr.message}`);
             if (documentCreationRequested) {
-                const fallbackBlocks = buildCreationFallbackBlocks({
+                const fallback = resolveCreationFallback({
+                    documentFormat: params.documentFormat,
                     text: explanationText || finalText,
                     request: params.snapshotMessage,
                     citations: nativeWebSearchCitations,
                 });
+                const fallbackBlocks = fallback.blocks;
                 if (fallbackBlocks.length > 0) {
                     await params.send({
                         blocks: normalizeBlocksSpacing(fallbackBlocks, params.runParams.provider),
-                        explanation: 'El informe se creó en el documento con una estructura APA 7. La respuesta estructurada del modelo no pudo interpretarse por completo; revisa las advertencias y las fuentes incompletas.',
+                        explanation: fallback.explanation ?? 'El informe se creó en el documento con una estructura APA 7. La respuesta estructurada del modelo no pudo interpretarse por completo; revisa las advertencias y las fuentes incompletas.',
                     });
                     return loopResult;
                 }
@@ -141,14 +146,16 @@ export async function runAndFinalizeSingleLoop(params: {
         if (documentCreationRequested
             && (!Array.isArray(parsed.blocks) || parsed.blocks.length === 0)
             && (!Array.isArray(parsed.ops) || parsed.ops.length === 0)) {
-            const fallbackBlocks = buildCreationFallbackBlocks({
+            const fallback = resolveCreationFallback({
+                documentFormat: params.documentFormat,
                 text: explanationText || parsed.explanation || finalText,
                 request: params.snapshotMessage,
                 citations: nativeWebSearchCitations,
             });
+            const fallbackBlocks = fallback.blocks;
             if (fallbackBlocks.length > 0) {
                 parsed.blocks = fallbackBlocks;
-                parsed.explanation = 'El informe se creó en el documento con una estructura APA 7. Las fuentes cuyos datos no pudieron completarse quedaron marcadas para revisión.';
+                parsed.explanation = fallback.explanation ?? 'El informe se creó en el documento con una estructura APA 7. Las fuentes cuyos datos no pudieron completarse quedaron marcadas para revisión.';
                 explanationText = parsed.explanation;
             }
         }
@@ -176,15 +183,17 @@ export async function runAndFinalizeSingleLoop(params: {
     }
 
     if (documentCreationRequested) {
-        const fallbackBlocks = buildCreationFallbackBlocks({
+        const fallback = resolveCreationFallback({
+            documentFormat: params.documentFormat,
             text: explanationText || finalText,
             request: params.snapshotMessage,
             citations: nativeWebSearchCitations,
         });
+        const fallbackBlocks = fallback.blocks;
         if (fallbackBlocks.length > 0) {
             await params.send({
                 blocks: normalizeBlocksSpacing(fallbackBlocks, params.runParams.provider),
-                explanation: 'El informe se creó en el documento con una estructura APA 7. Las fuentes cuyos datos no pudieron completarse quedaron marcadas para revisión.',
+                explanation: fallback.explanation ?? 'El informe se creó en el documento con una estructura APA 7. Las fuentes cuyos datos no pudieron completarse quedaron marcadas para revisión.',
             });
             return loopResult;
         }
@@ -234,6 +243,26 @@ function buildSingleLoopCompletionWarnings(loopResult: RunEditLoopResult, docume
         warnings.push(`Fuentes detectadas por búsqueda nativa de Codex (conservadas como evidencia; no se inventaron metadatos):\n${sources}`);
     }
     return warnings;
+}
+
+/**
+ * Recovery when a creation request produced no usable blocks. An SRS never
+ * falls back to the APA-shaped report: it receives the deterministic template
+ * so the document keeps the format's structure.
+ */
+export function resolveCreationFallback(params: {
+    documentFormat?: DocumentFormat;
+    text: string;
+    request: string;
+    citations: CodexNativeWebSearchCitation[];
+}): { blocks: any[]; explanation?: string } {
+    if (isSrsFormat(normalizeDocumentFormat(params.documentFormat))) {
+        return {
+            blocks: buildSrsSkeleton(),
+            explanation: 'Se insertó la plantilla IEEE 830 completa porque la respuesta del modelo no pudo interpretarse. Completa las secciones marcadas con [Completar] o pídeme que las redacte con la información que tengas.',
+        };
+    }
+    return { blocks: buildCreationFallbackBlocks(params) };
 }
 
 export function buildCreationFallbackBlocks(params: {

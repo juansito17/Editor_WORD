@@ -49,3 +49,7 @@ Produce el análisis dividido en estas secciones. Adapta el nivel de detalle a l
 - **No modifiques el texto existente** como parte de este análisis. Tu función es describir y diagnosticar, no editar.
 - Si el documento está vacío o contiene solo una portada, indícalo claramente y sugiere cómo empezar.
 - Sé directo y concreto. Evita frases genéricas como "el documento tiene áreas de mejora". Señala qué sección, qué problema.
+
+## Formato del documento IEEE 830 (SRS)
+
+Si el formato activo es IEEE 830 (SRS), el informe de estado se evalúa contra la plantilla SRS (portada, ficha, contenido, secciones 1 a 5, requisitos con identificador y tabla) y no contra la estructura APA; las citas y referencias siguen en APA 7. No reportes como incumplimiento la ausencia de resumen, portada con curso/docente ni encabezados centrados.

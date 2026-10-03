@@ -1,5 +1,6 @@
 import { extractBlockTextForSearch } from '@/lib/document-ops/applyOps';
-import { estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import { describeDocumentPageMetrics, estimateDocumentPageMetrics, getDocumentPageGeometry } from '@/lib/documentPageMetrics';
+import { getDocumentFormatProfile } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 type ToolCallLike = {
@@ -123,6 +124,7 @@ export function runReadBlocksTool(
     call: ToolCallLike,
     blocks: any[],
     sanitizeBlockSrcsForAI: SanitizeBlocksForAI,
+    documentFormat?: unknown,
 ): string {
     if (!Array.isArray(blocks) || blocks.length === 0) return 'El documento no tiene bloques.';
     const from = Math.max(0, Number(call.args.from ?? 0));
@@ -137,11 +139,11 @@ export function runReadBlocksTool(
     const truncationNote = (requestedTo > to && requestedTo <= blocks.length - 1)
         ? ` ⚠️ TRUNCADO: pediste hasta ${requestedTo}, pero el límite es 30 bloques por llamada. Llama read_blocks de nuevo con from=${to + 1} to=${Math.min(requestedTo, to + maxBlocksPerRead)} para continuar.`
         : '';
-    const metrics = formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks));
+    const metrics = describeDocumentPageMetrics(blocks, documentFormat);
     return `BLOQUES [${from}–${to}] (${slice.length} bloques)${truncationNote}:\n${JSON.stringify(slice)}\n\nMETRICAS DE EXTENSION DEL DOCUMENTO COMPLETO:\n${metrics}`;
 }
 
-export function runGetDocumentStatsTool(blocks: any[]): string {
+export function runGetDocumentStatsTool(blocks: any[], documentFormat?: unknown): string {
     if (!Array.isArray(blocks) || blocks.length === 0) {
         return 'El documento está vacío (sin bloques).';
     }
@@ -161,7 +163,8 @@ export function runGetDocumentStatsTool(blocks: any[]): string {
 
     const referenceCount = blocks.filter(isReferenceSemanticBlock).length;
     const paragraphCount = typeCounts.get('Paragraph') ?? 0;
-    const pageMetrics = estimateDocumentPageMetrics(blocks);
+    const pageMetrics = estimateDocumentPageMetrics(blocks, getDocumentPageGeometry(documentFormat));
+    const calibrationLabel = getDocumentFormatProfile(documentFormat).family === 'srs' ? 'IEEE 830' : 'APA';
     const typeBreakdown = [...typeCounts.entries()]
         .sort((a, b) => b[1] - a[1])
         .map(([type, count]) => `  ${type}: ${count}`)
@@ -174,7 +177,7 @@ export function runGetDocumentStatsTool(blocks: any[]): string {
         `Páginas estimadas en canvas: ~${pageMetrics.estimatedTotalPages}`,
         `Páginas estimadas de cuerpo: ~${pageMetrics.estimatedBodyPages}`,
         `Páginas estimadas en Word por palabras: ~${pageMetrics.estimatedWordPages}`,
-        `Calibración APA: ~${pageMetrics.bodyTargetWordsPerPage} palabras de cuerpo por página.`,
+        `Calibración ${calibrationLabel}: ~${pageMetrics.bodyTargetWordsPerPage} palabras de cuerpo por página.`,
         `Párrafos: ${paragraphCount}`,
         `Referencias: ${referenceCount}`,
         '',

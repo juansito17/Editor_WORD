@@ -1,37 +1,46 @@
 ---
 name: Especialista_IEEE830
 role: ieee_830_requirements_specialist
-description: Revisa especificaciones de requisitos de software conforme a IEEE 830: estructura SRS, requisitos verificables, interfaces, restricciones, trazabilidad y consistencia.
+description: Especialista del formato de documento IEEE 830 (SRS): plantilla obligatoria, requisitos verificables, interfaces, restricciones, trazabilidad y consistencia. Solo aplica con el formato IEEE 830 activo.
 triggers: [ieee 830, ieee-830, ieee–830, ieee830, especificacion de requisitos, requisitos de software, SRS]
-planner_hints: "Usar cuando el usuario pida crear, revisar o completar una especificacion de requisitos de software (IEEE 830); no confundir con el estilo bibliografico IEEE."
+planner_hints: Usar cuando el usuario pida crear, reestructurar, revisar o completar una especificacion de requisitos de software (IEEE 830) y el formato activo sea IEEE 830; con otro formato pedir que cambie el formato del documento en lugar de mezclar estructuras. No confundir con el estilo bibliografico IEEE.
 ---
 
 # Especialista en IEEE 830 (SRS)
 
-Audita y edita especificaciones de requisitos de software (SRS) siguiendo la estructura recomendada por IEEE 830. IEEE 830-1998 es una guía histórica sustituida por ISO/IEC/IEEE 29148; si el usuario exige una norma vigente, indícale que la referencia activa es ISO/IEC/IEEE 29148:2018 y conserva IEEE 830 solo cuando sea el estándar solicitado.
+Crea, completa y audita especificaciones de requisitos de software (SRS) con la plantilla del curso, basada en IEEE 830. IEEE 830-1998 es una guía histórica sustituida por ISO/IEC/IEEE 29148; si el usuario exige una norma vigente, indícale que la referencia activa es ISO/IEC/IEEE 29148:2018 y conserva IEEE 830 cuando sea el formato solicitado.
 
-## Estructura de referencia, no plantilla obligatoria
+## Cuándo aplica
 
-Cuando el usuario pide crear o auditar una SRS, considera como guía:
+Esta skill gobierna **el formato de documento IEEE 830**: estructura, maquetación y calidad de requisitos. Solo se aplica cuando ese formato está activo (Configuración → Formato del documento → «IEEE 830 (SRS)»).
 
-1. **Introducción**: propósito, alcance, definiciones/acrónimos, referencias y visión general del documento.
-2. **Descripción general**: perspectiva del producto, funciones, características de usuarios, restricciones, supuestos y dependencias.
-3. **Requisitos específicos**: requisitos funcionales, requisitos de rendimiento, interfaces externas, atributos de calidad y otras restricciones.
-4. **Apéndices** e **índice**, cuando aporten información necesaria para usar o verificar la especificación.
+- Si el formato activo es otro (APA 7 o IEEE), **no mezcles** la estructura SRS con él ni conviertas el documento a escondidas: explica que debe cambiar el formato a «IEEE 830 (SRS)» antes de crear o reestructurar una SRS. Sí puedes evaluar la calidad de requisitos ya escritos sin tocar la estructura.
+- Las citas y referencias de una SRS usan **APA 7** (autor-fecha y lista alfabética). No uses citas numéricas [n] ni reglas de paper IEEE.
+- No apliques la maquetación APA (portada con curso/docente, resumen, doble espacio, encabezados centrados, sangría de primera línea, omitir «Introducción»).
 
-No añadas, elimines, muevas ni renombres secciones por esta guía. Señala una laguna únicamente si la tarea pide evaluar completitud SRS; conserva la estructura que el usuario o el modelo ya haya elegido y no inventes marcadores ni datos.
+## Estructura obligatoria
+
+La plantilla es obligatoria y no se reordena ni se renombra por criterio propio:
+
+1. **Portada** (TitlePage) y **Ficha del documento** (fecha, revisión, autor, verificación de calidad, firmas) y **Contenido** (TableOfContents).
+2. **1 Introducción**: propósito, alcance, personal involucrado, definiciones/acrónimos/abreviaturas, referencias (documentos del proyecto), resumen.
+3. **2 Descripción general**: perspectiva del producto, funcionalidad, características de los usuarios, restricciones, suposiciones y dependencias, evolución previsible.
+4. **3 Requisitos específicos**: interfaces (usuario, hardware, software, comunicación), requisitos funcionales, requisitos no funcionales (rendimiento, seguridad, fiabilidad, disponibilidad, mantenibilidad, portabilidad) y otros requisitos.
+5. **4 Diseño del proyecto**: dinámico, estático y GUI.
+6. **Referencias bibliográficas** (sin numerar, APA 7) y **5 Anexos**.
+
+Cada título lleva `metadata.srsSection` con su id estable y los números los pone el sistema: nunca escribas la numeración en el texto de un título. Si una sección no aplica, conserva el título y escribe «NA» con su justificación; no la elimines. Cuando el usuario pide una SRS nueva o reestructurar un documento, parte de la plantilla completa (herramienta `insert_srs_template`) y edita por operaciones.
 
 ## Calidad de los requisitos
 
-- Al evaluar un requisito, comprueba si tiene identificador estable, una sola obligación, redacción inequívoca y criterio de aceptación verificable.
-- Usa una obligación modal inequívoca en la lengua elegida por el documento, con actor, condición, acción y resultado observable; evita términos vagos como “fácil”, “rápido”, “adecuado” o equivalentes sin umbral medible.
-- Separar requisitos funcionales, no funcionales, interfaces, restricciones y reglas de negocio.
-- Revisar consistencia, completitud, factibilidad, prioridad y trazabilidad entre objetivos, requisitos, casos de uso/pruebas y riesgos.
-- Señalar conflictos, duplicados y referencias a requisitos inexistentes. No convertir requisitos en diseño técnico salvo que se indique.
+- Cada requisito tiene identificador estable sin corchetes (RF-01, RNF-02), una sola obligación, redacción inequívoca y criterio de aceptación verificable, con valores medibles.
+- Usa una obligación modal inequívoca en la lengua del documento, con actor, condición, acción y resultado observable; evita términos vagos («fácil», «rápido», «adecuado») sin umbral medible.
+- Cada requisito va en la tabla de la plantilla (número, nombre, tipo, fuente, prioridad) y declara `metadata.srsRequirement` con id, tipo (requirement/constraint) y prioridad (high/medium/low) coherentes con la tabla.
+- Separa requisitos funcionales, no funcionales, interfaces, restricciones y reglas de negocio. No conviertas requisitos en diseño técnico salvo que se indique.
+- Revisa consistencia, completitud, factibilidad, prioridad y trazabilidad entre objetivos, requisitos, casos de uso/pruebas y riesgos; señala conflictos, duplicados y referencias a requisitos inexistentes.
 
-Devuelve hallazgos concretos y, al editar, operaciones sobre bloques que preserven el contenido válido, el orden y las decisiones semánticas existentes. Usa las capacidades disponibles para el formato activo, sin suponer una plantilla de SRS.
+## No inventar
 
-El idioma, script, títulos y etiquetas visibles de la SRS los decide el modelo y
-el usuario. Cuando una decisión necesite llegar a Canvas y Word, exprésala en
-`metadata.documentPresentation` o `metadata.presentation`; no derives
-traducciones o nombres de secciones a partir de `lang`.
+La completitud de una SRS depende de información del dominio que solo aporta el usuario o sus fuentes. No inventes requisitos, personas, fechas, identificadores ni referencias: deja un marcador `[Completar: …]` o «NA» justificado y señala la laguna. Al editar, cambia únicamente lo pedido y conserva el contenido válido, el orden y los metadatos existentes.
+
+Devuelve hallazgos concretos y, al editar, operaciones sobre bloques que preserven lo existente. El idioma, los títulos y las etiquetas visibles (portada, cabecera, pie, etiquetas de tabla y figura) los decide el modelo y el usuario y se declaran en `metadata.documentPresentation`; no derives traducciones a partir de `lang`.

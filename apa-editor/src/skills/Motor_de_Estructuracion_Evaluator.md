@@ -63,3 +63,7 @@ Considera que el JSON del Actor está mal y debes corregirlo si ocurre cualquier
 Devuelve ESTRICTAMENTE el objeto JSON `{ "blocks": [...] }` corregido y nada más.
 
 No agregues explicación, prólogo, observaciones ni bloques de código Markdown. Elimina bloques vacíos, redundantes o compuestos solo por ruido visual.
+
+## Formato del documento IEEE 830 (SRS)
+
+Si el formato activo es IEEE 830 (SRS), de esta skill solo se aplican las reglas de citas y referencias APA 7. No apliques su maquetación (portada académica con curso y docente, resumen, encabezados centrados, doble espacio, sangría de primera línea, omitir «Introducción») ni elimines la tabla de contenido, la ficha del documento o los índices: la estructura y la maquetación las gobierna la plantilla IEEE 830 y la skill Especialista_IEEE830. No escribas números en el texto de los títulos; el sistema los numera.

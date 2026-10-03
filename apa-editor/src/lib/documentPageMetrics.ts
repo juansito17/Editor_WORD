@@ -1,10 +1,8 @@
+import { LETTER_PAGE_GEOMETRY, getDocumentFormatProfile, type PageGeometry } from './documentFormat';
 import { isReferenceSemanticBlock } from './semanticBlockType';
 
-export const APA_PAGE_CONTENT_HEIGHT = 864;
-export const APA_WORDS_PER_BODY_PAGE = 330;
-
-const LINE_HEIGHT = 32;
-const CHARS_PER_LINE = 78;
+export const APA_PAGE_CONTENT_HEIGHT = LETTER_PAGE_GEOMETRY.contentHeightPx;
+export const APA_WORDS_PER_BODY_PAGE = LETTER_PAGE_GEOMETRY.wordsPerBodyPage;
 
 function countWords(value: unknown): number {
     if (typeof value !== 'string') return 0;
@@ -35,27 +33,30 @@ export function isBodyPageMetricBlock(block: any): boolean {
     ].includes(type) && !isReferenceSemanticBlock(block);
 }
 
-export function estimateBlockPageHeight(block: any): number {
-    if (isStandalonePageBlock(block)) return APA_PAGE_CONTENT_HEIGHT;
+export function estimateBlockPageHeight(block: any, geometry: PageGeometry = LETTER_PAGE_GEOMETRY): number {
+    if (isStandalonePageBlock(block)) return geometry.contentHeightPx;
 
+    const lineHeight = geometry.lineHeightPx;
+    const charsPerLine = geometry.estimateCharsPerLine;
     const type = String(block?.type ?? '');
     if (type === 'HeaderImage') return 0;
-    if (type === 'Title' || type === 'Heading1' || type === 'Heading2') return LINE_HEIGHT;
+    const paragraphSpacing = geometry.paragraphSpacingPx ?? 0;
+    if (type === 'Title' || type === 'Heading1' || type === 'Heading2') return lineHeight + (geometry.headingSpacingPx ?? 0);
     if (type === 'ListItem') {
-        const lines = Math.max(1, Math.ceil(String(block?.text ?? '').length / Math.max(1, CHARS_PER_LINE - 4)));
-        return lines * LINE_HEIGHT;
+        const lines = Math.max(1, Math.ceil(String(block?.text ?? '').length / Math.max(1, charsPerLine - 4)));
+        return lines * lineHeight + paragraphSpacing;
     }
     if (isReferenceSemanticBlock(block)) {
-        const lines = Math.max(1, Math.ceil(String(block?.text ?? '').length / CHARS_PER_LINE));
-        return Math.min(lines, 6) * LINE_HEIGHT;
+        const lines = Math.max(1, Math.ceil(String(block?.text ?? '').length / charsPerLine));
+        return Math.min(lines, 6) * lineHeight;
     }
     if (type === 'Table') {
-        return parsePipeTableRowCount(String(block?.text ?? '')) * 19 + 2 * LINE_HEIGHT + 16;
+        return parsePipeTableRowCount(String(block?.text ?? '')) * Math.round(lineHeight * 0.6) + 2 * lineHeight + 16;
     }
 
     const text = String(block?.text ?? block?.metadata?.title ?? '');
-    const lines = Math.max(1, Math.ceil(text.length / CHARS_PER_LINE));
-    return lines * LINE_HEIGHT;
+    const lines = Math.max(1, Math.ceil(text.length / charsPerLine));
+    return lines * lineHeight + paragraphSpacing;
 }
 
 export type DocumentPageMetrics = {
@@ -68,7 +69,10 @@ export type DocumentPageMetrics = {
     bodyTargetWordsPerPage: number;
 };
 
-export function estimateDocumentPageMetrics(blocks: any[] | null | undefined): DocumentPageMetrics {
+export function estimateDocumentPageMetrics(
+    blocks: any[] | null | undefined,
+    geometry: PageGeometry = LETTER_PAGE_GEOMETRY,
+): DocumentPageMetrics {
     const safeBlocks = Array.isArray(blocks) ? blocks : [];
     let totalWords = 0;
     let bodyWords = 0;
@@ -78,7 +82,7 @@ export function estimateDocumentPageMetrics(blocks: any[] | null | undefined): D
     for (const block of safeBlocks) {
         const words = countWords(block?.text) + countWords(block?.metadata?.title) + countWords(block?.metadata?.note);
         totalWords += words;
-        const height = estimateBlockPageHeight(block);
+        const height = estimateBlockPageHeight(block, geometry);
         totalHeight += height;
         if (isBodyPageMetricBlock(block)) {
             bodyWords += words;
@@ -90,14 +94,15 @@ export function estimateDocumentPageMetrics(blocks: any[] | null | undefined): D
         totalBlocks: safeBlocks.length,
         totalWords,
         bodyWords,
-        estimatedTotalPages: safeBlocks.length === 0 ? 0 : Math.max(1, Math.ceil(totalHeight / APA_PAGE_CONTENT_HEIGHT)),
-        estimatedBodyPages: bodyWords === 0 ? 0 : Math.max(1, Math.ceil(bodyHeight / APA_PAGE_CONTENT_HEIGHT)),
-        estimatedWordPages: totalWords === 0 ? 0 : Math.max(1, Math.ceil(totalWords / APA_WORDS_PER_BODY_PAGE)),
-        bodyTargetWordsPerPage: APA_WORDS_PER_BODY_PAGE,
+        estimatedTotalPages: safeBlocks.length === 0 ? 0 : Math.max(1, Math.ceil(totalHeight / geometry.contentHeightPx)),
+        estimatedBodyPages: bodyWords === 0 ? 0 : Math.max(1, Math.ceil(bodyHeight / geometry.contentHeightPx)),
+        estimatedWordPages: totalWords === 0 ? 0 : Math.max(1, Math.ceil(totalWords / geometry.wordsPerBodyPage)),
+        bodyTargetWordsPerPage: geometry.wordsPerBodyPage,
     };
 }
 
-export function formatDocumentPageMetrics(metrics: DocumentPageMetrics): string {
+/** `calibrationLabel` names the format the words-per-page calibration belongs to. */
+export function formatDocumentPageMetrics(metrics: DocumentPageMetrics, calibrationLabel = 'APA'): string {
     return [
         `Bloques: ${metrics.totalBlocks}`,
         `Palabras totales: ~${metrics.totalWords}`,
@@ -105,6 +110,19 @@ export function formatDocumentPageMetrics(metrics: DocumentPageMetrics): string 
         `Paginas estimadas en canvas: ~${metrics.estimatedTotalPages}`,
         `Paginas estimadas de cuerpo: ~${metrics.estimatedBodyPages}`,
         `Paginas estimadas en Word por palabras: ~${metrics.estimatedWordPages}`,
-        `Calibracion APA: ~${metrics.bodyTargetWordsPerPage} palabras de cuerpo por pagina.`,
+        `Calibracion ${calibrationLabel}: ~${metrics.bodyTargetWordsPerPage} palabras de cuerpo por pagina.`,
     ].join('\n');
+}
+
+/** Metrics for the active document format (geometry and calibration label of that format). */
+export function describeDocumentPageMetrics(blocks: any[] | null | undefined, documentFormat?: unknown): string {
+    const profile = getDocumentFormatProfile(documentFormat);
+    return formatDocumentPageMetrics(
+        estimateDocumentPageMetrics(blocks, profile.page),
+        profile.family === 'srs' ? profile.shortLabel : 'APA',
+    );
+}
+
+export function getDocumentPageGeometry(documentFormat?: unknown): PageGeometry {
+    return getDocumentFormatProfile(documentFormat).page;
 }

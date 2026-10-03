@@ -2,8 +2,22 @@ import { findSkill, buildSkillRoutingGuide, type Skill } from '@/lib/skills';
 import { getStaticPromptBase } from '@/lib/promptCache';
 import { buildBudgetedPrompt } from '@/lib/promptBudget';
 import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
+import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
+import {
+    SRS_ACTIVE_VISUAL_SCOPE,
+    SRS_AUTONOMY_GUARD,
+    SRS_BLANK_CANVAS_CONTEXT,
+    SRS_NO_DOCUMENT_CONTEXT,
+    SRS_PRIORITY_RULES,
+    SRS_STRUCTURAL_RULES,
+    buildSrsFormatMismatchRules,
+    buildSrsOutlineContext,
+    buildSrsSystemPrompt,
+    buildStaticIeee830EditorSuffix,
+} from '@/lib/srsPrompts';
 import { APA_WORDS_PER_BODY_PAGE, estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { APA_REFERENCE_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -69,9 +83,11 @@ export function buildLongFormToolContext(params: {
     message: string;
     docTitle?: string;
     topic?: string;
+    documentFormat?: DocumentFormat;
 }): string {
     const pages = clampPageCount(params.pages);
-    const wordsPerPage = APA_WORDS_PER_BODY_PAGE;
+    const isSrs = isSrsFormat(params.documentFormat);
+    const wordsPerPage = isSrs ? getDocumentFormatProfile(params.documentFormat).page.wordsPerBodyPage : APA_WORDS_PER_BODY_PAGE;
     const targetWords = pages * wordsPerPage;
     const rawTopic = String(params.topic ?? params.docTitle ?? params.message ?? '');
     const topic = rawTopic
@@ -83,11 +99,13 @@ export function buildLongFormToolContext(params: {
 
     return [
         `MODO REDACCIÓN EXTENSA ACTIVADO: ${pages} página(s) solicitadas.`,
-        `Objetivo de extensión: ~${targetWords} palabras de cuerpo (calibración APA/canvas/Word: ~${wordsPerPage} palabras por página).`,
+        `Objetivo de extensión: ~${targetWords} palabras de cuerpo (calibración ${isSrs ? 'IEEE 830' : 'APA'}/canvas/Word: ~${wordsPerPage} palabras por página).`,
         `Tema objetivo: ${topic || 'Tema indicado por el usuario'}.`,
         'GUÍA ADAPTATIVA:',
         '- Diseña la estructura y profundidad de forma autónoma según el tema y la instrucción actual.',
-        '- Usa subtítulos APA cuando mejoren claridad y cobertura; evita relleno repetitivo.',
+        isSrs
+            ? '- Respeta la estructura de la plantilla IEEE 830 (secciones y ids srsSection); amplía el contenido dentro de cada sección con requisitos verificables, sin relleno repetitivo.'
+            : '- Usa subtítulos APA cuando mejoren claridad y cobertura; evita relleno repetitivo.',
         '- Si el documento ya existe, usa get_document_stats despues de editar para comprobar paginas estimadas de cuerpo y ajustar si falta o sobra extension.',
         '- Para cumplir N paginas, prioriza contenido de cuerpo suficiente; portada, indices y referencias cuentan en el total del archivo, pero no sustituyen paginas de desarrollo.',
         '- Si el usuario pide referencias, integra citas y referencias finales coherentes con APA 7.',
@@ -159,11 +177,15 @@ export function buildDocumentPromptContext(params: {
     focalIndices?: Set<number>;
     charBudget?: number;
     citationStyle?: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): string {
     const { hasDocument, documentCreationRequested = false, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget, citationStyle = 'apa7' } = params;
+    const documentFormat = normalizeDocumentFormat(params.documentFormat, citationStyle);
+    const isSrs = isSrsFormat(documentFormat);
+    const formatProfile = getDocumentFormatProfile(documentFormat);
     if (hasDocument) {
         const metricsSection = blocks && blocks.length > 0
-            ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks))}\n`
+            ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks, formatProfile.page), isSrs ? formatProfile.shortLabel : 'APA')}\n${isSrs ? buildSrsOutlineContext(blocks) : ''}`
             : '';
         if (sectionInfo) {
             return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):${metricsSection}\n${blocksJson}\n\nCONTRATO DE SECCIÓN: devuelve preferentemente el array completo "blocks" de esta sección. Si devuelves "ops", sus índices son locales al array de sección mostrado arriba. Por defecto, todos los índices corresponden a ese snapshot y solo son secuenciales cuando declaras "ops_are_sequential":true en la raíz del JSON.`;
@@ -228,10 +250,14 @@ export function buildDocumentPromptContext(params: {
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
 
+    if (documentCreationRequested && isSrs) return SRS_BLANK_CANVAS_CONTEXT;
+
     if (documentCreationRequested) {
         const styleGuide = citationStyle === 'ieee' ? 'IEEE' : 'APA 7';
         return `LIENZO EN BLANCO — el usuario solicitó crear un documento desde cero. No respondas solo en el chat: redacta y devuelve bloques completos en el campo "blocks". El estilo ${styleGuide} orienta citas, referencias y presentación, pero no impone contenido, secciones ni decisiones que el usuario no haya pedido. Si el usuario solicita explícitamente una SRS IEEE 830 o ISO/IEC/IEEE 29148, usa esa guía de requisitos aunque el estilo bibliográfico activo sea APA 7; el estilo activo solo decide citas, referencias y presentación. No añadas una plantilla SRS si no fue solicitada. Decide la estructura adecuada al tipo de documento y al mensaje actual; crea TitlePage, Abstract, headings, tablas, figuras, apéndices o referencias solo cuando correspondan. Conserva la intención y los datos proporcionados, no inventes campos ni reordenes contenido sin una razón semántica o una petición explícita. Usa bloques semánticos que el canvas y Word puedan renderizar, y conserva metadatos útiles. Si existe contexto web y realmente lo utilizas, enlázalo con citas y referencias verificables.`;
     }
+
+    if (isSrs) return SRS_NO_DOCUMENT_CONTEXT;
 
     return 'No hay documento cargado aún (lienzo en blanco). No hay restricciones temáticas: el usuario puede pedir cualquier tarea. Si hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si pide crear o editar un documento. Cuando cree un documento, deja que el tipo de documento y la intención actual determinen su estructura; el formato seleccionado orienta la presentación, citas y referencias, pero no obliga a añadir portada, resumen, secciones o referencias que no correspondan. Usa bloques semánticos compatibles con canvas/Word y no inventes ni descartes contenido.';
 }
@@ -241,7 +267,11 @@ export function buildTaskInstructions(
     sectionInfoOrEditScope: SectionInfo | EditScope | null,
     maybeEditScope?: EditScope,
     citationStyle: CitationStyle = 'apa7',
+    documentFormatInput?: DocumentFormat,
 ): string {
+    const documentFormat = normalizeDocumentFormat(documentFormatInput, citationStyle);
+    const isSrsFormatActive = isSrsFormat(documentFormat);
+    const documentFormatProfile = getDocumentFormatProfile(documentFormat);
     const usesLegacySignature = typeof sectionInfoOrEditScope === 'string' && maybeEditScope === undefined;
     const agentRole: AgentRole = usesLegacySignature ? 'general' : (agentRoleOrSectionInfo as AgentRole);
     const sectionInfo: SectionInfo | null = usesLegacySignature
@@ -267,7 +297,9 @@ export function buildTaskInstructions(
     }
 
     const styleProfile = getCitationStyleProfile(citationStyle);
-    const stylePriorityRules = citationStyle === 'ieee'
+    const stylePriorityRules = isSrsFormatActive
+        ? SRS_PRIORITY_RULES
+        : citationStyle === 'ieee'
         ? [
             'REGLA DE PRIORIDAD DEL ESTILO ACTIVO: el documento esta en IEEE.',
             '- Este contrato IEEE es la única fuente de reglas bibliográficas y de citación para esta ejecución.',
@@ -282,14 +314,14 @@ export function buildTaskInstructions(
         ].join('\n');
     const isIeee830Task = skill?.metadata.name === 'Especialista_IEEE830'
         || safeAgentRole === 'Especialista_IEEE830';
-    const structuralStandardRules = isIeee830Task
-        ? [
-            'NORMA ESTRUCTURAL ACTIVA: IEEE 830 / ISO/IEC/IEEE 29148 para una SRS.',
-            '- Esta norma gobierna la estructura y la calidad de los requisitos; el estilo bibliográfico activo solo gobierna citas, referencias y presentación.',
-            '- No mezcles ni sustituyas la estructura SRS por una plantilla APA o por reglas bibliográficas IEEE.',
-            '- Conserva las secciones, el orden y los tipos semánticos que el usuario o el modelo haya decidido, salvo una instrucción editorial explícita.',
-        ].join('\n')
-        : '';
+    // The SRS structure is a document *format*: it is only imposed when that
+    // format is active. Requesting the SRS specialist under another format
+    // never mixes structures; it asks the user to switch format instead.
+    const structuralStandardRules = isSrsFormatActive
+        ? SRS_STRUCTURAL_RULES
+        : isIeee830Task
+            ? buildSrsFormatMismatchRules(documentFormatProfile.label)
+            : '';
     const activeCitationRules = citationStyle === 'ieee'
         ? [
             '2. Aplica IEEE únicamente a las citas, referencias y presentación que el usuario haya pedido:',
@@ -309,7 +341,7 @@ export function buildTaskInstructions(
 
     return `${roleDescription}
 
-ESTILO BIBLIOGRAFICO ACTIVO: ${styleProfile.label}
+${isSrsFormatActive ? `FORMATO DE DOCUMENTO ACTIVO: ${documentFormatProfile.label}\n` : ''}ESTILO BIBLIOGRAFICO ACTIVO: ${styleProfile.label}
 ${stylePriorityRules}
 ${structuralStandardRules ? `\n${structuralStandardRules}\n` : ''}
 
@@ -565,32 +597,7 @@ Reglas de bloques APA 7:
 - HeaderImage: imagen que aparece en el encabezado de TODAS las páginas del documento (esquina superior izquierda). Solo puede haber un bloque HeaderImage por documento. 'metadata.src' igual que Figure (token __ATTACHED_IMAGE_N__ o base64). NO incluyas 'metadata.width' salvo que el usuario pida un tamaño específico (el sistema calcula el tamaño automáticamente para que coincida con el canvas). Propiedad opcional 'metadata.excludeFirstPage: true' para omitir la imagen en la portada. Ejemplos: todas las páginas → {"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__"}} | sin portada → {"type":"HeaderImage","metadata":{"src":"__ATTACHED_IMAGE_0__","excludeFirstPage":true}}. Úsalo cuando el usuario pida logo o imagen en el encabezado, header, membrete, o en todas las páginas.
 - Figure: figuras, diagramas o imágenes. Declara leyenda, número, título, TOC y posición en metadata.presentation.caption y la nota en metadata.presentation.note; no relies en que el runtime invente, traduzca, recorte o cambie el caso de esas cadenas. Para texto alternativo accesible que Canvas y Word conservarán, usa metadata.presentation.altText:{"name":"…","description":"…","title":"…"} (o el alias legacy metadata.altText como cadena); no derives esa descripción del título. Para imágenes adjuntadas por el usuario al chat, usa el token '__ATTACHED_IMAGE_0__' (primera imagen), '__ATTACHED_IMAGE_1__' (segunda), etc. en 'metadata.src' — el sistema lo reemplaza automáticamente con el base64 real. NO uses Figure para gráficas nuevas generadas desde datos. Opcionalmente: 'metadata.width' (ancho en puntos, ej. 150) para escalar la imagen; 'metadata.float' para posición flotante con texto envolvente: {"h":"left"|"right"|"center","v":"top"|"bottom"|"center"} para alinear relativo al margen, o {"offsetX":pt,"offsetY":pt} para posición absoluta desde la esquina de la página (1pt=1/72in, esquina sup-izq aprox offsetX:36,offsetY:36). Registro de gráficas: Las gráficas creadas por el sistema se almacenan como bloques Figure con el campo 'metadata.chartSpec'; para editarlas, debes leer este campo, modificarlo y emitir un nuevo bloque chart-request en el mismo índice.
 - chart-request: OBLIGATORIO para cualquier gráfica nueva generada por el sistema (bar, horizontal_bar, grouped_bar, stacked_bar, line, step, scatter, pie, histogram, boxplot, heatmap, area, stacked_area). NUNCA uses Figure para crear gráficas; usa siempre chart-request. El frontend lo convierte automáticamente en imagen. Declara cada cadena visible dentro del JSON que elegiste: {"type":"chart-request","metadata":{"presentation":{"caption":{"label":"…","number":"auto","title":"…","text":"…"},"note":{"label":"…","text":"…"}}},"spec":{"chart_type":"bar","title":"…","xlabel":"…","ylabel":"…","data":[10,20,30],"labels":["…","…","…"],"series_labels":["…"]}}. No esperes rótulos de serie, letras de panel, títulos, notas ni mensajes localizados por defecto: si deben verse, decláralos literal y en el idioma/script que decidas. También puedes configurar estilos y ejes (ej: series_labels, x, colors, figsize, dpi, legend, legend_loc, line_styles, markers, line_width, marker_size, show_values, grid, x_tick_rotation, xlim, ylim). Edición: Para modificar una gráfica ya renderizada, llama primero a la herramienta edit_chart con el [Índice] del bloque Figure para obtener su especificación técnica original; luego emite una operación modify sustituyendo el Figure por un nuevo chart-request con el spec actualizado.
-- Reference: etiqueta visual legacy para una referencia bibliográfica. El renderizador aplica sangría francesa a cualquier bloque de referencia explícitamente declarado (type="Reference" o metadata.role/semanticRole:"reference"). El modelo puede conservar o elegir otro tipo visual válido; no se reclasifica por palabras, URL, posición ni puntuación. Corrige texto, puntuación, orden de datos, cursivas representadas con Markdown cuando aplique y los metadatos que realmente estén respaldados. El texto final visible se decide literalmente en "text", "metadata.formattedText" o "metadata.presentation.reference.text"; Canvas y Word no lo traducen ni lo reconstruyen.
-    Libro: [autor literal]. ([fecha literal]). *[título literal]*. [editorial literal].
-    Artículo: [autor literal]. ([fecha literal]). [título literal]. *[contenedor literal, volumen]*(número), [páginas]. [identificador/URL].
-    Web: [autor u organización literal]. ([fecha literal]). [título literal]. [sitio literal]. [URL].
-    REGLAS CRÍTICAS para referencias (APA 7):
-    1. MAYÚSCULAS: aplica la convención APA que corresponda a la lengua de la fuente y conserva el literal verificado. No conviertas títulos ni nombres de revista por una regla fija de inglés o español.
-    2. GUIÓN LARGO (–) en rangos de páginas, nunca guión corto (-). Correcto: pp. 45–67. Incorrecto: pp. 45-67.
-    3. DOI siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx".
-    4. ORDEN ALFABÉTICO: las referencias deben estar ordenadas alfabéticamente por el apellido del primer autor. Si el primer autor coincide, ordena por año (más antiguo primero). Si el autor y el año coinciden, ordena por título.
-    5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
-    6. No antepongas una fórmula de recuperación a una URL salvo que la fuente dinámica requiera fecha de recuperación; para artículos, informes y sitios web estándar, conserva la URL directamente y deja cualquier texto visible en manos del modelo.
-    7. Incluye una URL o DOI cuando la fuente los tenga. No descartes automáticamente una fuente impresa, legal u otra fuente válida solo porque no tenga localizador web.
-    8. Si agregas contenido sustentado con búsqueda web y decides incluir una cita intratextual, conserva también una referencia explícitamente declarada y coherente. La posición y tipo visual los decide el modelo según el documento y el formato seleccionado.
-    Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
-    - Campos comunes: "type", "author", "year", "title", "url", y "sourceId" cuando una cita del documento deba ser un campo nativo de Word.
-    - Campo "author": para un bloque declarado explícitamente como referencia, usa la forma bibliográfica/cita que corresponda a la evidencia. No apliques automáticamente ese formato a otros bloques como la portada.
-    - Libro/capítulo: "publisher", "edition", "editionFormatted" (string pre-formateado p.ej. "(3.ª ed.)" — usar en vez de "edition" cuando el formato es irregular), "city"
-    - Capítulo en libro editado: "editor" (string), "editorPlural":true/false (true si hay ≥2 editores — evita parsear la coma del apellido), "bookTitle", "pages"
-    - Artículo: "journal", "volume", "issue", "pages", "doi"
-    - Web: "siteName" (nombre del sitio, p.ej. "OMS", "CDC")
-    - Autores estructurados (opcional pero preferido): "authors":[{"last":"Apellido","first":"N."},{"corporate":"CEPAL"}] — para corporativos usa la sigla en "corporate", no el nombre completo. Si se provee, el sistema lo usa directamente sin parsear el string "author"
-    Para referencias sin fecha, entrega exactamente el marcador que corresponda a la lengua y guía elegidas; el runtime no lo traduce ni lo sustituye. Si una referencia se construye solo desde metadata, proporciona "formattedText" o metadata.presentation.reference.text para conservar la redacción literal decidida por el modelo.
-    Campos especializados compatibles con Word APASeventhEdition.xsl: "conferenceName", "thesisType", "institution", "department", "medium", "productionCompany", "broadcaster", "albumTitle", "recordingNumber", "theater", "court", "caseNumber", "reporter", "patentNumber", "countryRegion", "distributor", "version", "numberVolumes", "authorRole" (p.ej. "Artist" o "Interviewee").
-    Para la interoperabilidad bibliográfica de Word, el modelo puede elegir metadata.type entre: "Book" | "BookSection" | "JournalArticle" | "ArticleInAPeriodical" | "ConferenceProceedings" | "Report" | "SoundRecording" | "Performance" | "Art" | "DocumentFromInternetSite" | "InternetSite" | "Film" | "Interview" | "Patent" | "ElectronicSource" | "Case" | "Misc".
-    La elección es semántica y pertenece al modelo: usa la evidencia de la fuente y los datos que recibió, no una lista de palabras ni una inferencia automática. Si el tipo no está claro, conserva el texto/metadatos disponibles y usa "Misc" o metadata.role:"reference"; el exportador no lo reinterpretará como libro, informe o sitio web.
-- ListItem: solo el texto del ítem, sin viñeta.
+${APA_REFERENCE_RULES}- ListItem: solo el texto del ítem, sin viñeta.
 - Equation: ecuaciones y fórmulas matemáticas APA 7. El campo "text" acepta sintaxis mixta: markdown inline (*variable* = cursiva, **vector** = negrita) combinado con LaTeX para estructuras complejas (\frac{}{}, \sqrt{}, ^{} _{}, griegas \alpha \sigma etc., operadores \times \cdot \leq \approx \sum_{}{} \int_{}{}, delimitadores \left( \right), \mathbf{}). El exportador a Word convierte todo a ecuación editable (OMML). Reglas APA 7:
   * Variables escalares: *N*, *Z*, *p*, *q* (cursiva, igual que en el texto del documento).
   * Vectores/matrices: **v** o \mathbf{v}.
@@ -609,31 +616,7 @@ Reglas de bloques APA 7:
  * forma independiente para que el intérprete solo materialice el JSON del modelo.
  */
 function buildStaticIeeeEditorSuffix(): string {
-    return `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
-
-⚠️ ANTES DE GENERAR: Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Corrige uniones inequívocas de palabras, pero no impongas reglas ortográficas de otro idioma sobre texto que el usuario o el modelo hayan decidido.
-
-1. Escribe exactamente en su propia línea, sin nada antes: ---JSON---
-2. Escribe el JSON puro sin texto extra, markdown ni bloques de código.
-   - Edición completa con operaciones: {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
-   - Edición de una sección aislada: {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
-   - Revisión editorial sin cambios necesarios: {"blocks":null,"no_changes_needed":true,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
-   - Consulta, diagnóstico o respuesta sin edición: {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
-   - "pending_work" es true únicamente si la tarea quedó incompleta, faltó evidencia o quedan cambios que requieren intervención del usuario.
-   - "no_changes_needed" es true únicamente si se pidió editar o revisar y el documento ya cumple.
-   - "selected_skill" contiene el nombre exacto de la skill aplicada o "Editor_Principal".
-   - "memory_set" conserva solo preferencias explícitas del usuario: [{"key":"nombre corto","value":"descripción concisa"}].
-   - "resolved_comment_ids" contiene solo comentarios completamente resueltos por los cambios.
-   - "edited_comments" puede editar comentarios existentes: [{"id":"ID","text":"Nuevo texto completo"}].
-   - "new_comments" se usa solo si se solicitaron comentarios o se llamó add_comments: [{"text":"Texto","blockIndices":[0],"selection":"fragmento"}].
-   - Si un bloque tiene "id", "commentIds" o campos adicionales, cópialos exactamente. Nunca los elimines al devolver el bloque.
-   - Por defecto, los índices de "ops" apuntan al snapshot original. Declara "ops_are_sequential":true en la raíz solo cuando los índices dependan de operaciones anteriores.
-3. Luego escribe exactamente en su propia línea: ---EXPLICACIÓN---
-4. Responde en el idioma del usuario o del documento.
-   - Si modificaste el documento, resume los cambios reales incluidos en "ops" o "blocks".
-   - Si no lo modificaste, responde directamente la consulta sin afirmar cambios inexistentes.
-
-REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE:
+    return `${JSON_RESPONSE_FRAME}REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE:
 - El JSON del modelo es la fuente de verdad. El intérprete representa los tipos, el orden, el texto Unicode, los identificadores y los metadatos declarados; no inventa, traduce, clasifica, reordena ni reconstruye contenido ausente.
 - Conserva todos los campos de cada bloque, incluso "id", "commentIds", roles semánticos y extensiones desconocidas. Al modificar un bloque, devuelve el bloque completo salvo que uses una operación quirúrgica que cambie solo el fragmento indicado.
 - No deduzcas el tipo visual o el rol de un bloque por sus palabras, posición, puntuación, URL o uso de pipes. Usa "type" y los roles explícitos "metadata.role"/"metadata.semanticRole". Una tabla requiere type:"Table"; un Paragraph con pipes sigue siendo Paragraph.
@@ -669,12 +652,32 @@ TIPOS SEMÁNTICOS Y PRESENTACIÓN:
 let staticIeeeEditorSuffix: string | null = null;
 
 /** Devuelve el contrato estático propio del estilo activo. */
-function getStaticEditorSuffix(citationStyle: CitationStyle): string {
+let staticIeee830EditorSuffix: string | null = null;
+
+function getStaticEditorSuffix(citationStyle: CitationStyle, documentFormat?: DocumentFormat): string {
+    if (isSrsFormat(normalizeDocumentFormat(documentFormat, citationStyle))) {
+        staticIeee830EditorSuffix ??= buildStaticIeee830EditorSuffix();
+        return staticIeee830EditorSuffix;
+    }
     if (citationStyle === 'ieee') {
         staticIeeeEditorSuffix ??= buildStaticIeeeEditorSuffix();
         return staticIeeeEditorSuffix;
     }
     return getStaticPromptBase(buildStaticApaEditorSuffix);
+}
+
+/**
+ * System prompt of the main editor for each document format. APA keeps the
+ * `main_editor` skill; IEEE and the SRS have their own independent contract.
+ */
+export function getMainSystemPrompt(citationStyle: CitationStyle, documentFormat?: DocumentFormat): string {
+    const format = normalizeDocumentFormat(documentFormat, citationStyle);
+    if (isSrsFormat(format)) return buildSrsSystemPrompt(findSkill('Especialista_IEEE830')?.body);
+    const styleProfile = getCitationStyleProfile(citationStyle);
+    return citationStyle === 'ieee'
+        ? `Eres un editor asistente experto en ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. ${styleProfile.promptRules}`
+        : (findSkill('main_editor')?.body
+            ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema.');
 }
 
 export function buildMainEditorPrompt(params: {
@@ -710,6 +713,7 @@ export function buildMainEditorPrompt(params: {
     /** El lienzo está vacío y la intención ya fue clasificada como creación documental. */
     documentCreationRequested?: boolean;
     citationStyle?: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): string {
     const {
         webContext, verifyContext, doiContext, skillContext,
@@ -724,6 +728,9 @@ export function buildMainEditorPrompt(params: {
         documentCreationRequested = false,
         citationStyle = 'apa7',
     } = params;
+    const documentFormat = normalizeDocumentFormat(params.documentFormat, citationStyle);
+    const isSrsFormatActive = isSrsFormat(documentFormat);
+    const documentFormatProfile = getDocumentFormatProfile(documentFormat);
     const styleProfile = getCitationStyleProfile(citationStyle);
     const activeCitationToolDescription = citationStyle === 'ieee'
         ? 'corregir SOLO citas intratextuales existentes al formato IEEE [n]. No añade ni elimina referencias.'
@@ -731,7 +738,9 @@ export function buildMainEditorPrompt(params: {
     const activeReferenceToolDescription = citationStyle === 'ieee'
         ? 'corregir SOLO referencias existentes al formato IEEE numerado. No añade ni elimina referencias.'
         : 'corregir SOLO el FORMATO APA 7 de referencias existentes. No añade ni elimina referencias.';
-    const activeVisualScope = citationStyle === 'ieee'
+    const activeVisualScope = isSrsFormatActive
+        ? SRS_ACTIVE_VISUAL_SCOPE
+        : citationStyle === 'ieee'
         ? 'ALCANCE DEL APLICATIVO: el renderizador controla automáticamente el formato visual general del documento y la exportación IEEE. No marques esos puntos como pendientes salvo que el usuario pida explícitamente revisar el archivo Word/export/render. Enfócate en contenido textual, estructura lógica de bloques, citas [n], referencias numeradas, títulos, notas y metadatos.'
         : 'ALCANCE DEL APLICATIVO: el renderizador controla automáticamente el formato visual APA (márgenes, fuente, doble espacio/interlineado, sangrías visuales, numeración de página, saltos de página y ubicación visual de encabezados). No marques esos puntos como pendientes ni los menciones en el cierre, salvo que el usuario pida explícitamente revisar el archivo Word/export/render. Enfócate en contenido textual, estructura lógica de bloques, citas, referencias, títulos, notas y metadatos.';
 
@@ -741,19 +750,19 @@ export function buildMainEditorPrompt(params: {
 
     // Contrato estático propio del estilo activo. IEEE nunca se deriva del
     // manual APA, por lo que no puede heredar reglas incompatibles por reemplazo.
-    const staticSuffix = `${styleProfile.promptRules}\n\n${getStaticEditorSuffix(citationStyle)}`;
+    const staticSuffix = `${styleProfile.promptRules}\n\n${getStaticEditorSuffix(citationStyle, documentFormat)}`;
 
     // Presupuesto adaptativo: escala según tamaño del doc y tool context ya cargado
     const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
     const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget);
 
     const shouldCreateDocument = !hasDocument && documentCreationRequested;
-    const docSection = buildDocumentPromptContext({ hasDocument, documentCreationRequested: shouldCreateDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget, citationStyle });
+    const docSection = buildDocumentPromptContext({ hasDocument, documentCreationRequested: shouldCreateDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget, citationStyle, documentFormat });
     const taskModeLabel = planOnly
         ? 'Planificar una edicion del documento para aprobacion sin modificarlo'
         : reviewOnly ? 'Revisar el documento y responder sin modificarlo'
-            : shouldCreateDocument ? `Crear documento ${styleProfile.label} desde el lienzo en blanco usando herramientas disponibles`
-                : `Editar documento ${styleProfile.label} usando herramientas disponibles`;
+            : shouldCreateDocument ? `Crear documento ${isSrsFormatActive ? documentFormatProfile.label : styleProfile.label} desde el lienzo en blanco usando herramientas disponibles`
+                : `Editar documento ${isSrsFormatActive ? documentFormatProfile.label : styleProfile.label} usando herramientas disponibles`;
     const readOnlyToolUseLine = planOnly
         ? 'En modo Plan puedes usar herramientas de lectura e investigacion para preparar una propuesta. NO uses herramientas de edicion ni modifiques bloques.\n'
         : 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edicion ni modifiques bloques.\n';
@@ -807,7 +816,7 @@ export function buildMainEditorPrompt(params: {
     const { prompt: dynamicPart } = buildBudgetedPrompt([
         {
             name: 'intro',
-            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${taskModeLabel}\nEstilo bibliográfico activo: ${styleProfile.label}\n</env>\n\nEres un editor experto de documentos académicos en estilo ${styleProfile.promptLabel}.`
+            content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${taskModeLabel}\n${isSrsFormatActive ? `Formato de documento activo: ${documentFormatProfile.label}\n` : ''}Estilo bibliográfico activo: ${styleProfile.label}\n</env>\n\nEres un editor experto de documentos ${isSrsFormatActive ? 'de especificación de requisitos de software en formato IEEE 830, con citas y referencias en estilo APA 7' : `académicos en estilo ${styleProfile.promptLabel}`}.`
                 + (singleLoopMode
                     ? '\n\n'
                     + '## Herramientas disponibles\n'
@@ -929,7 +938,7 @@ export function buildMainEditorPrompt(params: {
         },
         {
             name: 'taskInstructions',
-            content: '\n\n' + buildTaskInstructions(agentRole, sectionInfo, editScope, citationStyle) + '\n\n',
+            content: '\n\n' + buildTaskInstructions(agentRole, sectionInfo, editScope, citationStyle, documentFormat) + '\n\n',
             priority: 2,
         },
         {
@@ -956,7 +965,7 @@ export function buildMainEditorPrompt(params: {
         },
     ], TOTAL_PROMPT_CHAR_BUDGET - staticSuffix.length);
 
-    const autonomyGuard = `\n\nCONTRATO DE AUTONOMÍA Y PRESERVACIÓN:\n- El formato seleccionado (${styleProfile.label}) es una guía de presentación y calidad, no una orden de inventar, eliminar o reordenar contenido. La intención literal del usuario tiene prioridad.\n- Decide con criterio qué estructura y herramientas necesita cada tarea; no añadas TitlePage, Abstract, headings, referencias, citas, tablas o apéndices si no corresponden al documento o no fueron solicitados.\n- Conserva texto, metadatos, comentarios, imágenes y bloques semánticos existentes. Solo transforma, mueve o elimina contenido cuando lo pida el usuario o sea indispensable para la corrección específica solicitada; si hay ambigüedad, preserva y reporta.\n- Elige tipos de bloque compatibles con el canvas y la exportación Word, manteniendo la información completa para que ambos la representen. No sustituyas contenido por un resumen solo para satisfacer una regla de estilo.\n- Aplica las reglas ${styleProfile.label} únicamente al aspecto que el usuario seleccionó (por ejemplo, citas o referencias); no conviertas una tarea de contenido en una reestructuración total.\n`;
+    const autonomyGuard = isSrsFormatActive ? SRS_AUTONOMY_GUARD : `\n\nCONTRATO DE AUTONOMÍA Y PRESERVACIÓN:\n- El formato seleccionado (${styleProfile.label}) es una guía de presentación y calidad, no una orden de inventar, eliminar o reordenar contenido. La intención literal del usuario tiene prioridad.\n- Decide con criterio qué estructura y herramientas necesita cada tarea; no añadas TitlePage, Abstract, headings, referencias, citas, tablas o apéndices si no corresponden al documento o no fueron solicitados.\n- Conserva texto, metadatos, comentarios, imágenes y bloques semánticos existentes. Solo transforma, mueve o elimina contenido cuando lo pida el usuario o sea indispensable para la corrección específica solicitada; si hay ambigüedad, preserva y reporta.\n- Elige tipos de bloque compatibles con el canvas y la exportación Word, manteniendo la información completa para que ambos la representen. No sustituyas contenido por un resumen solo para satisfacer una regla de estilo.\n- Aplica las reglas ${styleProfile.label} únicamente al aspecto que el usuario seleccionó (por ejemplo, citas o referencias); no conviertas una tarea de contenido en una reestructuración total.\n`;
     const basePrompt = dynamicPart + staticSuffix + autonomyGuard;
 
     // Aplicar variante según modelo — inspirado en Cline PromptRegistry

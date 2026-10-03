@@ -285,6 +285,8 @@ export async function POST(req: Request) {
                     text: rawText,
                     blocks: embeddedState.blocks,
                     comments: embeddedState.comments,
+                    // Present only for exports that carry their format (the SRS).
+                    ...(embeddedState.documentFormat ? { documentFormat: embeddedState.documentFormat } : {}),
                 });
             }
         }

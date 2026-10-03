@@ -19,6 +19,7 @@ import {
 } from '@/lib/chat-edit/plannerProviderAdapters';
 import type { ProviderGenerationConfig } from '@/lib/chat-edit/providerGeneration';
 import type { CitationStyle } from '@/lib/citationStyle';
+import type { DocumentFormat } from '@/lib/documentFormat';
 import { getProviderCapabilities, type ProviderCapabilities } from '@/lib/llm/capabilities';
 export type ToolPlanOptions = {
     provider?: ToolPlannerProvider;
@@ -51,6 +52,7 @@ export type ToolPlanOptions = {
     sessionId?: string;
     history?: import('@/lib/llm').LLMMessage[];
     citationStyle?: CitationStyle;
+    documentFormat?: DocumentFormat;
     providerCapabilities?: ProviderCapabilities;
 };
 
@@ -68,6 +70,7 @@ export function buildToolPlanOptions(params: {
     sessionId?: string;
     history?: import('@/lib/llm').LLMMessage[];
     citationStyle?: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): ToolPlanOptions {
     return {
         provider: params.providerGenerationConfig.provider as ToolPlannerProvider | undefined,
@@ -100,6 +103,7 @@ export function buildToolPlanOptions(params: {
         sessionId: params.sessionId,
         history: params.history,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
         providerCapabilities: params.providerGenerationConfig.providerCapabilities ?? getProviderCapabilities(params.providerGenerationConfig.provider),
     };
 }

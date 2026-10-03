@@ -1,4 +1,5 @@
 import type { EditScope } from '@/lib/prompts';
+import { isSrsFormat } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock, isSemanticBlockType } from '@/lib/semanticBlockType';
 
 const VALID_APA_BLOCK_TYPES = new Set([
@@ -19,6 +20,7 @@ export function verifyGeneratedBlocks(
     options?: {
         attachedImageCount?: number;
         evidenceText?: string;
+        documentFormat?: unknown;
     },
 ): { passed: boolean; checks: { name: string; result: 'ok' | 'warning' | 'fail'; detail: string }[]; corrections: string[] } {
     const checks: { name: string; result: 'ok' | 'warning' | 'fail'; detail: string }[] = [];
@@ -49,7 +51,7 @@ export function verifyGeneratedBlocks(
     if (invalidBlocks.length > 0) {
         checks.push({ name: 'Tipos de bloque', result: 'warning', detail: `Tipos no reconocidos (preservados): ${invalidBlocks.map((b: any) => String(b?.type)).join(', ')}` });
     } else {
-        checks.push({ name: 'Tipos de bloque', result: 'ok', detail: 'Todos los tipos son APA válidos' });
+        checks.push({ name: 'Tipos de bloque', result: 'ok', detail: isSrsFormat(options?.documentFormat) ? 'Todos los tipos son válidos para la SRS' : 'Todos los tipos son APA válidos' });
     }
 
     const malformedBlocks = finalBlocks.filter((b: any) =>

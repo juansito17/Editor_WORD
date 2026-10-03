@@ -2,6 +2,7 @@ import React from 'react';
 import Image from 'next/image';
 import katex from 'katex';
 import type { ApaPaperType, CitationStyle } from '@/lib/citationStyle';
+import { getDocumentFormatProfile, type DocumentFormat } from '@/lib/documentFormat';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { isApaLayoutSuppressed } from '@/lib/formatValidation';
 import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock, stringifySemanticMetadata } from '@/lib/semanticBlockType';
@@ -18,11 +19,12 @@ import {
   resolveReferencePresentationText,
 } from '@/lib/modelPresentation';
 import {
-  PAGE_CONTENT_WIDTH,
+  getPaginationOptions,
   paginateBlocksWithHeights,
   parsePipeTableRows,
   renderTitlePageValue,
 } from './pageHelpers';
+import { renderSrsBlock } from './renderSrsBlock';
 
 interface RenderDocumentBlockArgs {
   block: any;
@@ -33,6 +35,8 @@ interface RenderDocumentBlockArgs {
   figureNum?: number;
   diffPrevText?: string;
   citationStyle?: CitationStyle;
+  /** Structure/presentation format; when omitted it is derived from `citationStyle`. */
+  documentFormat?: DocumentFormat;
   apaPaperType?: ApaPaperType;
 }
 
@@ -231,23 +235,27 @@ export function renderDocumentBlock({
   figureNum,
   diffPrevText,
   citationStyle = 'apa7',
+  documentFormat,
   apaPaperType = 'student',
 }: RenderDocumentBlockArgs): React.ReactNode {
-  const isIeee = citationStyle === 'ieee';
-  const isProfessionalApa = !isIeee && apaPaperType === 'professional';
+  const formatProfile = getDocumentFormatProfile(documentFormat, citationStyle);
+  const isIeee = formatProfile.family === 'ieee-paper';
+  const isSrs = formatProfile.family === 'srs';
+  const isProfessionalApa = formatProfile.family === 'apa' && apaPaperType === 'professional';
+  const paginationOptions = getPaginationOptions(formatProfile.id);
   const presentationContext = resolveDocumentPresentation(allBlocks);
   const declaredFontFamily = presentationContext.typography.fontFamily ?? presentationContext.word.fontFamily;
   const fontFamily = typeof declaredFontFamily === 'string' && declaredFontFamily.trim().length > 0
     ? declaredFontFamily
-    : "'Times New Roman', 'Times', serif";
+    : formatProfile.typography.fontFamily;
   const declaredFontSize = Number(presentationContext.typography.fontSizePt ?? presentationContext.word.fontSizePt);
   const fontSizePt = Number.isFinite(declaredFontSize) && declaredFontSize >= 6 && declaredFontSize <= 72
     ? declaredFontSize
-    : (isIeee ? 10 : 12);
+    : formatProfile.typography.fontSizePt;
   const declaredLineHeight = Number(presentationContext.typography.lineHeight ?? presentationContext.word.lineHeight);
   const lineHeight = Number.isFinite(declaredLineHeight) && declaredLineHeight >= 0.8 && declaredLineHeight <= 4
     ? declaredLineHeight
-    : (isIeee ? 1.2 : 2);
+    : formatProfile.typography.lineHeight;
   const ri = (text: string) =>
     diffPrevText !== undefined ? renderInlineWithDiff(text, diffPrevText) : renderInline(text);
 
@@ -320,6 +328,23 @@ export function renderDocumentBlock({
         ) : null}
       </section>
     );
+  }
+
+  if (isSrs && !isReferenceSemanticBlock(block)) {
+    const srsNode = renderSrsBlock({
+      block,
+      index,
+      allBlocks,
+      blockHeights,
+      tableNum,
+      base,
+      ri,
+      renderInline,
+      presentationContext,
+      geometry: formatProfile.page,
+      pagination: paginationOptions,
+    });
+    if (srsNode !== undefined) return srsNode;
   }
 
   switch (isReferenceSemanticBlock(block) ? 'Reference' : block.type) {
@@ -545,7 +570,7 @@ export function renderDocumentBlock({
         .map((entry, entryIdx) => ({ block: entry, idx: entryIdx, text: getTocEntryText(entry) }))
         .filter(({ block: entry, text: entryText }) => headingTypes.includes(entry?.type) && entryText.trim());
 
-      const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
+      const pages = paginateBlocksWithHeights(allBlocks, blockHeights, paginationOptions);
       const blockToPage: Record<number, number> = {};
       pages.forEach((pageBlocks, pageIndex) => {
         pageBlocks.forEach(pageBlock => {
@@ -643,7 +668,7 @@ export function renderDocumentBlock({
         .map((entry, entryIdx) => ({ block: entry, idx: entryIdx }))
         .filter(({ block: entry }) => entry?.type === 'Figure');
 
-      const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
+      const pages = paginateBlocksWithHeights(allBlocks, blockHeights, paginationOptions);
       const blockToPage: Record<number, number> = {};
       pages.forEach((pageBlocks, pageIndex) => {
         pageBlocks.forEach(pageBlock => {
@@ -736,7 +761,7 @@ export function renderDocumentBlock({
           (entry?.type === 'Paragraph' && parsePipeTableRows(String(entry?.text ?? ''))),
         );
 
-      const pages = paginateBlocksWithHeights(allBlocks, blockHeights);
+      const pages = paginateBlocksWithHeights(allBlocks, blockHeights, paginationOptions);
       const blockToPage: Record<number, number> = {};
       pages.forEach((pageBlocks, pageIndex) => {
         pageBlocks.forEach(pageBlock => {
@@ -1094,10 +1119,11 @@ export function renderDocumentBlock({
       const errorText = String(metadata.error ?? metadata.presentation?.errorText ?? '').trim();
       const isErrorFigure = metadata.src == null && Boolean(errorText);
       const captionPosition = caption.position === 'below' ? 'below' : 'above';
+      const centeredCaptions = isIeee || isSrs;
       const captionNode = (position: 'above' | 'below') => captionPosition === position && (caption.text || caption.title) ? (
         <>
-          {caption.text ? <p style={{ ...base, fontWeight: 'bold', textAlign: isIeee ? 'center' : 'left' }}>{caption.text}</p> : null}
-          {caption.title ? <p style={{ ...base, fontStyle: isIeee ? 'normal' : 'italic', textAlign: isIeee ? 'center' : 'left' }}>{caption.title}</p> : null}
+          {caption.text ? <p style={{ ...base, fontWeight: 'bold', textAlign: centeredCaptions ? 'center' : 'left' }}>{caption.text}</p> : null}
+          {caption.title ? <p style={{ ...base, fontStyle: centeredCaptions ? 'normal' : 'italic', textAlign: centeredCaptions ? 'center' : 'left' }}>{caption.title}</p> : null}
         </>
       ) : null;
       return (
@@ -1107,7 +1133,7 @@ export function renderDocumentBlock({
             <Image
               src={metadata.src}
               alt={alternativeText.description || alternativeText.title || caption.title || ''}
-              width={PAGE_CONTENT_WIDTH}
+              width={formatProfile.page.contentWidthPx}
               height={351}
               unoptimized
               style={{

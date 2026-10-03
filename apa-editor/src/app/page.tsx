@@ -45,7 +45,17 @@ import {
   type ApaPaperType,
   type CitationStyle,
 } from '@/lib/citationStyle';
+import {
+  DEFAULT_DOCUMENT_FORMAT,
+  DOCUMENT_FORMAT_STORAGE_KEY,
+  getCitationStyleForFormat,
+  getDocumentFormatProfile,
+  isSrsFormat,
+  normalizeDocumentFormat,
+  type DocumentFormat,
+} from '@/lib/documentFormat';
 import { normalizeApaLayoutBlocks, validateFormatting, type FormatIssue } from '@/lib/formatValidation';
+import { buildSrsSkeleton } from '@/lib/srsTemplate';
 import {
   DEFAULT_GITHUB_COPILOT_MODEL,
   DEFAULT_GITHUB_COPILOT_REASONING_EFFORT,
@@ -98,11 +108,19 @@ interface Comment {
 function normalizeChatSession(session: ChatSession): ChatSession {
   return {
     ...session,
-    citationStyle: normalizeCitationStyle(session.citationStyle),
+    documentFormat: normalizeDocumentFormat(session.documentFormat, session.citationStyle),
+    citationStyle: getCitationStyleForFormat(session.documentFormat, session.citationStyle),
     apaPaperType: normalizeApaPaperType(session.apaPaperType),
     checkpoints: session.checkpoints?.map(checkpoint => ({
       ...checkpoint,
-      citationStyle: normalizeCitationStyle(checkpoint.citationStyle ?? session.citationStyle),
+      documentFormat: normalizeDocumentFormat(
+        checkpoint.documentFormat ?? session.documentFormat,
+        checkpoint.citationStyle ?? session.citationStyle,
+      ),
+      citationStyle: getCitationStyleForFormat(
+        checkpoint.documentFormat ?? session.documentFormat,
+        checkpoint.citationStyle ?? session.citationStyle,
+      ),
       apaPaperType: normalizeApaPaperType(checkpoint.apaPaperType ?? session.apaPaperType),
     })),
     title: repairVisibleText(session.title),
@@ -120,6 +138,7 @@ interface Checkpoint {
   canvasHistory: CanvasRevision[];
   canvasHistoryIndex: number;
   citationStyle?: CitationStyle;
+  documentFormat?: DocumentFormat;
   apaPaperType?: ApaPaperType;
 }
 
@@ -137,6 +156,7 @@ interface ChatSession {
   comments?: Comment[];
   checkpoints?: Checkpoint[];
   citationStyle?: CitationStyle;
+  documentFormat?: DocumentFormat;
   apaPaperType?: ApaPaperType;
   rawContent?: string;
   favorite?: boolean;
@@ -539,7 +559,10 @@ export default function Home() {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-streaming') !== 'false';
     return true;
   });
-  const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
+  // The format owns structure and presentation; the citation style is always
+  // the one the format declares (the SRS cites with APA 7).
+  const [documentFormat, setDocumentFormat] = useState<DocumentFormat>(DEFAULT_DOCUMENT_FORMAT);
+  const citationStyle = getCitationStyleForFormat(documentFormat);
   const [apaPaperType, setApaPaperType] = useState<ApaPaperType>(DEFAULT_APA_PAPER_TYPE);
   const [autoStructureApplyComments, setAutoStructureApplyComments] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-auto-structure-apply-comments') === 'true';
@@ -625,9 +648,10 @@ export default function Home() {
   const canRedoCanvas = canvasHistoryIndex >= 0 && canvasHistoryIndex < canvasHistory.length - 1;
 
   useEffect(() => {
+    const storedFormat = localStorage.getItem(DOCUMENT_FORMAT_STORAGE_KEY);
     const storedStyle = localStorage.getItem(CITATION_STYLE_STORAGE_KEY);
-    if (storedStyle) {
-      setCitationStyle(normalizeCitationStyle(storedStyle));
+    if (storedFormat || storedStyle) {
+      setDocumentFormat(normalizeDocumentFormat(storedFormat, storedStyle));
     }
     const storedPaperType = localStorage.getItem(APA_PAPER_TYPE_STORAGE_KEY);
     setApaPaperType(normalizeApaPaperType(storedPaperType));
@@ -642,9 +666,9 @@ export default function Home() {
       setFormatIssues([]);
       return;
     }
-    const validation = validateFormatting(result.blocks, { citationStyle, apaPaperType });
+    const validation = validateFormatting(result.blocks, { citationStyle, documentFormat, apaPaperType });
     setFormatIssues(validation.issues);
-  }, [apaPaperType, citationStyle, result]);
+  }, [apaPaperType, citationStyle, documentFormat, result]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -735,6 +759,7 @@ export default function Home() {
       canvasHistory: [...canvasHistoryRef.current],
       canvasHistoryIndex: canvasHistoryIndexRef.current,
       citationStyle,
+      documentFormat,
       apaPaperType,
     }]);
     setChatthread(prev => [...prev, { role: 'assistant', content: '__checkpoint__', checkpoint: { id, label } }]);
@@ -750,7 +775,7 @@ export default function Home() {
     if (!withChanges) {
       syncCanvasHistoryState(cp.canvasHistory, cp.canvasHistoryIndex);
       setComments(cp.comments);
-      setCitationStyle(normalizeCitationStyle(cp.citationStyle));
+      setDocumentFormat(normalizeDocumentFormat(cp.documentFormat, cp.citationStyle));
       setApaPaperType(normalizeApaPaperType(cp.apaPaperType));
     }
     setRestoreDialog(null);
@@ -773,6 +798,7 @@ export default function Home() {
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
+    localStorage.setItem(DOCUMENT_FORMAT_STORAGE_KEY, documentFormat);
     localStorage.setItem(CITATION_STYLE_STORAGE_KEY, citationStyle);
     localStorage.setItem(APA_PAPER_TYPE_STORAGE_KEY, apaPaperType);
     localStorage.setItem('apa-auto-structure-apply-comments', autoStructureApplyComments ? 'true' : 'false');
@@ -1260,6 +1286,7 @@ export default function Home() {
         comments,
         checkpoints: pruneCheckpoints(checkpoints, chatThread),
         citationStyle,
+        documentFormat,
         apaPaperType,
         rawContent: content,
         favorite: existing?.favorite,
@@ -1282,7 +1309,7 @@ export default function Home() {
       }
       return updated;
     });
-  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, citationStyle, apaPaperType, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, citationStyle, documentFormat, apaPaperType, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
 
   // Ctrl+S / Cmd+S • guardar inmediatamente sin esperar el debounce
   useEffect(() => {
@@ -1391,7 +1418,7 @@ export default function Home() {
     setChatthread(full.chatThread ?? []);
     setClaudeCodeSessionId(full.claudeCodeSessionId);
     setCodexSessionId(full.codexSessionId);
-    setCitationStyle(normalizeCitationStyle(full.citationStyle));
+    setDocumentFormat(normalizeDocumentFormat(full.documentFormat, full.citationStyle));
     setApaPaperType(normalizeApaPaperType(full.apaPaperType));
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
@@ -1488,7 +1515,9 @@ export default function Home() {
   const handleSolveComment = (comment: Comment) => {
     solvingCommentRef.current = comment;
     relatedCommentsCacheRef.current = findRelatedComments(comment, comments) as Comment[];
-    const promptMsg = `Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". •Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`;
+    const promptMsg = isSrsFormat(documentFormat)
+      ? `Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo respetando la estructura de la SRS (IEEE 830) y las citas APA 7?`
+      : `Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". •Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`;
     chatInputAreaRef.current?.setValue(promptMsg);
     setCanvasSelection({
       blockIndices: comment.blockIndices,
@@ -1543,6 +1572,8 @@ export default function Home() {
 
       const data = await response.json();
       setContent(data.text);
+      // A Word file exported from this app may carry its document format (the SRS).
+      if (data.documentFormat) setDocumentFormat(normalizeDocumentFormat(data.documentFormat));
       const importedComments: Comment[] = data.comments && Array.isArray(data.comments)
         ? data.comments.map((c: any, idx: number) => ({
           id: c.id || String(idx),
@@ -1638,6 +1669,7 @@ export default function Home() {
           // IDs, comments, sourceIds and presentation metadata verbatim.
           blocks: currentBlocks.length > 0 ? currentBlocks : undefined,
           citationStyle,
+          documentFormat,
           apaPaperType,
           provider: aiProvider,
           apiKey: getEffectiveApiKeyForRequest(),
@@ -2000,6 +2032,7 @@ ${baseMsg}` : ''}`
         body: JSON.stringify({
           blocks: result?.blocks ?? [],
           citationStyle,
+          documentFormat,
           message: userMsg,
           history: chatThread.map(m => ({ role: m.role, content: m.content })),
           provider: aiProvider,
@@ -2702,6 +2735,8 @@ ${baseMsg}` : ''}`
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: currentValue,
+          documentFormat,
+          citationStyle,
           history: chatThread.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '' })),
           provider: aiProvider,
           apiKey: aiProvider === 'gemini-api' ? apiKeyInput : aiProvider === 'zai' ? zaiApiKeyInput : aiProvider === 'deepseek' ? deepseekApiKeyInput : undefined,
@@ -2742,7 +2777,7 @@ ${baseMsg}` : ''}`
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle, apaPaperType }),
+        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle, documentFormat, apaPaperType }),
       });
 
       if (!response.ok) throw new Error('Error generating DOCX');
@@ -2760,7 +2795,7 @@ ${baseMsg}` : ''}`
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Documento_${getCitationStyleProfile(citationStyle).fileSuffix}_Estructurado.docx`;
+      a.download = `Documento_${getDocumentFormatProfile(documentFormat).fileSuffix}_Estructurado.docx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -2768,6 +2803,12 @@ ${baseMsg}` : ''}`
       console.error(error);
       alert('Error al generar el archivo DOCX.');
     }
+  };
+
+  // Deterministic starting point for an SRS: the complete template, no AI call.
+  const handleCreateSrsTemplate = () => {
+    if (result?.blocks?.length) return;
+    resetCanvasHistory(buildSrsSkeleton(), [], 'auto-structure', 'Plantilla IEEE 830 (SRS)');
   };
 
   const renderBlock = (
@@ -2784,6 +2825,7 @@ ${baseMsg}` : ''}`
       figureNum,
       diffPrevText,
       citationStyle,
+      documentFormat,
       apaPaperType,
       allBlocks: result?.blocks ?? [],
       blockHeights,
@@ -2810,6 +2852,8 @@ ${baseMsg}` : ''}`
       ? 'Ya hay un token de GitHub cargado en la configuración. Puedes usar Copilot sin repetir el login.'
       : 'Obtiene un token OAuth compatible con el exchange de Copilot sin usar un PAT.';
   const citationStyleProfile = getCitationStyleProfile(citationStyle);
+  const documentFormatProfile = getDocumentFormatProfile(documentFormat);
+  const isSrsDocument = isSrsFormat(documentFormat);
   const referenceWarningBlocks = (result?.blocks ?? []).flatMap((block, index) => {
     if (!isReferenceSemanticBlock(block) || !block.metadata) return [];
     const warnings = getReferenceCanvasWarnings({ ...block.metadata, text: block.text }, citationStyle);
@@ -2821,9 +2865,13 @@ ${baseMsg}` : ''}`
   const pendingCommentsCount = pendingComments.length;
   const selectedPendingCommentIndex = pendingComments.findIndex(comment => comment.id === selectedCommentId);
   const hasDocumentContext = Boolean(result?.blocks?.length || content.trim());
-  const emptyChatIntro = hasDocumentContext
-    ? `Puedo auditar ${citationStyleProfile.label}, depurar referencias y corregir problemas concretos sin rehacer todo el documento.`
-    : `Puedo ayudarte a arrancar un trabajo ${citationStyleProfile.label} desde cero con una estructura mas util que un prompt generico.`;
+  const emptyChatIntro = isSrsDocument
+    ? (hasDocumentContext
+      ? 'Puedo auditar la SRS (estructura, calidad y trazabilidad de requisitos), completar secciones pendientes y revisar citas APA 7 sin rehacer todo el documento.'
+      : 'Puedo ayudarte a arrancar una especificación de requisitos IEEE 830 a partir de la plantilla completa, sin inventar requisitos ni datos.')
+    : hasDocumentContext
+      ? `Puedo auditar ${citationStyleProfile.label}, depurar referencias y corregir problemas concretos sin rehacer todo el documento.`
+      : `Puedo ayudarte a arrancar un trabajo ${citationStyleProfile.label} desde cero con una estructura mas util que un prompt generico.`;
   const formatConversionSuggestion = citationStyle === 'apa7'
     ? {
       title: 'Convertir a IEEE',
@@ -2835,7 +2883,69 @@ ${baseMsg}` : ''}`
       description: 'Vuelve de citas [n] a autor-fecha y normaliza la lista de referencias.',
       prompt: 'Convierte el documento actual de IEEE a APA 7. Cambia las citas numericas [n] a citas autor-fecha APA 7, normaliza la lista final con un encabezado bibliográfico explícitamente declarado (type:"ReferenceHeading"/metadata.role:"reference-heading"), corrige puntuacion/capitalizacion/metadatos de referencias y aplica los cambios directamente sobre el documento.',
     };
-  const emptyChatSuggestions = hasDocumentContext
+  const hasSrsStructure = (result?.blocks ?? []).some(block => typeof block?.metadata?.srsSection === 'string');
+  const srsChatSuggestions = hasDocumentContext
+    ? [
+      hasSrsStructure
+        ? {
+          title: 'Completar secciones pendientes',
+          description: 'Rellena los marcadores [Completar] con la información disponible.',
+          prompt: 'Revisa la SRS actual y completa solo las secciones que tienen marcadores [Completar] y para las que ya existe información en el documento o en esta conversación. Usa numeración automática (sin números en los títulos), no inventes requisitos ni datos y deja pendiente lo que falte.',
+        }
+        : {
+          title: 'Reestructurar como SRS',
+          description: 'Reorganiza el contenido actual en la plantilla IEEE 830 sin perder información.',
+          prompt: 'Reestructura el documento actual como una especificación de requisitos de software IEEE 830 con la plantilla completa (portada, ficha del documento, contenido, secciones 1 a 5), conservando el contenido válido, sin inventar requisitos ni datos y marcando las secciones sin información.',
+        },
+      {
+        title: 'Auditar la SRS',
+        description: 'Revisa estructura, calidad de requisitos y consistencia.',
+        prompt: 'Audita la SRS actual frente a la plantilla IEEE 830: secciones faltantes o fuera de orden, requisitos sin identificador, ambiguos o no verificables, duplicados y conflictos. Propón correcciones concretas sin reescribir todo el texto.',
+      },
+      {
+        title: 'Revisar trazabilidad',
+        description: 'Cruza objetivos, requisitos, casos de uso y pruebas.',
+        prompt: 'Revisa la trazabilidad de la SRS: relaciona objetivos, requisitos funcionales y no funcionales, casos de uso y criterios de aceptación, e identifica requisitos huérfanos, referencias a requisitos inexistentes y prioridades inconsistentes.',
+      },
+      {
+        title: 'Citas y referencias APA 7',
+        description: 'Cruza las citas del texto con la lista de referencias.',
+        prompt: 'Revisa si las citas del texto coinciden con la lista de referencias en APA 7. Identifica citas huérfanas, autores inconsistentes y años que no cuadran, y propón la corrección exacta sin tocar los identificadores de requisitos.',
+      },
+      {
+        title: 'Resolver comentarios',
+        description: 'Convierte observaciones del documento en cambios editables y concretos.',
+        prompt: 'Revisa los comentarios pendientes del documento y propon cambios puntuales para resolverlos manteniendo la estructura de la SRS.',
+      },
+    ]
+    : [
+      {
+        title: 'Crear plantilla SRS',
+        description: 'Parte de la plantilla IEEE 830 completa (portada, ficha, contenido y secciones 1 a 5).',
+        prompt: 'Crea una especificación de requisitos de software IEEE 830 con la plantilla completa y rellena solo las secciones para las que ya tengas información; deja el resto marcado como pendiente sin inventar requisitos ni datos.',
+      },
+      {
+        title: 'Definir alcance y usuarios',
+        description: 'Redacta propósito, alcance y características de los usuarios.',
+        prompt: 'Ayúdame a redactar el propósito, el alcance del producto y las características de los usuarios de la SRS a partir de lo que te cuente del proyecto, sin inventar datos.',
+      },
+      {
+        title: 'Redactar requisitos funcionales',
+        description: 'Requisitos verificables con identificador, prioridad y fuente.',
+        prompt: 'Ayúdame a redactar requisitos funcionales verificables (identificador RF-xx, nombre, tipo, fuente, prioridad y descripción con criterio de aceptación) a partir de mis ideas, usando la tabla de requisito de la plantilla.',
+      },
+      {
+        title: 'Requisitos no funcionales',
+        description: 'Rendimiento, seguridad, fiabilidad, disponibilidad y más, con valores medibles.',
+        prompt: 'Ayúdame a redactar los requisitos no funcionales de la SRS (rendimiento, seguridad, fiabilidad, disponibilidad, mantenibilidad, portabilidad) con valores medibles, marcando como pendiente lo que no pueda definirse todavía.',
+      },
+      {
+        title: 'Diseño del proyecto',
+        description: 'Diseño dinámico, estático y GUI.',
+        prompt: 'Ayúdame a describir el diseño del proyecto de la SRS: diseño dinámico (casos de uso, secuencia), estático (modelo de datos, clases, componentes) y de interfaz (GUI), indicando qué diagramas hacen falta.',
+      },
+    ];
+  const standardChatSuggestions = hasDocumentContext
     ? [
       formatConversionSuggestion,
       {
@@ -2893,6 +3003,7 @@ ${baseMsg}` : ''}`
         prompt: 'Ayudame a diseñar una seccion de metodologia coherente con mi tema, incluyendo enfoque, tipo de estudio, muestra, instrumentos, procedimiento y consideraciones eticas.',
       },
     ];
+  const emptyChatSuggestions = isSrsDocument ? srsChatSuggestions : standardChatSuggestions;
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
@@ -2912,8 +3023,8 @@ ${baseMsg}` : ''}`
         apiKeySaved={apiKeySaved}
         aiProvider={aiProvider}
         setAiProvider={setAiProvider}
-        citationStyle={citationStyle}
-        setCitationStyle={setCitationStyle}
+        documentFormat={documentFormat}
+        setDocumentFormat={setDocumentFormat}
         apaPaperType={apaPaperType}
         setApaPaperType={setApaPaperType}
         settingsSectionsOpen={settingsSectionsOpen}
@@ -3239,7 +3350,7 @@ ${baseMsg}` : ''}`
 
           {/* Barra superior con título y botón de exportar */}
           <CanvasToolbar
-            citationStyleLabel={citationStyleProfile.label}
+            citationStyleLabel={documentFormatProfile.label}
             citationStyleShortLabel={citationStyleProfile.shortLabel}
             blockCount={result?.blocks?.length ?? 0}
             commentCount={comments.length}
@@ -3256,7 +3367,7 @@ ${baseMsg}` : ''}`
           {formatIssues.length > 0 && (
             <details className="mb-4 w-full max-w-204 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-amber-900 shadow-sm">
               <summary className="cursor-pointer text-sm font-semibold">
-                {formatIssues.length} advertencia{formatIssues.length === 1 ? '' : 's'} de conformidad {citationStyleProfile.label}
+                {formatIssues.length} advertencia{formatIssues.length === 1 ? '' : 's'} de conformidad {documentFormatProfile.label}
               </summary>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-xs">
                 {formatIssues.slice(0, 12).map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.message}</li>)}
@@ -3301,8 +3412,10 @@ ${baseMsg}` : ''}`
             focusedReferenceWarningBlockIndex={focusedReferenceWarningBlockIndex}
             changedBlockTexts={changedBlockTexts}
             autoResolvedIds={autoResolvedIds}
-            citationStyleLabel={citationStyleProfile.label}
+            citationStyleLabel={documentFormatProfile.label}
+            format={documentFormat}
             apaPaperType={apaPaperType}
+            onCreateTemplate={isSrsDocument ? handleCreateSrsTemplate : undefined}
             renderBlock={renderBlock}
             onSelectComment={handleSelectComment}
             onSolveComment={handleSolveComment}

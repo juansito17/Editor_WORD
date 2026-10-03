@@ -1,7 +1,6 @@
 import { createProvider } from '@/lib/llm';
 import type { LLMMessage, LLMProvider } from '@/lib/llm';
-import { findSkill } from '@/lib/skills';
-import { buildMainEditorPrompt, selectPromptVariant, type EditScope, type SectionInfo } from '@/lib/prompts';
+import { buildMainEditorPrompt, getMainSystemPrompt, selectPromptVariant, type EditScope, type SectionInfo } from '@/lib/prompts';
 import type { ProviderGenerationConfig } from './providerGeneration';
 import { toCreateProviderConfig } from './providerGeneration';
 import { toToolProviderInput } from './providerGeneration';
@@ -9,7 +8,8 @@ import { getAvailableToolDeclarations, type ToolDeclaration } from './plannerToo
 import { createSingleLoopToolDispatcher } from './singleLoopToolHandlers';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { ThinkingChain } from '@/lib/thinkingChain';
-import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
+import { type CitationStyle } from '@/lib/citationStyle';
+import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
 import { getProviderCapabilities } from '@/lib/llm/capabilities';
 
 export const SINGLE_LOOP_NATIVE_PROVIDERS = new Set(['gemini-api', 'gemini-cli', 'github-copilot', 'deepseek', 'openai-codex']);
@@ -30,6 +30,7 @@ const REVIEW_ONLY_BLOCKED_TOOL_NAMES = new Set([
     'correct_references',
     'fix_merged_words',
     'find_unused_references',
+    'insert_srs_template',
 ]);
 
 const THINKING_BUDGET_MAP: Record<string, number> = {
@@ -60,6 +61,7 @@ export function buildSingleLoopInitialPrompt(params: {
     reviewOnly: boolean;
     planOnly: boolean;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): string {
     return buildMainEditorPrompt({
         webContext: '',
@@ -76,7 +78,8 @@ export function buildSingleLoopInitialPrompt(params: {
         editScope: params.editScope,
         blocksJson: params.sectionInfo ? JSON.stringify(params.sectionInfo.section) : null,
         blocks: params.blocks ?? undefined,
-        agentRole: 'writer',
+        // The SRS has its own profile: the generic "writer" profile forbids adding structure.
+        agentRole: isSrsFormat(normalizeDocumentFormat(params.documentFormat, params.citationStyle)) ? 'Especialista_IEEE830' : 'writer',
         selectionContext: params.selectionContext,
         commentContext: '',
         focalIndices: params.focalIndices,
@@ -88,6 +91,7 @@ export function buildSingleLoopInitialPrompt(params: {
         reviewOnly: params.reviewOnly,
         planOnly: params.planOnly,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
     });
 }
 
@@ -110,6 +114,7 @@ export function buildSingleLoopRuntime(params: {
     complexity: string;
     providerGenerationConfig: ProviderGenerationConfig;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): {
     loopMode: 'native' | 'text';
     allToolDeclarations: ToolDeclaration[];
@@ -125,6 +130,8 @@ export function buildSingleLoopRuntime(params: {
         codexManagedWebSearchEnabled: Boolean(params.codexManagedWebSearchEnabled),
         sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
+        includeSrsTemplateTool: true,
     }).filter(tool => {
         if (!params.reviewOnly) return true;
         return !REVIEW_ONLY_BLOCKED_TOOL_NAMES.has(tool.name);
@@ -140,11 +147,7 @@ export function buildSingleLoopRuntime(params: {
         { role: 'user' as const, content: initialPrompt },
     ];
 
-    const styleProfile = getCitationStyleProfile(params.citationStyle);
-    const systemPrompt = params.citationStyle === 'ieee'
-        ? `Eres un editor asistente experto en ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. ${styleProfile.promptRules}`
-        : (findSkill('main_editor')?.body
-            ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema.');
+    const systemPrompt = getMainSystemPrompt(params.citationStyle, params.documentFormat);
     const llmProviderForLoop = createProvider(toCreateProviderConfig(params.providerGenerationConfig));
     const thinkingBudgetForLoop = THINKING_BUDGET_MAP[params.complexity] ?? 4096;
 
@@ -174,6 +177,7 @@ export function buildSingleLoopToolDispatcher(params: {
     disableEnrichment: boolean;
     referenceContentContext: string;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
     webSearchPrimaryModel?: WebSearchModelId;
     executeTool: (
         call: any,
@@ -212,6 +216,7 @@ export function buildSingleLoopToolDispatcher(params: {
         disableEnrichment: params.disableEnrichment,
         referenceContentContext: params.referenceContentContext,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
         webSearchPrimaryModel: params.webSearchPrimaryModel,
         delegate: (call, currentBlocks, model) => params.executeTool(
             call,
@@ -230,6 +235,7 @@ export function buildSingleLoopToolDispatcher(params: {
                 webSearchBackend: (params.webSearchBackend as string) || 'auto',
                 zaiApiKey: typeof params.bodyApiKey === 'string' ? params.bodyApiKey : undefined,
                 citationStyle: params.citationStyle,
+                documentFormat: params.documentFormat,
             },
         ),
         warn: params.warn,

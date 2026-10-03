@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { AiProviderId } from '@/lib/llm';
 import { normalizeSpacing } from '@/lib/normalizeSpacing';
+import { isSrsFormat, normalizeDocumentFormat } from '@/lib/documentFormat';
 
 export async function POST(req: Request) {
     try {
@@ -28,7 +29,10 @@ export async function POST(req: Request) {
             ollamaBaseUrl,
             ollamaModelId,
             deepseekModel,
+            documentFormat: rawDocumentFormat,
+            citationStyle: rawCitationStyle,
         } = body;
+        const isSrs = isSrsFormat(normalizeDocumentFormat(rawDocumentFormat, rawCitationStyle));
 
         if (!prompt) {
             return NextResponse.json({ error: 'Prompt is required' }, { status: 400 });
@@ -58,7 +62,7 @@ export async function POST(req: Request) {
             deepseekModel,
         });
 
-        const systemPrompt = `Eres un experto en ingeniería de prompts. Tu única tarea es mejorar el prompt proporcionado por el usuario para que un LLM estructurado (editor académico de documentos APA 7) lo entienda a la perfección y no cometa errores.
+        const systemPrompt = `Eres un experto en ingeniería de prompts. Tu única tarea es mejorar el prompt proporcionado por el usuario para que un LLM estructurado (${isSrs ? 'editor de especificaciones de requisitos de software IEEE 830 con citas APA 7' : 'editor académico de documentos APA 7'}) lo entienda a la perfección y no cometa errores.
 El prompt original es una instrucción que el usuario le quiere dar a un editor de documentos autónomo.
 Reglas para la mejora:
 1. Sé extremadamente literal y específico.

@@ -1,6 +1,7 @@
 import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 import type { EditScope, SectionInfo, AgentRole } from '@/lib/prompts';
 import type { CitationStyle } from '@/lib/citationStyle';
+import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
 import { buildCommentResolutionContext } from './routeHttpUtils';
 import { buildCumulativePlannerOpsExplanation } from './plannerRuntimeUtils';
 import { prepareLegacyPostLoopState } from './legacyPostLoopPreparation';
@@ -66,6 +67,7 @@ export async function runLegacyAfterLoopResponse(params: {
     streaming: boolean;
     jsonrepair: any;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
 }): Promise<'returned' | 'completed'> {
     const postLoopState = await prepareLegacyPostLoopState({
         disableEnrichment: params.disableEnrichment,
@@ -94,6 +96,7 @@ export async function runLegacyAfterLoopResponse(params: {
         parentheticalCitationResult: params.parentheticalCitationResult,
         furSummary: params.furSummary,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
         info: params.info,
         warn: params.warn,
     });
@@ -131,7 +134,8 @@ export async function runLegacyAfterLoopResponse(params: {
         return 'returned';
     }
 
-    const agentRole: AgentRole = 'writer';
+    // The SRS has its own profile; the generic "writer" profile forbids adding structure.
+    const agentRole: AgentRole = isSrsFormat(normalizeDocumentFormat(params.documentFormat, params.citationStyle)) ? 'Especialista_IEEE830' : 'writer';
     const commentContext = buildCommentResolutionContext(params.solvingComment as any, (params.relatedComments ?? []) as any);
     const finalGenerationResult = await runLegacyFinalGeneration({
         hasDocument: params.hasDocument,
@@ -181,6 +185,7 @@ export async function runLegacyAfterLoopResponse(params: {
         streaming: params.streaming,
         jsonrepair: params.jsonrepair,
         citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
         chain: params.chain,
         send: params.send,
         info: params.info,

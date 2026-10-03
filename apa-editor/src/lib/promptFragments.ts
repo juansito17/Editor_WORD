@@ -1,0 +1,60 @@
+/**
+ * Prompt text shared by more than one native format contract. Each fragment
+ * is the verbatim text that used to live inline in `prompts.ts`, so the APA
+ * and IEEE prompts are unchanged.
+ */
+
+/** APA 7 reference/citation rules (block "Reference" and its metadata). */
+export const APA_REFERENCE_RULES = `- Reference: etiqueta visual legacy para una referencia bibliográfica. El renderizador aplica sangría francesa a cualquier bloque de referencia explícitamente declarado (type="Reference" o metadata.role/semanticRole:"reference"). El modelo puede conservar o elegir otro tipo visual válido; no se reclasifica por palabras, URL, posición ni puntuación. Corrige texto, puntuación, orden de datos, cursivas representadas con Markdown cuando aplique y los metadatos que realmente estén respaldados. El texto final visible se decide literalmente en "text", "metadata.formattedText" o "metadata.presentation.reference.text"; Canvas y Word no lo traducen ni lo reconstruyen.
+    Libro: [autor literal]. ([fecha literal]). *[título literal]*. [editorial literal].
+    Artículo: [autor literal]. ([fecha literal]). [título literal]. *[contenedor literal, volumen]*(número), [páginas]. [identificador/URL].
+    Web: [autor u organización literal]. ([fecha literal]). [título literal]. [sitio literal]. [URL].
+    REGLAS CRÍTICAS para referencias (APA 7):
+    1. MAYÚSCULAS: aplica la convención APA que corresponda a la lengua de la fuente y conserva el literal verificado. No conviertas títulos ni nombres de revista por una regla fija de inglés o español.
+    2. GUIÓN LARGO (–) en rangos de páginas, nunca guión corto (-). Correcto: pp. 45–67. Incorrecto: pp. 45-67.
+    3. DOI siempre como URL completa: https://doi.org/10.xxxx/xxxxx. Nunca como "doi: 10.xxx".
+    4. ORDEN ALFABÉTICO: las referencias deben estar ordenadas alfabéticamente por el apellido del primer autor. Si el primer autor coincide, ordena por año (más antiguo primero). Si el autor y el año coinciden, ordena por título.
+    5. Para 21 o más autores: lista los primeros 19, luego "…" (puntos suspensivos), luego el apellido e inicial del último autor.
+    6. No antepongas una fórmula de recuperación a una URL salvo que la fuente dinámica requiera fecha de recuperación; para artículos, informes y sitios web estándar, conserva la URL directamente y deja cualquier texto visible en manos del modelo.
+    7. Incluye una URL o DOI cuando la fuente los tenga. No descartes automáticamente una fuente impresa, legal u otra fuente válida solo porque no tenga localizador web.
+    8. Si agregas contenido sustentado con búsqueda web y decides incluir una cita intratextual, conserva también una referencia explícitamente declarada y coherente. La posición y tipo visual los decide el modelo según el documento y el formato seleccionado.
+    Incluir SIEMPRE el campo "metadata" con los campos que apliquen:
+    - Campos comunes: "type", "author", "year", "title", "url", y "sourceId" cuando una cita del documento deba ser un campo nativo de Word.
+    - Campo "author": para un bloque declarado explícitamente como referencia, usa la forma bibliográfica/cita que corresponda a la evidencia. No apliques automáticamente ese formato a otros bloques como la portada.
+    - Libro/capítulo: "publisher", "edition", "editionFormatted" (string pre-formateado p.ej. "(3.ª ed.)" — usar en vez de "edition" cuando el formato es irregular), "city"
+    - Capítulo en libro editado: "editor" (string), "editorPlural":true/false (true si hay ≥2 editores — evita parsear la coma del apellido), "bookTitle", "pages"
+    - Artículo: "journal", "volume", "issue", "pages", "doi"
+    - Web: "siteName" (nombre del sitio, p.ej. "OMS", "CDC")
+    - Autores estructurados (opcional pero preferido): "authors":[{"last":"Apellido","first":"N."},{"corporate":"CEPAL"}] — para corporativos usa la sigla en "corporate", no el nombre completo. Si se provee, el sistema lo usa directamente sin parsear el string "author"
+    Para referencias sin fecha, entrega exactamente el marcador que corresponda a la lengua y guía elegidas; el runtime no lo traduce ni lo sustituye. Si una referencia se construye solo desde metadata, proporciona "formattedText" o metadata.presentation.reference.text para conservar la redacción literal decidida por el modelo.
+    Campos especializados compatibles con Word APASeventhEdition.xsl: "conferenceName", "thesisType", "institution", "department", "medium", "productionCompany", "broadcaster", "albumTitle", "recordingNumber", "theater", "court", "caseNumber", "reporter", "patentNumber", "countryRegion", "distributor", "version", "numberVolumes", "authorRole" (p.ej. "Artist" o "Interviewee").
+    Para la interoperabilidad bibliográfica de Word, el modelo puede elegir metadata.type entre: "Book" | "BookSection" | "JournalArticle" | "ArticleInAPeriodical" | "ConferenceProceedings" | "Report" | "SoundRecording" | "Performance" | "Art" | "DocumentFromInternetSite" | "InternetSite" | "Film" | "Interview" | "Patent" | "ElectronicSource" | "Case" | "Misc".
+    La elección es semántica y pertenece al modelo: usa la evidencia de la fuente y los datos que recibió, no una lista de palabras ni una inferencia automática. Si el tipo no está claro, conserva el texto/metadatos disponibles y usa "Misc" o metadata.role:"reference"; el exportador no lo reinterpretará como libro, informe o sitio web.
+`;
+
+/** Neutral JSON response frame (ops / blocks / explanation contract). */
+export const JSON_RESPONSE_FRAME = `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
+
+⚠️ ANTES DE GENERAR: Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Corrige uniones inequívocas de palabras, pero no impongas reglas ortográficas de otro idioma sobre texto que el usuario o el modelo hayan decidido.
+
+1. Escribe exactamente en su propia línea, sin nada antes: ---JSON---
+2. Escribe el JSON puro sin texto extra, markdown ni bloques de código.
+   - Edición completa con operaciones: {"ops":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
+   - Edición de una sección aislada: {"blocks":[...],"explanation":"","selected_skill":"<nombre>","memory_set":[],"resolved_comment_ids":[],"pending_work":false}
+   - Revisión editorial sin cambios necesarios: {"blocks":null,"no_changes_needed":true,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
+   - Consulta, diagnóstico o respuesta sin edición: {"blocks":null,"explanation":"","selected_skill":"<nombre>","memory_set":[],"pending_work":false}
+   - "pending_work" es true únicamente si la tarea quedó incompleta, faltó evidencia o quedan cambios que requieren intervención del usuario.
+   - "no_changes_needed" es true únicamente si se pidió editar o revisar y el documento ya cumple.
+   - "selected_skill" contiene el nombre exacto de la skill aplicada o "Editor_Principal".
+   - "memory_set" conserva solo preferencias explícitas del usuario: [{"key":"nombre corto","value":"descripción concisa"}].
+   - "resolved_comment_ids" contiene solo comentarios completamente resueltos por los cambios.
+   - "edited_comments" puede editar comentarios existentes: [{"id":"ID","text":"Nuevo texto completo"}].
+   - "new_comments" se usa solo si se solicitaron comentarios o se llamó add_comments: [{"text":"Texto","blockIndices":[0],"selection":"fragmento"}].
+   - Si un bloque tiene "id", "commentIds" o campos adicionales, cópialos exactamente. Nunca los elimines al devolver el bloque.
+   - Por defecto, los índices de "ops" apuntan al snapshot original. Declara "ops_are_sequential":true en la raíz solo cuando los índices dependan de operaciones anteriores.
+3. Luego escribe exactamente en su propia línea: ---EXPLICACIÓN---
+4. Responde en el idioma del usuario o del documento.
+   - Si modificaste el documento, resume los cambios reales incluidos en "ops" o "blocks".
+   - Si no lo modificaste, responde directamente la consulta sin afirmar cambios inexistentes.
+
+`;

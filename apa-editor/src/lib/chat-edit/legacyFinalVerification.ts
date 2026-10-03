@@ -14,6 +14,7 @@ export async function emitLegacyFinalVerification(params: {
     effectiveMessage: string;
     callModelForSummary: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string>;
     send: (data: object) => Promise<void>;
+    documentFormat?: unknown;
 }): Promise<void> {
     const originalBlocks = params.originalBlocks ?? [];
     const ops = Array.isArray(params.parsedOps) ? params.parsedOps : null;
@@ -26,6 +27,7 @@ export async function emitLegacyFinalVerification(params: {
             params.finalBlocks,
             params.editScope,
             ops,
+            { documentFormat: params.documentFormat },
         );
 
         const verifyStep = addStep(params.chain, {
@@ -48,6 +50,7 @@ export async function emitLegacyFinalVerification(params: {
             editScope: params.editScope,
             opCount,
             callModel: params.callModelForSummary,
+            documentFormat: params.documentFormat,
         }).then(result => {
             if (!result.passed && result.issues.length > 0) {
                 params.send({ verification_ai: result }).catch(() => { });

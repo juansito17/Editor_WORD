@@ -2,6 +2,7 @@ import { warn } from '@/lib/logger';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { WebSearchBackend } from '@/lib/searchService';
 import type { CitationStyle } from '@/lib/citationStyle';
+import type { DocumentFormat } from '@/lib/documentFormat';
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { ProviderGenerationConfig } from '@/lib/chat-edit/providerGeneration';
 import { toCreateProviderConfig } from '@/lib/chat-edit/providerGeneration';
@@ -24,7 +25,7 @@ export async function executeTool(
     docTitle: string = '',
     chain?: ThinkingChain,
     disableEnrichment: boolean = false,
-    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean; citationStyle?: CitationStyle; providerGenerationConfig?: ProviderGenerationConfig },
+    runtimeOptions?: { provider?: string; codexManagedWebSearchEnabled?: boolean; sessionId?: string; webSearchBackend?: WebSearchBackend; zaiApiKey?: string; aiProviderIsZai?: boolean; citationStyle?: CitationStyle; documentFormat?: DocumentFormat; providerGenerationConfig?: ProviderGenerationConfig },
 ): Promise<string> {
     if (call.name === 'grep_search') {
         return runGrepSearchTool(call, blocks);
@@ -59,7 +60,7 @@ export async function executeTool(
     }
 
     if (call.name === 'plan_long_form_writing') {
-        return runPlanLongFormWritingTool(call, send);
+        return runPlanLongFormWritingTool(call, send, runtimeOptions?.documentFormat);
     }
 
     if (call.name === 'list_document_versions') {
@@ -79,7 +80,7 @@ export async function executeTool(
     }
 
     if (call.name === 'read_blocks') {
-        return runReadBlocksTool(call, blocks, sanitizeBlockSrcsForAI);
+        return runReadBlocksTool(call, blocks, sanitizeBlockSrcsForAI, runtimeOptions?.documentFormat);
     }
 
     if (call.name === 'web_fetch') {
@@ -91,7 +92,7 @@ export async function executeTool(
     }
 
     if (call.name === 'get_document_stats') {
-        return runGetDocumentStatsTool(blocks);
+        return runGetDocumentStatsTool(blocks, runtimeOptions?.documentFormat);
     }
 
     if (call.name === 'add_comments') {

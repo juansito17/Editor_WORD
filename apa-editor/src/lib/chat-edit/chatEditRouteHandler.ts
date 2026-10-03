@@ -64,6 +64,7 @@ export async function createChatEditResponse(req: Request) {
         chatMode,
         approvedPlan,
         citationStyle,
+        documentFormat,
     } = request;
 
     if (!message && !(Array.isArray(chatImages) && chatImages.length)) {
@@ -176,6 +177,7 @@ export async function createChatEditResponse(req: Request) {
                         complexity,
                         providerGenerationConfig,
                         citationStyle,
+                        documentFormat,
                         bodyApiKey: bodyApiKey as string | undefined,
                         send,
                         disableEnrichment,
@@ -222,6 +224,7 @@ export async function createChatEditResponse(req: Request) {
                 disableEnrichment,
                 loadedSkills,
                 citationStyle,
+                documentFormat,
                 sessionId: typeof sessionId === 'string' ? sessionId : undefined,
                 recentHistory: recentHistory.map((m: any) => ({ role: m.role, content: m.content })),
                 intentMessage,
@@ -364,6 +367,7 @@ export async function createChatEditResponse(req: Request) {
                 streaming,
                 jsonrepair,
                 citationStyle,
+                documentFormat,
             });
             if (legacyResponseResult === 'returned') {
                 return;

@@ -24,6 +24,7 @@ import { runCitationAuditWithAi, runCitationCorrectionWithAi } from '@/lib/citat
 import { runReferenceCorrectionWithAi } from '@/lib/referenceAiTools';
 import { getSkillComplexity } from '@/lib/taskClassifier';
 import type { CitationStyle } from '@/lib/citationStyle';
+import type { DocumentFormat } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 
 export async function runLegacyMultiStageLoop(params: {
@@ -38,6 +39,7 @@ export async function runLegacyMultiStageLoop(params: {
     effectiveApiKey?: string;
     bodyApiKey?: string;
     citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
     memoryContext: string;
     docHeadings: string[];
     blocks: any[] | null | undefined;
@@ -173,6 +175,7 @@ export async function runLegacyMultiStageLoop(params: {
             effectiveApiKey: params.effectiveApiKey,
             bodyApiKey: params.bodyApiKey,
             citationStyle: params.citationStyle,
+            documentFormat: params.documentFormat,
             memoryContext: params.memoryContext,
             docHeadings: params.docHeadings,
             blockCount: blocks?.length,
@@ -395,6 +398,7 @@ export async function runLegacyMultiStageLoop(params: {
                     webSearchBackend: params.webSearchBackend,
                     zaiApiKey: params.bodyApiKey,
                     citationStyle: params.citationStyle,
+                    documentFormat: params.documentFormat,
                     providerGenerationConfig: params.providerGenerationConfig,
                 },
             ),

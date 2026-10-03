@@ -1,4 +1,5 @@
-import { normalizeCitationStyle, type CitationStyle } from '@/lib/citationStyle';
+import { type CitationStyle } from '@/lib/citationStyle';
+import { resolveFormatSelection, type DocumentFormat } from '@/lib/documentFormat';
 import { resolveCodexToken, resolveGithubToken } from './requestContextUtils';
 
 export async function parseChatEditRequest(req: Request): Promise<{
@@ -45,6 +46,7 @@ export async function parseChatEditRequest(req: Request): Promise<{
     chatMode: any;
     approvedPlan: any;
     citationStyle: CitationStyle;
+    documentFormat: DocumentFormat;
 }> {
     const body = await req.json();
     const {
@@ -89,8 +91,13 @@ export async function parseChatEditRequest(req: Request): Promise<{
         chatMode,
         approvedPlan,
         citationStyle: rawCitationStyle,
+        documentFormat: rawDocumentFormat,
     } = body;
-    const citationStyle = normalizeCitationStyle(rawCitationStyle);
+    // The format owns structure; the citation style is the one it declares.
+    const { documentFormat, citationStyle } = resolveFormatSelection({
+        documentFormat: rawDocumentFormat,
+        citationStyle: rawCitationStyle,
+    });
 
     const codexToken = resolveCodexToken(bodyCodexToken);
     const githubToken = resolveGithubToken(requestGithubToken);
@@ -139,5 +146,6 @@ export async function parseChatEditRequest(req: Request): Promise<{
         chatMode,
         approvedPlan,
         citationStyle,
+        documentFormat,
     };
 }

@@ -2,6 +2,7 @@ import { listVersions, restoreVersion } from '@/lib/documentVersionStore';
 import { fixMergedWordsWithCodex } from '@/lib/mergedWordsFixer';
 import type { LLMProviderConfig } from '@/lib/llm/factory';
 import { buildLongFormToolContext } from '@/lib/prompts';
+import { normalizeDocumentFormat } from '@/lib/documentFormat';
 import { loadSkills } from '@/lib/skills';
 import { warn } from '@/lib/logger';
 
@@ -16,6 +17,7 @@ type SendProgress = (data: object) => Promise<void>;
 export async function runPlanLongFormWritingTool(
     call: ToolCallLike,
     send: SendProgress,
+    documentFormat?: unknown,
 ): Promise<string> {
     const requestedPages = typeof call.args.pages === 'number'
         ? call.args.pages
@@ -29,6 +31,7 @@ export async function runPlanLongFormWritingTool(
         pages: requestedPages,
         message: topic || 'Redacción extensa solicitada por el usuario.',
         topic,
+        documentFormat: normalizeDocumentFormat(documentFormat),
     });
     await send({ thought: `Planificando redacción extensa para ${Math.round(requestedPages)} página(s).` });
     return context;

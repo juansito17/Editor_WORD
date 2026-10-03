@@ -14,6 +14,7 @@
  * Activar con variable de entorno: ENABLE_AI_VERIFICATION=true
  */
 
+import { isSrsFormat } from './documentFormat';
 import type { EditScope } from '@/lib/prompts';
 
 export interface EditVerificationIssue {
@@ -62,8 +63,10 @@ export async function verifyEditWithAi(params: {
     opCount: number;
     callModel: (systemPrompt: string, prompt: string) => Promise<string>;
     timeoutMs?: number;
+    documentFormat?: unknown;
 }): Promise<EditVerificationResult> {
     const { originalBlocks, finalBlocks, userMessage, editScope, opCount, callModel, timeoutMs = 5000 } = params;
+    const isSrs = isSrsFormat(params.documentFormat);
 
     const changedBlocks = extractChangedBlocks(originalBlocks, finalBlocks);
     if (changedBlocks.length === 0) {
@@ -76,7 +79,13 @@ export async function verifyEditWithAi(params: {
         return `[Bloque ${c.index}]\nANTES: ${beforeText}\nDESPUÉS: ${afterText}`;
     }).join('\n\n');
 
-    const systemPrompt = `Eres un auditor de calidad de ediciones de documentos académicos APA 7.
+    const systemPrompt = isSrs
+        ? `Eres un auditor de calidad de ediciones de una especificación de requisitos de software (SRS) IEEE 830 cuyas citas y referencias usan APA 7.
+Tu tarea es revisar los cambios realizados y detectar errores semánticos, de contenido o de estructura de la plantilla SRS que el editor pudo haber introducido.
+Responde ÚNICAMENTE con JSON válido (sin texto adicional ni markdown).
+Formato: {"passed": true/false, "issues": [{"severity": "error"|"warning", "description": "...", "suggestion": "..."}]}
+Si no hay problemas: {"passed": true, "issues": []}`
+        : `Eres un auditor de calidad de ediciones de documentos académicos APA 7.
 Tu tarea es revisar los cambios realizados y detectar errores semánticos, de contenido o de formato APA 7 que el editor pudo haber introducido.
 Responde ÚNICAMENTE con JSON válido (sin texto adicional ni markdown).
 Formato: {"passed": true/false, "issues": [{"severity": "error"|"warning", "description": "...", "suggestion": "..."}]}
@@ -92,13 +101,18 @@ ${scopeContext}
 CAMBIOS REALIZADOS (diff de bloques):
 ${diffSummary}
 
-Verifica:
+${isSrs ? `Verifica:
+1. ¿Se conservaron las secciones, el orden y los ids metadata.srsSection de la plantilla IEEE 830, sin números escritos a mano en los títulos?
+2. ¿Cada requisito modificado conserva su identificador estable, una sola obligación, redacción inequívoca y criterio de aceptación verificable?
+3. ¿Hay requisitos, datos, personas, fechas o referencias inventados o contradictorios entre secciones?
+4. ¿Las citas y referencias están en APA 7 y no se tocaron los identificadores de requisito?
+5. ¿El contenido modificado cumple la intención del usuario?` : `Verifica:
 1. ¿Las referencias están en orden alfabético APA 7?
 2. ¿Los autores tienen el formato correcto (Apellido, N.)?
 3. ¿Los títulos usan sentence case (no Title Case)?
 4. ¿El DOI/URL tiene el formato correcto?
 5. ¿El contenido modificado cumple la intención del usuario?
-6. ¿Hay información inventada o incorrecta?
+6. ¿Hay información inventada o incorrecta?`}
 
 Responde solo con JSON.`;
 

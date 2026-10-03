@@ -26,6 +26,13 @@ export type PresentationContext = {
      * not uniquely determine the bibliography language Word should use.
      */
     word: Record<string, unknown>;
+    /**
+     * Running header/footer text declared by the model (for example the IEEE 830
+     * template: document title, revision/page labels and footer text). The
+     * renderers print exactly these strings and never invent any.
+     */
+    header: Record<string, unknown>;
+    footer: Record<string, unknown>;
 };
 
 export type CaptionPresentation = {
@@ -163,6 +170,8 @@ export function resolveDocumentPresentation(blocks: unknown[]): PresentationCont
         layout: asRecord(documentPresentation.layout),
         typography: asRecord(documentPresentation.typography),
         word: asRecord(documentPresentation.word),
+        header: asRecord(documentPresentation.header),
+        footer: asRecord(documentPresentation.footer),
     };
 }
 
