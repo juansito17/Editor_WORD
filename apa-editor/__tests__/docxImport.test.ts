@@ -120,3 +120,27 @@ describe('detección de ediciones hechas fuera del editor', () => {
         expect(await isEmbeddedStateStale(zip, { ...state!, textFingerprint: undefined })).toBeUndefined();
     });
 });
+
+describe('importación de Word — encabezados que abarcan toda la tabla', () => {
+    it('si todas las filas son th no se declara un encabezado de N filas', () => {
+        const [table] = parseMammothHtmlToBlocks('<table><tr><th>A</th><th>B</th></tr><tr><th>1</th><th>2</th></tr><tr><th>3</th><th>4</th></tr></table>');
+        expect(table.metadata).toBeUndefined();
+    });
+});
+
+describe('importación de Word — negrita de encabezado', () => {
+    it('quita la negrita implícita solo en las filas de encabezado y conserva la deliberada en los datos', () => {
+        const [table] = parseMammothHtmlToBlocks(
+            '<table><tr><th><strong>Grupo</strong></th><th><strong>Total</strong></th></tr>' +
+            '<tr><td><strong>Subtotal</strong></td><td>3</td></tr></table>',
+        );
+        expect(table.text).toBe(['| Grupo | Total |', '| --- | --- |', '| **Subtotal** | 3 |'].join('\n'));
+    });
+
+    it('si todas las filas llegan como th solo la primera cuenta como encabezado', () => {
+        const [table] = parseMammothHtmlToBlocks('<table><tr><th><strong>A</strong></th></tr><tr><th><strong>dato</strong></th></tr></table>');
+        const lines = (table.text ?? '').split('\n');
+        expect(lines[0]).toBe('| A |');
+        expect(lines[2]).toBe('| **dato** |');
+    });
+});

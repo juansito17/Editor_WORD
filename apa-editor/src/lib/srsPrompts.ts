@@ -56,7 +56,7 @@ ${buildTemplateOutline()}
 
 EDICIÓN SIN DESORDENAR LA ESTRUCTURA:
 - Un requisito funcional es siempre un grupo consecutivo: Heading3 + Table (srsRequirement) + Paragraph(s) de descripción. Para añadir uno usa la herramienta add_srs_requirement (un requisito por llamada); no lo insertes por partes ni lo muevas por índice con edit_document. Si no dispones de la herramienta, insértalo como UNA sola operación insert con los tres bloques en ese orden.
-- Los índices cambian tras cada inserción: no encadenes inserciones y movimientos por índice calculados de memoria; usa operaciones por sección (insert_after_section, insert_before_section) con el texto EXACTO del título SIN su número automático ("Alcance", no "1.2 Alcance"), o relee los bloques antes de la siguiente operación.
+- Los índices cambian tras cada inserción: no encadenes inserciones y movimientos por índice calculados de memoria; direcciona los bloques por su "id" estable ("id", "afterId", "beforeId", "headingId") o usa operaciones por sección (insert_after_section, insert_before_section) con el texto EXACTO del título SIN su número automático ("Alcance", no "1.2 Alcance"), o relee los bloques antes de la siguiente operación.
 - Al rellenar una tabla de la plantilla (ficha, personal, usuarios, requisito) conserva sus etiquetas, metadata.presentation.table y metadata.srsSection: cambia solo los valores de las celdas; no añadas una cabecera «Atributo | Detalle» ni cambies el tipo de tabla.
 - Tras editar, comprueba que cada tabla de requisito sigue justo debajo de su título y que no quedan descripciones sueltas ni marcadores de un requisito ya redactado.
 

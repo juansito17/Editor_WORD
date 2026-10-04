@@ -3,6 +3,7 @@ import mammoth from 'mammoth';
 import JSZip from 'jszip';
 import { isEmbeddedStateStale, readEmbeddedEditorState } from '@/lib/docxEmbeddedState';
 import { parseMammothHtmlToBlocks, repairMojibake, type ParsedBlock } from '@/lib/docxHtmlImport';
+import { applyPageSetupToBlocks, readDocxPageSetup } from '@/lib/docxPageSetupImport';
 
 export { repairMojibake };
 
@@ -306,6 +307,9 @@ export async function POST(req: Request) {
                 // ── Step 6: Clean comment markers from all blocks ─────────────
                 blocks = cleanCommentMarkers(blocks);
             }
+
+            // ── Step 7: Page setup and footer of the file (paper size, orientation, margins) ──
+            blocks = applyPageSetupToBlocks(blocks, await readDocxPageSetup(zip));
         }
         const rawText = repairMojibake((await mammoth.extractRawText({ buffer })).value)
             .replace(/\r\n/g, '\n')

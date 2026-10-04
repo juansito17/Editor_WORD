@@ -2,7 +2,7 @@ import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header,
 import { parseInlineMarks } from '@/lib/inlineMarks';
 import { LIST_BULLETS, MAX_LIST_LEVEL, isCustomListItem, resolveListMarkers, type ListMarker, type ListStyle } from '@/lib/listMarkers';
 import { getHeaderRowCount, resolveTableLayout, type CellAlign } from '@/lib/tableModel';
-import { resolvePageLayoutOverride, toDocxPageProperties } from '@/lib/pageLayout';
+import { DEFAULT_PAGE_MARGIN_TWIPS, LETTER_DOCX_PAGE_SIZE, resolvePageLayoutOverride, toDocxPageProperties } from '@/lib/pageLayout';
 import { parsePipeTableRows } from './pipeTable';
 import { getImageDimensions } from './imageDimensions';
 import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
@@ -1037,7 +1037,7 @@ function buildTableBlock(
     const elementRows = layout.rows.map((rowCells, rowIndex: number) => {
         const isHeaderRow = rowIndex < headerRowCount;
         return new TableRow({
-            tableHeader: isHeaderRow,
+            ...(isHeaderRow ? { tableHeader: true } : {}),
             children: rowCells.map(cell => {
                 const isHeader = cell.row < headerRowCount;
                 const lastRow = cell.row + cell.rowSpan - 1;
@@ -1202,7 +1202,7 @@ function buildSrsTableBlock(
         const isHeaderRow = rowIndex < headerRowTotal;
         const rowHeight = options.rowHeightsPt[rowIndex];
         return new TableRow({
-            tableHeader: isHeaderRow,
+            ...(isHeaderRow ? { tableHeader: true } : {}),
             cantSplit: true,
             ...(rowHeight ? { height: { value: Math.round(rowHeight * 20), rule: HeightRule.ATLEAST } } : {}),
             children: cells.map(cell => {
@@ -1914,7 +1914,8 @@ export async function generateDocxBuffer(
 
     const doc = new Document({
         ...(srsDocxConfig
-            ? { numbering: srsDocxConfig.numbering }
+            // The template's own numbering plus the definitions of the numbered / nested lists of the document.
+            ? { numbering: { config: [...srsDocxConfig.numbering.config, ...(buildListNumberingConfig(listMarkers, baseFont, bodyRunSize)?.config ?? [])] } }
             : (() => {
                 const numbering = buildListNumberingConfig(listMarkers, baseFont, bodyRunSize);
                 return numbering ? { numbering } : {};
@@ -2182,12 +2183,14 @@ export async function generateDocxBuffer(
                     }
                     : {}),
             properties: srsDocxConfig ? srsDocxConfig.properties : (() => {
-                // Page setup declared in the document wins; otherwise the format's own (1 in margins).
+                // Page setup declared in the document wins; otherwise the format's own: Letter with 1 in
+                // margins, the page the Canvas shows (the docx library would default to A4).
                 const declaredPage = toDocxPageProperties(resolvePageLayoutOverride(presentationContext.layout, presentationContext.word));
                 return {
                     titlePage: headerImageBlock?.metadata?.excludeFirstPage === true,
                     page: {
-                        margin: { top: '1in', right: '1in', bottom: '1in', left: '1in' },
+                        size: LETTER_DOCX_PAGE_SIZE,
+                        margin: { top: DEFAULT_PAGE_MARGIN_TWIPS, right: DEFAULT_PAGE_MARGIN_TWIPS, bottom: DEFAULT_PAGE_MARGIN_TWIPS, left: DEFAULT_PAGE_MARGIN_TWIPS },
                         ...(declaredPage.margin ? { margin: declaredPage.margin } : {}),
                         ...(declaredPage.size ? { size: declaredPage.size } : {}),
                     },
@@ -2450,20 +2453,19 @@ export async function generateDocxBuffer(
                             paragraphOptions.indent = { left: layout.textAtTwips, hanging: layout.textAtTwips - layout.numberAtTwips };
                         }
                     } else if (effectiveBlock.type === 'ListItem' && isCustomListItem(effectiveBlock)) {
-                        // Numbered or nested items: the marker is computed (shared with the Canvas) and
-                        // the item hangs from the section's body indent.
+                        // Numbered or nested items are native Word list items (the same numbering the Canvas
+                        // computes); the item hangs from the section's body indent, which depends on its depth.
                         const listInfo = listMarkers.get(index);
                         const hanging = 360;
                         const left = getSrsBodyIndentTwips(depth) + hanging * ((listInfo?.level ?? 0) + 1);
+                        if (listInfo) {
+                            paragraphOptions.numbering = { reference: listInfo.reference, level: listInfo.level, instance: listInfo.instance };
+                        }
                         paragraphOptions.indent = { left, hanging };
-                        paragraphOptions.tabStops = [{ type: TabStopType.LEFT, position: left }];
                         paragraphOptions.keepLines = true;
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         paragraphOptions.spacing = { ...bodySpacing, after: 40 };
-                        paragraphOptions.children = [
-                            new TextRun({ text: `${listInfo?.marker ?? '\u2022'}\t`, font: baseFont, size: bodyRunSize, color: '000000' }),
-                            ...srsRuns,
-                        ];
+                        paragraphOptions.children = srsRuns;
                     } else if (effectiveBlock.type === 'ListItem') {
                         paragraphOptions.numbering = { reference: SRS_BULLETS_NUMBERING_REFERENCE, level: Math.min(depth, 5) };
                         paragraphOptions.keepLines = true;

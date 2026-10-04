@@ -57,3 +57,19 @@ describe('ida y vuelta Word (exportar → importar como Word)', () => {
         expect(layout.rows[2].map(cell => cell.text)).toEqual(['3', '4']);
     });
 });
+
+describe('ida y vuelta Word — filas de encabezado', () => {
+    const TEXT = ['| Grupo | Resultados |  |', '| --- | --- | --- |', '|  | Mañana | Noche |', '| A | 40 | 55 |', '| B | 38 | 61 |'].join('\n');
+
+    it('un encabezado de dos filas vuelve con exactamente dos filas de encabezado, no con toda la tabla', async () => {
+        const [table] = (await roundTrip([{ type: 'Table', text: TEXT, metadata: { presentation: { table: { headerRows: 2, merges: [{ row: 0, col: 1, colSpan: 2 }] } } } }]))
+            .filter(block => block.type === 'Table');
+        expect((table.metadata as any).presentation.table.headerRows).toBe(2);
+    });
+
+    it('una tabla con encabezado simple vuelve sin declarar headerRows (el valor por defecto es 1)', async () => {
+        const [table] = (await roundTrip([{ type: 'Table', text: TEXT.replace('Resultados |  |', 'Resultados | R2 |') }]))
+            .filter(block => block.type === 'Table');
+        expect(table.metadata).toBeUndefined();
+    });
+});

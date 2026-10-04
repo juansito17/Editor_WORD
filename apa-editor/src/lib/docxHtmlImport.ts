@@ -212,9 +212,7 @@ function tableBlock(table: NodeLike & { rows?: ArrayLike<NodeLike> }, out: Parse
             const rowSpan = Math.max(1, Number((cell as unknown as { rowSpan?: number }).rowSpan) || 1);
             const isHeader = tagOf(cell) === 'th';
             allHeader = allHeader && isHeader;
-            // A header cell is bold by definition of the header row; only deliberate bold elsewhere is kept.
-            const markup = clean(inlineMarkup(cell));
-            const text = (isHeader ? markup.replace(/^\*\*([^*]+)\*\*$/, '$1') : markup).replace(/\|/g, '\\|');
+            const text = clean(inlineMarkup(cell)).replace(/\|/g, '\\|');
             line[col] = { text, header: isHeader };
             for (let dr = 0; dr < rowSpan; dr++) {
                 for (let dc = 0; dc < colSpan; dc++) {
@@ -235,15 +233,23 @@ function tableBlock(table: NodeLike & { rows?: ArrayLike<NodeLike> }, out: Parse
 
     const rowTotal = Math.min(rows.length, grid.length);
     const width = Math.max(1, ...grid.slice(0, rowTotal).map(line => line.length));
+    // A header that spans every row is not a header: Word files written by other tools mark rows with a bare
+    // <w:tblHeader/> (even when it is "false"), which Mammoth reads as "header" for the whole table.
+    const declaredHeaderRows = headerRows >= rowTotal ? 0 : headerRows;
+    const headerRowCount = Math.max(1, declaredHeaderRows);
+    // A header cell is bold by definition of the header row; deliberate bold anywhere else is kept.
+    const cellText = (cell: GridCell | undefined, row: number) => (
+        cell && cell.header && row < headerRowCount ? cell.text.replace(/^\*\*([^*]+)\*\*$/, '$1') : (cell?.text ?? '')
+    );
     const lines = Array.from({ length: rowTotal }, (_, r) => {
         const line = grid[r] ?? [];
-        return `| ${Array.from({ length: width }, (_, c) => line[c]?.text ?? '').join(' | ')} |`;
+        return `| ${Array.from({ length: width }, (_, c) => cellText(line[c], r)).join(' | ')} |`;
     });
     if (lines.length === 0) return;
     lines.splice(1, 0, `| ${Array(width).fill('---').join(' | ')} |`);
 
     const tablePresentation = {
-        ...(headerRows > 1 ? { headerRows } : {}),
+        ...(declaredHeaderRows > 1 ? { headerRows: declaredHeaderRows } : {}),
         ...(merges.length > 0 ? { merges } : {}),
     };
     out.push({

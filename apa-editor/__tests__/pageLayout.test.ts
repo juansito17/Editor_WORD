@@ -74,7 +74,7 @@ describe('página declarada en el documento', () => {
     it('sin declaración conserva la página Carta con márgenes de una pulgada', async () => {
         const buffer = await generateDocxBuffer(withLayout({}) as any, undefined, { citationStyle: 'apa7' });
         const xml = await (await JSZip.loadAsync(buffer)).file('word/document.xml')!.async('string');
-        expect(xml).toMatch(/<w:pgMar [^>]*w:top="1in"/);
+        expect(xml).toMatch(/<w:pgMar [^>]*w:top="1440"[^>]*w:right="1440"[^>]*w:bottom="1440"[^>]*w:left="1440"/);
         expect(xml).not.toMatch(/w:orient="landscape"/);
     });
 
@@ -96,5 +96,25 @@ describe('página declarada en el documento', () => {
         expect(landscape.widthPx).toBeGreaterThan(landscape.heightPx);
         // el SRS conserva la página de su plantilla
         expect(resolveDocumentPageGeometry(withLayout({ pageSize: 'letter' }), 'ieee830').sizeLabel).toBe('A4');
+    });
+});
+
+describe('página por defecto del Word exportado', () => {
+    const pgSz = async (citationStyle: 'apa7' | 'ieee', documentFormat?: 'ieee830') => {
+        const buffer = await generateDocxBuffer([{ type: 'Paragraph', text: 'x' }] as any, undefined, { citationStyle, ...(documentFormat ? { documentFormat } : {}) });
+        return (await (await JSZip.loadAsync(buffer)).file('word/document.xml')!.async('string')).match(/<w:pgSz [^>]*\/>/)?.[0];
+    };
+
+    it('APA e IEEE se exportan en Carta (8,5 × 11 in), la página que muestra el Canvas, y no en A4', async () => {
+        for (const style of ['apa7', 'ieee'] as const) {
+            const tag = await pgSz(style);
+            expect(tag).toContain('w:w="12240"');
+            expect(tag).toContain('w:h="15840"');
+            expect(tag).toContain('w:orient="portrait"');
+        }
+    });
+
+    it('el SRS conserva el A4 de su plantilla', async () => {
+        expect(await pgSz('apa7', 'ieee830')).toContain('w:w="11906"');
     });
 });

@@ -153,3 +153,42 @@ describe('Word export — tablas con celdas combinadas y estilo por celda', () =
         expect((documentXml.match(/<w:tblHeader\/>/g) ?? []).length).toBe(2);
     });
 });
+
+describe('Word export — filas de encabezado de tabla', () => {
+    it('solo las filas de encabezado llevan tblHeader (otras herramientas leen su sola presencia como encabezado)', async () => {
+        const { documentXml } = await exportDocx([{
+            type: 'Table',
+            text: ['| A | B |', '| --- | --- |', '| 1 | 2 |', '| 3 | 4 |'].join('\n'),
+        }]);
+        expect((documentXml.match(/<w:tblHeader\/>/g) ?? []).length).toBe(1);
+        expect(documentXml).not.toMatch(/<w:tblHeader w:val="false"/);
+    });
+});
+
+describe('Word export — listas numeradas y anidadas en el SRS', () => {
+    const exportSrs = async (blocks: any[]) => {
+        const zip = await JSZip.loadAsync(await generateDocxBuffer(blocks as any, undefined, { citationStyle: 'apa7', documentFormat: 'ieee830' }));
+        return { zip, documentXml: await zip.file('word/document.xml')!.async('string') };
+    };
+
+    it('son listas nativas (no marcadores escritos a mano) y conservan la viñeta propia de la plantilla', async () => {
+        const { zip, documentXml } = await exportSrs([
+            { type: 'Heading1', text: 'Alcance', metadata: { srsSection: 'scope' } },
+            { type: 'ListItem', text: 'Viñeta de plantilla' },
+            { type: 'ListItem', text: 'Paso uno', metadata: { ordered: true } },
+            { type: 'ListItem', text: 'Detalle', metadata: { ordered: true, level: 1 } },
+            { type: 'ListItem', text: 'Paso dos', metadata: { ordered: true } },
+        ]);
+        const items = paragraphsOf(documentXml).filter(p => /Viñeta de plantilla|Paso|Detalle/.test(textOf(p)));
+        expect(items.map(textOf)).toEqual(['Viñeta de plantilla', 'Paso uno', 'Detalle', 'Paso dos']);
+        expect(items.every(p => /<w:numPr>/.test(p))).toBe(true);
+        // la viñeta de la plantilla y las listas del documento usan definiciones distintas
+        const numIds = items.map(p => p.match(/<w:numId w:val="(\d+)"/)?.[1]);
+        expect(numIds[0]).not.toBe(numIds[1]);
+        expect(numIds[1]).toBe(numIds[3]);
+        expect(items[2]).toMatch(/<w:ilvl w:val="1"\/>/);
+        const numbering = await zip.file('word/numbering.xml')!.async('string');
+        expect(numbering).toContain('w:numFmt w:val="decimal"');
+        expect(numbering).toContain('w:numFmt w:val="bullet"');
+    });
+});

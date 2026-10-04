@@ -9,6 +9,7 @@ import { auditIeeeReferenceConsistency } from './ieeeReferences';
 import { resolveCitationPresentation, resolveDocumentPresentation } from './modelPresentation';
 import { isReferenceSemanticBlock, isSemanticBlockType } from './semanticBlockType';
 import { validateSrs } from './srsValidation';
+import { validateDocumentModel } from './documentModelValidation';
 
 export type FormatIssue = {
     code: string;
@@ -524,6 +525,7 @@ export function validateFormatting(
     }
 
     validateExplicitCitationContracts(Array.isArray(blocks) ? blocks : [], issues);
+    validateDocumentModel(Array.isArray(blocks) ? blocks : [], issues);
 
     const safeBlocks = Array.isArray(blocks) ? blocks : [];
     if (isSrsFormat(documentFormat)) validateSrsDocument(safeBlocks, issues);

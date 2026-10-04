@@ -3,6 +3,7 @@ import { jsonrepair } from 'jsonrepair';
 import { extractJsonObject, robustJsonParse } from '@/lib/jsonUtils';
 import { applyOps, normalizeBlocksSpacing, normalizeSpacing } from '@/lib/document-ops/applyOps';
 import { snapshotVersion } from '@/lib/documentVersionStore';
+import { ensureBlockIds } from '@/lib/blockIds';
 import { appendUnusedReferencesDetails } from './reviewReportUtils';
 import { fixMarkdownTablesInText, isDangerouslyPartialLegacyBlocks } from './responseFormatting';
 import { detectRiskyDeleteInsertRewrite } from './toolStepPresentation';
@@ -96,7 +97,8 @@ function applyLegacyDocumentChanges(params: {
         if (result.warnings.length > 0) {
             params.notes.push(`Algunas operaciones no se aplicaron:\n${result.warnings.map((w: string) => `- ${w}`).join('\n')}`);
         }
-        return (result.appliedCount ?? 0) > 0 ? result.blocks : null;
+        // Blocks the model inserted in its final answer are addressable from the next request on.
+        return (result.appliedCount ?? 0) > 0 ? ensureBlockIds(result.blocks) : null;
     }
     if (Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
         if (params.hasDocument && isDangerouslyPartialLegacyBlocks(blocks, parsed.blocks, parsed.replace_document)) {
@@ -104,7 +106,7 @@ function applyLegacyDocumentChanges(params: {
             return null;
         }
         if (params.sessionId && blocks.length > 0) snapshotVersion(params.sessionId, blocks, params.snapshotMessage);
-        return parsed.blocks;
+        return ensureBlockIds(parsed.blocks);
     }
     return null;
 }

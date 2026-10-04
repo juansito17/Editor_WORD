@@ -108,6 +108,16 @@ export function hasPageLayoutOverride(override: PageLayoutOverride): boolean {
 
 export const inchesToTwips = (inches: number): number => Math.round(inches * TWIPS_PER_IN);
 
+/** One inch, the margin of the APA / IEEE formats, in the twips Word stores (a bare number, never a unit string). */
+export const DEFAULT_PAGE_MARGIN_TWIPS = TWIPS_PER_IN;
+
+/** Letter portrait: the page of the APA / IEEE formats, written explicitly because the docx library defaults to A4. */
+export const LETTER_DOCX_PAGE_SIZE = {
+    width: inchesToTwips(PAGE_SIZES.letter.widthIn),
+    height: inchesToTwips(PAGE_SIZES.letter.heightIn),
+    orientation: 'portrait' as const,
+};
+
 /** Final page box in inches after applying orientation (landscape swaps the portrait box). */
 export function resolvePageBoxInches(
     base: { widthIn: number; heightIn: number },

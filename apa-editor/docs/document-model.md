@@ -27,7 +27,7 @@ El documento es una lista de bloques `{ id, type, text?, metadata? }`. El `type`
 
 ## Listas (`ListItem`)
 
-Sin metadata: viñeta simple. Con `metadata.level` (0–8), `ordered`, `listStyle` (`bullet|decimal|lower-alpha|upper-alpha|lower-roman|upper-roman`), `start` y `restart`: lista numerada o anidada. En Word (APA/IEEE) son **listas nativas** (definiciones de numeración, una instancia por tanda para reiniciar); en SRS las listas numeradas o anidadas usan el marcador calculado y las viñetas simples siguen siendo nativas.
+Sin metadata: viñeta simple. Con `metadata.level` (0–8), `ordered`, `listStyle` (`bullet|decimal|lower-alpha|upper-alpha|lower-roman|upper-roman`), `start` y `restart`: lista numerada o anidada. En Word son **listas nativas** (definiciones de numeración, una instancia por tanda para reiniciar): en APA/IEEE todas, y en el SRS las numeradas y anidadas junto a la viñeta propia de su plantilla.
 
 ## Tablas (`Table`)
 
@@ -47,16 +47,29 @@ El contenido sigue siendo una tabla Markdown con pipes (`text`), de modo que se 
 
 ## Página (`metadata.documentPresentation`)
 
-`layout.pageSize` (`letter|a4|legal|a5|{widthIn,heightIn}`), `layout.orientation`, `layout.margins` (`{top,right,bottom,left}`; número = pulgadas, o `"2.5cm"`, `"25mm"`, `"72pt"`) o `layout.marginInches`, y `footer.text`. El SRS conserva la página de su plantilla. Las métricas de páginas que ve la IA usan la misma página (`resolveDocumentPageGeometry`).
+`layout.pageSize` (`letter|a4|legal|a5|{widthIn,heightIn}`), `layout.orientation`, `layout.margins` (`{top,right,bottom,left}`; número = pulgadas, o `"2.5cm"`, `"25mm"`, `"72pt"`) o `layout.marginInches`, y `footer.text`. Sin declaración, APA e IEEE se exportan en **Carta** con márgenes de 1 in (se escribe explícitamente: la librería `docx` usaría A4 por defecto). El SRS conserva la página A4 de su plantilla. Las métricas de páginas que ve la IA usan la misma página (`resolveDocumentPageGeometry`).
 
 ## Importación y archivos editados fuera del editor
 
 * Un `.docx` exportado por la app lleva los bloques en `customXml/item2.xml` (restauración sin pérdida) y una huella del texto visible (`textFingerprint`). Si el texto cambió después (por ejemplo, se editó en Word), `parse-document` devuelve `embeddedStale: true` y el diálogo de carga avisa de que restaurar los bloques descartaría esos cambios.
-* Un `.docx` sin estado embebido se convierte con Mammoth y se recorre como árbol DOM (`parseMammothHtmlToBlocks`): conserva encabezados, listas anidadas y numeradas, tablas con celdas combinadas y filas de encabezado, formato en línea, enlaces e imágenes.
+* Un `.docx` sin estado embebido se convierte con Mammoth y se recorre como árbol DOM (`parseMammothHtmlToBlocks`): conserva encabezados, listas anidadas y numeradas, tablas con celdas combinadas y filas de encabezado, formato en línea, enlaces e imágenes. Además lee la página del archivo (tamaño, orientación, márgenes) y el texto de su pie (sin campos como el número de página) con `readDocxPageSetup`, y los deja en `metadata.documentPresentation` del primer bloque; una página Carta con márgenes de 1 in no declara nada.
 
-## Límites conocidos
+## Avisos de validación
 
-* `DocumentFormat` sigue siendo una unión cerrada (`apa7 | ieee | ieee830`); añadir un formato implica código en el generador de Word y en el Canvas.
-* Un `.docx` externo se reconstruye con el perfil de la app: no se parchea el OOXML original.
-* No existe un bloque de escape para OOXML arbitrario ni una vista de página renderizada para la IA (las páginas son estimaciones).
-* El Canvas y Word comparten gramática y modelos, pero siguen siendo dos intérpretes del mismo JSON; la paginación del Canvas es una estimación, no el reparto real de Word.
+Los renderizadores recortan o ignoran lo que no pueden respetar para que el documento siga mostrándose; `validateFormatting` (`src/lib/documentModelValidation.ts`) lo avisa en vez de callarlo, sin modificar nada: `DUPLICATE_BLOCK_ID`, `INLINE_TAG_UNBALANCED`, `LIST_LEVEL_INVALID`, `LIST_LEVEL_SKIPPED`, `LIST_STYLE_INVALID`, `LIST_START_INVALID`, `TABLE_MERGE_INVALID`, `TABLE_CELL_STYLE_INVALID`, `TABLE_WIDTHS_INVALID`, `TABLE_HEADER_ROWS_INVALID`, `TABLE_PRESENTATION_WITHOUT_TABLE` y `PAGE_LAYOUT_INVALID`.
+
+## Comportamiento del cliente
+
+* El `id` es identidad, no contenido: la comparación que decide qué bloques se resaltan como modificados y si hay una revisión nueva en el historial lo ignora (`diffBlocks`, `areBlockListsEqual`). Sin esto, la primera edición de la IA —que da id a todos los bloques— marcaría el documento entero.
+* El Canvas no tiene edición directa de bloques mientras la IA trabaja (el texto base es un área aparte que no toca los bloques), así que no hay ventana de conflicto entre el documento que se envía y el que vuelve.
+
+## Límites deliberados
+
+Son decisiones de alcance, no defectos pendientes:
+
+* **Formatos:** `DocumentFormat` es una unión cerrada (`apa7 | ieee | ieee830`). Cada formato tiene reglas propias en el generador de Word y en el Canvas; abrirlo a configuración externa exige antes extraer esas reglas a datos.
+* **Archivos externos:** un `.docx` sin estado embebido se reconstruye con el perfil de la app; no se parchea su OOXML original. Se recuperan contenido, estructura, formato en línea, página y pie; no estilos propios, columnas, campos ni notas al pie reales.
+* **Encabezados y pies especiales:** el encabezado de APA/IEEE lo define el formato (número de página y, en el modo profesional, el running head), así que el texto del encabezado de un archivo externo no se importa. Solo se importa el pie por defecto; los pies de primera página o de páginas pares no están en el modelo.
+* **OOXML arbitrario:** no hay un bloque de escape. Cualquier XML que el modelo escribiera podría invalidar el archivo sin que ningún validador de esquema lo detecte aquí.
+* **Vista renderizada:** no hay una herramienta de página renderizada para la IA porque requiere un convertidor externo (p. ej. LibreOffice) que el proyecto no incluye. Las páginas que ve la IA son estimaciones calibradas, y la paginación del Canvas también.
+* **Dos intérpretes:** el Canvas y Word comparten gramática y modelos (inline, listas, tablas, página), pero siguen siendo dos intérpretes del mismo JSON. Un tipo de bloque nuevo hay que implementarlo en ambos.

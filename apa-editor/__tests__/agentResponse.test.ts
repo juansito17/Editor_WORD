@@ -63,7 +63,8 @@ describe('sendAgentFinalResponse', () => {
             result: result({ text: '---JSON---\n{"ops":[{"op":"modify","index":0,"block":{"type":"Paragraph","text":"nuevo"}}]}\n---EXPLICACIÓN---\nCambié el párrafo.' }),
         });
 
-        expect(final.blocks).toEqual([{ type: 'Paragraph', text: 'nuevo' }]);
+        // The edited document is returned with stable ids, so the next request can address its blocks.
+        expect(final.blocks).toEqual([{ type: 'Paragraph', text: 'nuevo', id: expect.stringMatching(/^b-/) }]);
         expect(final.explanation).toBe('Cambié el párrafo.');
     });
 

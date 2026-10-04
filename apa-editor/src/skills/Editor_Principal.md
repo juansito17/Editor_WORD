@@ -56,17 +56,17 @@ Cuando el usuario quiera AGREGAR una nueva figura, gráfica o imagen a una secci
 ### Ciclo de trabajo correcto:
 1. **Lee** bloques con `read_blocks` para obtener el texto exacto.
 2. **Investiga** si necesitas datos externos (web_search, web_fetch).
-3. **Edita** con `edit_document` — agrupa TODAS las operaciones en UNA sola llamada.
+3. **Edita** con `edit_document` — agrupa TODAS las operaciones en UNA sola llamada. Direcciona cada bloque por su `id` estable (`id`, `afterId`, `beforeId`): no cambia aunque otras operaciones del lote inserten, borren o muevan bloques, y evita calcular desplazamientos de índices. Si usas `patch_text` o `replace_text` sin `id` ni `index`, la frase debe ser única en el documento; si aparece en varios bloques la operación se rechaza.
 4. **Verifica** con `read_blocks` solo si es necesario.
 
 ### Para añadir o corregir referencias (ej: citas huérfanas):
 El modelo decide si un bloque cumple un rol bibliográfico. Si lo declara, puede usar el tipo visual legacy `Reference` o conservar cualquier tipo visual y usar `metadata.role`/`metadata.semanticRole: "reference"`; no lo deduzcas por palabras, URL, posición o puntuación.
 
-- Si el modelo determina que una fuente ya declarada debe cambiar, usa `modify` o `patch_text` sobre su índice para conservar el tipo visual y los metadatos útiles.
+- Si el modelo determina que una fuente ya declarada debe cambiar, usa `modify` o `patch_text` sobre su `id` (o su índice) para conservar el tipo visual y los metadatos útiles.
 - Si decide crear una fuente nueva, usa `insert` en la ubicación que haya elegido y declara el rol de forma explícita. Una posible coincidencia por DOI, URL o texto es una señal para revisar, no una prohibición automática.
 
 ### Para eliminar referencias huérfanas:
-Usa `{"op":"delete","index":<índice>}`. Si eliminas varias, procesa los índices de mayor a menor (o usa `"ops_are_sequential":true`).
+Usa `{"op":"delete","id":"<id>"}`; con ids no importa el orden ni los desplazamientos. Si en cambio usas índices (`{"op":"delete","index":<índice>}`), procesa los de mayor a menor o declara `"ops_are_sequential":true`.
 
 ### Regla de oro:
 Investiga lo necesario, luego EDITA. No investigues indefinidamente. Si ya tienes los datos para hacer el cambio, hazlo con edit_document AHORA.

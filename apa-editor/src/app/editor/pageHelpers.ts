@@ -166,6 +166,58 @@ export function generateId(): string {
 }
 
 export { parsePipeTableRows } from '@/lib/pipeTable';
+
+/** Serialized content of a block without its identity: a block that only gained an id has not changed. */
+export function blockContentKey(block: any): string {
+  if (block && typeof block === 'object' && !Array.isArray(block) && 'id' in block) {
+    const { id: _id, ...content } = block;
+    return JSON.stringify(content);
+  }
+  return JSON.stringify(block);
+}
+
+export function areBlockListsEqual(left: any[] | null | undefined, right: any[] | null | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return !left && !right;
+  if (left.length !== right.length) return false;
+  try {
+    return left.every((block, index) => blockContentKey(block) === blockContentKey(right[index]));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Blocks of `next` that differ from `previous`, with the text they replaced (for the Canvas diff).
+ * Ids are identity, not content: the first edit of a document gives every block an id and must not
+ * mark the whole document as changed.
+ */
+export function diffBlocks(previous: any[], next: any[]): { changed: Set<number>; prevTexts: Map<number, string> } {
+  const changed = new Set<number>();
+  const prevTexts = new Map<number, string>();
+
+  if (next.length === previous.length) {
+    // Nothing inserted or deleted: compare position by position.
+    next.forEach((block, index) => {
+      if (blockContentKey(previous[index]) !== blockContentKey(block)) {
+        changed.add(index);
+        prevTexts.set(index, previous[index]?.text ?? '');
+      }
+    });
+    return { changed, prevTexts };
+  }
+
+  // Blocks were inserted or deleted: only the genuinely new or modified ones are flagged.
+  const known = new Set(previous.map(blockContentKey));
+  next.forEach((block, index) => {
+    if (known.has(blockContentKey(block))) return;
+    changed.add(index);
+    // The previous block of the same type is the closest text to diff against.
+    const sameType = previous.find((candidate: any) => candidate?.type === block?.type);
+    prevTexts.set(index, sameType?.text ?? '');
+  });
+  return { changed, prevTexts };
+}
 import { splitTablePresentation } from '@/lib/tableModel';
 
 export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
@@ -331,23 +383,25 @@ export function paginateBlocksWithHeights(
       }
       if (sepIdx === -1) sepIdx = 1;
 
-      const dataRowsCount = Math.max(1, lines.length - (sepIdx + 1));
+      // The header is line 0, the separator and any further header rows declared with headerRows:
+      // the continuation repeats all of them, not just the first.
+      const headerRows = Math.max(1, Math.trunc(Number(block.metadata?.presentation?.table?.headerRows)) || 1);
+      const headerLineCount = sepIdx + 1 + (headerRows - 1);
+      if (headerLineCount >= lines.length) return null;
+
+      const dataRowsCount = Math.max(1, lines.length - headerLineCount);
       const rowsWeCanFit = Math.floor((spaceForData / dataHeight) * dataRowsCount);
       if (rowsWeCanFit < 1 || rowsWeCanFit >= dataRowsCount) return null;
 
-      const splitAt = sepIdx + 1 + rowsWeCanFit;
+      const splitAt = headerLineCount + rowsWeCanFit;
       const firstPartLines = lines.slice(0, splitAt);
-      const secondPartLines = [...lines.slice(0, sepIdx + 1), ...lines.slice(splitAt)];
+      const secondPartLines = [...lines.slice(0, headerLineCount), ...lines.slice(splitAt)];
       const firstH = availableHeight;
       const secondH = Math.max(50, tableTotalH - spaceForData + overhead * 0.5);
 
       // Merges and per-cell styles are anchored to row numbers: the second part repeats the header
       // and continues with the remaining rows, so its decorations move with them.
-      const [firstMetadata, secondMetadata] = splitTablePresentation(
-        block.metadata,
-        Number(block.metadata?.presentation?.table?.headerRows) >= 1 ? Number(block.metadata.presentation.table.headerRows) : 1,
-        rowsWeCanFit,
-      );
+      const [firstMetadata, secondMetadata] = splitTablePresentation(block.metadata, headerRows, rowsWeCanFit);
       const first = {
         ...block,
         text: firstPartLines.join('\n'),

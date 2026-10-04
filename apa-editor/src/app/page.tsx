@@ -83,6 +83,8 @@ import {
   normalizeGeminiRestFallbackModels,
   normalizeZaiModelId,
   DEFAULT_CODEX_MODEL_ID,
+  areBlockListsEqual,
+  diffBlocks,
   type DeepSeekModelId,
   type GeminiRestModelId,
   type WebSearchModelId,
@@ -218,15 +220,7 @@ function cloneBlocks<T>(blocks: T): T {
   return JSON.parse(JSON.stringify(blocks)) as T;
 }
 
-function areBlocksEqual(left: any[] | null | undefined, right: any[] | null | undefined): boolean {
-  if (left === right) return true;
-  if (!left || !right) return !left && !right;
-  try {
-    return JSON.stringify(left) === JSON.stringify(right);
-  } catch {
-    return false;
-  }
-}
+const areBlocksEqual = areBlockListsEqual;
 
 function summarizeTimelineThought(value: string): string {
   const compact = value.replace(/\s+/g, ' ').trim();
@@ -2541,31 +2535,9 @@ ${baseMsg}` : ''}`
                 }
                 return block;
               });
-              const changed = new Set<number>();
-              const prevTexts = new Map<number, string>();
-              if (newBlocks.length === previousBlocks.length) {
-                // Sin inserción/eliminación: comparar por •índice directamente
-                for (let idx = 0; idx < newBlocks.length; idx++) {
-                  if (JSON.stringify(previousBlocks[idx]) !== JSON.stringify(newBlocks[idx])) {
-                    changed.add(idx);
-                    prevTexts.set(idx, previousBlocks[idx]?.text ?? '');
-                  }
-                }
-              } else {
-                // Hay bloques insertados/eliminados: usar set para encontrar solo los genuinamente nuevos o modificados
-                const prevKeyMap = new Map<string, string>(); // serialized • text
-                for (const b of previousBlocks) prevKeyMap.set(JSON.stringify(b), b?.text ?? '');
-                for (let idx = 0; idx < newBlocks.length; idx++) {
-                  const key = JSON.stringify(newBlocks[idx]);
-                  if (!prevKeyMap.has(key)) {
-                    changed.add(idx);
-                    // Intentar encontrar el bloque previo con texto más similar (mismo type)
-                    const newType = newBlocks[idx]?.type;
-                    const sameTypeEntries = previousBlocks.filter((b: any) => b?.type === newType);
-                    prevTexts.set(idx, sameTypeEntries.length > 0 ? (sameTypeEntries[0]?.text ?? '') : '');
-                  }
-                }
-              }
+              // El id es identidad, no contenido: la primera edición le da id a todos los bloques y eso
+              // no debe marcar el documento entero como modificado.
+              const { changed, prevTexts } = diffBlocks(previousBlocks, newBlocks);
               if (changed.size > 0) {
                 setHighlightedBlocks(changed);
                 setChangedBlockTexts(prevTexts);
