@@ -39,7 +39,7 @@ import {
   type ClaudeCodeModelId,
 } from '@/lib/claudeCodeModels';
 import { ChatInputArea, type ChatInputAreaHandle } from './ChatInputArea';
-import { AgentActivityCard } from './AgentActivityCard';
+import { AgentActivityCard, hasAgentActivity } from './AgentActivityCard';
 import { useCodexAccountModels } from './useCodexAccountModels';
 import {
   repairVisibleText,
@@ -1216,6 +1216,8 @@ function ChatTable({ rows }: { rows: string[][] }) {
 
 function MessageBody({ msg }: { msg: ChatMessage }) {
   if (msg.content === '__thinking__') {
+    // The activity card above already shows that the agent is working.
+    if (hasAgentActivity(msg)) return null;
     return (
       <div className="leading-relaxed flex flex-col gap-1 text-xs">
         <span className="flex items-center gap-1.5">
@@ -1227,6 +1229,8 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
   }
 
   if (msg.content === '__searching__') {
+    // The activity card already shows the search step.
+    if (hasAgentActivity(msg)) return null;
     return (
       <p role="status" aria-live="polite" className="leading-relaxed flex items-center gap-1.5 text-xs">
         <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full" />

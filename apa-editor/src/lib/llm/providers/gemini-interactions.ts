@@ -2,6 +2,7 @@ import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 import { normalizeFunctionTools, FunctionCallAccumulator } from '../toolPayloads';
 import { readSseData } from '../streaming';
+import { warn } from '@/lib/logger';
 
 function inputSteps(messages: LLMMessage[], continuation: boolean): unknown[] {
     return messages.flatMap(message => {
@@ -18,12 +19,48 @@ function inputSteps(messages: LLMMessage[], continuation: boolean): unknown[] {
         return steps;
     });
 }
+const INTERACTIONS_TRANSIENT_STATUSES = new Set([429, 500, 503, 504]);
+const INTERACTIONS_ATTEMPTS = 3;
+const INTERACTIONS_RETRY_BASE_MS = 1500;
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason ?? new Error('aborted'));
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason ?? new Error('aborted')); }, { once: true });
+    });
+}
+
+async function interactionsError(response: Response): Promise<Error> {
+    const detail = await response.text().catch(() => '');
+    let message = '';
+    try { message = JSON.parse(detail)?.error?.message ?? ''; } catch { /* plain body */ }
+    const err: any = new Error(response.status === 429
+        ? 'Gemini (búsqueda nativa) está limitando las peticiones de tu clave. Inténtalo en unos minutos o desactiva la búsqueda nativa de Gemini en Ajustes.'
+        : response.status === 503
+            ? 'Gemini (búsqueda nativa) está saturado en este momento. Inténtalo de nuevo en unos minutos.'
+            : `Gemini Interactions: HTTP ${response.status}${message ? ` — ${message}` : ''}.`);
+    err.status = response.status;
+    return err;
+}
+
 /** Explicit native search access; keeps server state only during this tool loop. */
 export class GeminiInteractionsProvider implements LLMProvider {
     private previousId?: string;
     private consumedMessages = 0;
-    constructor(private readonly apiKey: string | undefined, private readonly model: string) {}
+    /** Set when the Interactions API was unavailable on the first turn; the rest of the task uses it. */
+    private restFallback?: LLMProvider;
+    constructor(
+        private readonly apiKey: string | undefined,
+        private readonly model: string,
+        /** Models the standard API may fall back to (the user's configured list). */
+        private readonly fallbackModels: string[] = [model],
+    ) {}
     async *stream(system: string, messages: LLMMessage[], options?: LLMStreamOptions): AsyncGenerator<string> {
+        if (this.restFallback) {
+            yield* this.restFallback.stream(system, messages, options);
+            return;
+        }
         const key = this.apiKey?.trim() || process.env.GEMINI_API_KEY;
         if (!key) throw new Error('GEMINI_API_KEY no configurada para chat.');
         if (!/^gemini-3\./.test(this.model) && !/^gemini-3-/.test(this.model)) throw new Error('La combinación de búsqueda nativa y herramientas del editor requiere Gemini 3. Cambia el modelo manualmente.');
@@ -35,8 +72,29 @@ export class GeminiInteractionsProvider implements LLMProvider {
             tools: [{ type: 'google_search' }, ...normalizeFunctionTools(options?.tools).filter(tool => tool.name !== 'web_search').map(tool => ({ type: 'function', ...tool }))],
             generation_config: { max_output_tokens: Math.min(options?.maxOutputTokens ?? 16384, 65536) },
         };
-        const response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(request), signal: options?.signal ?? AbortSignal.timeout(300000) });
-        if (!response.ok || !response.body) throw new Error(`Gemini Interactions: HTTP ${response.status}.`);
+        // A rate-limited or saturated API is retried with backoff before the response streams.
+        let response: Response | undefined;
+        for (let attempt = 0; attempt < INTERACTIONS_ATTEMPTS; attempt++) {
+            if (attempt > 0) await sleep(INTERACTIONS_RETRY_BASE_MS * 2 ** (attempt - 1), options?.signal);
+            response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(request), signal: options?.signal ?? AbortSignal.timeout(300000) });
+            if (response.ok || !INTERACTIONS_TRANSIENT_STATUSES.has(response.status)) break;
+            await response.body?.cancel().catch(() => {});
+        }
+        if (!response?.ok || !response.body) {
+            const error: any = await interactionsError(response!);
+            // The Interactions API has its own, stricter quota. Before any
+            // interaction exists the standard API can run the same task (with
+            // the editor's web search instead of the native one); later turns
+            // depend on the interaction state, so they cannot switch.
+            if (!this.previousId && INTERACTIONS_TRANSIENT_STATUSES.has(error.status)) {
+                warn(`[gemini-interactions] HTTP ${error.status}; la tarea continúa con la API estándar de Gemini`);
+                const { GeminiRestProvider } = await import('./gemini-rest');
+                this.restFallback = new GeminiRestProvider(this.apiKey, this.fallbackModels as any);
+                yield* this.restFallback.stream(system, messages, options);
+                return;
+            }
+            throw error;
+        }
         let completed = false;
         let id: string | undefined;
         const calls = new FunctionCallAccumulator();

@@ -180,7 +180,7 @@ function renderSrsTable({
   const note = resolveNotePresentation(block, presentationContext);
   const captionPosition = caption.position === 'below' ? 'below' : 'above';
   const captionNode = (position: 'above' | 'below') => !block._isContinuation && captionPosition === position && (caption.text || caption.title) ? (
-    <p style={{ ...base, fontSize: '9pt', textAlign: 'center', margin: position === 'above' ? '0 0 3pt' : '3pt 0 0' }}>
+    <p style={{ ...base, fontSize: '9pt', textAlign: 'center', marginTop: position === 'above' ? 0 : '3pt', marginBottom: position === 'above' ? '3pt' : 0 }}>
       {caption.text ? <strong>{caption.text}</strong> : null}
       {caption.title ? <>{caption.text ? ' ' : ''}{renderInline(caption.title)}</> : null}
     </p>
@@ -205,7 +205,7 @@ function renderSrsTable({
   };
 
   return (
-    <div key={index} data-srs-table={options.header} style={{ ...base, margin: '6pt 0 8pt' }}>
+    <div key={index} data-srs-table={options.header} style={{ ...base, marginTop: '6pt', marginBottom: '8pt' }}>
       {captionNode('above')}
       <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
         {options.widths.length === columnCount ? (

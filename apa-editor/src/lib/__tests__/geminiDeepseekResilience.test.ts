@@ -52,6 +52,38 @@ describe('Gemini API: reintentos y respaldo', () => {
         expect(chunks).toContain('Hola');
     });
 
+    it('reintenta cuando la saturación llega como error dentro del stream', async () => {
+        let call = 0;
+        (global.fetch as any).mockImplementation(() => {
+            call++;
+            return Promise.resolve(call === 1
+                ? sse([{ error: { code: 503, message: 'This model is currently experiencing high demand.' } }])
+                : sse([geminiText('Hola')]));
+        });
+
+        const chunks = await collect(new GeminiRestProvider('AIza-test', ['gemini-a' as any]).stream('sys', [{ role: 'user', content: 'x' }]));
+
+        expect(call).toBe(2);
+        expect(chunks).toContain('Hola');
+    });
+
+    it('si la API Interactions está limitada al empezar, sigue con la API estándar y la lista de respaldo', async () => {
+        const urls: string[] = [];
+        (global.fetch as any).mockImplementation((url: string) => {
+            urls.push(url);
+            if (url.includes('/interactions')) return Promise.resolve(failure(429, 'quota'));
+            return Promise.resolve(url.includes('gemini-3-a') ? failure(503, 'busy') : sse([geminiText('Hecho')]));
+        });
+        const { GeminiInteractionsProvider } = await import('../llm/providers/gemini-interactions');
+        const provider = new GeminiInteractionsProvider('AIza-test', 'gemini-3-a', ['gemini-3-a', 'gemini-3-b']);
+
+        const chunks = await collect(provider.stream('sys', [{ role: 'user', content: 'x' }]));
+
+        expect(chunks).toContain('Hecho');
+        expect(urls.filter(url => url.includes('/interactions'))).toHaveLength(3);
+        expect(urls.at(-1)).toContain('gemini-3-b');
+    });
+
     it('no reintenta un error que no es transitorio', async () => {
         (global.fetch as any).mockResolvedValue(failure(400, 'API key not valid.'));
 

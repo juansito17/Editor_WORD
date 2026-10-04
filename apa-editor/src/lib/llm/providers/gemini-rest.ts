@@ -190,8 +190,26 @@ export class GeminiRestProvider implements LLMProvider {
                     continue;
                 }
                 if (modelIndex > 0) warn(`[gemini-api] se usa el modelo de respaldo ${model}`);
-                yield* this.readStream(res.body, model, includeThoughts);
-                return;
+                // An overload can also arrive as an error event inside the
+                // stream; it is retried like a 503 while no answer text or
+                // tool call was produced (thinking alone does not count).
+                let yieldedOutput = false;
+                try {
+                    for await (const chunk of this.readStream(res.body, model, includeThoughts)) {
+                        if (!chunk.startsWith('\x00THOUGHT\x00')) yieldedOutput = true;
+                        yield chunk;
+                    }
+                    return;
+                } catch (error: any) {
+                    if (!GEMINI_TRANSIENT_STATUSES.has(Number(error?.status))) throw error;
+                    if (yieldedOutput) {
+                        const err: any = new Error('Gemini se saturó a mitad de la respuesta. Inténtalo de nuevo en unos minutos.');
+                        err.status = error.status;
+                        throw err;
+                    }
+                    lastErr = error;
+                    warn(`[gemini-api] ${model} falló al empezar a responder (${error.status}) (intento ${attempt + 1}/${GEMINI_ATTEMPTS_PER_MODEL})`);
+                }
             }
         }
 
@@ -264,7 +282,11 @@ export class GeminiRestProvider implements LLMProvider {
             if (data === '[DONE]') break;
             let chunk: any;
             try { chunk = JSON.parse(data); } catch { throw new Error('Gemini: evento de streaming inválido.'); }
-            if (chunk.error) throw new Error(chunk.error.message ?? 'Gemini: error durante streaming');
+            if (chunk.error) {
+                const err: any = new Error(chunk.error.message ?? 'Gemini: error durante streaming');
+                err.status = Number(chunk.error.code) || undefined;
+                throw err;
+            }
             const reason = chunk.candidates?.[0]?.finishReason;
             if (reason === 'MALFORMED_FUNCTION_CALL' || reason === 'UNEXPECTED_TOOL_CALL') {
                 // The turn ends without a usable call; the agent asks the model to try again.
@@ -294,7 +316,11 @@ export const geminiRestDefinition = {
         nativeWebSearchEnabled: body.nativeWebSearchEnabled,
         fallbackModels: Array.isArray(body.fallbackModels) ? body.fallbackModels : undefined,
     }),
-    instantiate: (config: Record<string, unknown>): LLMProvider => config.nativeWebSearchEnabled === true ? new GeminiInteractionsProvider(config.apiKey as string, (config.fallbackModels as string[] | undefined)?.[0] || 'gemini-3.8-flash') : new GeminiRestProvider(
+    instantiate: (config: Record<string, unknown>): LLMProvider => config.nativeWebSearchEnabled === true ? new GeminiInteractionsProvider(
+        config.apiKey as string,
+        (config.fallbackModels as string[] | undefined)?.[0] || 'gemini-3.8-flash',
+        Array.isArray(config.fallbackModels) && config.fallbackModels.length > 0 ? config.fallbackModels as string[] : undefined,
+    ) : new GeminiRestProvider(
         config.apiKey as string | undefined,
         Array.isArray(config.fallbackModels) ? config.fallbackModels as GeminiRestModelId[] : undefined,
     ),

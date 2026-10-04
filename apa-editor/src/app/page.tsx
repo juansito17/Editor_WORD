@@ -334,6 +334,8 @@ function extractTextFromBlocks(blocks: any[]): string {
 }
 
 
+const MAX_RATE_LIMIT_RETRIES = 2;
+
 export default function Home() {
   const [content, setContent] = useState('');
   const [comments, setComments] = useState<Comment[]>([]);
@@ -362,6 +364,8 @@ export default function Home() {
   // Trailing flushes for throttled stream updates (see the delta handlers).
   const pendingDeltaFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingThinkingFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Automatic retries already spent on the current rate-limited message.
+  const rateLimitRetriesRef = useRef(0);
   const streamingActiveRef = useRef<boolean>(false);
   const [uploadPendingFile, setUploadPendingFile] = useState<File | null>(null);
   const [showUploadModeDialog, setShowUploadModeDialog] = useState(false);
@@ -2155,6 +2159,18 @@ ${baseMsg}` : ''}`
             }
 
             if (payload.error === 'rate_limit') {
+              // A couple of automatic retries; after that the limit is reported instead of looping.
+              if (rateLimitRetriesRef.current >= MAX_RATE_LIMIT_RETRIES) {
+                rateLimitRetriesRef.current = 0;
+                setChatthread(prev => {
+                  const next = [...prev];
+                  const last = next[next.length - 1];
+                  next[next.length - 1] = { role: 'assistant', content: '⚠️ El proveedor sigue limitando las peticiones. Inténtalo de nuevo en unos minutos o cambia de modelo.', thoughts: last?.thoughts };
+                  return next;
+                });
+                break;
+              }
+              rateLimitRetriesRef.current += 1;
               const wait = payload.waitSeconds ?? 15;
               const countdownMsg = (sec: number) => `⏳ Límite de velocidad — reintentando en ${sec}s…`;
               setChatthread(prev => {
@@ -2175,9 +2191,14 @@ ${baseMsg}` : ''}`
                   });
                 } else {
                   clearInterval(countdownInterval);
+                  // The retry sends the message again, so both the failed answer
+                  // and the message it answered leave the thread first.
                   setChatthread(prev => {
                     const next = [...prev];
                     if (next.length > 0 && next[next.length - 1]?.role === 'assistant') {
+                      next.pop();
+                    }
+                    if (next.length > 0 && next[next.length - 1]?.role === 'user') {
                       next.pop();
                     }
                     return next;
@@ -2215,6 +2236,7 @@ ${baseMsg}` : ''}`
 
             if (payload.explanation && typeof payload.explanation === 'string') {
               finalExplanation = payload.explanation;
+              rateLimitRetriesRef.current = 0;
             }
 
             // Pensamientos del agente (modo legado • acumulados)

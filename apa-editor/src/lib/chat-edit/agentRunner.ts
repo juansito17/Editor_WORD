@@ -89,7 +89,9 @@ export async function runChatAgent(params: {
         sessionOutputs,
         intentMessage: params.intentMessage,
         originalMessage: params.message,
-        send: params.send,
+        // The loop draws one step per tool call; steps a tool publishes on its
+        // own would collide with those numbers, so only its other events pass.
+        send: data => ('reasoning_step' in data || 'thought' in data ? Promise.resolve() : params.send(data)),
         sessionId: params.sessionId,
         effectiveApiKey: params.effectiveApiKey,
         disableEnrichment: params.disableEnrichment,
