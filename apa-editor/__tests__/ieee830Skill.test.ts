@@ -35,6 +35,30 @@ describe('IEEE 830 SRS skill', () => {
     expect(srs).not.toContain('FORMATO ACTIVO DISTINTO DE IEEE 830');
   });
 
+  it('deja que el usuario edite, quite o reemplace la plantilla SRS cuando lo pide', () => {
+    const skill = findSkill('Especialista_IEEE830');
+    expect(skill?.body).toContain('Esto limita tu iniciativa, no las órdenes del usuario');
+    expect(skill?.body).toContain('no la elimines por iniciativa propia');
+
+    const srs = buildTaskInstructions('Especialista_IEEE830' as any, null, 'full', 'apa7', 'ieee830');
+    expect(srs).toContain('La orden explícita del usuario prevalece sobre esta norma');
+    expect(srs).toContain('salvo que el usuario pida quitarla');
+
+    const prompt = buildMainEditorPrompt({
+      webContext: '', verifyContext: '', doiContext: '', skillContext: '',
+      longFormContext: '', longFormDraftContext: '',
+      intentMessage: 'Quita la ficha del documento', effectiveMessage: 'Quita la ficha del documento',
+      hasDocument: true, sectionInfo: null, editScope: 'full', blocksJson: null,
+      blocks: [{ type: 'Heading1', text: 'Ficha del documento', metadata: { srsSection: 'document-control' } }],
+      agentRole: 'Especialista_IEEE830' as any,
+      agentMode: true, citationStyle: 'apa7', documentFormat: 'ieee830',
+    });
+    expect(prompt).toContain('LA PLANTILLA ES EDITABLE POR ORDEN DEL USUARIO');
+    expect(prompt).toContain('quitar, renombrar, reordenar, fusionar o reemplazar');
+    expect(prompt).toContain('no la elimines ni la reordenes por iniciativa propia');
+    expect(prompt).not.toContain('no la elimines ni la reordenes. La intención');
+  });
+
   it('no mezcla formatos: con otro formato activo pide cambiar de formato en lugar de imponer la SRS', () => {
     for (const [citationStyle, format, label] of [['apa7', 'apa7', 'APA 7'], ['ieee', 'ieee', 'IEEE']] as const) {
       const prompt = buildTaskInstructions('Especialista_IEEE830' as any, null, 'full', citationStyle, format);

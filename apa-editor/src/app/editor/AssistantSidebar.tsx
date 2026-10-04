@@ -1071,7 +1071,8 @@ function convertTabbedBlocksToMarkdownTables(text: string): string {
 }
 
 function autolinkBareUrls(text: string): string {
-  return text.replace(/(^|[\s(])((?:https?:\/\/|www\.)[^\s<>\)*]+)(?=$|[\s).,;:!?*])/g, (_match, prefix: string, rawUrl: string) => {
+  // A "(" right after "]" opens the destination of a markdown link that is already written.
+  return text.replace(/(^|[\s]|(?<!\])\()((?:https?:\/\/|www\.)[^\s<>\)*]+)(?=$|[\s).,;:!?*])/g, (_match, prefix: string, rawUrl: string) => {
     const href = rawUrl.startsWith('www.') ? `https://${rawUrl}` : rawUrl;
     return `${prefix}[${rawUrl}](${href})`;
   });
@@ -1090,10 +1091,17 @@ function normalizeBoldQuestionBlocks(text: string): string {
 }
 
 function separateGluedBoldText(text: string): string {
-  let result = text.replace(/(\*\*|__)([^\*\n_]+?)\1([\p{L}\d])/gu, '$1$2$1 $3');
+  // The span is matched whether or not text is glued to it, and the glue is checked
+  // afterwards. Requiring the glue inside the pattern would make a span that is not
+  // glued fail and let the engine pair its closing marker with the next opening one.
+  let result = text.replace(/(\*\*|__)([^\*\n_]+?)\1(?=([\p{L}\d])?)/gu, (match, mark: string, body: string, glued?: string) => (
+    glued ? `${mark}${body}${mark} ` : match
+  ));
   // A bold label glued to its value on the next line, unless that line starts
   // its own block (list item, heading, quote): joining it would merge list items.
-  result = result.replace(/(\*\*|__)([^\*\n_]+?)\1\r?\n(?![ \t]*(?:\d+[.)][ \t]|[-*+][ \t]|#|>))([\p{L}\d])/gu, '$1$2$1 $3');
+  result = result.replace(/(\*\*|__)([^\*\n_]+?)\1(\r?\n(?![ \t]*(?:\d+[.)][ \t]|[-*+][ \t]|#|>))(?=[\p{L}\d]))?/gu, (match, mark: string, body: string, lineBreak?: string) => (
+    lineBreak ? `${mark}${body}${mark} ` : match
+  ));
   return result;
 }
 

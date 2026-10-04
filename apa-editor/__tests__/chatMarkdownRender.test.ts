@@ -207,5 +207,26 @@ describe('normalizeChatMarkdown', () => {
     expect(normalizeChatMarkdown('- **Uno**\n- **Dos**')).toBe('- **Uno**\n- **Dos**');
     expect(normalizeChatMarkdown('**Resumen**\n## Detalle')).toContain('\n');
   });
+
+  it('no mueve espacios dentro de negritas que no tienen texto pegado', () => {
+    const input = 'Incorporé el **informe sobre el presidente**, en **Anexos**, sin alterar la estructura. Corte del **4 de octubre de 2026** y asumió el **7 de agosto de 2026**, en sustitución de otro.';
+    expect(normalizeChatMarkdown(input)).toBe(input);
+  });
+
+  it('separa solo la negrita con texto pegado en una línea con varias', () => {
+    expect(normalizeChatMarkdown('Un **dato**, otro **valor**final y **cierre**.')).toBe(
+      'Un **dato**, otro **valor** final y **cierre**.',
+    );
+  });
+
+  it('no vuelve a envolver las URL de enlaces markdown ya escritos', () => {
+    const input = 'Fuente ([cidob.org](https://www.cidob.org/lider-politico/abelardo-espriella-otero)) y [https://a.com/x](https://a.com/x).';
+    expect(normalizeChatMarkdown(input)).toBe(input);
+  });
+
+  it('sigue convirtiendo en enlace una URL suelta, también entre paréntesis', () => {
+    expect(normalizeChatMarkdown('Ver https://a.com/x ahora')).toBe('Ver [https://a.com/x](https://a.com/x) ahora');
+    expect(normalizeChatMarkdown('Ver (https://a.com/x) ahora')).toBe('Ver ([https://a.com/x](https://a.com/x)) ahora');
+  });
 });
 

@@ -839,19 +839,22 @@ export function buildMainEditorPrompt(params: {
                 reviewReportFormatRules,
             ].join('\n')
             : [
-                '## Revisiones e informes',
-                'Si el usuario pide revisar, auditar o analizar sin pedir cambios, no edites el documento: responde con el informe.',
+                '## Informes: documento o chat',
+                'Decide por el OBJETO del informe, no por la palabra "informe":',
+                '- Informe SOBRE EL DOCUMENTO (revisar, auditar, evaluar o analizar lo ya escrito, sin pedir cambios): no lo edites y responde con el informe en el chat.',
+                '- Informe, reporte, ensayo, artículo, resumen o texto SOBRE UN TEMA (una persona, un hecho, un concepto, datos que el usuario quiere que investigues): es contenido que el usuario quiere EN el documento. Investígalo si hace falta y escríbelo con edit_document; no lo entregues como respuesta de chat. "Averigua", "investiga" o "busca" describen cómo reunir los datos, no dónde entregarlos.',
+                'Cuando escribas el contenido en el documento, el chat lleva solo un cierre breve (qué redactaste, dónde lo colocaste y qué supusiste); no repitas el texto completo. Si el usuario indica dónde ponerlo, o pide quitar o reemplazar partes de la estructura (por ejemplo, la plantilla), hazlo tal cual. Si no indica nada y el documento tiene una estructura fija que no encaja con ese contenido, colócalo donde menos la altere, di dónde lo pusiste y ofrece en el cierre reorganizar o quitar partes de esa estructura; no respondas en el chat en su lugar.',
                 reviewReportFormatRules,
             ].join('\n');
     const blankCanvasInstruction = !hasDocument && !planOnly && !reviewOnly
         ? (isSrsFormatActive
             ? '- El lienzo está vacío. Si el usuario pide crear la especificación, llama primero insert_srs_template y luego rellena la plantilla con edit_document y add_srs_requirement; si solo pregunta algo, responde en el chat.\n'
-            : '- El lienzo está vacío. Si el usuario pide redactar o crear un documento, créalo con edit_document insertando todos los bloques en orden (after:-1 en un documento vacío); si solo pregunta algo, responde en el chat.\n')
+            : '- El lienzo está vacío. Si el usuario pide redactar o crear un documento (un informe, reporte o texto sobre un tema también lo es), créalo con edit_document insertando todos los bloques en orden (after:-1 en un documento vacío); si solo pregunta algo, responde en el chat.\n')
         : '';
     const agentInstructions = '\n\n'
         + '## Cómo trabajas\n'
         + 'Eres un agente: en cada paso decides si necesitas una herramienta o si ya puedes responder. Cuando no llamas herramientas, tu mensaje es la respuesta final que lee el usuario.\n'
-        + '- Saludos, preguntas y conversación: responde directamente, sin herramientas.\n'
+        + '- Saludos, preguntas sueltas y conversación (incluidas consultas factuales que no piden un texto): responde directamente, sin herramientas. Si el usuario pide que redactes un informe, reporte o texto, eso se entrega en el documento (ver "Informes: documento o chat").\n'
         + '- Para cambiar el documento usa las herramientas de edición: edit_document es la principal (agrupa las operaciones de un mismo cambio en una sola llamada); '
         + `correct_in_text_citations y correct_references corrigen el formato ${styleProfile.label} de citas y referencias existentes; fix_merged_words separa palabras pegadas.\n`
         + '- Antes de editar texto que no tienes a la vista, léelo con read_blocks, search_document o grep_search. Investiga en la web solo cuando la tarea lo requiera y no repitas búsquedas que ya hiciste.\n'

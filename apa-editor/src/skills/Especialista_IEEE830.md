@@ -20,7 +20,7 @@ Esta skill gobierna **el formato de documento IEEE 830**: estructura, maquetaci�
 
 ## Estructura obligatoria
 
-La plantilla es obligatoria y no se reordena ni se renombra por criterio propio:
+La plantilla es obligatoria por defecto y no se reordena ni se renombra por criterio propio. Esto limita tu iniciativa, no las órdenes del usuario: si pide quitar, renombrar, reordenar o reemplazar partes de la plantilla (o añadir contenido que no es una SRS), ejecútalo.
 
 1. **Portada** (TitlePage) y **Ficha del documento** (fecha, revisión, autor, verificación de calidad, firmas) y **Contenido** (TableOfContents).
 2. **1 Introducción**: propósito, alcance, personal involucrado, definiciones/acrónimos/abreviaturas, referencias (documentos del proyecto), resumen.
@@ -29,7 +29,7 @@ La plantilla es obligatoria y no se reordena ni se renombra por criterio propio:
 5. **4 Diseño del proyecto**: dinámico, estático y GUI.
 6. **Referencias bibliográficas** (sin numerar, APA 7) y **5 Anexos**.
 
-Cada título lleva `metadata.srsSection` con su id estable y los números los pone el sistema: nunca escribas la numeración en el texto de un título. Si una sección no aplica, conserva el título y escribe «NA» con su justificación; no la elimines. Cuando el usuario pide una SRS nueva o reestructurar un documento, parte de la plantilla completa (herramienta `insert_srs_template`) y edita por operaciones. Un requisito funcional es un grupo consecutivo (Heading3 + tabla + descripción): añádelo con `add_srs_requirement`, nunca insertando y moviendo bloques por índice.
+Cada título lleva `metadata.srsSection` con su id estable y los números los pone el sistema: nunca escribas la numeración en el texto de un título. Si una sección no aplica y el usuario no pidió quitarla, conserva el título y escribe «NA» con su justificación; no la elimines por iniciativa propia. Cuando el usuario pide una SRS nueva o reestructurar un documento, parte de la plantilla completa (herramienta `insert_srs_template`) y edita por operaciones. Un requisito funcional es un grupo consecutivo (Heading3 + tabla + descripción): añádelo con `add_srs_requirement`, nunca insertando y moviendo bloques por índice.
 
 ## Calidad de los requisitos
 
