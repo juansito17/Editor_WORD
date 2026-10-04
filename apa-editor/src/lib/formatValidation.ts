@@ -10,6 +10,7 @@ import { resolveCitationPresentation, resolveDocumentPresentation } from './mode
 import { isReferenceSemanticBlock, isSemanticBlockType } from './semanticBlockType';
 import { validateSrs } from './srsValidation';
 import { validateDocumentModel } from './documentModelValidation';
+import { describeCitationItemProblem, readDeclaredCitation } from './citationContract';
 
 export type FormatIssue = {
     code: string;
@@ -166,6 +167,18 @@ function collectPresentationText(value: unknown, texts: string[], seen: Set<unkn
 }
 
 /**
+ * `presentation.citations` points at literals that live in the visible text;
+ * it is not rendered content. Searching it would find every declared literal
+ * once more in its own pointer, so a literal missing from the visible text
+ * could never be reported and a single occurrence would look repeated.
+ */
+function visiblePresentation(presentation: unknown): unknown {
+    if (!presentation || typeof presentation !== 'object' || Array.isArray(presentation)) return presentation;
+    const { citations: _declaredCitations, ...rendered } = presentation as Record<string, unknown>;
+    return rendered;
+}
+
+/**
  * Validation searches the same model-authored presentation JSON that Canvas
  * and DOCX render. This makes a citation inside a literal caption, note or
  * custom label visible to the format audit without assigning it a language.
@@ -182,7 +195,7 @@ export function getBlockSearchTexts(block: any): string[] {
             metadata.description,
             metadata.altText,
             metadata.formattedText,
-            metadata.presentation,
+            visiblePresentation(metadata.presentation),
         );
     }
     const texts: string[] = [];
@@ -456,21 +469,15 @@ function validateExplicitCitationContracts(blocks: any[], issues: FormatIssue[])
         }
         const searchableTexts = getBlockSearchTexts(block);
         rawCitations.forEach((rawCitation, citationIndex) => {
-            if (!rawCitation || typeof rawCitation !== 'object' || Array.isArray(rawCitation)) {
-                issues.push({ code: 'CITATION_CONTRACT_INVALID', severity: 'error', blockId, message: `La cita declarada ${citationIndex + 1} no es un objeto.`, fixable: false });
+            const problem = describeCitationItemProblem(rawCitation, citationIndex);
+            const declared = readDeclaredCitation(rawCitation);
+            if (problem || !declared) {
+                issues.push({ code: 'CITATION_CONTRACT_INVALID', severity: 'error', blockId, message: problem ?? `La cita declarada ${citationIndex + 1} es inválida.`, fixable: false });
                 return;
             }
             const citation = rawCitation as Record<string, unknown>;
-            const literal = typeof citation.text === 'string' ? citation.text : '';
-            const sourceIds = [
-                ...(Array.isArray(citation.sourceIds) ? citation.sourceIds : []),
-                citation.sourceId,
-            ].map(value => typeof value === 'string' ? value.trim() : '').filter(Boolean);
-            if (!literal || sourceIds.length === 0) {
-                issues.push({ code: 'CITATION_CONTRACT_INVALID', severity: 'error', blockId, message: `La cita declarada ${citationIndex + 1} requiere text y al menos un sourceId.`, fixable: false });
-                return;
-            }
-            for (const sourceId of new Set(sourceIds)) {
+            const literal = declared.text;
+            for (const sourceId of declared.sourceIds) {
                 if ((sourceIdCounts.get(sourceId) ?? 0) !== 1) {
                     issues.push({ code: 'CITATION_SOURCE_MISSING', severity: 'error', blockId, message: `La cita "${literal}" no enlaza exactamente una referencia con sourceId "${sourceId}".`, fixable: false });
                 }

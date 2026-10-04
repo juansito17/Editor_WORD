@@ -288,7 +288,7 @@
                             "beforeHeadingId": { "type": "string", "description": "Id del encabezado destino antes del cual mover una sección." },
                             "afterHeadingId": { "type": "string", "description": "Id del encabezado destino después del cual mover una sección." },
                             "expect_text": { "type": "string", "description": "Fragmento que el bloque objetivo debe seguir conteniendo (modify/delete/patch_text/update_metadata). Si no coincide, la op se omite." },
-                            "metadata": { "type": "object", "description": "Para update_metadata: propiedades a fusionar en block.metadata (null elimina la clave)." },
+                            "metadata": { "type": "object", "description": "Para update_metadata: propiedades a fusionar en block.metadata (null elimina la clave). Si incluyes presentation.citations, cada cita es {\"text\":\"fragmento visible exacto\",\"sourceIds\":[\"id\"],\"start\":<opcional>}." },
                             "remove": { "type": "array", "items": { "type": "string" }, "description": "Para update_metadata: claves de block.metadata a eliminar." },
                             "index": { "type": "integer", "description": "Índice del bloque (0-based) para delete/modify/patch_text" },
                             "after": { "type": "integer", "description": "Índice después del cual insertar. -1 para inicio." },
@@ -323,7 +323,7 @@
                                     "text": { "type": "string" },
                                     "metadata": {
                                         "type": "object",
-                                        "description": "Metadatos libres declarados por el modelo. Para presentación multilingüe usa documentPresentation (global) o presentation (por bloque): locale BCP-47, labels, numbering, word:{citationLcid:\"…\",documentLocale:\"…\"} y caption/note/títulos literales. Ejemplo Table/Figure: presentation:{caption:{label:\"Tableau\",number:\"auto\",title:\"…\",text:\"…\",tocEntry:\"…\",position:\"above\"},note:{label:\"Note.\",text:\"…\"}}. Canvas y Word preservan Unicode y no traducen ni infieren etiquetas por lang; locale/documentLocale se transfieren a Word sin una lista cerrada de idiomas y, si no declaras citationLcid, Word no recibe un LCID impuesto."
+                                        "description": "Metadatos libres declarados por el modelo. Para presentación multilingüe usa documentPresentation (global) o presentation (por bloque): locale BCP-47, labels, numbering, word:{citationLcid:\"…\",documentLocale:\"…\"} y caption/note/títulos literales. Ejemplo Table/Figure: presentation:{caption:{label:\"Tableau\",number:\"auto\",title:\"…\",text:\"…\",tocEntry:\"…\",position:\"above\"},note:{label:\"Note.\",text:\"…\"}}. Canvas y Word preservan Unicode y no traducen ni infieren etiquetas por lang; locale/documentLocale se transfieren a Word sin una lista cerrada de idiomas y, si no declaras citationLcid, Word no recibe un LCID impuesto. Citas que Word debe reconocer: en el bloque que las contiene declara presentation.citations como [{\"text\":\"fragmento visible exacto\",\"sourceIds\":[\"id-de-la-referencia\"],\"start\":<opcional, posición UTF-16>}] y en cada referencia un metadata.sourceId único. Las únicas claves reconocidas son text, sourceIds (o sourceId) y start; cualquier otra clave (p. ej. literal) hace que la op se rechace."
                                     }
                                 }
                             },

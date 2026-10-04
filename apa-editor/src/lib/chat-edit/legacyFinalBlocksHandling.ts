@@ -2,6 +2,7 @@ import { addStep } from '@/lib/thinkingChain';
 import type { ReasoningStep, ThinkingChain } from '@/lib/thinkingChain';
 import { snapshotVersion } from '@/lib/documentVersionStore';
 import { applyOps } from '@/lib/document-ops/applyOps';
+import { CITATION_CONTRACT_HINT, findChangedBlockCitationProblems } from '@/lib/citationContract';
 import { isDangerouslyPartialLegacyBlocks } from './responseFormatting';
 import { detectRiskyDeleteInsertRewrite } from './toolStepPresentation';
 import { resolveImageTokens } from './blockImageTokens';
@@ -32,7 +33,7 @@ function buildFailedOpsRetryContext(params: {
     });
 
     return [
-        '\n\n[CORRECCION AUTOMATICA: tus ops fallaron - la frase de busqueda no coincide con el texto real del documento.]',
+        '\n\n[CORRECCION AUTOMATICA: tus ops fallaron - revisa cada motivo; si es una frase de busqueda, no coincide con el texto real del documento.]',
         'Motivos de fallo:',
         ...params.opsWarnings.map(w => `  - ${w}`),
         '',
@@ -44,6 +45,7 @@ function buildFailedOpsRetryContext(params: {
         '2. Si ves "metadata.note: \"Nota. Elaboracion propia con datos...\"" usa EXACTAMENTE eso como search, NO "Nota. Elaboracion propia." a secas.',
         '3. Si no ves el texto que buscas en los bloques de arriba, NO inventes operaciones - devuelve blocks:null.',
         '4. ALTERNATIVA: Si estas intentando corregir citas, referencias o palabras pegadas, NO uses ops manuales. En su lugar, genera ---JSON--- con {"ops": []} y en la siguiente ronda USA las herramientas especializadas: correct_in_text_citations, correct_references o fix_merged_words. Estas herramientas analizan el documento estructuralmente y no requieren frases exactas.',
+        '5. Si el motivo son citas declaradas inválidas, reenvia el bloque con metadata.presentation.citations segun el contrato indicado en el motivo.',
     ].join('\n');
 }
 
@@ -159,6 +161,34 @@ export async function handleLegacyFinalBlocks(params: {
             );
         } else {
             finalBlocks = params.parsed.blocks;
+            // With a section target the model returns only that section, so it is compared against it.
+            const previousBlocks = params.sectionInfo && Array.isArray(params.blocks)
+                ? params.blocks.slice(params.sectionInfo.start, params.sectionInfo.end + 1)
+                : params.blocks ?? [];
+            const citationProblems = findChangedBlockCitationProblems(finalBlocks ?? [], previousBlocks);
+            if (citationProblems.length > 0) {
+                const detail = `${citationProblems.slice(0, 5).join(' ')} ${CITATION_CONTRACT_HINT}`;
+                if (params.generationAttempt < 2) {
+                    await emitRetry({
+                        generationStep: params.generationStep,
+                        chain: params.chain,
+                        send: params.send,
+                        label: 'Reintentando - citas declaradas inválidas',
+                        detail: `${citationProblems.length} cita(s) sin contrato válido`,
+                    });
+                    return {
+                        action: 'retry',
+                        retryGenContext: [
+                            '\n\n[CORRECCION AUTOMATICA: los bloques devueltos declaran citas inválidas.]',
+                            detail,
+                            'En este intento corrige metadata.presentation.citations en esos bloques y conserva el resto del contenido.',
+                        ].join('\n'),
+                    };
+                }
+                // A section result is spliced into the document below, so keeping the document means no change.
+                finalBlocks = params.sectionInfo || !Array.isArray(params.blocks) ? null : params.blocks;
+                opsWarnings.push(`Bloques rechazados por citas declaradas inválidas; documento conservado. ${detail}`);
+            }
         }
         if (finalBlocks && params.sectionInfo && Array.isArray(params.blocks)) {
             finalBlocks = [

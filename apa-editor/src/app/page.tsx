@@ -59,6 +59,7 @@ import {
   type DocumentFormat,
 } from '@/lib/documentFormat';
 import { normalizeApaLayoutBlocks, validateFormatting, type FormatIssue } from '@/lib/formatValidation';
+import { describeDocxExportFailure } from '@/lib/docxExportError';
 import { buildSrsSkeleton } from '@/lib/srsTemplate';
 import {
   DEFAULT_GITHUB_COPILOT_MODEL,
@@ -2837,7 +2838,11 @@ ${baseMsg}` : ''}`
         body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle, documentFormat, apaPaperType }),
       });
 
-      if (!response.ok) throw new Error('Error generating DOCX');
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        alert(describeDocxExportFailure(response.status, payload));
+        return;
+      }
       const issueCount = Number(response.headers.get('X-Format-Issue-Count') ?? '0');
       if (issueCount > 0) {
         setFormatIssues(prev => prev.length > 0 ? prev : [{

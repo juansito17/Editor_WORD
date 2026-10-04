@@ -2,6 +2,11 @@ import { info, warn } from '@/lib/logger';
 import { isReferenceSemanticBlock as isExplicitReferenceSemanticBlock, isSemanticBlockType } from '@/lib/semanticBlockType';
 import { findBlockIndexById, isBlockId, withFreshBlockId } from '@/lib/blockIds';
 import {
+    CITATION_CONTRACT_HINT,
+    findBlockCitationProblems,
+    findMetadataPatchCitationProblems,
+} from '@/lib/citationContract';
+import {
     normalizeDecimalCommaSpacing as normalizeSharedDecimalCommaSpacing,
     normalizeSpacing as normalizeSharedSpacing,
     buildDecimalCommaFlexibleRegex,
@@ -532,6 +537,25 @@ export function mergeBlockMetadata(base: Record<string, unknown>, patch: Record<
     return out;
 }
 
+/**
+ * Declared citations that the op would write: whole blocks (`block`, `blocks`) or a
+ * metadata patch. A malformed declaration is refused here, while the model can still
+ * correct it, instead of surfacing later as a Word export that fails.
+ */
+function citationProblemsInOp(op: any): string[] {
+    const problems: string[] = [];
+    if (isPlainRecord(op.block)) {
+        problems.push(...findBlockCitationProblems(op.block).map(problem => `block: ${problem}`));
+    }
+    if (Array.isArray(op.blocks)) {
+        op.blocks.forEach((block: unknown, index: number) => {
+            problems.push(...findBlockCitationProblems(block).map(problem => `blocks[${index}]: ${problem}`));
+        });
+    }
+    problems.push(...findMetadataPatchCitationProblems(op.metadata).map(problem => `metadata: ${problem}`));
+    return problems;
+}
+
 /** Indices of the blocks whose searchable text contains `search` (case-insensitive, Unicode-normalized). */
 function findBlocksContainingText(blocks: any[], search: string): number[] {
     const needle = normalizeUnicode(search).toLowerCase();
@@ -595,6 +619,14 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             continue;
         }
         const op = idResolution.op;
+        const citationProblems = citationProblemsInOp(op);
+        if (citationProblems.length > 0) {
+            failClosedAndRecord(
+                op,
+                `Op ${String(op.op)}: citas declaradas inválidas; la op no se aplicó. ${citationProblems.slice(0, 5).join(' ')} ${CITATION_CONTRACT_HINT} Documento conservado.`,
+            );
+            continue;
+        }
         if (op.op === 'sort_references') {
             const referenceIndices = result
                 .map((block, index) => isReferenceSemanticBlock(block) ? index : -1)
