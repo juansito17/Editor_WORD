@@ -185,7 +185,7 @@ describe('OpenAICodexProvider', () => {
         expect(payload.text).toEqual({ verbosity: 'high' });
     });
 
-    it('usa gpt-6-sol como default actualizado', async () => {
+    it('usa gpt-6.1-sol como default actualizado', async () => {
         const fetchMock = global.fetch as any;
         fetchMock.mockResolvedValue(
             sseResponse([
@@ -198,9 +198,9 @@ describe('OpenAICodexProvider', () => {
         await expect(provider.complete('sys', [{ role: 'user', content: 'hola' }])).resolves.toBe('ok');
 
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-        expect(DEFAULT_CODEX_MODEL).toBe('gpt-6-sol');
-        expect(normalizeCodexModelId(undefined)).toBe('gpt-6-sol');
-        expect(payload.model).toBe('gpt-6-sol');
+        expect(DEFAULT_CODEX_MODEL).toBe('gpt-6.1-sol');
+        expect(normalizeCodexModelId(undefined)).toBe('gpt-6.1-sol');
+        expect(payload.model).toBe('gpt-6.1-sol');
     });
 
     it('envia la identidad de cliente compatible con el backend de Codex', async () => {
@@ -217,8 +217,8 @@ describe('OpenAICodexProvider', () => {
 
         const headers = fetchMock.mock.calls[0][1].headers;
         expect(headers.originator).toBe('codex_cli_rs');
-        expect(headers.version).toBe('0.144.5');
-        expect(headers['User-Agent']).toBe('codex_cli_rs/0.144.5');
+        expect(headers.version).toBe('0.160.0');
+        expect(headers['User-Agent']).toBe('codex_cli_rs/0.160.0');
         expect(headers.session_id).toBeTruthy();
     });
 

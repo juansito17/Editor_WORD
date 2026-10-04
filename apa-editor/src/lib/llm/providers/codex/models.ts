@@ -13,7 +13,7 @@ export type CodexModelInfo = {
 
 /** Client identity the Codex backend expects; its model catalog requires the version. */
 export const CODEX_CLIENT_ORIGINATOR = 'codex_cli_rs';
-export const CODEX_CLIENT_VERSION = '0.144.5';
+export const CODEX_CLIENT_VERSION = '0.160.0';
 
 const OPENCLAW_CODEX_CONTEXT_WINDOW = 272_000;
 const OPENCLAW_CODEX_MAX_OUTPUT_TOKENS = 128_000;

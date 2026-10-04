@@ -131,7 +131,7 @@ export const CODEX_MODEL_OPTIONS = [
 ] as const;
 
 export type CodexModelId = typeof CODEX_MODEL_OPTIONS[number] | (string & {});
-export const DEFAULT_CODEX_MODEL_ID: CodexModelId = 'gpt-6-sol';
+export const DEFAULT_CODEX_MODEL_ID: CodexModelId = 'gpt-6.1-sol';
 
 export const ZAI_MODEL_OPTIONS = [
     'glm-5.3',

@@ -43,6 +43,7 @@ export const OPENAI_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex';
 
 /** Modelos conocidos; el catálogo autenticado del backend tiene prioridad. */
 export type OpenAICodexModelId =
+    | 'gpt-6.1-sol'
     | 'gpt-6-sol'
     | 'gpt-6-astra'
     | 'gpt-6-luna'

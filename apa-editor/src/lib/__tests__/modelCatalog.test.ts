@@ -38,7 +38,7 @@ describe('catálogo vigente de modelos', () => {
     });
 
     it('conserva defaults actuales por proveedor', () => {
-        expect(DEFAULT_CODEX_MODEL_ID).toBe('gpt-6-sol');
+        expect(DEFAULT_CODEX_MODEL_ID).toBe('gpt-6.1-sol');
         expect(CODEX_MODEL_OPTIONS).toContain('gpt-6-astra');
         expect(ZAI_MODEL_OPTIONS).toContain('glm-5.3');
         expect(normalizeZaiModelId('glm-4.7-flashx')).toBe('glm-4.7-flashx');
