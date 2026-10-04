@@ -103,7 +103,6 @@ export interface ChatMessage {
   checkpoint?: { id: string; label: string };
 }
 
-export type DisplayStepState = 'running' | 'pending' | 'completed' | 'failed';
 
 export interface Checkpoint {
   id: string;
@@ -169,54 +168,6 @@ export function generateId(): string {
 export { parsePipeTableRows } from '@/lib/pipeTable';
 
 export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
-
-export function getDisplayStepState(
-  step: ReasoningStep,
-  msgFinished: boolean,
-): DisplayStepState {
-  if (msgFinished) return step.outcome === 'failed' ? 'failed' : 'completed';
-  if (step.outcome === 'failed' || step.status === 'failed') return 'failed';
-  if (step.status === 'completed') return 'completed';
-  if (step.status === 'running') return 'running';
-  return 'pending';
-}
-
-export function getProcessSummary(
-  steps: ReasoningStep[],
-  msgFinished: boolean,
-  taskPlan?: TaskPlan,
-) {
-  const counts = { running: 0, pending: 0, completed: 0, failed: 0 };
-  for (const step of steps) {
-    counts[getDisplayStepState(step, msgFinished)] += 1;
-  }
-
-  const activeStep = !msgFinished
-    ? steps.find(step => getDisplayStepState(step, false) === 'running')
-    : undefined;
-  const queuedCount = counts.pending;
-  const totalCount = steps.length;
-  const completedCount = counts.completed + counts.failed;
-  const planCount = taskPlan?.steps?.length ?? 0;
-
-  const headerLabel = activeStep
-    ? activeStep.label
-    : queuedCount > 0
-      ? `Preparando ${queuedCount} paso${queuedCount !== 1 ? 's' : ''}`
-      : totalCount > 0
-        ? `${completedCount} de ${totalCount} pasos completados`
-        : planCount > 0
-          ? `Plan previsto: ${planCount} paso${planCount !== 1 ? 's' : ''}`
-          : 'Ver proceso';
-
-  return {
-    counts,
-    activeStep,
-    headerLabel,
-    totalCount,
-    completedCount,
-  };
-}
 
 export function repairVisibleText(value: string | null | undefined): string {
   if (!value) return '';

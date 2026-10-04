@@ -33,6 +33,11 @@ type SrsRenderArgs = {
   pagination: PaginationOptions;
 };
 
+/** Canvas-only hint for an empty cover field; the Word export keeps it empty. */
+function MissingCoverValue({ text }: { text: string }) {
+  return <span style={{ fontWeight: 'normal', fontStyle: 'italic', color: '#9ca3af' }}>[{text}]</span>;
+}
+
 function globalIndexOf(block: any, index: number, allBlocks: any[]): number {
   if (typeof block?._globalIdx === 'number') return block._globalIdx;
   const direct = allBlocks.indexOf(block);
@@ -107,10 +112,10 @@ export function renderSrsBlock({
               {renderTitlePageValue(metadata.title)}
             </p>
             <p style={{ ...base, fontSize: '11pt', fontWeight: 'bold', color: SRS_PALETTE.coverGray, marginTop: '6px' }}>
-              {projectLabel ? `${projectLabel} ` : ''}{renderTitlePageValue(metadata.project)}
+              {projectLabel ? `${projectLabel} ` : ''}{renderTitlePageValue(metadata.project) || <MissingCoverValue text="nombre del proyecto" />}
             </p>
             <p style={{ ...base, fontSize: '11pt', color: SRS_PALETTE.navy }}>
-              {revisionLabel ? `${revisionLabel} ` : ''}{renderTitlePageValue(metadata.revision)}
+              {revisionLabel ? `${revisionLabel} ` : ''}{renderTitlePageValue(metadata.revision) || <MissingCoverValue text="revisión" />}
             </p>
             {extraLines.map((line, lineIndex) => (
               <p key={lineIndex} style={{ ...base, fontSize: '10pt', color: SRS_PALETTE.coverGray, whiteSpace: 'pre-line' }}>{line}</p>

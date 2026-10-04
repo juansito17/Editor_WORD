@@ -75,7 +75,7 @@ export function buildToolPlanOptions(params: {
     return {
         provider: params.providerGenerationConfig.provider as ToolPlannerProvider | undefined,
         apiKey: params.effectiveApiKey,
-        zaiApiKey: params.providerGenerationConfig.zaiSearchApiKey,
+        zaiApiKey: params.providerGenerationConfig.provider === 'zai' ? params.providerGenerationConfig.apiKey : undefined,
         githubToken: params.providerGenerationConfig.githubToken,
         copilotModel: params.providerGenerationConfig.copilotModel,
         copilotReasoningEffort: params.providerGenerationConfig.copilotReasoningEffort,

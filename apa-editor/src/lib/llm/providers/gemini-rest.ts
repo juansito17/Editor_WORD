@@ -7,6 +7,7 @@ import { DEFAULT_GEMINI_REST_FALLBACK_MODELS, collectStream } from '../types';
 import { readSseData } from '../streaming';
 import { normalizeFunctionTools } from '../toolPayloads';
 import { GeminiInteractionsProvider } from './gemini-interactions';
+import { warn } from '@/lib/logger';
 
 type GeminiInlineImage = { data: string; mimeType: string };
 
@@ -104,6 +105,42 @@ export function buildGeminiContents(
         .filter(content => Array.isArray(content.parts) && content.parts.length > 0);
 }
 
+/** 429 (rate or quota), 500/503 (overloaded) and 504 are worth retrying. */
+const GEMINI_TRANSIENT_STATUSES = new Set([429, 500, 503, 504]);
+const GEMINI_ATTEMPTS_PER_MODEL = 3;
+const GEMINI_RETRY_BASE_MS = 1000;
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason ?? new Error('aborted'));
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason ?? new Error('aborted')); }, { once: true });
+    });
+}
+
+async function geminiResponseError(res: Response, model: string): Promise<Error> {
+    const detail = await res.text().catch(() => '');
+    let message = `Gemini API error ${res.status} (${model})`;
+    try { message = JSON.parse(detail)?.error?.message ?? message; } catch { /* generic status message */ }
+    const err: any = new Error(message);
+    err.status = res.status;
+    return err;
+}
+
+function* geminiPartChunks(part: any, includeThoughts: boolean): Generator<string> {
+    if (part?.functionCall) {
+        yield `\x00TOOL_CALL\x00${JSON.stringify({
+            name: part.functionCall.name,
+            args: part.functionCall.args ?? {},
+            ...(part.functionCall.id ? { id: part.functionCall.id } : {}),
+            ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+        })}`;
+    } else if (typeof part?.text === 'string' && part.text) {
+        if (!part.thought) yield part.text;
+        else if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
+    }
+}
+
 export class GeminiRestProvider implements LLMProvider {
     constructor(
         private readonly apiKey?: string,
@@ -130,137 +167,118 @@ export class GeminiRestProvider implements LLMProvider {
 
         const contents = this.buildContents(messages, options?.images);
 
+        const authKey = apiKeys[0]!;
+        const authHeaders = parseGeminiAuth(authKey).headers;
+        const models = this.fallbackModels.length > 0 ? this.fallbackModels : [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
         let lastErr: any;
-        for (let keyIndex = 0; keyIndex < apiKeys.length; keyIndex++) {
-            const authHeaders = parseGeminiAuth(apiKeys[keyIndex]!).headers;
-            let retryCount = 0;
 
-            for (const model of this.fallbackModels.slice(0, 1)) {
-                const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
-                const thinkingConfig = buildGeminiThinkingConfig(model, options?.thinkingBudget);
-                const hasTools = Array.isArray(options?.tools) && options.tools.length > 0;
-                // Tools and toolConfig must be part of the cache itself. Our
-                // explicit cache contains only system instructions.
-                const cachedContent = hasTools ? undefined : await ensureGeminiPromptCache({
-                    model,
-                    authKey: apiKeys[keyIndex]!,
-                    headers: authHeaders,
-                    system,
-                    signal: options?.signal,
-                });
-
-                const normalizedTools = hasTools
-                    ? normalizeFunctionTools(options?.tools)
-                    : undefined;
-
-                const toolChoice: any = options?.toolChoice;
-                const requestBody: Record<string, unknown> = {
-                    contents,
-                    ...(cachedContent
-                        ? { cachedContent }
-                        : { systemInstruction: { parts: [{ text: system }] } }),
-                    generationConfig: {
-                        // Gemini 3+ recommends temperature=1.0 (default) — sending lower values
-                        // can cause loops or degraded performance per official docs.
-                        ...(!isGemini3Model(model) ? { temperature: 0.3 } : {}),
-                        maxOutputTokens: Number.isFinite(options?.maxOutputTokens)
-                            ? Math.max(1, Math.min(Math.trunc(options!.maxOutputTokens!), 65536)) : 32768,
-                        ...(thinkingConfig ? { thinkingConfig } : {}),
-                    },
-                };
-
-                if (normalizedTools) {
-                    requestBody.tools = [{ functionDeclarations: normalizedTools }];
-                    requestBody.toolConfig = toolChoice
-                        ? { functionCallingConfig: toolChoice }
-                        : { functionCallingConfig: { mode: 'AUTO' } };
-                }
-
-                const res = await fetch(endpoint, {
-                    method: 'POST',
-                    headers: authHeaders,
-                    body: JSON.stringify(requestBody),
-                    signal: options?.signal ?? AbortSignal.timeout(120_000),
-                });
-
-                if (res.ok && !res.body && typeof (res as any).json === 'function') {
-                    const json = await (res as any).json();
-                    const parts = json?.candidates?.[0]?.content?.parts;
-                    if (Array.isArray(parts)) {
-                        for (const part of parts) {
-                            if (part.functionCall) {
-                                yield `\x00TOOL_CALL\x00${JSON.stringify({
-                                    name: part.functionCall.name,
-                                    args: part.functionCall.args ?? {},
-                                    ...(part.functionCall.id ? { id: part.functionCall.id } : {}),
-                                    ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
-                                })}`;
-                            } else if (typeof part?.text === 'string' && part.text) {
-                                if (!part.thought) yield part.text;
-                                else if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
-                            }
-                        }
+        // A saturated or rate-limited model is retried with backoff, then the
+        // next configured fallback model is tried. Only before the response
+        // starts streaming: a retry after that would duplicate output.
+        for (const [modelIndex, model] of models.entries()) {
+            for (let attempt = 0; attempt < GEMINI_ATTEMPTS_PER_MODEL; attempt++) {
+                if (attempt > 0) await sleep(GEMINI_RETRY_BASE_MS * 2 ** (attempt - 1), options?.signal);
+                const res = await this.request(model, authKey, authHeaders, system, contents, options);
+                if (!res.ok || !res.body) {
+                    if (res.ok && typeof (res as any).json === 'function') {
+                        yield* this.readJsonResponse(await (res as any).json(), includeThoughts);
                         return;
                     }
+                    lastErr = await geminiResponseError(res, model);
+                    if (!GEMINI_TRANSIENT_STATUSES.has(res.status)) throw lastErr;
+                    warn(`[gemini-api] ${model} respondió ${res.status} (intento ${attempt + 1}/${GEMINI_ATTEMPTS_PER_MODEL})`);
+                    continue;
                 }
-
-                if (!res.ok || !res.body) {
-                    const detail = await res.text().catch(() => '');
-                    let errMsg = `Gemini API error ${res.status} (${model})`;
-                    try {
-                        const errJson = JSON.parse(detail);
-                        errMsg = errJson?.error?.message ?? errMsg;
-                    } catch {
-                        // Use generic status message.
-                    }
-                    const err: any = new Error(errMsg);
-                    err.status = res.status;
-                    lastErr = err;
-
-                    if ((res.status === 401 || res.status === 403 || res.status === 429) && keyIndex < apiKeys.length - 1) {
-                        break;
-                    }
-                    if (res.status === 503 || res.status === 429) {
-                        const backoffMs = Math.min(1000 * Math.pow(2, retryCount), 8000);
-                        retryCount++;
-                        await new Promise(resolve => setTimeout(resolve, backoffMs));
-                        continue;
-                    }
-                    throw err;
-                }
-
-                let lastUsage: unknown = null;
-                let finished = false;
-                for await (const data of readSseData(res.body)) {
-                    if (data === '[DONE]') break;
-                    let chunk: any;
-                    try { chunk = JSON.parse(data); } catch { throw new Error('Gemini: evento de streaming inválido.'); }
-                    if (chunk.error) throw new Error(chunk.error.message ?? 'Gemini: error durante streaming');
-                    const reason = chunk.candidates?.[0]?.finishReason;
-                    if (chunk.promptFeedback?.blockReason || reason && reason !== 'STOP') throw new Error(`Gemini: respuesta rechazada o truncada (${reason || chunk.promptFeedback.blockReason}).`);
-                    if (reason === 'STOP') finished = true;
-                    for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
-                        if (part.functionCall) {
-                            yield `\x00TOOL_CALL\x00${JSON.stringify({
-                                name: part.functionCall.name,
-                                args: part.functionCall.args ?? {},
-                                ...(part.functionCall.id ? { id: part.functionCall.id } : {}),
-                                ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
-                            })}`;
-                        } else if (part.text) {
-                            if (!part.thought) yield part.text;
-                            else if (includeThoughts) yield `\x00THOUGHT\x00${part.text}`;
-                        }
-                    }
-                    if (chunk.usageMetadata) lastUsage = chunk.usageMetadata;
-                }
-                if (!finished) throw new Error('Gemini: el stream terminó sin confirmar la finalización.');
-                if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
+                if (modelIndex > 0) warn(`[gemini-api] se usa el modelo de respaldo ${model}`);
+                yield* this.readStream(res.body, model, includeThoughts);
                 return;
             }
         }
 
+        if (lastErr && GEMINI_TRANSIENT_STATUSES.has(lastErr.status)) {
+            const err: any = new Error(`Gemini está saturado o limitado en este momento (${models.join(', ')}). Inténtalo de nuevo en unos minutos o elige otro modelo.`);
+            err.status = lastErr.status;
+            throw err;
+        }
         throw lastErr ?? new Error('Todos los modelos de Gemini están no disponibles ahora mismo.');
+    }
+
+    private async request(
+        model: string,
+        authKey: string,
+        authHeaders: Record<string, string>,
+        system: string,
+        contents: any[],
+        options?: LLMStreamOptions,
+    ): Promise<Response> {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`;
+        const thinkingConfig = buildGeminiThinkingConfig(model, options?.thinkingBudget);
+        const hasTools = Array.isArray(options?.tools) && options.tools.length > 0;
+        // Tools and toolConfig must be part of the cache itself. Our
+        // explicit cache contains only system instructions.
+        const cachedContent = hasTools ? undefined : await ensureGeminiPromptCache({
+            model,
+            authKey,
+            headers: authHeaders,
+            system,
+            signal: options?.signal,
+        });
+        const normalizedTools = hasTools ? normalizeFunctionTools(options?.tools) : undefined;
+        const toolChoice: any = options?.toolChoice;
+        const requestBody: Record<string, unknown> = {
+            contents,
+            ...(cachedContent
+                ? { cachedContent }
+                : { systemInstruction: { parts: [{ text: system }] } }),
+            generationConfig: {
+                // Gemini 3+ recommends temperature=1.0 (default) — sending lower values
+                // can cause loops or degraded performance per official docs.
+                ...(!isGemini3Model(model) ? { temperature: 0.3 } : {}),
+                maxOutputTokens: Number.isFinite(options?.maxOutputTokens)
+                    ? Math.max(1, Math.min(Math.trunc(options!.maxOutputTokens!), 65536)) : 32768,
+                ...(thinkingConfig ? { thinkingConfig } : {}),
+            },
+        };
+        if (normalizedTools) {
+            requestBody.tools = [{ functionDeclarations: normalizedTools }];
+            requestBody.toolConfig = toolChoice
+                ? { functionCallingConfig: toolChoice }
+                : { functionCallingConfig: { mode: 'AUTO' } };
+        }
+        return fetch(endpoint, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify(requestBody),
+            signal: options?.signal ?? AbortSignal.timeout(120_000),
+        });
+    }
+
+    private *readJsonResponse(json: any, includeThoughts: boolean): Generator<string> {
+        for (const part of json?.candidates?.[0]?.content?.parts ?? []) yield* geminiPartChunks(part, includeThoughts);
+    }
+
+    private async *readStream(body: ReadableStream<Uint8Array>, model: string, includeThoughts: boolean): AsyncGenerator<string> {
+        let lastUsage: unknown = null;
+        let finished = false;
+        for await (const data of readSseData(body)) {
+            if (data === '[DONE]') break;
+            let chunk: any;
+            try { chunk = JSON.parse(data); } catch { throw new Error('Gemini: evento de streaming inválido.'); }
+            if (chunk.error) throw new Error(chunk.error.message ?? 'Gemini: error durante streaming');
+            const reason = chunk.candidates?.[0]?.finishReason;
+            if (reason === 'MALFORMED_FUNCTION_CALL' || reason === 'UNEXPECTED_TOOL_CALL') {
+                // The turn ends without a usable call; the agent asks the model to try again.
+                warn(`[gemini-api] ${model} terminó con ${reason}`);
+                finished = true;
+            } else if (chunk.promptFeedback?.blockReason || reason && reason !== 'STOP') {
+                throw new Error(`Gemini: respuesta rechazada o truncada (${reason || chunk.promptFeedback.blockReason}).`);
+            }
+            if (reason === 'STOP') finished = true;
+            for (const part of chunk.candidates?.[0]?.content?.parts ?? []) yield* geminiPartChunks(part, includeThoughts);
+            if (chunk.usageMetadata) lastUsage = chunk.usageMetadata;
+        }
+        if (!finished) throw new Error('Gemini: el stream terminó sin confirmar la finalización.');
+        if (lastUsage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: lastUsage })}`;
     }
 
     async complete(system: string, messages: LLMMessage[], options?: LLMStreamOptions): Promise<string> {

@@ -1,0 +1,183 @@
+import type { WebSearchModelId } from '@/lib/referenceTools';
+import type { ThinkingChain } from '@/lib/thinkingChain';
+import type { CitationStyle } from '@/lib/citationStyle';
+import type { DocumentFormat } from '@/lib/documentFormat';
+import { info } from '@/lib/logger';
+import { runAgentLoop, type AgentLoopResult } from './agentLoop';
+import { isStreamAbortError } from './routeHttpUtils';
+import { runClaudeAgentLoop } from './claudeAgentLoop';
+import { sendAgentFinalResponse } from './agentResponse';
+import { createAgentSessionOutputs } from './agentSessionTools';
+import { buildSingleLoopRuntime, buildSingleLoopToolDispatcher } from './singleLoopRuntime';
+
+const FORWARDED_LLM_EVENTS = new Set(['sources', 'media', 'media-job']);
+/** Settings values of the Claude effort selector. */
+const CLAUDE_EFFORT: Record<string, 'low' | 'medium' | 'high' | undefined> = { low: 'low', normal: 'medium', medium: 'medium', high: 'high' };
+
+/**
+ * Runs one chat turn: builds the prompt and tools, lets the agent work and
+ * sends the final response. Tools update `blocks` as they run; the document is
+ * returned to the client only when a tool changed it.
+ */
+export async function runChatAgent(params: {
+    provider: string;
+    providerGenerationConfig: any;
+    effectiveApiKey?: string;
+    bodyApiKey?: string;
+    codexManagedWebSearchEnabled: unknown;
+    webSearchBackend: unknown;
+    webSearchPrimaryModel?: WebSearchModelId;
+    sessionId: unknown;
+    message: string;
+    intentMessage: string;
+    blocks: any[] | null | undefined;
+    hasDocument: boolean;
+    selectionContext?: { blockIndices: number[]; selectedText: string };
+    focalIndices: Set<number>;
+    planOnly: boolean;
+    recentHistory: Array<{ role: string; content: string }>;
+    memoryContext?: string;
+    chatImages: any[];
+    citationStyle: CitationStyle;
+    documentFormat?: DocumentFormat;
+    disableEnrichment: boolean;
+    docTitle?: string;
+    chain: ThinkingChain;
+    /** Effort chosen in the settings for Claude through the subscription. */
+    claudeEffortLevel?: unknown;
+    executeTool: any;
+    send: (data: object) => Promise<void>;
+    warn: (...args: unknown[]) => void;
+}): Promise<void> {
+    let blocks: any[] = Array.isArray(params.blocks) ? params.blocks : [];
+    let blocksModified = false;
+    let furSummary: { deletedCount: number; total: number; details: string[] } | null = null;
+    const sessionOutputs = createAgentSessionOutputs();
+    const snapshotMessage = params.intentMessage || params.message || '';
+
+    const runtime = buildSingleLoopRuntime({
+        provider: params.provider,
+        effectiveApiKey: params.effectiveApiKey,
+        codexManagedWebSearchEnabled: params.codexManagedWebSearchEnabled,
+        sessionId: params.sessionId,
+        intentMessage: params.intentMessage,
+        hasDocument: params.hasDocument,
+        documentCreationRequested: false,
+        sectionInfo: null,
+        editScope: 'full',
+        blocks,
+        selectionContext: params.selectionContext,
+        focalIndices: params.focalIndices,
+        reviewOnly: params.planOnly,
+        planOnly: params.planOnly,
+        recentHistory: params.recentHistory,
+        providerGenerationConfig: params.providerGenerationConfig,
+        citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
+        memoryContext: params.memoryContext,
+    });
+
+    const executeTool = buildSingleLoopToolDispatcher({
+        provider: params.provider,
+        providerGenerationConfig: params.providerGenerationConfig,
+        attachmentIds: runtime.editorMessages.flatMap(message => message.attachments?.map(attachment => attachment.id) ?? []),
+        bodyApiKey: params.bodyApiKey,
+        getBlocks: () => blocks,
+        setBlocks: next => { blocks = next; },
+        markModified: () => { blocksModified = true; },
+        setFurSummary: summary => { furSummary = summary; },
+        sessionOutputs,
+        intentMessage: params.intentMessage,
+        originalMessage: params.message,
+        send: params.send,
+        sessionId: params.sessionId,
+        effectiveApiKey: params.effectiveApiKey,
+        disableEnrichment: params.disableEnrichment,
+        referenceContentContext: '',
+        citationStyle: params.citationStyle,
+        documentFormat: params.documentFormat,
+        webSearchPrimaryModel: params.webSearchPrimaryModel,
+        executeTool: params.executeTool,
+        docTitle: params.docTitle,
+        chain: params.chain,
+        codexManagedWebSearchEnabled: params.codexManagedWebSearchEnabled,
+        webSearchBackend: params.webSearchBackend,
+        warn: params.warn,
+        info,
+    });
+
+    const toolCalls: AgentLoopResult['toolCalls'] = [];
+    const trackedExecuteTool = (call: AgentLoopResult['toolCalls'][number]) => {
+        toolCalls.push(call);
+        return executeTool(call);
+    };
+    let result: AgentLoopResult;
+    try {
+        result = params.provider === 'claude-code'
+            // Claude through the subscription runs its own loop with native tools.
+            ? await runClaudeAgentLoop({
+                systemPrompt: runtime.systemPrompt,
+                messages: runtime.editorMessages,
+                tools: runtime.allToolDeclarations,
+                send: params.send,
+                executeTool: trackedExecuteTool,
+                claudeCodePath: params.providerGenerationConfig.claudeCodePath,
+                modelId: params.providerGenerationConfig.claudeCodeModel,
+                signal: params.providerGenerationConfig.signal,
+                images: params.chatImages,
+                effort: CLAUDE_EFFORT[String(params.claudeEffortLevel)],
+            })
+            : await runAgentLoop({
+                provider: params.provider,
+                systemPrompt: runtime.systemPrompt,
+                messages: runtime.editorMessages,
+                tools: runtime.allToolDeclarations,
+                llmProvider: runtime.llmProviderForLoop,
+                llmOptions: {
+                    thinkingBudget: runtime.thinkingBudgetForLoop,
+                    images: params.chatImages,
+                    // Text, thoughts and tool calls already reach the client as delta,
+                    // thinking_* and reasoning_step events; only forward what has no equivalent.
+                    onEvent: event => FORWARDED_LLM_EVENTS.has(event.type) ? params.send({ llm_event: event }) : undefined,
+                    signal: params.providerGenerationConfig.signal,
+                    includeThoughts: true,
+                    maxOutputTokens: 384_000,
+                    // One cache key per chat, so every turn reuses the cached prompt prefix (Codex).
+                    sessionId: typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : undefined,
+                },
+                send: params.send,
+                executeTool: trackedExecuteTool,
+                mode: runtime.loopMode,
+                citationStyle: params.citationStyle,
+            });
+    } catch (error) {
+        // A provider error after tools changed the document must not discard
+        // those changes (and an automatic retry would apply them twice).
+        if (!blocksModified || isStreamAbortError(error) || params.providerGenerationConfig.signal?.aborted) throw error;
+        params.warn(`[agent] el proveedor falló tras editar el documento: ${(error as Error)?.message ?? error}`);
+        result = {
+            text: '',
+            toolCalls,
+            turns: 0,
+            exitReason: 'interrupted',
+            unresolvedEditWarnings: [],
+            nativeWebSearchCitations: [],
+            interruption: (error as Error)?.message ?? String(error),
+        };
+    }
+    info(`[agent] fin: ${result.exitReason}, ${result.turns} turno(s), herramientas: ${result.toolCalls.map(call => call.name).join(', ') || 'ninguna'}`);
+
+    await sendAgentFinalResponse({
+        result,
+        blocks,
+        blocksModified,
+        hasDocument: params.hasDocument,
+        readOnly: params.planOnly,
+        provider: params.provider,
+        sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
+        snapshotMessage,
+        sessionOutputs,
+        furSummary,
+        send: params.send,
+    });
+}

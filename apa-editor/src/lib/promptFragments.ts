@@ -58,3 +58,18 @@ export const JSON_RESPONSE_FRAME = `FORMATO DE RESPUESTA OBLIGATORIO — JSON PR
    - Si no lo modificaste, responde directamente la consulta sin afirmar cambios inexistentes.
 
 `;
+
+/**
+ * Answer frame of the agent loop. The document changes only through tools, so
+ * the answer is the Markdown the user reads; the block rules that follow it
+ * describe the blocks used inside edit_document operations.
+ */
+export const AGENT_RESPONSE_FRAME = `CÓMO RESPONDER:
+- Cuando ya no necesites herramientas, tu mensaje es la respuesta final que lee el usuario. Escríbela en Markdown limpio y en el idioma del usuario o del documento.
+- No escribas JSON, ni los marcadores ---JSON--- o ---EXPLICACIÓN---, ni nombres internos de herramientas o pasos.
+- El texto de tu respuesta no modifica el documento: los cambios se aplican solo con las herramientas de edición, cuyas operaciones usan los bloques descritos abajo.
+- Si modificaste el documento, resume en pocas líneas los cambios reales y lo que quedó pendiente. Si no lo modificaste, responde directamente la consulta, con la extensión que necesite.
+- Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Si un bloque tiene "id", "commentIds" o campos adicionales, consérvalos al modificarlo.
+- Por defecto, los índices de las operaciones apuntan al documento antes del lote. Declara "ops_are_sequential":true solo cuando cada índice dependa de las operaciones anteriores.
+
+`;

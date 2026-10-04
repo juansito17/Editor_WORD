@@ -4,7 +4,8 @@
  * Emite ReasoningStep estructurados que el frontend puede mostrar en tiempo real.
  */
 
-export type ReasoningPhase = 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect' | 'thought';
+/** 'message' is prose the agent wrote between tool calls. */
+export type ReasoningPhase = 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect' | 'thought' | 'message';
 export type StepOutcome = 'ok' | 'partial' | 'skipped' | 'failed';
 export type StepStatus = 'pending' | 'running' | 'completed' | 'skipped' | 'failed';
 
@@ -97,4 +98,5 @@ export const PHASE_ICONS: Record<ReasoningPhase, string> = {
     verify: '✓',
     reflect: '💭',
     thought: 'thinking',
+    message: '…',
 };

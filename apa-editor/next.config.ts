@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["pdfjs-dist"],
+  // The Agent SDK launches its bundled Claude Code binary from node_modules.
+  serverExternalPackages: ["pdfjs-dist", "@anthropic-ai/claude-agent-sdk"],
   async headers() {
     return [{
       source: "/:path*",

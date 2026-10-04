@@ -23,6 +23,11 @@ export async function sendChatEditStreamError(params: {
         }
     };
 
+    if (kind === 'rate_limit' && err?.usageLimit) {
+        // The plan's limit resets in minutes or hours: say so, without an automatic retry.
+        return { streamAborted: await safeSend({ error: err.message }) };
+    }
+
     if (kind === 'rate_limit') {
         let waitSec = typeof err?.retryAfter === 'number'
             ? Math.max(1, Math.ceil(err.retryAfter))

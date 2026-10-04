@@ -50,61 +50,30 @@ export function normalizeCodexServiceTier(value: unknown): 'auto' | 'default' | 
         : undefined;
 }
 
-function normalizeStrictJsonSchema(schema: unknown): Record<string, unknown> {
+/**
+ * Tool schemas go to Codex as declared, in non-strict mode. Strict mode would
+ * make every optional field required and close every object: free-form fields
+ * such as a block's `metadata` could then only be `{}`, and the model would
+ * have to invent values for the operation fields it does not use.
+ */
+function normalizeToolJsonSchema(schema: unknown): Record<string, unknown> {
     if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
-        return {
-            type: 'object',
-            properties: {},
-            required: [],
-            additionalProperties: false,
-        };
+        return { type: 'object', properties: {} };
     }
-
-    const source = schema as Record<string, unknown>;
-    const normalized: Record<string, unknown> = { ...source };
-
+    const normalized: Record<string, unknown> = { ...(schema as Record<string, unknown>) };
     if (normalized.properties && typeof normalized.properties === 'object' && !Array.isArray(normalized.properties)) {
-        const properties = normalized.properties as Record<string, unknown>;
-        const normalizedProperties: Record<string, unknown> = {};
-        for (const [key, value] of Object.entries(properties)) {
-            normalizedProperties[key] = normalizeStrictJsonSchema(value);
-        }
-        normalized.properties = normalizedProperties;
-        normalized.required = Object.keys(normalizedProperties);
-        normalized.additionalProperties = false;
+        normalized.properties = Object.fromEntries(
+            Object.entries(normalized.properties as Record<string, unknown>).map(([key, value]) => [key, normalizeToolJsonSchema(value)]),
+        );
     }
-
-    if (normalized.items) {
-        normalized.items = normalizeStrictJsonSchema(normalized.items);
+    if (normalized.items) normalized.items = normalizeToolJsonSchema(normalized.items);
+    for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
+        if (Array.isArray(normalized[key])) normalized[key] = (normalized[key] as unknown[]).map(normalizeToolJsonSchema);
     }
-
-    if (Array.isArray(normalized.anyOf)) {
-        normalized.anyOf = normalized.anyOf.map(normalizeStrictJsonSchema);
+    // The API rejects a schema node without a type.
+    if (!normalized.type && !normalized.anyOf && !normalized.oneOf && !normalized.allOf && !normalized.enum) {
+        normalized.type = normalized.properties ? 'object' : 'string';
     }
-    if (Array.isArray(normalized.oneOf)) {
-        normalized.oneOf = normalized.oneOf.map(normalizeStrictJsonSchema);
-    }
-    if (Array.isArray(normalized.allOf)) {
-        normalized.allOf = normalized.allOf.map(normalizeStrictJsonSchema);
-    }
-
-    if (normalized.type === 'object') {
-        if (!normalized.properties || typeof normalized.properties !== 'object' || Array.isArray(normalized.properties)) {
-            normalized.properties = {};
-        }
-        if (!Array.isArray(normalized.required)) {
-            normalized.required = Object.keys(normalized.properties as Record<string, unknown>);
-        }
-        normalized.additionalProperties = false;
-    }
-
-    if (!normalized.type && !normalized.properties) {
-        normalized.type = 'object';
-        normalized.properties = {};
-        normalized.required = [];
-        normalized.additionalProperties = false;
-    }
-
     return normalized;
 }
 
@@ -124,8 +93,8 @@ function normalizeFunctionTool(tool: unknown): unknown | null {
         type: 'function',
         name,
         description: normalizeString(source.description) ?? '',
-        strict: true,
-        parameters: normalizeStrictJsonSchema(params),
+        strict: false,
+        parameters: { ...normalizeToolJsonSchema(params), type: 'object' },
     };
 }
 

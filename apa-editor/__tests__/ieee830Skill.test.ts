@@ -85,7 +85,7 @@ describe('IEEE 830 SRS skill', () => {
       webContext: '', verifyContext: '', doiContext: '', skillContext: '', longFormContext: '', longFormDraftContext: '',
       intentMessage: 'Crea una SRS', effectiveMessage: 'Crea una SRS', hasDocument: false, sectionInfo: null,
       editScope: 'full' as const, blocksJson: null, agentRole: 'Especialista_IEEE830', documentCreationRequested: true,
-      singleLoopMode: true,
+      agentMode: true,
     };
     const srs = buildMainEditorPrompt({ ...base, citationStyle: 'apa7', documentFormat: 'ieee830' });
     const apa = buildMainEditorPrompt({ ...base, agentRole: 'writer', citationStyle: 'apa7', documentFormat: 'apa7' });

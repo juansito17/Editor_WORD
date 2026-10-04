@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useCodexAccountModels } from './useCodexAccountModels';
 import { OfficialApiSettings } from './OfficialApiSettings';
+import { SearchSettings } from './SearchSettings';
+import type { SearchEngine } from '@/lib/media/searchEngine';
 import { CheckCircle, ChevronDown, Loader2, RefreshCw, X } from 'lucide-react';
 import { type AiProviderId } from '@/lib/llm/registry';
 import { fetchOllamaModels } from '@/lib/llm/providers/ollama';
@@ -95,8 +98,8 @@ interface SettingsModalProps {
   zaiApiKeyInput: string;
   setZaiApiKeyInput: StringSetter;
   zaiWebSearchBackend: ZaiWebSearchBackend;
-  webSearchBackend: "auto" | "gemini-cli" | "gemini-api" | "gemini" | "zai";
-  setWebSearchBackend: React.Dispatch<React.SetStateAction<"auto" | "gemini-cli" | "gemini-api" | "gemini" | "zai">>;
+  webSearchBackend: SearchEngine;
+  setWebSearchBackend: React.Dispatch<React.SetStateAction<SearchEngine>>;
   setZaiWebSearchBackend: React.Dispatch<React.SetStateAction<ZaiWebSearchBackend>>;
   deepseekModel: DeepSeekModelId;
   setDeepseekModel: React.Dispatch<React.SetStateAction<DeepSeekModelId>>;
@@ -294,7 +297,7 @@ export function SettingsModal(props: SettingsModalProps) {
       : aiProvider === 'gemini-cli'
         ? 'Gemini CLI (OAuth)'
         : aiProvider === 'claude-code'
-          ? 'Claude Code (CLI local)'
+          ? 'Claude (suscripción)'
           : aiProvider === 'zai'
             ? 'Z.AI (GLM)'
           : aiProvider === 'openai-codex'
@@ -311,8 +314,9 @@ export function SettingsModal(props: SettingsModalProps) {
   const [ollamaDiscoverError, setOllamaDiscoverError] = useState<string | null>(null);
   const ollamaModelOptions = buildOllamaModelOptions(ollamaModelInput, ollamaDiscoveredModels);
   const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
-  const [codexDiscoveredModels, setCodexDiscoveredModels] = useState<string[]>([]);
-  const codexModelOptions = Array.from(new Set([codexModelInput, ...codexDiscoveredModels, ...CODEX_MODEL_OPTIONS].filter(Boolean)));
+  // The account's own catalog when known; the static list only as a fallback.
+  const codexAccountModels = useCodexAccountModels(isOpen && aiProvider === 'openai-codex', codexTokenInput);
+  const codexModelOptions = codexAccountModels ?? Array.from(new Set([codexModelInput, ...CODEX_MODEL_OPTIONS].filter(Boolean)));
   const [geminiDiscoveredModels, setGeminiDiscoveredModels] = useState<string[]>([]);
   const [geminiDiscovering, setGeminiDiscovering] = useState(false);
   const [geminiDiscoverWarning, setGeminiDiscoverWarning] = useState<string | null>(null);
@@ -389,30 +393,6 @@ export function SettingsModal(props: SettingsModalProps) {
     void checkCodexAuth();
   }, [aiProvider, checkCodexAuth, isOpen]);
 
-  useEffect(() => {
-    if (!isOpen || aiProvider !== 'openai-codex') return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = await fetch('/api/codex-models', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ codexToken: codexTokenInput.trim() || undefined }),
-        });
-        if (!res.ok) return;
-        const payload = await res.json() as { models?: Array<{ id?: string }> };
-        const models = (payload.models ?? [])
-          .map(model => model.id?.trim())
-          .filter((model): model is string => Boolean(model));
-        if (!cancelled && models.length > 0) {
-          setCodexDiscoveredModels(models);
-        }
-      } catch {
-        // El selector conserva los modelos estáticos si la cuenta/backend no expone catálogo.
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [aiProvider, codexTokenInput, isOpen]);
 
   const updateOllamaBaseUrl = (value: string) => {
     setOllamaBaseUrl(value);
@@ -480,7 +460,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     ['gemini-api', 'Gemini API oficial', 'Usa tu propia API key de Google AI Studio, sin límites de OAuth.'],
                     ['gemini-cli', 'Gemini CLI (OAuth)', 'Usa la sesión iniciada en Gemini CLI. Requiere gemini auth login.'],
                     ['github-copilot', 'GitHub Copilot', 'Usa el endpoint OpenAI-compatible de Copilot.'],
-                    ['claude-code', 'Claude Code (CLI local)', 'Usa la instalación local de Claude Code.'],
+                    ['claude-code', 'Claude (suscripción)', 'Usa tu plan de Claude (Pro o Max) con la sesión iniciada en Claude Code, sin clave de API.'],
                     ['zai', 'Z.AI (GLM)', 'Usa los modelos GLM-5/GLM-4 de Z.AI.'],
                     ['openai-codex', 'GPT Codex', 'Usa el backend de ChatGPT (chatgpt.com).'],
                     ['ollama', 'Ollama (local/cloud)', 'Modelos locales o cloud: llama, gemma, deepseek y más. Sin API key.'],
@@ -520,6 +500,7 @@ export function SettingsModal(props: SettingsModalProps) {
               </button>
               {settingsSectionsOpen.access && (
                 <div className="px-4 pb-4 flex flex-col gap-3 border-t border-neutral-100">
+                  <SearchSettings key={webSearchBackend} engine={webSearchBackend} onChange={setWebSearchBackend} />
                   {(aiProvider === 'openai-api' || aiProvider === 'anthropic-api') && <OfficialApiSettings key={aiProvider} provider={aiProvider} />}
                   {aiProvider === 'gemini-api' && (
                     <>
@@ -664,9 +645,9 @@ export function SettingsModal(props: SettingsModalProps) {
 
                   {aiProvider === 'claude-code' && (
                     <>
-                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-path-input">Ruta al ejecutable <span className="font-mono bg-neutral-100 px-1 rounded">claude</span></label><input id="claude-code-path-input" type="text" value={claudeCodePath} onChange={e => setClaudeCodePath(e.target.value)} placeholder="Dejar vacío para usar 'claude' del PATH" className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
-                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-model-input">Modelo Claude Code</label><select id="claude-code-model-input" value={claudeCodeModel} onChange={e => setClaudeCodeModel(e.target.value as ClaudeCodeModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{CLAUDE_CODE_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>
-                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-effort-level-input">Nivel de esfuerzo</label><select id="claude-effort-level-input" value={claudeEffortLevel} onChange={e => setClaudeEffortLevel(e.target.value as 'low' | 'normal' | 'high')} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo (más barato)</option><option value="normal">Normal</option><option value="high">Alto (más costoso)</option></select></div>
+                      <div className="flex flex-col gap-1.5 mt-3"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-path-input">Ruta al ejecutable <span className="font-mono bg-neutral-100 px-1 rounded">claude</span> (opcional)</label><input id="claude-code-path-input" type="text" value={claudeCodePath} onChange={e => setClaudeCodePath(e.target.value)} placeholder="Vacío: usa el Claude Code incluido. Si lo cambias, usa una ruta absoluta." className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-400" /></div>
+                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-code-model-input">Modelo</label><select id="claude-code-model-input" value={claudeCodeModel} onChange={e => setClaudeCodeModel(e.target.value as ClaudeCodeModelId)} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white">{CLAUDE_CODE_MODEL_OPTIONS.map(model => <option key={model} value={model}>{model}</option>)}</select></div>
+                      <div className="flex flex-col gap-1.5"><label className="text-sm font-medium text-neutral-700" htmlFor="claude-effort-level-input">Nivel de esfuerzo</label><select id="claude-effort-level-input" value={claudeEffortLevel} onChange={e => setClaudeEffortLevel(e.target.value as 'low' | 'normal' | 'high')} className="w-full border border-neutral-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"><option value="low">Bajo (más rápido)</option><option value="normal">Medio</option><option value="high">Alto (más minucioso, consume más del límite)</option></select></div>
                       <div className="mt-2 pt-3 border-t border-neutral-100">
                         <p className="text-xs font-semibold text-neutral-700 mb-2">Búsqueda web auxiliar (Internet)</p>
 

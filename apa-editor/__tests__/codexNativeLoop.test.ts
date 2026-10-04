@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { runEditLoop } from '../src/lib/chat-edit/editLoopRunner';
+import { runAgentLoop } from '../src/lib/chat-edit/agentLoop';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../src/lib/llm';
 import type { ToolDeclaration } from '../src/lib/chat-edit/plannerToolDeclarations';
 import type { CodexNativeWebSearchEvent } from '../src/lib/llm/providers/codex/agent-transport';
@@ -17,7 +17,7 @@ class FakeCodexProvider implements LLMProvider {
             yield '\x00TOOL_CALL\x00{"id":"call_edit","name":"edit_document","argumentsJson":"{\\"ops\\":[{\\"op\\":\\"patch_text\\",\\"blockIndex\\":0,\\"oldText\\":\\"A\\",\\"newText\\":\\"B\\"}]}"}';
             return;
         }
-        yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nListo.';
+        yield 'Listo: cambié A por B.';
     }
 
     async complete(system: string, messages: LLMMessage[], options?: LLMStreamOptions): Promise<string> {
@@ -38,7 +38,7 @@ class FakeCodexNativeWebSearchProvider implements LLMProvider {
         for (const event of events) {
             await options?.onCodexWebSearchEvent?.(event);
         }
-        yield '---JSON---\n{"ops":[]}\n---EXPLICACION---\nListo.';
+        yield 'Encontré dos fuentes.';
     }
 
     async complete(system: string, messages: LLMMessage[], options?: LLMStreamOptions): Promise<string> {
@@ -65,19 +65,17 @@ const tools: ToolDeclaration[] = [
     },
 ];
 
-describe('Codex native single loop', () => {
+describe('Codex native agent loop', () => {
     it('ejecuta read_blocks y edit_document desde argumentsJson sin marcadores textuales', async () => {
         const provider = new FakeCodexProvider();
         const executed: string[] = [];
 
-        const result = await runEditLoop({
+        const result = await runAgentLoop({
             systemPrompt: 'sys',
             messages: [{ role: 'user', content: 'corrige' }],
             tools,
             llmProvider: provider,
             llmOptions: {},
-            blocks: [{ type: 'Paragraph', text: 'A' }],
-            maxLoops: 5,
             mode: 'native',
             send: async () => {},
             executeTool: async call => {
@@ -94,20 +92,18 @@ describe('Codex native single loop', () => {
 
         expect(executed).toEqual(['read_blocks', 'edit_document']);
         expect(result.toolCalls.map(call => call.name)).toEqual(['read_blocks', 'edit_document']);
-        expect(result.text).toContain('---JSON---');
-        expect(result.blocksModifiedByTools).toBe(true);
+        expect(result.text).toBe('Listo: cambié A por B.');
+        expect(result.exitReason).toBe('completed');
     });
 
     it('conserva cada búsqueda nativa en el historial visual y muestra su estado activo', async () => {
         const sent: any[] = [];
-        const result = await runEditLoop({
+        const result = await runAgentLoop({
             systemPrompt: 'sys',
             messages: [{ role: 'user', content: 'busca dos fuentes' }],
             tools: [],
             llmProvider: new FakeCodexNativeWebSearchProvider(),
             llmOptions: {},
-            blocks: [],
-            maxLoops: 2,
             mode: 'native',
             send: async data => { sent.push(data); },
             executeTool: async () => 'sin herramientas',
@@ -116,19 +112,17 @@ describe('Codex native single loop', () => {
         const searchSteps = sent
             .map(item => item.reasoning_step)
             .filter(step => step?.toolName === 'web_search');
-        expect(searchSteps.map(step => step.stepIndex)).toEqual([3000, 3000, 3001, 3001]);
-        expect(searchSteps.map(step => step.label)).toEqual([
-            'Codex está buscando en la web',
-            'Búsqueda nativa de Codex completada',
-            'Codex está buscando en la web',
-            'Búsqueda nativa de Codex completada',
-        ]);
+        // One timeline entry per search, updated through its lifecycle.
+        const [first, , second] = searchSteps.map(step => step.stepIndex);
+        expect(searchSteps.map(step => step.stepIndex)).toEqual([first, first, second, second]);
+        expect(second).not.toBe(first);
+        expect(searchSteps.map(step => step.status)).toEqual(['running', 'completed', 'running', 'completed']);
         expect(sent.filter(item => item.status).map(item => item.status)).toEqual([
             'searching',
             'thinking',
             'searching',
             'thinking',
         ]);
-        expect(result.exitReason).toBe('llm_finished');
+        expect(result.exitReason).toBe('completed');
     });
 });

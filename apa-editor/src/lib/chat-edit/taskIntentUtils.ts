@@ -2,6 +2,9 @@ import type { EditScope } from '@/lib/prompts';
 import type { TaskType } from '@/lib/taskClassifier';
 import { CLASSIFY_SCOPE_TIMEOUT_MS } from '@/lib/chat-edit/plannerRuntimeUtils';
 
+/** Appended to the request in Plan mode: research and propose, never edit. */
+export const PLAN_MODE_INSTRUCTION = '[Modo Plan activo: investiga, lee el documento y elabora un plan de edicion accionable para aprobacion. No modifiques el documento ni emitas operaciones de edicion todavia. Cierra preguntando si el usuario aprueba pasar al modo Edit para ejecutar el plan.]';
+
 /**
  * Detecta la sección objetivo del mensaje usando una llamada LLM minimal.
  * Inspirado en la detección semántica de intención de Claude Code.
@@ -112,7 +115,7 @@ export function resolveChatModeTaskState(params: {
         taskType,
         reviewOnly: planOnly || taskType === 'document_review',
         intentMessage: planOnly
-            ? `${params.intentMessageBase}\n\n[Modo Plan activo: investiga, lee el documento y elabora un plan de edicion accionable para aprobacion. No modifiques el documento ni emitas operaciones de edicion todavia. Cierra preguntando si el usuario aprueba pasar al modo Edit para ejecutar el plan.]`
+            ? `${params.intentMessageBase}\n\n${PLAN_MODE_INSTRUCTION}`
             : params.intentMessageBase,
     };
 }

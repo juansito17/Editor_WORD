@@ -1,5 +1,6 @@
 export interface ReasoningStep {
-  phase: 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect' | 'thought';
+  /** 'message' is prose the agent wrote between tool calls. */
+  phase: 'plan' | 'skill_route' | 'execute' | 'verify' | 'reflect' | 'thought' | 'message';
   stepIndex: number;
   label: string;
   detail: string;
@@ -46,6 +47,8 @@ export interface CostInfo {
   outputCost?: number;
   totalCost: number;
   currency: string;
+  /** 'subscription': covered by the user's plan, so no per-token cost is shown. */
+  billing?: 'subscription';
 }
 
 export interface ChatMessage {
@@ -69,47 +72,6 @@ export interface ChatMessage {
     status: 'pending' | 'approved' | 'rejected';
     originalUserRequest?: string;
     noChangesNeeded?: boolean;
-  };
-}
-
-type DisplayStepState = 'running' | 'pending' | 'completed' | 'failed';
-
-export function getDisplayStepState(step: ReasoningStep, msgFinished: boolean): DisplayStepState {
-  if (msgFinished) return step.outcome === 'failed' ? 'failed' : 'completed';
-  if (step.outcome === 'failed' || step.status === 'failed') return 'failed';
-  if (step.status === 'completed') return 'completed';
-  if (step.status === 'running') return 'running';
-  return 'pending';
-}
-
-export function getProcessSummary(steps: ReasoningStep[], msgFinished: boolean, taskPlan?: TaskPlan) {
-  const counts = { running: 0, pending: 0, completed: 0, failed: 0 };
-  for (const step of steps) {
-    counts[getDisplayStepState(step, msgFinished)] += 1;
-  }
-
-  const activeStep = !msgFinished ? steps.find(step => getDisplayStepState(step, false) === 'running') : undefined;
-  const queuedCount = counts.pending;
-  const totalCount = steps.length;
-  const completedCount = counts.completed + counts.failed;
-  const planCount = taskPlan?.steps?.length ?? 0;
-
-  const headerLabel = activeStep
-    ? activeStep.label
-    : queuedCount > 0
-      ? `Preparando ${queuedCount} paso${queuedCount !== 1 ? 's' : ''}`
-      : totalCount > 0
-        ? `${completedCount} de ${totalCount} pasos completados`
-        : planCount > 0
-          ? `Plan previsto: ${planCount} paso${planCount !== 1 ? 's' : ''}`
-          : 'Ver proceso';
-
-  return {
-    counts,
-    activeStep,
-    headerLabel,
-    totalCount,
-    completedCount,
   };
 }
 

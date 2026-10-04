@@ -1,197 +1,121 @@
 /**
- * Tests para claude-code.ts
- * Verifica que el payload stdin y los args del CLI son correctos.
+ * Tests para claude-code.ts: Claude por la suscripción vía el Agent SDK.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Readable, Writable } from 'node:stream';
-import { EventEmitter } from 'node:events';
 
-// ── Helpers para crear mocks del proceso ─────────────────────────────────────
-
-function makeStdin() {
-    const written: string[] = [];
-    const stream = new Writable({
-        write(chunk, _enc, cb) { written.push(chunk.toString()); cb(); },
-    });
-    return Object.assign(stream, { written });
-}
-
-function makeProcess(outputLines: string[]) {
-    const stdin = makeStdin();
-    const stdout = Readable.from(
-        (async function* () {
-            for (const line of outputLines) yield line + '\n';
-        })(),
-    );
-    const stderr = Readable.from([]);
-    const proc = Object.assign(new EventEmitter(), { stdin, stdout, stderr, kill: vi.fn(), pid: 1 });
-    // Emitir 'close' después de que stdout termine
-    stdout.on('end', () => setTimeout(() => proc.emit('close', 0, null), 0));
-    return proc;
-}
-
-// ── Mock de child_process ─────────────────────────────────────────────────────
-
-const mockProcesses: ReturnType<typeof makeProcess>[] = [];
-
-vi.mock('node:child_process', () => ({
-    spawn: vi.fn((..._args: any[]) => {
-        const proc = mockProcesses.shift()!;
-        return proc;
-    }),
+const sdk = vi.hoisted(() => ({
+    calls: [] as Array<{ messages: any[]; options: any }>,
+    script: [] as any[],
 }));
 
-import { spawn } from 'node:child_process';
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+    query: ({ prompt, options }: { prompt: AsyncIterable<any>; options: any }) => {
+        const call = { messages: [] as any[], options };
+        sdk.calls.push(call);
+        const iterator = prompt[Symbol.asyncIterator]();
+        return {
+            async *[Symbol.asyncIterator]() {
+                const first = await iterator.next();
+                if (!first.done) call.messages.push(first.value);
+                for (const message of sdk.script) yield message;
+            },
+            close: vi.fn(),
+        };
+    },
+}));
 
-// ── Helpers de líneas CLI ─────────────────────────────────────────────────────
+import { invokeClaudeCode, streamClaudeCode } from '@/lib/claude-code';
 
-function cliLines(text: string, sessionId = 'session-test-123') {
-    return [
-        JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } }),
-        JSON.stringify({ type: 'result', subtype: 'success', session_id: sessionId, result: text }),
-    ];
+const textDelta = (text: string) => ({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
+const thinkingDelta = (thinking: string) => ({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } } });
+const success = (result: string) => ({ type: 'result', subtype: 'success', is_error: false, result, session_id: 'session-1', usage: {} });
+
+async function collect(gen: AsyncGenerator<string>) {
+    const chunks: string[] = [];
+    for await (const chunk of gen) chunks.push(chunk);
+    return chunks;
 }
 
-// ── Tests: payload stdin ──────────────────────────────────────────────────────
-
-describe('claude-code — payload stdin', () => {
-    beforeEach(() => { vi.clearAllMocks(); mockProcesses.length = 0; });
-
-    it('envía un único mensaje user sin historial', async () => {
-        const proc = makeProcess(cliLines('resp'));
-        mockProcesses.push(proc);
-
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        for await (const _ of streamClaudeCode({ systemPrompt: 'sys', prompt: 'hola', claudeCodePath: 'claude' })) { /* consumir */ }
-
-        const written = (proc.stdin as any).written.join('');
-        const payload = JSON.parse(written);
-        expect(payload.type).toBe('user');
-        expect(payload.message.role).toBe('user');
-        expect(payload.message.content).toBe('hola');
-        expect(written.endsWith('\n')).toBe(true);
+describe('claude-code (Agent SDK)', () => {
+    beforeEach(() => {
+        sdk.calls.length = 0;
+        sdk.script = [];
     });
 
-    it('incluye historial previo cuando se proporciona', async () => {
-        const proc = makeProcess(cliLines('resp'));
-        mockProcesses.push(proc);
+    it('corre aislado de la configuración del usuario y usa la suscripción', async () => {
+        process.env.ANTHROPIC_API_KEY = 'sk-should-not-be-used';
+        sdk.script = [textDelta('hola'), success('hola')];
 
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        const history = [
-            { role: 'user' as const, content: 'primer mensaje' },
-            { role: 'assistant' as const, content: 'primera respuesta' },
-        ];
+        await collect(streamClaudeCode({ systemPrompt: 'sys', prompt: 'hola' }));
 
-        for await (const _ of streamClaudeCode({
-            systemPrompt: 'sys', prompt: 'segundo', claudeCodePath: 'claude', history,
-        })) { /* consumir */ }
-
-        const written = (proc.stdin as any).written.join('');
-        const payload = JSON.parse(written);
-        expect(payload.message.role).toBe('user');
-        expect(payload.message.content).toContain(JSON.stringify(history));
-        expect(payload.message.content).toContain('segundo');
+        const options = sdk.calls[0].options;
+        expect(options.systemPrompt).toBe('sys');
+        expect(options.tools).toEqual([]);
+        expect(options.strictMcpConfig).toBe(true);
+        expect(options.settings).toEqual({ disableClaudeAiConnectors: true });
+        expect(options.settingSources).toEqual([]);
+        expect(options.skills).toEqual([]);
+        expect(options.persistSession).toBe(false);
+        expect(options.env.ANTHROPIC_API_KEY).toBeUndefined();
+        delete process.env.ANTHROPIC_API_KEY;
     });
 
-    it('envía imágenes dentro del sobre de entrada del CLI', async () => {
-        const proc = makeProcess(cliLines('resp'));
-        mockProcesses.push(proc);
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        for await (const _ of streamClaudeCode({ systemPrompt: 'sys', prompt: 'describe', images: [{ data: 'ZmFrZQ==', mimeType: 'image/png' }] })) { /* consumir */ }
-        const payload = JSON.parse((proc.stdin as any).written.join(''));
-        expect(payload.message.content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'ZmFrZQ==' } });
+    it('transmite el texto a medida que llega', async () => {
+        sdk.script = [textDelta('Ho'), textDelta('la'), success('Hola')];
+
+        expect(await collect(streamClaudeCode({ systemPrompt: 'sys', prompt: 'hola' }))).toEqual(['Ho', 'la']);
     });
 
-    it('propaga errores estructurados del resultado', async () => {
-        mockProcesses.push(makeProcess([JSON.stringify({ type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['turn limit'] })]));
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        const consume = async () => { for await (const _ of streamClaudeCode({ systemPrompt: 'sys', prompt: 'test' })) { /* consumir */ } };
-        await expect(consume()).rejects.toThrow('turn limit');
-    });
-});
+    it('emite el pensamiento con el prefijo común salvo que se desactive', async () => {
+        sdk.script = [thinkingDelta('pienso'), textDelta('ok'), success('ok')];
 
-// ── Tests: flags del CLI ──────────────────────────────────────────────────────
-
-describe('claude-code — flags del CLI', () => {
-    beforeEach(() => { vi.clearAllMocks(); mockProcesses.length = 0; });
-
-    it('usa --output-format stream-json', async () => {
-        mockProcesses.push(makeProcess(cliLines('ok')));
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        for await (const _ of streamClaudeCode({ systemPrompt: 'sys', prompt: 'test', claudeCodePath: 'claude' })) { /* consumir */ }
-
-        const args = vi.mocked(spawn).mock.calls[0][1] as string[];
-        expect(args).toContain('--output-format');
-        expect(args[args.indexOf('--output-format') + 1]).toBe('stream-json');
-        expect(args[args.indexOf('--input-format') + 1]).toBe('stream-json');
+        expect(await collect(streamClaudeCode({ systemPrompt: 'sys', prompt: 'x' }))).toEqual(['\x00THOUGHT\x00pienso', 'ok']);
+        expect(await collect(streamClaudeCode({ systemPrompt: 'sys', prompt: 'x', includeThoughts: false }))).toEqual(['ok']);
     });
 
-    it('usa --session-id en sesión nueva', async () => {
-        mockProcesses.push(makeProcess(cliLines('ok')));
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        for await (const _ of streamClaudeCode({
-            systemPrompt: 'sys', prompt: 'hola', claudeCodePath: 'claude', sessionId: 'new-session-abc',
-        })) { /* consumir */ }
+    it('incluye el historial previo en el mensaje', async () => {
+        sdk.script = [success('ok')];
 
-        const args = vi.mocked(spawn).mock.calls[0][1] as string[];
-        expect(args).toContain('--session-id');
-        expect(args[args.indexOf('--session-id') + 1]).toBe('new-session-abc');
-        expect(args).not.toContain('--resume');
+        await collect(streamClaudeCode({
+            systemPrompt: 'sys',
+            prompt: 'segunda pregunta',
+            history: [{ role: 'user', content: 'primera' }, { role: 'assistant', content: 'respuesta' }],
+        }));
+
+        const content = sdk.calls[0].messages[0].message.content;
+        expect(content).toContain('<historial_de_conversacion>');
+        expect(content).toContain('Usuario:\nprimera');
+        expect(content).toContain('Asistente:\nrespuesta');
+        expect(content.endsWith('segunda pregunta')).toBe(true);
     });
 
-    it('usa --resume para sesión existente', async () => {
-        mockProcesses.push(makeProcess(cliLines('ok')));
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        for await (const _ of streamClaudeCode({
-            systemPrompt: 'sys', prompt: 'segundo turno', claudeCodePath: 'claude', resumeSessionId: 'session-xyz',
-        })) { /* consumir */ }
+    it('envía las imágenes como bloques del mensaje', async () => {
+        sdk.script = [success('ok')];
 
-        const args = vi.mocked(spawn).mock.calls[0][1] as string[];
-        expect(args).toContain('--resume');
-        expect(args[args.indexOf('--resume') + 1]).toBe('session-xyz');
-        expect(args).not.toContain('--session-id');
+        await collect(streamClaudeCode({ systemPrompt: 'sys', prompt: 'describe', images: [{ data: 'ZmFrZQ==', mimeType: 'image/png' }] }));
+
+        const content = sdk.calls[0].messages[0].message.content;
+        expect(content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'ZmFrZQ==' } });
+        expect(content[1]).toEqual({ type: 'text', text: 'describe' });
     });
 
-    it('--resume tiene prioridad sobre --session-id si se pasan ambos', async () => {
-        mockProcesses.push(makeProcess(cliLines('ok')));
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-        for await (const _ of streamClaudeCode({
-            systemPrompt: 'sys', prompt: 'test', claudeCodePath: 'claude',
-            sessionId: 'new-id', resumeSessionId: 'resume-id',
-        })) { /* consumir */ }
+    it('propaga los errores del resultado', async () => {
+        sdk.script = [{ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['sin sesión iniciada'], usage: {} }];
 
-        const args = vi.mocked(spawn).mock.calls[0][1] as string[];
-        expect(args).toContain('--resume');
-        expect(args).not.toContain('--session-id');
-    });
-});
-
-// ── Tests: extracción de session_id ──────────────────────────────────────────
-
-describe('claude-code — extracción de session_id', () => {
-    beforeEach(() => { vi.clearAllMocks(); mockProcesses.length = 0; });
-
-    it('llama onSessionId con el session_id del output', async () => {
-        mockProcesses.push(makeProcess(cliLines('respuesta', 'extracted-session-999')));
-        const { streamClaudeCode } = await import('@/lib/claude-code');
-
-        let capturedId: string | undefined;
-        for await (const _ of streamClaudeCode({
-            systemPrompt: 'sys', prompt: 'test', claudeCodePath: 'claude',
-            onSessionId: (id) => { capturedId = id; },
-        })) { /* consumir */ }
-
-        expect(capturedId).toBe('extracted-session-999');
+        await expect(collect(streamClaudeCode({ systemPrompt: 'sys', prompt: 'x' }))).rejects.toThrow('sin sesión iniciada');
     });
 
-    it('no lanza error si onSessionId no se provee', async () => {
-        mockProcesses.push(makeProcess(cliLines('ok', 'some-session')));
-        const { streamClaudeCode } = await import('@/lib/claude-code');
+    it('usa el resultado final si no llegó texto parcial y avisa el id de sesión', async () => {
+        sdk.script = [success('respuesta completa')];
+        const onSessionId = vi.fn();
 
-        await expect(async () => {
-            for await (const _ of streamClaudeCode({
-                systemPrompt: 'sys', prompt: 'test', claudeCodePath: 'claude',
-            })) { /* consumir */ }
-        }).not.toThrow();
+        expect(await collect(streamClaudeCode({ systemPrompt: 'sys', prompt: 'x', onSessionId }))).toEqual(['respuesta completa']);
+        expect(onSessionId).toHaveBeenCalledWith('session-1');
+    });
+
+    it('invokeClaudeCode devuelve el texto completo', async () => {
+        sdk.script = [textDelta('a'), textDelta('b'), success('ab')];
+
+        await expect(invokeClaudeCode({ systemPrompt: 'sys', prompt: 'x' })).resolves.toBe('ab');
     });
 });

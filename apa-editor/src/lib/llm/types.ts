@@ -111,6 +111,8 @@ export interface LLMStreamOptions {
     onToolCall?: (call: CodexAgentToolCall) => void | Promise<void>;
     /** Codex: estado y citas URL producidas por la herramienta nativa web_search. */
     onCodexWebSearchEvent?: (event: CodexNativeWebSearchEvent) => void | Promise<void>;
+    /** Codex: emit finished reasoning items as control chunks so an agent loop can replay them. */
+    emitReasoningItems?: boolean;
     /** AbortSignal para cancelar la petición en curso */
     signal?: AbortSignal;
     /**

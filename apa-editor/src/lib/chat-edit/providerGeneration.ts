@@ -5,6 +5,7 @@ import { getProviderCapabilities, type ProviderCapabilities } from '@/lib/llm/ca
 export type ProviderGenerationConfig = {
     automaticCapabilities?: boolean;
     managedWebSearchEnabled?: boolean;
+    searchEngine?: import('@/lib/media/searchEngine').SearchEngine;
     signal?: AbortSignal;
     provider: string | undefined;
     apiKey?: string;

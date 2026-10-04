@@ -76,8 +76,14 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
     if (name === 'list_document_versions') return { label: 'Consultar historial', detail: 'Versiones recientes' };
     if (name === 'read_version_blocks') return { label: 'Leer historial', detail: 'Contenido anterior del documento' };
     if (name === 'search_document' || name === 'grep_search') {
-        const q = typeof arg.query === 'string' ? `"${arg.query.slice(0, 50)}"` : '';
-        return { label: 'Buscar en documento', detail: q };
+        const term = typeof arg.query === 'string' ? arg.query : typeof arg.regex === 'string' ? arg.regex : '';
+        return { label: 'Buscar en documento', detail: term ? `"${term.slice(0, 50)}"` : '' };
+    }
+    if (name === 'web_fetch') {
+        const url = typeof arg.url === 'string' ? arg.url : '';
+        let host = '';
+        try { host = url ? new URL(url).hostname : ''; } catch { host = url.slice(0, 50); }
+        return { label: 'Leer página web', detail: host };
     }
     if (name === 'read_blocks') {
         const range = formatReadBlocksRange(arg);
@@ -87,8 +93,18 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
         return { label: 'Editar documento', detail: formatEditDocumentDetail(arg) };
     }
     if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
-    if (name === 'add_comments') return { label: 'Agregar comentarios', detail: '' };
-    if (name === 'edit_comments') return { label: 'Editar comentarios', detail: '' };
+    if (name === 'add_comments' || name === 'edit_comments') {
+        const count = Array.isArray(arg.comments) ? arg.comments.length : 0;
+        return { label: name === 'add_comments' ? 'Agregar comentarios' : 'Editar comentarios', detail: count ? `${count} comentario${count === 1 ? '' : 's'}` : '' };
+    }
+    if (name === 'mark_comments_resolved') return { label: 'Resolver comentarios', detail: '' };
+    if (name === 'resolve_comments') return { label: 'Leer comentarios pendientes', detail: '' };
+    if (name === 'remember_preference') return { label: 'Recordar preferencia', detail: typeof arg.key === 'string' ? arg.key : '' };
+    if (name === 'fix_merged_words') return { label: 'Separar palabras pegadas', detail: formatReadBlocksRange(arg) };
+    if (name === 'insert_srs_template') return { label: 'Insertar plantilla IEEE 830', detail: '' };
+    if (name === 'add_srs_requirement') return { label: 'Agregar requisito', detail: typeof arg.title === 'string' ? arg.title.slice(0, 60) : '' };
+    if (name === 'read_attachment') return { label: 'Leer archivo adjunto', detail: '' };
+    if (name === 'generate_media') return { label: 'Generar contenido multimedia', detail: typeof arg.operation === 'string' ? arg.operation : '' };
     if (name === 'ask_clarification') return { label: 'Pedir aclaración', detail: '' };
     if (name === 'edit_chart') return { label: 'Editar gráfica', detail: '' };
     if (name.startsWith('skill_')) {

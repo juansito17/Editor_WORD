@@ -6,7 +6,7 @@ import { DeepSeekProvider } from '@/lib/llm/providers/deepseek';
 import { ZaiProvider } from '@/lib/llm/providers/zai';
 import { OpenAICodexProvider } from '@/lib/llm/providers/openai-codex';
 import { readSseData } from '@/lib/llm/streaming';
-import { parseNativeToolCallChunk } from '@/lib/chat-edit/editLoopRunner';
+import { parseNativeToolCallChunk } from '@/lib/chat-edit/agentLoop';
 import { pollGitHubCopilotAccessToken } from '@/lib/githubCopilotAuth';
 import { buildCrossrefRequest } from '@/lib/crossrefRequest';
 import type { LLMMessage } from '@/lib/llm/types';

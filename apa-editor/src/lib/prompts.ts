@@ -1,11 +1,11 @@
 import { findSkill, buildSkillRoutingGuide, type Skill } from '@/lib/skills';
-import { getStaticPromptBase } from '@/lib/promptCache';
 import { buildBudgetedPrompt } from '@/lib/promptBudget';
 import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle';
 import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
 import {
     SRS_ACTIVE_VISUAL_SCOPE,
     SRS_AUTONOMY_GUARD,
+    SRS_AGENT_BLANK_CANVAS_CONTEXT,
     SRS_BLANK_CANVAS_CONTEXT,
     SRS_NO_DOCUMENT_CONTEXT,
     SRS_PRIORITY_RULES,
@@ -17,7 +17,7 @@ import {
 } from '@/lib/srsPrompts';
 import { APA_WORDS_PER_BODY_PAGE, estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
-import { APA_REFERENCE_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
+import { AGENT_RESPONSE_FRAME, APA_REFERENCE_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -178,6 +178,8 @@ export function buildDocumentPromptContext(params: {
     charBudget?: number;
     citationStyle?: CitationStyle;
     documentFormat?: DocumentFormat;
+    /** Agent loop: on a blank canvas the instructions live in the agent block. */
+    agentMode?: boolean;
 }): string {
     const { hasDocument, documentCreationRequested = false, sectionInfo, editScope, blocksJson, blocks, focalIndices, charBudget, citationStyle = 'apa7' } = params;
     const documentFormat = normalizeDocumentFormat(params.documentFormat, citationStyle);
@@ -250,6 +252,11 @@ export function buildDocumentPromptContext(params: {
         return `DOCUMENTO COMPLETO (JSON compacto):\n${blocksJson}`;
     }
 
+    if (params.agentMode && isSrs) return SRS_AGENT_BLANK_CANVAS_CONTEXT;
+    if (params.agentMode) {
+        return `LIENZO EN BLANCO: no hay documento cargado. El usuario puede pedir cualquier tarea. Si pide crear un documento, deja que su tipo y la intención actual determinen la estructura; el formato ${formatProfile.label} orienta presentación, citas y referencias, pero no obliga a añadir portada, resumen, secciones o referencias que no correspondan.`;
+    }
+
     if (documentCreationRequested && isSrs) return SRS_BLANK_CANVAS_CONTEXT;
 
     if (documentCreationRequested) {
@@ -262,12 +269,39 @@ export function buildDocumentPromptContext(params: {
     return 'No hay documento cargado aún (lienzo en blanco). No hay restricciones temáticas: el usuario puede pedir cualquier tarea. Si hace una consulta general, factual, de actualidad o pide una búsqueda en internet, respóndela normalmente con blocks=null. Solo genera bloques si pide crear o editar un documento. Cuando cree un documento, deja que el tipo de documento y la intención actual determinen su estructura; el formato seleccionado orienta la presentación, citas y referencias, pero no obliga a añadir portada, resumen, secciones o referencias que no correspondan. Usa bloques semánticos compatibles con canvas/Word y no inventes ni descartes contenido.';
 }
 
+/**
+ * Editing rules of the agent loop. They are the operational rules of the
+ * one-shot contract without its answer format: the document changes through
+ * edit_document, so nothing here asks for "ops" or "blocks" in the answer.
+ */
+function buildAgentEditingRules(styleLabel: string): string {
+    return `REGLAS DE EDICIÓN:
+1. Antes de editar:
+   - Localiza el bloque exacto con search_document o grep_search y, si el documento se muestra comprimido ("[N] Tipo | preview"), léelo con read_blocks. Nunca construyas un modify a partir de una vista comprimida.
+   - En replace_text y patch_text, "search" es una subcadena EXACTA copiada del bloque (preferiblemente 10+ palabras; nunca menos de 20 caracteres en patch_text). No la reconstruyas de memoria ni inventes espacios, acentos o mayúsculas.
+   - Usa replace_text si no confirmaste el índice; usa modify con expect_type si sí lo confirmaste.
+   - Incluye solo las operaciones necesarias y agrupa las de un mismo cambio en una llamada.
+2. Alcance:
+   - Ejecuta únicamente lo que el usuario pidió. Si te da un esquema, una lista de subtítulos o un orden, síguelo literalmente.
+   - No conviertas una edición general en una tarea de citas o referencias salvo que lo pida.
+3. Referencias y fuentes:
+   - El modelo decide el tipo visual y la ubicación de cada bloque. Para interoperabilidad usa el tipo "Reference" o cualquier tipo válido con metadata.role/semanticRole:"reference"; no infieras ese rol por palabras, URL, posición o puntuación. ${styleLabel} guía la presentación cuando el formato lo requiera.
+   - Una posible duplicación o la falta de URL/DOI es una advertencia para revisar, no una prohibición: las fuentes impresas, legales u otras pueden ser válidas sin localizador web.
+   - Si usas una fuente externa para sustentar una afirmación, conserva una referencia explícita y coherente con la cita. Deja los datos inciertos como pendientes visibles.
+   - URLs: copia carácter por carácter las del contexto (prefiere URL_LEIDA). Nunca las reconstruyas desde el título, el dominio o la memoria. Si una referencia ya tiene una URL activa del dominio original, consérvala salvo evidencia inequívoca de que el recurso está en otra.
+4. Figuras: para agregar una figura nueva ("siguiente gráfica", "otra imagen"), inserta después del último Figure de esa sección; no modifiques un Figure existente salvo que lo pidan.
+5. Extensión: si el usuario pidió N páginas, usa las métricas de extensión como retroalimentación (get_document_stats tras editar). La meta son páginas de cuerpo; portada, índices y referencias no cuentan.
+6. Honestidad: no afirmes cambios que no aplicaste con una herramienta.
+`;
+}
+
 export function buildTaskInstructions(
     agentRoleOrSectionInfo: AgentRole | SectionInfo | null,
     sectionInfoOrEditScope: SectionInfo | EditScope | null,
     maybeEditScope?: EditScope,
     citationStyle: CitationStyle = 'apa7',
     documentFormatInput?: DocumentFormat,
+    agentMode = false,
 ): string {
     const documentFormat = normalizeDocumentFormat(documentFormatInput, citationStyle);
     const isSrsFormatActive = isSrsFormat(documentFormat);
@@ -345,7 +379,7 @@ ${isSrsFormatActive ? `FORMATO DE DOCUMENTO ACTIVO: ${documentFormatProfile.labe
 ${stylePriorityRules}
 ${structuralStandardRules ? `\n${structuralStandardRules}\n` : ''}
 
-TAREAS PRINCIPALES:
+${agentMode ? buildAgentEditingRules(styleProfile.label) : `TAREAS PRINCIPALES:
 1. Clasifica el mensaje en uno de cuatro tipos:
 
    A) CONSULTA SOBRE EL DOCUMENTO: el usuario quiere información, análisis o un resumen del contenido actual, pero NO pide modificarlo.
@@ -407,7 +441,7 @@ TAREAS PRINCIPALES:
    E) AMBIGUO / FUERA DE CONTEXTO: saludos, confirmaciones sueltas.
       → Pregunta qué quiere hacer. Devuelve "blocks": null.
 
-${activeCitationRules}
+`}${activeCitationRules}
    - Prioridad de intención: ejecuta primero la instrucción literal del mensaje actual del usuario. No conviertas una orden de edición general en una tarea de citas/referencias salvo que el usuario lo pida explícitamente.
 3. NUNCA menciones herramientas internas o tu proceso de pensamiento en la respuesta en lenguaje natural. No uses frases como "Mi herramienta web..." o "Como agente investigador...".
 4. NUNCA inventes URLs. Usa exclusivamente las que provengan de tu contexto de búsqueda web o de tu conocimiento verificado. Si tienes la URL en el CONTEXTO DE LECTURA o en el contexto web, úsala en la op modify del bloque de referencia explícitamente declarado correspondiente — no la escribas solo en texto.
@@ -546,13 +580,8 @@ export function buildSectionPrompt(
     return promptLines.join('\n');
 }
 
-/**
- * Sección estática del editor: formato de respuesta JSON y reglas de bloques APA 7.
- * Se construye una sola vez por proceso (caché en módulo via promptCache.ts).
- * Inspirado en el patrón systemPromptSection() de Claude Code.
- */
-function buildStaticApaEditorSuffix(): string {
-    return `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
+/** JSON answer frame of the APA contract (used by one-shot generators). */
+const APA_JSON_RESPONSE_FRAME = `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
 
 ⚠️ ANTES DE GENERAR: Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Corrige uniones inequívocas de palabras, pero no impongas reglas ortográficas españolas, inglesas ni de ningún otro idioma sobre texto que el usuario/modelo haya decidido.
 
@@ -575,7 +604,15 @@ function buildStaticApaEditorSuffix(): string {
    - Para tipo B (modificaste el documento): detalla brevemente qué cambiaste y cualquier observación relevante.
    - Para tipo A/C (no modificaste el documento): Responde directamente la consulta. Puede ser tan larga como sea necesario.
 
-Reglas de bloques APA 7:
+`;
+
+/**
+ * Sección estática del editor: formato de respuesta JSON y reglas de bloques APA 7.
+ * Se construye una sola vez por proceso (caché en módulo via promptCache.ts).
+ * Inspirado en el patrón systemPromptSection() de Claude Code.
+ */
+function buildStaticApaEditorSuffix(responseFrame: string): string {
+    return `${responseFrame}Reglas de bloques APA 7:
 - CONTRATO DE PRESENTACIÓN DIRIGIDO POR JSON: El texto visible, la lengua y las decisiones de presentación pertenecen al modelo y al usuario, no al runtime. Declara la configuración común en metadata.documentPresentation (en cualquier bloque, normalmente TitlePage) o metadata.presentation.document: {"locale":"fr-FR","labels":{"table":"Tableau","figure":"Figure","note":"Note.","abstract":"Résumé","keywords":"Mots-clés:","appendix":"Annexe","authorNote":"Note de l’auteur","tableOfContents":"Table des matières","tableOfFigures":"Table des figures","tableOfTables":"Liste des tableaux"},"numbering":{"table":"auto","figure":"auto","appendix":"auto"},"word":{"citationLcid":"1036","documentLocale":"fr-FR"}}. Usa cualquier etiqueta BCP-47 que corresponda; "locale" se transfiere como idioma de corrección predeterminado de Word (o word.documentLocale puede sobrescribirlo) y NUNCA pide una traducción automática. La clave word.citationLcid es opcional y, si la omites, el exportador no impondrá un LCID de otro idioma.
 - DISEÑO EXPLÍCITO: cuando corresponda, el modelo puede declarar "metadata.documentPresentation.layout.columns" (entero), "typography.fontFamily" (string), "typography.fontSizePt" (número) y "typography.lineHeight" (número). "metadata.documentPresentation.word.columns" se acepta como alias de compatibilidad para columnas. Declara solo los valores elegidos según la plantilla o solicitud; si se omiten, el runtime conserva la presentación existente y no inventa columnas ni tipografía.
 - CITAS NATIVAS DE WORD SIN HEURÍSTICAS: para que Word relacione una cita con una fuente sin analizar nombres, años ni idioma, asigna a cada referencia interoperable un campo "metadata.sourceId" único (cualquier Unicode) y declara en el bloque que contiene la cita "metadata.presentation.citations": [{"text":"[literal visible exacto]","sourceIds":["sourceId"],"start":0}]. El campo "text" debe coincidir literalmente con el fragmento visible; "start" solo es opcional cuando ese literal se repite. Canvas conserva el literal y Word crea el campo CITATION con las fuentes indicadas. Una lista "citations":[] declara deliberadamente que no debe haber detección automática en ese bloque. El modelo elige y escribe literalmente la forma narrativa, parentética o combinada; el runtime no añade paréntesis, autores, años ni conectores.
@@ -615,8 +652,8 @@ ${APA_REFERENCE_RULES}- ListItem: solo el texto del ítem, sin viñeta.
  * decisiones bibliográficas, visuales y estructurales IEEE se expresan aquí de
  * forma independiente para que el intérprete solo materialice el JSON del modelo.
  */
-function buildStaticIeeeEditorSuffix(): string {
-    return `${JSON_RESPONSE_FRAME}REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE:
+function buildStaticIeeeEditorSuffix(responseFrame: string): string {
+    return `${responseFrame}REGLAS DE BLOQUES IEEE — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE:
 - El JSON del modelo es la fuente de verdad. El intérprete representa los tipos, el orden, el texto Unicode, los identificadores y los metadatos declarados; no inventa, traduce, clasifica, reordena ni reconstruye contenido ausente.
 - Conserva todos los campos de cada bloque, incluso "id", "commentIds", roles semánticos y extensiones desconocidas. Al modificar un bloque, devuelve el bloque completo salvo que uses una operación quirúrgica que cambie solo el fragmento indicado.
 - No deduzcas el tipo visual o el rol de un bloque por sus palabras, posición, puntuación, URL o uso de pipes. Usa "type" y los roles explícitos "metadata.role"/"metadata.semanticRole". Una tabla requiere type:"Table"; un Paragraph con pipes sigue siendo Paragraph.
@@ -649,21 +686,30 @@ TIPOS SEMÁNTICOS Y PRESENTACIÓN:
 - Equation: escribe la fórmula literal y usa metadata.number solo cuando deba aparecer un número de ecuación. El intérprete no crea numeración ausente.`;
 }
 
-let staticIeeeEditorSuffix: string | null = null;
+/**
+ * How the model delivers its answer: `json` is the one-shot contract
+ * (---JSON--- + ---EXPLICACIÓN---); `agent` is the tool-using loop, where the
+ * document changes through tools and the answer is plain Markdown.
+ */
+export type ResponseContract = 'json' | 'agent';
+
+const staticEditorSuffixCache = new Map<string, string>();
 
 /** Devuelve el contrato estático propio del estilo activo. */
-let staticIeee830EditorSuffix: string | null = null;
-
-function getStaticEditorSuffix(citationStyle: CitationStyle, documentFormat?: DocumentFormat): string {
-    if (isSrsFormat(normalizeDocumentFormat(documentFormat, citationStyle))) {
-        staticIeee830EditorSuffix ??= buildStaticIeee830EditorSuffix();
-        return staticIeee830EditorSuffix;
-    }
-    if (citationStyle === 'ieee') {
-        staticIeeeEditorSuffix ??= buildStaticIeeeEditorSuffix();
-        return staticIeeeEditorSuffix;
-    }
-    return getStaticPromptBase(buildStaticApaEditorSuffix);
+function getStaticEditorSuffix(citationStyle: CitationStyle, documentFormat: DocumentFormat | undefined, contract: ResponseContract): string {
+    const isSrs = isSrsFormat(normalizeDocumentFormat(documentFormat, citationStyle));
+    const kind = isSrs ? 'ieee830' : citationStyle === 'ieee' ? 'ieee' : 'apa';
+    const key = `${kind}:${contract}`;
+    const cached = staticEditorSuffixCache.get(key);
+    if (cached) return cached;
+    const frame = contract === 'agent'
+        ? AGENT_RESPONSE_FRAME
+        : kind === 'apa' ? APA_JSON_RESPONSE_FRAME : JSON_RESPONSE_FRAME;
+    const suffix = kind === 'ieee830'
+        ? buildStaticIeee830EditorSuffix(frame)
+        : kind === 'ieee' ? buildStaticIeeeEditorSuffix(frame) : buildStaticApaEditorSuffix(frame);
+    staticEditorSuffixCache.set(key, suffix);
+    return suffix;
 }
 
 /**
@@ -705,8 +751,8 @@ export function buildMainEditorPrompt(params: {
     promptVariant?: PromptVariant;
     /** Longitud del documentToolContext ya acumulado (para presupuesto adaptativo). */
     toolContextLength?: number;
-    /** Single-LLM-loop mode: agrega instrucciones de tool use y ajusta secciones. */
-    singleLoopMode?: boolean;
+    /** Agent loop: the model edits through tools and answers in Markdown. */
+    agentMode?: boolean;
     /** Tarea de solo revisión/auditoría: debe responder en chat sin editar bloques. */
     reviewOnly?: boolean;
     planOnly?: boolean;
@@ -722,7 +768,7 @@ export function buildMainEditorPrompt(params: {
         selectionContext, commentContext, focalIndices, documentToolContext, referenceContentContext, executionEvidenceContext,
         promptVariant = 'gemini',
         toolContextLength,
-        singleLoopMode,
+        agentMode = false,
         reviewOnly,
         planOnly,
         documentCreationRequested = false,
@@ -750,62 +796,86 @@ export function buildMainEditorPrompt(params: {
 
     // Contrato estático propio del estilo activo. IEEE nunca se deriva del
     // manual APA, por lo que no puede heredar reglas incompatibles por reemplazo.
-    const staticSuffix = `${styleProfile.promptRules}\n\n${getStaticEditorSuffix(citationStyle, documentFormat)}`;
+    const staticSuffix = `${styleProfile.promptRules}\n\n${getStaticEditorSuffix(citationStyle, documentFormat, agentMode ? 'agent' : 'json')}`;
 
     // Presupuesto adaptativo: escala según tamaño del doc y tool context ya cargado
     const adaptiveBudget = adaptiveDocumentBudget(blocks?.length ?? 0, toolContextLength ?? (documentToolContext?.length ?? 0));
     const documentCharBudget = Math.max(DOCUMENT_CHAR_BUDGET_MIN, adaptiveBudget);
 
     const shouldCreateDocument = !hasDocument && documentCreationRequested;
-    const docSection = buildDocumentPromptContext({ hasDocument, documentCreationRequested: shouldCreateDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget, citationStyle, documentFormat });
+    const docSection = buildDocumentPromptContext({ hasDocument, documentCreationRequested: shouldCreateDocument, sectionInfo, editScope, blocksJson, blocks: sectionInfo ? undefined : blocks, focalIndices, charBudget: documentCharBudget, citationStyle, documentFormat, agentMode });
     const taskModeLabel = planOnly
         ? 'Planificar una edicion del documento para aprobacion sin modificarlo'
         : reviewOnly ? 'Revisar el documento y responder sin modificarlo'
+            : agentMode ? `Asistir al usuario con su documento ${isSrsFormatActive ? documentFormatProfile.label : styleProfile.label}: conversar, revisar o editar según lo que pida`
             : shouldCreateDocument ? `Crear documento ${isSrsFormatActive ? documentFormatProfile.label : styleProfile.label} desde el lienzo en blanco usando herramientas disponibles`
                 : `Editar documento ${isSrsFormatActive ? documentFormatProfile.label : styleProfile.label} usando herramientas disponibles`;
-    const readOnlyToolUseLine = planOnly
-        ? 'En modo Plan puedes usar herramientas de lectura e investigacion para preparar una propuesta. NO uses herramientas de edicion ni modifiques bloques.\n'
-        : 'Para revisar el documento puedes usar herramientas de lectura. NO uses herramientas de edicion ni modifiques bloques.\n';
-    const workModeLine = planOnly
-        ? '1. Interpreta la intencion del usuario como una edicion pendiente de aprobacion: investiga, lee el documento y disena el plan, pero no apliques cambios.\n'
-        : reviewOnly
-            ? '1. Interpreta la intencion del usuario como revision/auditoria sin edicion.\n'
-            : shouldCreateDocument
-                ? '1. La petición es una creación documental. Investiga lo necesario y redacta directamente los bloques completos del documento; no limites la respuesta al chat.\n'
-                : '1. Interpreta la intencion del usuario. Si pide corregir solo un aspecto (citas, referencias, palabras pegadas), limitate a eso.\n';
-    const finalizationLine = planOnly
-        ? '5. Cuando termines de leer e investigar lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega un plan de edicion pendiente de aprobacion. No uses ops.\n'
-        : reviewOnly
-            ? '5. Cuando termines de leer lo necesario, genera ---JSON--- con {"blocks":null} y en ---EXPLICACIÓN--- entrega el informe solicitado. No uses ops.\n'
-            : shouldCreateDocument
-                ? '5. Cuando termines de investigar y redactar, genera ---JSON--- con {"blocks":[...]} y en ---EXPLICACIÓN--- un resumen breve. En creación desde lienzo en blanco NO uses ops y NO devuelvas blocks:null.\n'
-                : '5. Cuando termines de aplicar cambios, genera ---JSON--- con {"ops": []} y la ---EXPLICACIÓN---. IMPORTANTE: Si vas a editar el documento y NO usaste la herramienta edit_document, OBLIGATORIAMENTE debes incluir tus operaciones en el campo "ops" del JSON.\n';
-    const reviewOrPlanFormatRules = planOnly
+    const reviewReportFormatRules = [
+        '- Formato del informe de revisión en chat:',
+        '  - Markdown limpio, con una línea en blanco entre título, introducción, secciones y listas.',
+        '  - Título inicial **Informe de revision** y una introducción breve en otro párrafo.',
+        '  - Secciones principales como "### 1. DATOS (PORTADA)" y subsecciones como "#### 4.1 ...".',
+        '  - Bajo cada encabezado, etiquetas en negrita en líneas separadas (**Omisiones:**, **Elementos sobrantes:**, **Formato/Jerarquia:**, **Conforme:**) y cada hallazgo como viñeta.',
+        '  - Para referencias citadas usa los campos **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:**; cada cita con "- Bloque [N]: \\"fragmento literal...\\"" o "No localizada en el cuerpo del documento".',
+        '  - Sin separadores "---" entre secciones. Si haces resumen final, usa una tabla Markdown con pipes: | N.º | Tipo | Seccion | Descripcion |.',
+    ].join('\n');
+    const planFormatRules = [
+        '- Formato del plan en chat:',
+        '  - Título inicial: **Plan de edicion pendiente de aprobacion**.',
+        '  - Secciones breves: **Contexto leido**, **Investigacion externa**, **Insercion propuesta**, **Contenido a redactar**, **Referencias a agregar o citar**, **Operaciones previstas** y **Riesgos o datos pendientes**.',
+        '  - En **Operaciones previstas**, describe pasos accionables con índices o encabezados de anclaje que hayas leído. No emitas operaciones ni llames herramientas de edición.',
+        '  - Cierra preguntando: "¿Apruebas que pase a modo Edit y ejecute este plan?".',
+    ].join('\n');
+    const modeInstructions = planOnly
         ? [
-            '- Formato obligatorio del plan en chat:',
-            '  - Titulo inicial: **Plan de edicion pendiente de aprobacion**.',
-            '  - Incluye secciones breves: **Contexto leido**, **Investigacion externa**, **Insercion propuesta**, **Contenido a redactar**, **Referencias a agregar o citar**, **Operaciones previstas** y **Riesgos o datos pendientes**.',
-            '  - En **Operaciones previstas**, describe los cambios como pasos accionables con indices o encabezados de anclaje cuando los hayas leido. No emitas JSON de ops ni llames edit_document.',
-            '  - Cierra preguntando: "¿Apruebas que pase a modo Edit y ejecute este plan?".',
-        ].join('\n') + '\n'
-        : [
-            '- Formato obligatorio del informe en chat:',
-            '  - Usa Markdown limpio, con una linea en blanco entre titulo, intro, secciones y listas.',
-            '  - Titulo inicial: **Informe de revision**. Despues escribe una intro breve en otro parrafo.',
-            '  - Cada seccion principal debe ser un encabezado Markdown nivel 3: ### 1. DATOS (PORTADA), ### 2. OBJETIVOS, etc.',
-            '  - Cada subseccion numerada debe ser encabezado nivel 4: #### 4.1 Resena historica..., #### 6.3.1 Planeacion..., etc.',
-            '  - Bajo cada encabezado usa etiquetas en negrita en lineas separadas: **Omisiones:**, **Elementos sobrantes:**, **Formato/Jerarquia:**, **Conforme:**.',
-            '  - Cada hallazgo debe ir como vineta "- ..."; no pegues dos hallazgos en el mismo parrafo.',
-            '  - Prohibido pegar encabezados con texto: nunca escribas "PROYECTOSA", "OBJETIVOSOmisiones", "---" ni "**3.". Inserta saltos de linea.',
-            '  - Para informes de referencias citadas, usa los campos literales **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:** en lineas separadas.',
-            '  - En citas localizadas, cada aparicion debe tener indice de bloque y fragmento literal. Si no hay citas, escribe "No localizada en el cuerpo del documento".',
-            '  - No uses separadores horizontales "---" entre secciones; usa encabezados y lineas en blanco.',
-            '  - Para el resumen final, usa una tabla Markdown con pipes y separador: | N. | Tipo | Seccion | Descripcion |.',
-            '  - No uses tablas separadas por tabs ni columnas alineadas con espacios.',
-        ].join('\n') + '\n';
-    const readOnlyBehaviorRule = planOnly
-        ? '- Si el usuario pidio editar, agregar o corregir, debes proponer cambios concretos para aprobacion. No los apliques todavia.\n'
-        : reviewOnly ? '- No propongas cambios; enumera hallazgos y discrepancias segun lo pedido.\n' : '- No describas lo que haras; hazlo llamando a las herramientas.\n';
+            '## Modo Plan',
+            'Puedes leer el documento e investigar, pero NO modifiques el documento ni llames herramientas de edición. Tu respuesta final es un plan de edición concreto para que el usuario lo apruebe.',
+            planFormatRules,
+        ].join('\n')
+        : reviewOnly
+            ? [
+                '## Modo revisión',
+                'Puedes leer el documento e investigar, pero NO lo modifiques. Tu respuesta final es el informe solicitado.',
+                reviewReportFormatRules,
+            ].join('\n')
+            : [
+                '## Revisiones e informes',
+                'Si el usuario pide revisar, auditar o analizar sin pedir cambios, no edites el documento: responde con el informe.',
+                reviewReportFormatRules,
+            ].join('\n');
+    const blankCanvasInstruction = !hasDocument && !planOnly && !reviewOnly
+        ? (isSrsFormatActive
+            ? '- El lienzo está vacío. Si el usuario pide crear la especificación, llama primero insert_srs_template y luego rellena la plantilla con edit_document y add_srs_requirement; si solo pregunta algo, responde en el chat.\n'
+            : '- El lienzo está vacío. Si el usuario pide redactar o crear un documento, créalo con edit_document insertando todos los bloques en orden (after:-1 en un documento vacío); si solo pregunta algo, responde en el chat.\n')
+        : '';
+    const agentInstructions = '\n\n'
+        + '## Cómo trabajas\n'
+        + 'Eres un agente: en cada paso decides si necesitas una herramienta o si ya puedes responder. Cuando no llamas herramientas, tu mensaje es la respuesta final que lee el usuario.\n'
+        + '- Saludos, preguntas y conversación: responde directamente, sin herramientas.\n'
+        + '- Para cambiar el documento usa las herramientas de edición: edit_document es la principal (agrupa las operaciones de un mismo cambio en una sola llamada); '
+        + `correct_in_text_citations y correct_references corrigen el formato ${styleProfile.label} de citas y referencias existentes; fix_merged_words separa palabras pegadas.\n`
+        + '- Antes de editar texto que no tienes a la vista, léelo con read_blocks, search_document o grep_search. Investiga en la web solo cuando la tarea lo requiera y no repitas búsquedas que ya hiciste.\n'
+        + '- Si una herramienta falla o aplica el cambio solo en parte, lee el resultado y corrígelo; no lo ocultes en la respuesta.\n'
+        + '- Antes de llamar herramientas puedes escribir una frase breve que diga qué vas a hacer.\n'
+        + '- Si la petición es ambigua pero una interpretación razonable permite avanzar, ejecútala y di al final qué supusiste. Pregunta solo cuando cualquier avance sería probablemente inútil o difícil de deshacer; entonces pregunta en tu respuesta, con opciones concretas.\n'
+        + '- Comentarios del documento: add_comments, edit_comments y mark_comments_resolved. Si el usuario declara una preferencia duradera (por ejemplo, su institución o su estilo de cita preferido), guárdala con remember_preference.\n'
+        + blankCanvasInstruction
+        + '\n'
+        + modeInstructions + '\n'
+        + '\n'
+        + '## Reglas\n'
+        + `- ${activeVisualScope}\n`
+        + '- Si el documento ya está correcto en algún aspecto, no lo modifiques. Obedece la intención literal del mensaje actual y no amplíes la tarea por tu cuenta.\n'
+        + '- HONESTIDAD DE EVIDENCIA: search_document, grep_search y read_blocks solo leen el documento cargado. No digas que leiste contenido externo, internet, PDFs, metadatos remotos ni fuentes completas salvo que hayas usado verify_reference_content_APA7, fetch_batch_references, web_fetch o web_search con resultados suficientes.\n'
+        + `- DISTINCION DE HERRAMIENTAS: audit_all_links/check_link_connectivity solo prueban conectividad HTTP de URL/DOI. No validan ${styleProfile.label}, autor, fecha, titulo ni correspondencia semantica. Para eso debes usar verify_reference_content_APA7/fetch_batch_references.\n`
+        + `- INTERPRETACION DE RESULTADOS: si una herramienta reporta barrido con limitaciones, errores, URLs/DOIs no verificables, redirects o mismatch, conserva esos pendientes en el cierre. No afirmes que todas las referencias son correctas en ${styleProfile.label}.\n`
+        + '- Si el usuario pregunta si una referencia contiene chino, ruso, cirilico, hanzi u otro idioma dentro de la fuente original, debes leer la fuente externa con verify_reference_content_APA7 o fetch_batch_references. Si solo revisaste la bibliografia visible, responde con esa limitacion.\n'
+        + '- COBERTURA TOTAL: si el usuario pide "cada referencia", "todas las referencias" o "busca en internet cada referencia", no afirmes verificacion total salvo que el contexto muestre lectura externa de todas las referencias solicitadas. Si solo hay verificacion parcial, dilo explicitamente y enumera el alcance.\n'
+        + '- INFORMES DE REFERENCIAS Y CITAS: si reportas referencias extranjeras citadas en el cuerpo, cada referencia debe incluir **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:**. Cada cita debe tener "- Bloque [N]: \\"fragmento literal...\\"". No cierres con solo conteos o resumen narrativo.\n'
+        + '- REEMPLAZO DE FUENTES: si el usuario pide cambiar fuentes por otras en español, busca maximo 1-2 candidatas por fuente, elige las mejores con evidencia suficiente y luego usa edit_document para cambiar referencias y citas. Si alguna fuente no tiene reemplazo solido, dejala pendiente; no repitas web_search indefinidamente.\n'
+        + '- PLAN APROBADO: si la solicitud contiene "EJECUCION DE PLAN APROBADO", ejecuta el plan sin volver a pedir permiso. Antes del cierre lee o busca los bloques afectados y compara contra el plan. En la explicacion final incluye **Cumplimiento del plan aprobado** con aplicados, diferencias y pendientes/no verificables.\n'
+        + '- LIMPIEZA DE SALIDA: la respuesta final no incluye razonamiento, frases de proceso, promesas de acciones futuras ni menciones de pasos o herramientas. Nunca pegues encabezados y contenido en la misma línea.\n'
+        + '- En la respuesta final no uses tablas Markdown salvo en informes de revisión; para datos tabulares usa listas con **negritas**.\n';
 
     // Usar buildBudgetedPrompt para garantizar que secciones críticas no sean desplazadas
     // P1: contrato estático del estilo activo — nunca truncar
@@ -817,75 +887,7 @@ export function buildMainEditorPrompt(params: {
         {
             name: 'intro',
             content: `<env>\nFecha actual: ${new Date().toISOString().slice(0, 10)}\nTarea: ${taskModeLabel}\n${isSrsFormatActive ? `Formato de documento activo: ${documentFormatProfile.label}\n` : ''}Estilo bibliográfico activo: ${styleProfile.label}\n</env>\n\nEres un editor experto de documentos ${isSrsFormatActive ? 'de especificación de requisitos de software en formato IEEE 830, con citas y referencias en estilo APA 7' : `académicos en estilo ${styleProfile.promptLabel}`}.`
-                + (singleLoopMode
-                    ? '\n\n'
-                    + '## Herramientas disponibles\n'
-                    + (reviewOnly
-                        ? readOnlyToolUseLine
-                        : 'Para modificar el documento DEBES usar estas herramientas. No puedes editar el texto directamente en tu respuesta:\n')
-                    + '- **edit_document**: herramienta PRINCIPAL para INSERTAR, ELIMINAR, MODIFICAR y REEMPLAZAR bloques de cualquier tipo (Paragraph, Heading, Reference, Title, Abstract, Figure, etc.). Agrupa TODAS las operaciones en una sola llamada.\n'
-                    + '- **read_blocks**: leer el contenido real de bloques específicos por índice (obligatorio antes de editar con replace_text o patch_text)\n'
-                    + `- **web_search**: buscar información actualizada sobre normas ${styleProfile.label}, autores, fuentes\n`
-                    + '- **verify_reference_content_APA7**: nombre interno legacy; lee el contenido real de una URL o bloque de referencia explícitamente declarado para validar autor, ano, titulo, idioma, tema o correspondencia de la fuente.\n'
-                    + '- **fetch_batch_references**: leer por lotes el contenido web real de las referencias del documento para barridos globales.\n'
-                    + '- **search_document** / **grep_search**: encontrar bloques por palabra clave o patrón\n'
-                    + `- **correct_in_text_citations**: ${activeCitationToolDescription}\n`
-                    + `- **correct_references**: ${activeReferenceToolDescription}\n`
-                    + '- **fix_merged_words**: separar palabras pegadas por errores de OCR ("enel estudio" → "en el estudio")\n'
-                    + '\n'
-                    + '## Cómo trabajar\n'
-                    + workModeLine
-                    + '2. Antes de editar un bloque, lee su contenido real con read_blocks.\n'
-                    + `3. Busca información actualizada con web_search cuando necesites verificar normas ${styleProfile.label}.\n`
-                    + '4. Aplica las correcciones según el tipo de cambio:\n'
-                    + '   - edit_document → INSERTAR, ELIMINAR o MODIFICAR bloques (añadir referencias faltantes, eliminar huérfanas, corregir texto). Es la herramienta PRINCIPAL.\n'
-                    + `   - correct_in_text_citations -> ${activeCitationToolDescription}\n`
-                    + `   - correct_references -> ${activeReferenceToolDescription}\n`
-                    + '   - fix_merged_words → SOLO para separar palabras pegadas\n'
-                    + '   - Ante la duda, USA edit_document. Investigar sin editar no cambia el documento.\n'
-                    + finalizationLine
-                    + '\n'
-                    + '## Reglas\n'
-                    + '- No uses herramientas que no sean necesarias para la tarea.\n'
-                    + `- ${activeVisualScope}\n`
-                    + '- HONESTIDAD DE EVIDENCIA: search_document, grep_search y read_blocks solo leen el documento cargado. No digas que leiste contenido externo, internet, PDFs, metadatos remotos ni fuentes completas salvo que hayas usado verify_reference_content_APA7, fetch_batch_references, web_fetch o web_search con resultados suficientes.\n'
-                    + `- DISTINCION DE HERRAMIENTAS: audit_all_links/check_link_connectivity solo prueban conectividad HTTP de URL/DOI. No validan ${styleProfile.label}, autor, fecha, titulo ni correspondencia semantica. Para eso debes usar verify_reference_content_APA7/fetch_batch_references.\n`
-                    + `- INTERPRETACION DE RESULTADOS: si una herramienta reporta barrido con limitaciones, errores, URLs/DOIs no verificables, redirects o mismatch, conserva esos pendientes en el cierre. No afirmes que todas las referencias son correctas en ${styleProfile.label}.\n`
-                    + '- Si el usuario pregunta si una referencia contiene chino, ruso, cirilico, hanzi u otro idioma dentro de la fuente original, debes leer la fuente externa con verify_reference_content_APA7 o fetch_batch_references. Si solo revisaste la bibliografia visible, responde con esa limitacion.\n'
-                    + '- COBERTURA TOTAL: si el usuario pide "cada referencia", "todas las referencias" o "busca en internet cada referencia", no afirmes verificacion total salvo que el contexto muestre lectura externa de todas las referencias solicitadas. Si solo hay verificacion parcial, dilo explicitamente y enumera el alcance.\n'
-                    + '- INFORMES DE REFERENCIAS Y CITAS: si reportas referencias extranjeras citadas en el cuerpo, cada referencia debe incluir **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:**. Cada cita debe tener "- Bloque [N]: \\"fragmento literal...\\"". No cierres con solo conteos o resumen narrativo.\n'
-                    + '- REEMPLAZO DE FUENTES: si el usuario pide cambiar fuentes por otras en español, busca maximo 1-2 candidatas por fuente, elige las mejores con evidencia suficiente y luego usa edit_document para cambiar referencias y citas. Si alguna fuente no tiene reemplazo solido, dejala pendiente; no repitas web_search indefinidamente.\n'
-                    + '- PLAN APROBADO: si la solicitud contiene "EJECUCION DE PLAN APROBADO", ejecuta el plan sin volver a pedir permiso. Antes del cierre lee o busca los bloques afectados y compara contra el plan. En la explicacion final incluye **Cumplimiento del plan aprobado** con aplicados, diferencias y pendientes/no verificables.\n'
-                    + '- LIMPIEZA DE SALIDA: no incluyas razonamiento, frases de proceso, promesas de acciones futuras ni menciones de rondas/herramientas. Nunca pegues encabezados y contenido en la misma linea.\n'
-                    + (reviewOnly
-                        ? (planOnly ? reviewOrPlanFormatRules : [
-                            '- Formato obligatorio del informe en chat:',
-                            '  - Usa Markdown limpio, con una linea en blanco entre titulo, intro, secciones y listas.',
-                            '  - Titulo inicial: **Informe de revision**. Despues escribe una intro breve en otro parrafo.',
-                            '  - Cada seccion principal debe ser un encabezado Markdown nivel 3: ### 1. DATOS (PORTADA), ### 2. OBJETIVOS, etc.',
-                            '  - Cada subseccion numerada debe ser encabezado nivel 4: #### 4.1 Resena historica..., #### 6.3.1 Planeacion..., etc.',
-                            '  - Bajo cada encabezado usa etiquetas en negrita en lineas separadas: **Omisiones:**, **Elementos sobrantes:**, **Formato/Jerarquia:**, **Conforme:**.',
-                            '  - Cada hallazgo debe ir como vineta "- ..."; no pegues dos hallazgos en el mismo parrafo.',
-                            '  - Prohibido pegar encabezados con texto: nunca escribas "PROYECTOSA", "OBJETIVOSOmisiones", "✓---" ni "**3.". Inserta saltos de linea.',
-                            '  - Para informes de referencias citadas, usa los campos literales **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:** en lineas separadas.',
-                            '  - En citas localizadas, cada aparicion debe tener indice de bloque y fragmento literal. Si no hay citas, escribe "No localizada en el cuerpo del documento".',
-                            '  - No uses separadores horizontales "---" entre secciones; usa encabezados y lineas en blanco.',
-                            '  - Para el resumen final, usa una tabla Markdown con pipes y separador: | N.º | Tipo | Seccion | Descripcion |.',
-                            '  - No uses tablas separadas por tabs ni columnas alineadas con espacios.',
-                        ].join('\n') + '\n')
-                        : '')
-                    + (reviewOnly ? '- Prohibido llamar edit_document, correct_references, correct_in_text_citations, fix_merged_words o cualquier herramienta que cambie el documento.\n' : '')
-                    + '- Si el documento ya está correcto en algún aspecto, no lo modifiques.\n'
-                    + readOnlyBehaviorRule
-                    + `- CORRECCION DE FORMATO ${styleProfile.label} DE CITAS O REFERENCIAS -> USA LAS HERRAMIENTAS ESPECIALIZADAS (correct_in_text_citations, correct_references). Para AÑADIR, ELIMINAR o INSERTAR bloques -> USA edit_document. Lee el bloque con read_blocks antes de usar replace_text o patch_text.\n`
-                    + (planOnly ? '- OVERRIDE MODO PLAN: aunque las reglas de revision digan no proponer cambios, en modo Plan SI debes proponer cambios concretos para aprobacion; no los apliques.\n' : '')
-                    + (reviewOnly
-                        ? '- En informes de solo revision, puedes usar una tabla Markdown con pipes SOLO para el resumen final.\n'
-                        : '- No uses tablas markdown con pipes (|). Para datos tabulares usa listas con **negritas**.\n')
-                     + (shouldCreateDocument
-                         ? '- No devuelvas respuestas vacías. En creación documental debes devolver un array no vacío en "blocks"; si faltan datos, conserva marcadores y advertencias sin inventar.'
-                         : '- No devuelvas respuestas vacías. Si no hay cambios, devuelve {"ops": []} en el JSON.')
-                    : ''),
+                + (agentMode ? agentInstructions : ''),
             priority: 1,
         },
         {
@@ -938,7 +940,7 @@ export function buildMainEditorPrompt(params: {
         },
         {
             name: 'taskInstructions',
-            content: '\n\n' + buildTaskInstructions(agentRole, sectionInfo, editScope, citationStyle, documentFormat) + '\n\n',
+            content: '\n\n' + buildTaskInstructions(agentRole, sectionInfo, editScope, citationStyle, documentFormat, agentMode) + '\n\n',
             priority: 2,
         },
         {
@@ -979,7 +981,7 @@ export function buildMainEditorPrompt(params: {
     if (promptVariant === 'claude') {
         // Claude sigue mejor instrucciones en XML estructural; envolver el bloque de formato de respuesta
         return basePrompt
-            .replace('FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:', '<output_format>\nFORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:')
+            .replace(agentMode ? 'CÓMO RESPONDER:' : 'FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:', '<output_format>\n$&')
             .replace('- ListItem: solo el texto del ítem, sin viñeta.', '- ListItem: solo el texto del ítem, sin viñeta.\n</output_format>');
     }
 

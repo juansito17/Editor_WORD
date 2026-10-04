@@ -52,7 +52,7 @@ describe('reference evidence prompt rules', () => {
             documentToolContext: '',
             referenceContentContext: '',
             executionEvidenceContext: '',
-            singleLoopMode: true,
+            agentMode: true,
             reviewOnly: false,
         } as any);
 
@@ -94,7 +94,7 @@ describe('reference evidence prompt rules', () => {
             documentToolContext: '',
             referenceContentContext: '',
             executionEvidenceContext: '',
-            singleLoopMode: true,
+            agentMode: true,
             reviewOnly: false,
         } as any);
 

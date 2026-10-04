@@ -5,9 +5,8 @@ vi.mock('../src/lib/documentVersionStore', () => ({ snapshotVersion: mocks.snaps
 
 import { handleSingleLoopAddSrsRequirement, handleSingleLoopInsertSrsTemplate } from '../src/lib/chat-edit/singleLoopToolHandlers';
 import { applyOps } from '../src/lib/document-ops/applyOps';
-import { resolveCreationFallback } from '../src/lib/chat-edit/singleLoopFinalResponse';
-import { shouldSeedSrsTemplate } from '../src/lib/chat-edit/singleLoopRouteRunner';
 import { buildSrsSkeleton, SRS_SECTIONS } from '../src/lib/srsTemplate';
+import { buildMainEditorPrompt } from '../src/lib/prompts';
 
 const info = () => {};
 
@@ -185,57 +184,16 @@ describe('SRS en el flujo de edición por chat', () => {
         });
     });
 
-    describe('fallback de creación', () => {
-        it('una SRS recibe el esqueleto determinista en vez de un informe con portada APA', () => {
-            const result = resolveCreationFallback({
-                documentFormat: 'ieee830',
-                text: 'respuesta ininterpretable',
-                request: 'Crea una SRS para mi proyecto',
-                citations: [],
-            });
-
-            expect(result.blocks).toHaveLength(buildSrsSkeleton().length);
-            expect(result.blocks[0].type).toBe('TitlePage');
-            expect(result.explanation).toContain('IEEE 830');
-            expect(JSON.stringify(result.blocks)).not.toContain('Instructor');
+    it('en un lienzo vacío el agente parte de la plantilla con insert_srs_template', () => {
+        const prompt = buildMainEditorPrompt({
+            webContext: '', verifyContext: '', doiContext: '', skillContext: '',
+            longFormContext: '', longFormDraftContext: '',
+            intentMessage: 'Crea la SRS de mi proyecto', effectiveMessage: 'Crea la SRS de mi proyecto',
+            hasDocument: false, sectionInfo: null, editScope: 'full', blocksJson: null,
+            agentRole: 'Especialista_IEEE830', agentMode: true, citationStyle: 'apa7', documentFormat: 'ieee830',
         });
-
-        it('APA e IEEE conservan el fallback de siempre', () => {
-            for (const documentFormat of ['apa7', 'ieee', undefined] as const) {
-                const result = resolveCreationFallback({
-                    documentFormat,
-                    text: 'Informe sobre redes\nContenido.',
-                    request: 'Crea un informe sobre redes',
-                    citations: [],
-                });
-                expect(result.explanation).toBeUndefined();
-                expect(JSON.stringify(result.blocks)).not.toContain('srsSection');
-            }
-        });
-    });
-
-    describe('siembra del esqueleto', () => {
-        const base = {
-            documentCreationRequested: true,
-            hasDocument: false,
-            reviewOnly: false,
-            planOnly: false,
-            citationStyle: 'apa7' as const,
-        };
-
-        it('siembra solo al crear una SRS sobre un lienzo vacío', () => {
-            expect(shouldSeedSrsTemplate({ ...base, documentFormat: 'ieee830' })).toBe(true);
-            expect(shouldSeedSrsTemplate({ ...base, documentFormat: 'apa7' })).toBe(false);
-            expect(shouldSeedSrsTemplate({ ...base, documentFormat: 'ieee', citationStyle: 'ieee' })).toBe(false);
-        });
-
-        it('no siembra sobre un documento existente, en revisión ni en planificación', () => {
-            const srs = { ...base, documentFormat: 'ieee830' as const };
-            expect(shouldSeedSrsTemplate({ ...srs, hasDocument: true })).toBe(false);
-            expect(shouldSeedSrsTemplate({ ...srs, documentCreationRequested: false })).toBe(false);
-            expect(shouldSeedSrsTemplate({ ...srs, reviewOnly: true })).toBe(false);
-            expect(shouldSeedSrsTemplate({ ...srs, planOnly: true })).toBe(false);
-        });
+        expect(prompt).toContain('llama primero insert_srs_template');
+        expect(prompt).not.toContain('FORMATO DE RESPUESTA OBLIGATORIO');
     });
 
     it('el esqueleto declara cada sección de la plantilla con su id', () => {

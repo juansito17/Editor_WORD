@@ -77,6 +77,7 @@ export async function runLegacyToolExecutionRound(params: {
     sessionId?: string;
     webSearchBackend: WebSearchBackend;
     zaiApiKey?: string;
+    alternativeSearchApiKey?: string;
     citationStyle: CitationStyle;
     send: (data: object) => Promise<void>;
     executeTool: (
@@ -304,6 +305,7 @@ export async function runLegacyToolExecutionRound(params: {
                     sessionId: params.sessionId,
                     webSearchBackend: params.webSearchBackend,
                     zaiApiKey: params.zaiApiKey,
+                    alternativeSearchApiKey: params.alternativeSearchApiKey,
                     providerGenerationConfig: params.llmToolProviderInput as any,
                     citationStyle: params.citationStyle,
                 },

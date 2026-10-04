@@ -142,6 +142,34 @@ function buildRawDeepSeekMessages(
     return result;
 }
 
+/** 429 (rate limit), 500/502/503 (busy) and 504 are worth retrying. */
+const DEEPSEEK_TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504]);
+const DEEPSEEK_ATTEMPTS = 3;
+const DEEPSEEK_RETRY_BASE_MS = 1000;
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason ?? new Error('aborted'));
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason ?? new Error('aborted')); }, { once: true });
+    });
+}
+
+export async function deepSeekResponseError(response: Response): Promise<Error> {
+    const text = await response.text().catch(() => '');
+    let detail = text;
+    try { detail = JSON.parse(text)?.error?.message ?? text; } catch { /* plain text body */ }
+    const messages: Record<number, string> = {
+        401: 'La API key de DeepSeek no es válida. Revísala en Configuración.',
+        402: 'Tu cuenta de DeepSeek no tiene saldo suficiente. Recárgala en platform.deepseek.com.',
+        429: 'DeepSeek está limitando las peticiones en este momento. Inténtalo de nuevo en unos segundos.',
+        503: 'DeepSeek está saturado en este momento. Inténtalo de nuevo en unos minutos.',
+    };
+    const err: any = new Error(messages[response.status] ?? `DeepSeek rechazó la petición (${response.status}): ${detail || 'sin detalle'}`);
+    err.status = response.status;
+    return err;
+}
+
 function rawToolsPayload(tools: unknown[] | undefined): object[] | undefined {
     if (!Array.isArray(tools) || tools.length === 0) return undefined;
     return tools.map((rawTool: any) => ({
@@ -191,20 +219,29 @@ async function* streamRawDeepSeek(params: {
             : choice?.type === 'tool' ? { type: 'function', function: { name: choice.toolName } } : 'auto';
     }
 
-    const response = await fetch(`${DEEPSEEK_BASE_URL}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal: signal ?? AbortSignal.timeout(600_000),
-    });
-
-    if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        throw new Error(`DeepSeek raw API error ${response.status}: ${errText}`);
+    // A busy or rate-limited API is retried with backoff before the response
+    // starts streaming; other errors are reported in plain words.
+    let response: Response | undefined;
+    for (let attempt = 0; attempt < DEEPSEEK_ATTEMPTS; attempt++) {
+        if (attempt > 0) await sleep(DEEPSEEK_RETRY_BASE_MS * 2 ** (attempt - 1), signal);
+        response = await fetch(`${DEEPSEEK_BASE_URL}/v1/chat/completions`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify(body),
+            signal: signal ?? AbortSignal.timeout(600_000),
+        });
+        if (response.ok || !DEEPSEEK_TRANSIENT_STATUSES.has(response.status) || attempt === DEEPSEEK_ATTEMPTS - 1) break;
+        warn(`[deepseek] la API respondió ${response.status} (intento ${attempt + 1}/${DEEPSEEK_ATTEMPTS}); reintentando`);
+        await response.body?.cancel().catch(() => {});
     }
+
+    if (!response!.ok) {
+        throw await deepSeekResponseError(response!);
+    }
+    response = response!;
 
     if (!response.body) throw new Error('DeepSeek raw: no response body');
     const pendingToolCalls: Map<number, { id: string; name: string; args: string }> = new Map();
@@ -699,7 +736,7 @@ export class DeepSeekProvider implements LLMProvider {
             toolChoice,
             maxOutputTokens: clampMaxOutputTokens(options?.maxOutputTokens, modelInfo),
             abortSignal: options?.signal ?? AbortSignal.timeout(600_000),
-            maxRetries: 0,
+            maxRetries: DEEPSEEK_ATTEMPTS - 1,
             providerOptions: providerOptions as any,
         });
 

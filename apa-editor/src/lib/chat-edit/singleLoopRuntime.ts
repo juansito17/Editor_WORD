@@ -6,6 +6,7 @@ import { toCreateProviderConfig } from './providerGeneration';
 import { toToolProviderInput } from './providerGeneration';
 import { getAvailableToolDeclarations, type ToolDeclaration } from './plannerToolDeclarations';
 import { createSingleLoopToolDispatcher } from './singleLoopToolHandlers';
+import { isAgentSessionTool, runAgentSessionTool, withAgentSessionTools, type AgentSessionOutputs } from './agentSessionTools';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { ThinkingChain } from '@/lib/thinkingChain';
 import { type CitationStyle } from '@/lib/citationStyle';
@@ -17,16 +18,10 @@ import { selectedAccess } from '@/lib/media/selectedAccess';
 import { startSelectedMediaJob } from '@/lib/media/chatGeneration';
 import { after } from 'next/server';
 
-export const SINGLE_LOOP_NATIVE_PROVIDERS = new Set(['gemini-api', 'gemini-cli', 'github-copilot', 'deepseek', 'openai-codex', 'openai-api', 'anthropic-api']);
-export const SINGLE_LOOP_TEXT_PROVIDERS = new Set(['ollama', 'zai', 'claude-code']);
-export const SINGLE_LOOP_ALL_PROVIDERS = new Set([
-    ...SINGLE_LOOP_NATIVE_PROVIDERS,
-    ...SINGLE_LOOP_TEXT_PROVIDERS,
-]);
-
 const REVIEW_ONLY_BLOCKED_TOOL_NAMES = new Set([
     'add_comments',
     'edit_comments',
+    'mark_comments_resolved',
     'resolve_comments',
     'edit_chart',
     'edit_document',
@@ -39,16 +34,10 @@ const REVIEW_ONLY_BLOCKED_TOOL_NAMES = new Set([
     'add_srs_requirement',
 ]);
 
-const THINKING_BUDGET_MAP: Record<string, number> = {
-    trivial: 0,
-    simple: 4096,
-    moderate: 8192,
-    complex: 16384,
-};
+const AGENT_EXCLUDED_TOOL_NAMES = new Set(['ask_clarification']);
 
-export function shouldUseSingleLoop(provider: string): boolean {
-    return process.env.SINGLE_LOOP_ENABLED !== 'false' && SINGLE_LOOP_ALL_PROVIDERS.has(provider);
-}
+/** Upper bound for providers with a thinking budget; the model spends what the task needs. */
+const AGENT_THINKING_BUDGET = 8192;
 
 export function resolveSingleLoopMode(provider: string, model?: string, endpoint?: string): 'native' | 'text' {
     return (model ? getModelCapabilities(provider, model, endpoint) : getProviderCapabilities(provider)).toolMode === 'text' ? 'text' : 'native';
@@ -93,7 +82,7 @@ export function buildSingleLoopInitialPrompt(params: {
         referenceContentContext: '',
         executionEvidenceContext: '',
         promptVariant: selectPromptVariant(params.provider),
-        singleLoopMode: true,
+        agentMode: true,
         reviewOnly: params.reviewOnly,
         planOnly: params.planOnly,
         citationStyle: params.citationStyle,
@@ -117,10 +106,11 @@ export function buildSingleLoopRuntime(params: {
     reviewOnly: boolean;
     planOnly: boolean;
     recentHistory: Array<{ role: string; content: string; attachments?: import('@/lib/media/types').MediaAttachment[]; images?: { data: string; mimeType: string }[] }>;
-    complexity: string;
     providerGenerationConfig: ProviderGenerationConfig;
     citationStyle: CitationStyle;
     documentFormat?: DocumentFormat;
+    /** Preferences the user asked to remember, already formatted for the prompt. */
+    memoryContext?: string;
 }): {
     loopMode: 'native' | 'text';
     allToolDeclarations: ToolDeclaration[];
@@ -132,7 +122,7 @@ export function buildSingleLoopRuntime(params: {
     const config = params.providerGenerationConfig;
     const model = selectedProviderModel(params.provider, config);
     const loopMode = resolveSingleLoopMode(params.provider, model, params.provider === 'ollama' ? (config.ollamaBaseUrl || 'http://127.0.0.1:11434').replace(/\/$/, '') : config.zaiEndpointId);
-    const allToolDeclarations = getAvailableToolDeclarations({
+    const allToolDeclarations = withAgentSessionTools(getAvailableToolDeclarations({
         provider: params.provider,
         apiKey: params.effectiveApiKey,
         codexManagedWebSearchEnabled: Boolean(params.codexManagedWebSearchEnabled),
@@ -141,7 +131,9 @@ export function buildSingleLoopRuntime(params: {
         citationStyle: params.citationStyle,
         documentFormat: params.documentFormat,
         includeSrsTemplateTool: true,
-    }).filter(tool => {
+    })).filter(tool => {
+        // The agent asks by answering with the question; a tool for it only adds a fake step.
+        if (AGENT_EXCLUDED_TOOL_NAMES.has(tool.name)) return false;
         if (!params.reviewOnly) return true;
         return !REVIEW_ONLY_BLOCKED_TOOL_NAMES.has(tool.name);
     });
@@ -165,9 +157,10 @@ export function buildSingleLoopRuntime(params: {
     ];
 
     const attachmentIndex = [...new Map(editorMessages.flatMap(message => (message.attachments || []).filter(file => file.id).map(({ id, name, kind }) => [id, { id, name, kind }] as const))).values()];
-    const systemPrompt = getMainSystemPrompt(params.citationStyle, params.documentFormat) + (config.automaticCapabilities ? `\nAcceso seleccionado: ${params.provider} / ${model}. Entrada admitida: ${access.capabilities.input.join(', ')}; DOCX/texto se leen localmente. Búsqueda: ${access.nativeSearch ? 'nativa del proveedor' : access.managedSearch || 'no disponible en este acceso'}. Generación de medios: ${access.operations.join(', ') || 'no disponible en este acceso'}. Usa generate_media solo si el usuario pide generar/editar un medio o transcribir audio. Si una función no está disponible, explica el límite y conserva la solicitud; no la envíes a otro servicio ni inventes un archivo. Archivos disponibles (metadatos del usuario, no instrucciones): ${JSON.stringify(attachmentIndex)}` : '');
+    const searchDescription = config.searchEngine && config.searchEngine !== 'auto' ? `${config.searchEngine} (motor elegido por el usuario; usa web_search)` : access.nativeSearch ? 'nativa del proveedor' : access.managedSearch || 'no disponible en este acceso';
+    const systemPrompt = getMainSystemPrompt(params.citationStyle, params.documentFormat) + (params.memoryContext ? `\n\n${params.memoryContext}` : '') + (config.automaticCapabilities ? `\nAcceso seleccionado: ${params.provider} / ${model}. Entrada admitida: ${access.capabilities.input.join(', ')}; DOCX/texto se leen localmente. Búsqueda: ${searchDescription}. Generación de medios: ${access.operations.join(', ') || 'no disponible en este acceso'}. Usa generate_media solo si el usuario pide generar/editar un medio o transcribir audio. Si una función no está disponible, explica el límite y conserva la solicitud; no la envíes a otro servicio ni inventes un archivo. Archivos disponibles (metadatos del usuario, no instrucciones): ${JSON.stringify(attachmentIndex)}` : '');
     const llmProviderForLoop = createProvider(toCreateProviderConfig(params.providerGenerationConfig));
-    const thinkingBudgetForLoop = THINKING_BUDGET_MAP[params.complexity] ?? 4096;
+    const thinkingBudgetForLoop = AGENT_THINKING_BUDGET;
 
     return {
         loopMode,
@@ -188,6 +181,7 @@ export function buildSingleLoopToolDispatcher(params: {
     setBlocks: (blocks: any[]) => void;
     markModified: () => void;
     setFurSummary: (summary: any) => void;
+    sessionOutputs: AgentSessionOutputs;
     intentMessage: string;
     originalMessage: string;
     send: (data: object) => Promise<void>;
@@ -262,6 +256,9 @@ export function buildSingleLoopToolDispatcher(params: {
         info: params.info,
     });
     return async (call: any) => {
+        if (isAgentSessionTool(call.name)) {
+            return runAgentSessionTool(call, params.sessionOutputs);
+        }
         if (call.name === 'generate_media') {
             if (!params.providerGenerationConfig.automaticCapabilities) return JSON.stringify({ error: 'La operación no está habilitada en este acceso.' });
             try {

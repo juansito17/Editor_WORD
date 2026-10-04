@@ -231,7 +231,7 @@ export function DocumentPages({
               className={`flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 ${isSrs ? '' : 'w-204'}`}
               style={isSrs ? { width: `${geometry.widthPx}px` } : undefined}
             >
-              <span>Pagina {pageIndex + 1}</span>
+              <span>Página {pageIndex + 1}</span>
               <span>{geometry.sizeLabel} - {citationStyleLabel}</span>
             </div>
           <div

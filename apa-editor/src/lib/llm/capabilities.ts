@@ -61,9 +61,11 @@ const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
         reasoningReplay: 'deepseek-reasoning-content',
         defaultThinkingLevel: 'medium',
     },
+    // Native tools through the Agent SDK (in-process MCP server).
     'claude-code': {
         ...DEFAULT_CAPABILITIES,
-        toolMode: 'text',
+        toolMode: 'native',
+        supportsParallelToolCalls: true,
     },
     'gemini-cli': {
         toolMode: 'native',

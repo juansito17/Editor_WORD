@@ -33,8 +33,8 @@ export function buildTemplateOutline(): string {
     return lines.join('\n');
 }
 
-export function buildStaticIeee830EditorSuffix(): string {
-    return `${JSON_RESPONSE_FRAME}REGLAS DE BLOQUES IEEE 830 (SRS) — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE:
+export function buildStaticIeee830EditorSuffix(responseFrame: string = JSON_RESPONSE_FRAME): string {
+    return `${responseFrame}REGLAS DE BLOQUES IEEE 830 (SRS) — CONTRATO AUTORITATIVO MODELO → INTÉRPRETE:
 - El JSON del modelo es la fuente de verdad. El intérprete representa los tipos, el orden, el texto Unicode, los identificadores y los metadatos declarados; no inventa, traduce, reordena ni reconstruye contenido ausente.
 - Conserva todos los campos de cada bloque, incluso "id", "commentIds", "metadata.srsSection", "metadata.srsRequirement" y extensiones desconocidas. Al modificar un bloque, devuelve el bloque completo salvo que uses una operación quirúrgica.
 - No deduzcas el tipo visual ni el rol de un bloque por sus palabras, posición o puntuación. Una tabla requiere type:"Table" con filas Markdown en "text"; un Paragraph con pipes sigue siendo Paragraph.
@@ -106,6 +106,8 @@ export const SRS_ACTIVE_VISUAL_SCOPE = 'ALCANCE DEL APLICATIVO: el renderizador 
 export const SRS_AUTONOMY_GUARD = `\n\nCONTRATO DE AUTONOMÍA Y PRESERVACIÓN:\n- La plantilla IEEE 830 es la estructura obligatoria del documento (portada, ficha, contenido, secciones 1 a 5): no la elimines ni la reordenes. La intención literal del usuario decide el contenido y el alcance de cada edición.\n- No inventes requisitos, identificadores, datos del proyecto, personas, fechas ni referencias: marca lo pendiente con [Completar: …] o «NA» justificado.\n- Conserva texto, metadatos (srsSection, srsRequirement), comentarios, imágenes y bloques semánticos existentes. Solo transforma, mueve o elimina contenido cuando lo pida el usuario o sea indispensable; si hay ambigüedad, preserva y reporta.\n- Elige tipos de bloque compatibles con el canvas y la exportación Word. Aplica APA 7 únicamente a citas y referencias.\n`;
 
 export const SRS_BLANK_CANVAS_CONTEXT = 'LIENZO EN BLANCO — SRS IEEE 830: el usuario solicitó crear una especificación de requisitos de software. No respondas solo en el chat: devuelve en "blocks" el documento completo siguiendo EXACTAMENTE la plantilla del contrato (portada, ficha del documento, tabla de contenido y secciones 1 a 5, con metadata.srsSection en cada título y numeración automática). Rellena solo lo que el usuario haya aportado; el resto queda como "[Completar: …]" o «NA» justificado. No inventes requisitos, personas, fechas ni referencias. Las citas y la lista de referencias, si las hay, usan APA 7.';
+
+export const SRS_AGENT_BLANK_CANVAS_CONTEXT = 'LIENZO EN BLANCO — SRS IEEE 830: no hay documento cargado. Si el usuario pide crear la especificación, inserta primero la plantilla completa con insert_srs_template y rellena solo lo que haya aportado (portada, ficha, secciones) con edit_document y add_srs_requirement; lo demás queda como "[Completar: …]" o «NA» justificado. No inventes requisitos, personas, fechas ni referencias. Si solo hace una consulta, responde en el chat.';
 
 export const SRS_NO_DOCUMENT_CONTEXT = 'No hay documento cargado aún (lienzo en blanco) y el formato activo es IEEE 830 (SRS). Si el usuario hace una consulta general o factual, respóndela con blocks=null. Si pide crear una especificación de requisitos, parte de la plantilla IEEE 830 completa; no inventes requisitos ni datos.';
 

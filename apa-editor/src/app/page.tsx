@@ -32,6 +32,7 @@ import { SettingsModal } from './editor/SettingsModal';
 import { AssistantSidebar } from './editor/AssistantSidebar';
 import { MediaPanel } from './editor/MediaPanel';
 import { readOfficialConfig, readSearchConfig, uploadMediaFile } from '@/lib/media/clientConfig';
+import { normalizeSearchEngine, type SearchEngine } from '@/lib/media/searchEngine';
 import type { MediaAttachment, MediaJob } from '@/lib/media/types';
 import { resolveSessionLastMessageAt, SidebarSessionCard, sortSidebarSessions } from './editor/EditorSidebarHistory';
 import { SidebarNavButton } from './editor/SidebarNavButton';
@@ -358,6 +359,9 @@ export default function Home() {
   const lastThinkingFlushRef = useRef<number>(0);
   const streamedTextRef = useRef<string>('');
   const lastDeltaFlushRef = useRef<number>(0);
+  // Trailing flushes for throttled stream updates (see the delta handlers).
+  const pendingDeltaFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingThinkingFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamingActiveRef = useRef<boolean>(false);
   const [uploadPendingFile, setUploadPendingFile] = useState<File | null>(null);
   const [showUploadModeDialog, setShowUploadModeDialog] = useState(false);
@@ -623,9 +627,9 @@ export default function Home() {
       return [...DEFAULT_GEMINI_REST_FALLBACK_MODELS];
     }
   });
-  const [webSearchBackend, setWebSearchBackend] = useState<"auto" | "gemini-cli" | "gemini-api" | "gemini" | "zai">(() => {
+  const [webSearchBackend, setWebSearchBackend] = useState<SearchEngine>(() => {
     if (typeof window === 'undefined') return 'auto';
-    return (localStorage.getItem('apa-web-search-backend') as any) || 'auto';
+    return normalizeSearchEngine(localStorage.getItem('apa-web-search-backend'));
   });
   const [webSearchPrimaryModel, setWebSearchPrimaryModel] = useState<WebSearchModelId>(() => {
     if (typeof window === 'undefined') return DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
@@ -798,7 +802,6 @@ export default function Home() {
     localStorage.setItem('apa-claude-code-path', claudeCodePath.trim());
     localStorage.setItem('apa-claude-code-model', claudeCodeModel);
     localStorage.setItem('apa-claude-effort-level', claudeEffortLevel);
-    fetch('/api/claude-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ effortLevel: claudeEffortLevel }) }).catch(() => { });
     localStorage.setItem('apa-cli-use-api-tools', cliUseApiForWebTools ? 'true' : 'false');
     localStorage.setItem('apa-cli-fallback-to-api', cliFallbackToApiEnabled ? 'true' : 'false');
     localStorage.setItem('apa-streaming', streamingEnabled ? 'true' : 'false');
@@ -2073,6 +2076,7 @@ ${baseMsg}` : ''}`
           cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
           claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
           claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
+          claudeEffortLevel: aiProvider === 'claude-code' ? claudeEffortLevel : undefined,
           claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
           codexSessionId: aiProvider === 'openai-codex' ? codexSessionId : undefined,
           zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
@@ -2257,10 +2261,10 @@ ${baseMsg}` : ''}`
             }
             if (payload.thinking_delta && typeof payload.thinking_delta === 'string') {
               thinkingStreamRef.current += payload.thinking_delta;
-              const now = performance.now();
-              if (now - lastThinkingFlushRef.current > 80) {
-                lastThinkingFlushRef.current = now;
+              const flushThinking = () => {
                 const snap = thinkingStreamRef.current;
+                if (!snap) return;
+                lastThinkingFlushRef.current = performance.now();
                 setChatthread(prev => {
                   const next = [...prev];
                   const last = next[next.length - 1];
@@ -2270,6 +2274,14 @@ ${baseMsg}` : ''}`
                   return next;
                 });
                 scrollToBottom();
+              };
+              if (performance.now() - lastThinkingFlushRef.current > 80) {
+                flushThinking();
+              } else if (!pendingThinkingFlushRef.current) {
+                pendingThinkingFlushRef.current = setTimeout(() => {
+                  pendingThinkingFlushRef.current = null;
+                  flushThinking();
+                }, 90);
               }
             }
             if (payload.thinking_end && typeof payload.thinking_end === 'string') {
@@ -2318,18 +2330,8 @@ ${baseMsg}` : ''}`
                 }
                 return next;
               });
-            }
-
-            // Plan de tarea
-            if (payload.task_plan) {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last && last.role === 'assistant') {
-                  next[next.length - 1] = { ...last, taskPlan: payload.task_plan };
-                }
-                return next;
-              });
+              // The activity card grows with each step; keep it in view.
+              scrollToBottom();
             }
 
             // El modelo declaró explícitamente que no hay cambios necesarios
@@ -2396,15 +2398,31 @@ ${baseMsg}` : ''}`
               } catch { /* silencioso */ }
             }
 
+            // El texto que el agente escribió antes de llamar herramientas pasa a la
+            // línea de tiempo: se vacía el área de respuesta y vuelve el indicador.
+            if (payload.delta_reset) {
+              streamedText = '';
+              streamedTextRef.current = '';
+              setChatthread(prev => {
+                const next = [...prev];
+                const last = next[next.length - 1];
+                if (last?.role === 'assistant') {
+                  next[next.length - 1] = { ...last, content: '__thinking__' };
+                }
+                return next;
+              });
+            }
+
             // Delta: texto en tiempo real desde el modelo
             // Usa ref + throttle (50ms) para evitar miles de state updates por segundo
             if (payload.delta) {
               streamedText += payload.delta;
               streamedTextRef.current = streamedText;
-              const now = performance.now();
-              if (now - lastDeltaFlushRef.current > 50) {
-                lastDeltaFlushRef.current = now;
+              const flushDelta = () => {
                 const snap = streamedTextRef.current;
+                // A delta_reset may have moved the text to the timeline meanwhile.
+                if (!snap) return;
+                lastDeltaFlushRef.current = performance.now();
                 setChatthread(prev => {
                   const next = [...prev];
                   const last = next[next.length - 1];
@@ -2412,6 +2430,15 @@ ${baseMsg}` : ''}`
                   return next;
                 });
                 scrollToBottom();
+              };
+              if (performance.now() - lastDeltaFlushRef.current > 50) {
+                flushDelta();
+              } else if (!pendingDeltaFlushRef.current) {
+                // Throttled: still paint the last chunk, or a pause leaves the text cut mid-sentence.
+                pendingDeltaFlushRef.current = setTimeout(() => {
+                  pendingDeltaFlushRef.current = null;
+                  flushDelta();
+                }, 60);
               }
             }
 
@@ -2558,8 +2585,8 @@ ${baseMsg}` : ''}`
                 setAutoResolvedIds(resolvedSet);
                 setTimeout(() => setAutoResolvedIds(new Set()), 3000);
               }
-              // Si no lleg• ningún delta, mostrar explanation directamente
-              if (!streamedText && payload.explanation) {
+              // La explicación final es el texto definitivo (ya limpio); reemplaza lo transmitido.
+              if (payload.explanation) {
                 setChatthread(prev => {
                   const next = [...prev];
                   const last = next[next.length - 1];
@@ -2567,6 +2594,7 @@ ${baseMsg}` : ''}`
                   return next;
                 });
                 streamedText = payload.explanation;
+                streamedTextRef.current = '';
               }
             }
 
@@ -2595,7 +2623,8 @@ ${baseMsg}` : ''}`
               });
             }
 
-            if (!payload.blocks && !streamedText && payload.explanation) {
+            if (!payload.blocks && payload.explanation) {
+              streamedTextRef.current = '';
               setChatthread(prev => {
                 const next = [...prev];
                 const last = next[next.length - 1];
@@ -2603,7 +2632,7 @@ ${baseMsg}` : ''}`
                   ...last,
                   role: 'assistant',
                   content: payload.explanation,
-                  planApproval: effectiveChatMode === 'plan' && last?.taskPlan?.taskType === 'planning_edit'
+                  planApproval: effectiveChatMode === 'plan'
                     ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last?.planApproval?.noChangesNeeded }
                     : last?.planApproval,
                 };
@@ -2633,7 +2662,7 @@ ${baseMsg}` : ''}`
             next[next.length - 1] = {
               ...last,
               content: pendingText || last.content,
-              planApproval: effectiveChatMode === 'plan' && last.taskPlan?.taskType === 'planning_edit'
+              planApproval: effectiveChatMode === 'plan'
                 ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
                 : last.planApproval,
             };
@@ -2667,7 +2696,7 @@ ${baseMsg}` : ''}`
             ...last,
             role: 'assistant',
             content: finalExplanation || 'No se aplicaron cambios visibles.',
-            planApproval: effectiveChatMode === 'plan' && last.taskPlan?.taskType === 'planning_edit'
+            planApproval: effectiveChatMode === 'plan'
               ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
               : last.planApproval,
           };

@@ -58,8 +58,8 @@ export const PROVIDER_UI_REGISTRY: ProviderUIDefinition[] = [
     },
     {
         id: 'claude-code',
-        label: 'Claude Code',
-        description: 'Claude Code (CLI local)',
+        label: 'Claude (suscripción)',
+        description: 'Tu plan de Claude vía el login de Claude Code',
         localStorageKeys: { claudeCodePath: 'apa-api-key', claudeCodeModel: 'apa-claude-code-model' },
         defaults: {},
         buildPayload: (config) => ({ claudeCodePath: config.claudeCodePath || undefined, claudeCodeModel: config.claudeCodeModel || undefined }),

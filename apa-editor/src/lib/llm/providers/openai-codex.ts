@@ -17,12 +17,20 @@ import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { info, warn } from '@/lib/logger';
 import { readSseData } from '../streaming';
 import {
+    CODEX_REASONING_ITEM_CHUNK_PREFIX,
     CodexAgentToolAccumulator,
     encodeCodexToolCallChunk,
+    extractCodexReasoningItem,
     parseCodexNativeWebSearchEvents,
 } from './codex/agent-transport';
 import { resolveCodexCredential } from './codex/credentials';
-import { DEFAULT_CODEX_MODEL_ID, discoverCodexModels, normalizeCodexModelId } from './codex/models';
+import {
+    CODEX_CLIENT_ORIGINATOR,
+    CODEX_CLIENT_VERSION,
+    DEFAULT_CODEX_MODEL_ID,
+    discoverCodexModels,
+    normalizeCodexModelId,
+} from './codex/models';
 import {
     applyCodexPayloadPolicy,
     isInvalidCodexReplayError,
@@ -32,8 +40,6 @@ import {
 } from './codex/payload-policy';
 
 export const OPENAI_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex';
-const CODEX_CLIENT_ORIGINATOR = 'codex_cli_rs';
-const CODEX_CLIENT_VERSION = '0.144.5';
 
 /** Modelos conocidos; el catálogo autenticado del backend tiene prioridad. */
 export type OpenAICodexModelId =
@@ -340,6 +346,23 @@ function buildCodexInput(messages: LLMMessage[], images?: { data: string; mimeTy
     return buildResponsesInput('', attachLegacyImages(messages, images));
 }
 
+/**
+ * The model to request: the configured one when the account offers it,
+ * otherwise the account's first listed model. A ChatGPT plan only serves the
+ * models of its catalog, and any other model fails the whole request.
+ */
+export async function resolveAvailableCodexModel(model: string, token: string | undefined, accountId?: string): Promise<string> {
+    const catalog = { source: 'static' as 'static' | 'authenticated' };
+    const available = await discoverCodexModels({ token, accountId, onSource: value => { catalog.source = value; } });
+    if (catalog.source !== 'authenticated' || available.length === 0 || available.some(item => item.id === model)) return model;
+    warn(`[openai-codex] el modelo ${model} no está disponible para esta cuenta; se usa ${available[0].id}`);
+    codexModelSubstitutions.set(`${accountId ?? ''}:${model}`, available[0].id);
+    return available[0].id;
+}
+
+/** Models a ChatGPT account rejected, with the model used instead, so later requests skip the failed attempt. */
+const codexModelSubstitutions = new Map<string, string>();
+
 export class OpenAICodexProvider implements LLMProvider {
     private readonly model: OpenAICodexModelId;
     private readonly tokenOverride?: string;
@@ -418,7 +441,7 @@ export class OpenAICodexProvider implements LLMProvider {
         }
 
         const body: Record<string, unknown> = {
-            model: this.model as string,
+            model: codexModelSubstitutions.get(`${auth.accountId ?? ''}:${this.model}`) ?? this.model,
             instructions: system?.trim() || 'You are a helpful assistant.',
             input: Array.isArray(_options?.codexInputItems)
                 ? _options.codexInputItems
@@ -460,6 +483,7 @@ export class OpenAICodexProvider implements LLMProvider {
         let lastError: Error | null = null;
         let expiredOverrideFallbackApplied = false;
         let authFileRefreshAttempted = false;
+        let modelFallbackApplied = false;
         const maxRetries = 3;
         const baseDelayMs = 1500;
 
@@ -521,6 +545,14 @@ export class OpenAICodexProvider implements LLMProvider {
                         continue;
                     }
                 }
+                if (response.status === 400 && !modelFallbackApplied && /model.{0,80}not supported|unsupported model|model_not_found/i.test(errorText)) {
+                    modelFallbackApplied = true;
+                    const fallbackModel = await resolveAvailableCodexModel(String(body.model), tokens[currentTokenIndex], auth.accountId);
+                    if (fallbackModel !== body.model) {
+                        body.model = fallbackModel;
+                        continue;
+                    }
+                }
                 if (
                     (response.status === 400 || response.status === 404 || response.status === 422) &&
                     usePreviousResponseId &&
@@ -537,6 +569,7 @@ export class OpenAICodexProvider implements LLMProvider {
                 }
                 
                 let friendlyMessage: string | undefined;
+                let usageLimitResetSeconds: number | undefined;
                 try {
                     const parsed = JSON.parse(errorText);
                     const code = parsed?.error?.code || parsed?.error?.type;
@@ -547,11 +580,22 @@ export class OpenAICodexProvider implements LLMProvider {
                         const mins = parsed?.error?.resets_at ? Math.max(0, Math.round((parsed.error.resets_at * 1000 - Date.now()) / 60000)) : undefined;
                         const when = mins !== undefined ? ` Inténtalo de nuevo en ~${mins} min.` : "";
                         friendlyMessage = `Límite de uso de ChatGPT alcanzado${plan}.${when}`.trim();
+                        if (code && /usage_limit_reached|usage_not_included/i.test(code)) {
+                            usageLimitResetSeconds = parsed?.error?.resets_at
+                                ? Math.max(0, Math.round(parsed.error.resets_at - Date.now() / 1000))
+                                : 0;
+                        }
                     }
                 } catch { /* ignorar */ }
 
                 const err = buildCodexError(friendlyMessage || `Codex API error [${response.status}]: ${errorText || '(no body)'}`, response.status);
-                
+                if (usageLimitResetSeconds !== undefined) {
+                    // The plan's usage window is exhausted: retrying before it resets only spends calls.
+                    (err as any).usageLimit = true;
+                    (err as any).retryAfter = usageLimitResetSeconds;
+                    (err as any).retryable = false;
+                }
+
                 const kind = (err as any).codexFailureKind;
                 if ((kind === 'rate_limit' || kind === 'auth') && tokens.length > 1) {
                     warn(`[Codex Provider] Token rechazado (${kind}), index ${currentTokenIndex}, rotando auth para reintento...`);
@@ -569,7 +613,7 @@ export class OpenAICodexProvider implements LLMProvider {
                 }
 
                 const failure = getCodexFailureInfo(e);
-                if (!failure.retryable) {
+                if (!failure.retryable || e?.retryable === false) {
                     throw e;
                 }
                 lastError = e;
@@ -586,6 +630,7 @@ export class OpenAICodexProvider implements LLMProvider {
 
         if (!response.body) throw new Error('Codex: response body no disponible para streaming');
         let emittedSessionId: string | undefined;
+        let emittedThought = false;
         let finished = false;
         const toolAccumulator = new CodexAgentToolAccumulator();
         for await (const data of readSseData(response.body)) {
@@ -599,6 +644,10 @@ export class OpenAICodexProvider implements LLMProvider {
                 } catch (error) {
                     warn(`[openai-codex] no se pudo publicar evento web_search: ${error instanceof Error ? error.message : String(error)}`);
                 }
+            }
+            if (_options?.emitReasoningItems) {
+                const reasoningItem = extractCodexReasoningItem(event);
+                if (reasoningItem) yield `${CODEX_REASONING_ITEM_CHUNK_PREFIX}${JSON.stringify(reasoningItem)}`;
             }
             const toolCall = toolAccumulator.ingest(event);
             if (toolCall) {
@@ -626,13 +675,18 @@ export class OpenAICodexProvider implements LLMProvider {
             } else if (type === 'response.reasoning_summary_text.delta') {
                 const delta = event.delta;
                 if (includeThoughts && typeof delta === 'string' && delta) {
+                    emittedThought = true;
                     yield `${THOUGHT_CHUNK_PREFIX}${delta}`;
                 }
+            } else if (type === 'response.reasoning_summary_part.added') {
+                // Each summary part is its own paragraph (every reasoning item
+                // restarts its part index); without a break their titles run together.
+                if (includeThoughts && emittedThought) yield `${THOUGHT_CHUNK_PREFIX}\n\n`;
             } else if (type === 'response.completed') {
                 finished = true;
                 const usage = event.response?.usage;
                 if (usage) {
-                    yield `\x00USAGE\x00${JSON.stringify({ model: this.model, usage })}`;
+                    yield `\x00USAGE\x00${JSON.stringify({ model: body.model, usage })}`;
                     const cached = usage.input_tokens_details?.cached_tokens || 0;
                     const input = (usage.input_tokens || 0) - cached;
                     (_options as any)?.onUsage?.({

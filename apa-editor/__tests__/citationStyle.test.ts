@@ -140,7 +140,7 @@ describe('citation style profiles', () => {
       blocksJson: null,
       blocks: [{ type: 'Paragraph', text: 'Texto [1].' }, { type: 'Reference', text: '[1] A. Author, "Title," 2024.' }],
       agentRole: 'editor',
-      singleLoopMode: true,
+      agentMode: true,
       citationStyle: 'ieee',
     });
 
@@ -158,7 +158,7 @@ describe('citation style profiles', () => {
     expect(prompt).not.toContain('"columns":2');
     expect(prompt).toContain('declara su encabezado literal con type:"ReferenceHeading"');
     expect(prompt).toContain('citas [n]');
-    expect(prompt).toContain('correct_references**: corregir SOLO referencias existentes al formato IEEE numerado');
+    expect(prompt).toContain('correct_references corrigen el formato IEEE');
     expect(prompt).toContain('referencia explícitamente declarada y coherente');
     expect(prompt).not.toContain('Reglas de bloques APA 7:');
     expect(prompt).not.toContain('REGLAS CRÍTICAS para referencias (APA 7)');
@@ -178,7 +178,7 @@ describe('citation style profiles', () => {
       hasDocument: true, sectionInfo: null, editScope: 'full' as const,
       blocksJson: null,
       blocks: [{ type: 'Paragraph', text: 'La evidencia disponible requiere revisión.' }],
-      agentRole: 'editor', singleLoopMode: true,
+      agentRole: 'editor', agentMode: true,
     };
 
     // Construir ambos en el mismo proceso cubre también que la caché no mezcle estilos.
@@ -211,7 +211,7 @@ describe('citation style profiles', () => {
       effectiveMessage: 'Corrige únicamente una palabra pegada.',
       hasDocument: true, sectionInfo: null, editScope: 'full', blocksJson: null,
       blocks: [{ type: 'Paragraph', text: 'Contenido original.' }], agentRole: 'editor',
-      singleLoopMode: true, citationStyle: 'apa7',
+      agentMode: true, citationStyle: 'apa7',
     });
 
     expect(prompt).toContain('CONTRATO DE AUTONOMÍA Y PRESERVACIÓN');

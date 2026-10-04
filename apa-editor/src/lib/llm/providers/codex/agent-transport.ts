@@ -23,6 +23,25 @@ export type CodexNativeWebSearchEvent =
     };
 
 export const CODEX_TOOL_CALL_CHUNK_PREFIX = '\x00TOOL_CALL\x00';
+/** Control chunk carrying a finished reasoning item (encrypted) to replay on the next turn. */
+export const CODEX_REASONING_ITEM_CHUNK_PREFIX = '\x00REASONING_ITEM\x00';
+
+/**
+ * With `store: false` the backend keeps no state between requests, so the
+ * model's reasoning survives a tool call only if its encrypted reasoning item
+ * is sent back with the next input, as the Codex CLI does.
+ */
+export function extractCodexReasoningItem(event: Record<string, any>): Record<string, unknown> | null {
+    if (event?.type !== 'response.output_item.done') return null;
+    const item = event.item;
+    if (!item || item.type !== 'reasoning' || typeof item.encrypted_content !== 'string' || !item.encrypted_content) return null;
+    return {
+        type: 'reasoning',
+        ...(typeof item.id === 'string' ? { id: item.id } : {}),
+        summary: Array.isArray(item.summary) ? item.summary : [],
+        encrypted_content: item.encrypted_content,
+    };
+}
 
 type PendingToolCall = {
     id: string;

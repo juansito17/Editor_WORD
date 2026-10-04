@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { classifyTaskTypeLLM } from '@/app/api/chat-edit/route';
-import { buildCreationFallbackBlocks } from '@/lib/chat-edit/singleLoopFinalResponse';
 
 describe('classifyTaskTypeLLM', () => {
     it('uses the model decision to route document analysis as review-only', async () => {
@@ -49,27 +48,5 @@ describe('classifyTaskTypeLLM', () => {
         );
 
         expect(taskType).toBe('general_query');
-    });
-
-    it('converts a plain report response into APA document blocks when structured blocks are missing', () => {
-        const blocks = buildCreationFallbackBlocks({
-            request: 'Informe sobre el nuevo presidente de Colombia. Averigua sus datos.',
-            text: '# Informe sobre el nuevo presidente de Colombia\n\n## Introducción\n\nEste informe presenta los datos disponibles y los conserva para revisión.',
-            citations: [{
-                url: 'https://example.com/presidencia',
-                title: 'Perfil institucional',
-            }],
-        });
-
-        expect(blocks[0]).toMatchObject({ type: 'TitlePage', metadata: { title: expect.stringContaining('Informe') } });
-        expect(blocks).toEqual(expect.arrayContaining([
-            expect.objectContaining({ type: 'Heading2', text: 'Introducción' }),
-            expect.objectContaining({ type: 'Paragraph', text: expect.stringContaining('datos disponibles') }),
-            expect.objectContaining({
-                type: 'BibliographicSource',
-                text: expect.stringContaining('https://example.com/presidencia'),
-                metadata: expect.objectContaining({ semanticRole: 'reference' }),
-            }),
-        ]));
     });
 });

@@ -1,199 +1,126 @@
-import { spawn } from 'child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { query, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { normalizeClaudeCodeModel } from './claudeCodeModels';
 export { CLAUDE_CODE_MODEL_OPTIONS, DEFAULT_CLAUDE_CODE_MODEL, normalizeClaudeCodeModel } from './claudeCodeModels';
 export type { ClaudeCodeModelId } from './claudeCodeModels';
-import { normalizeClaudeCodeModel } from './claudeCodeModels';
 
+/**
+ * Claude through the user's Claude subscription (the Claude Code login), via
+ * the Claude Agent SDK. Every query runs isolated from the user's own Claude
+ * Code setup: no claude.ai connectors, MCP servers, skills, subagents,
+ * settings files or built-in tools reach the model; only what this app passes.
+ * That keeps each request small (the user's connectors alone add tens of
+ * thousands of tokens) and keeps the editor from acting on the user's accounts.
+ */
 
-async function* runClaudeProcess(options: {
+export interface ClaudeQueryConfig {
     systemPrompt: string;
-    prompt: string;
-    claudeCodePath: string;
-    modelId: string;
+    claudeCodePath?: string;
+    modelId?: string;
     signal?: AbortSignal;
-    images?: { data: string; mimeType: string }[];
-    includeThoughts?: boolean;
-    /** When true, pass --tools "" to block all native claude-code tools, forcing plain-text output */
-    blockNativeTools?: boolean;
-    /** Contexto textual del historial, usado sólo al iniciar una sesión nueva. */
-    history?: { role: 'user' | 'assistant'; content: string }[];
-    /**
-     * ID de sesión para iniciar una nueva sesión (--session-id).
-     * OpenClaw pattern: primer turno usa sessionId, turnos siguientes usan resumeSessionId.
-     */
-    sessionId?: string;
-    /**
-     * ID de sesión del turno anterior para reanudar (--resume).
-     * Si se provee, omite --session-id y usa --resume.
-     */
-    resumeSessionId?: string;
-    /** Callback que recibe el session_id extraído del output del CLI al finalizar. */
-    onSessionId?: (sessionId: string) => void;
-}): AsyncGenerator<string> {
-    const { systemPrompt, prompt, claudeCodePath, modelId, signal, images } = options;
-    const blockNativeTools = options.blockNativeTools ?? false;
-
-    // On Windows, very long args can hit the CreateProcess limit (~32767 chars).
-    // When the system prompt would push us over the safe threshold, embed it inside
-    // the stdin message instead of passing it as a CLI arg.
-    const WINDOWS_ARG_SAFE_LIMIT = 20_000;
-    const embedSystemPrompt = process.platform === 'win32' && systemPrompt.length > WINDOWS_ARG_SAFE_LIMIT;
-
-    const args: string[] = [];
-
-    if (!embedSystemPrompt) {
-        args.push('--system-prompt', systemPrompt);
-    }
-
-    if (blockNativeTools) {
-        args.push('--tools', '');
-    }
-
-    // Manejo de sesión: --resume para turnos existentes, --session-id para turnos nuevos
-    // Inspirado en el enfoque de OpenClaw (cli-backends.ts)
-    if (options.resumeSessionId) {
-        args.push('--resume', options.resumeSessionId);
-    } else if (options.sessionId) {
-        args.push('--session-id', options.sessionId);
-    }
-
-    args.push(
-        '--output-format', 'stream-json',
-        '--input-format', 'stream-json',
-        '--verbose',
-        '--max-turns', '1',
-        '--model', modelId,
-        '-p',
-    );
-
-    const historyText = !options.resumeSessionId && options.history?.length
-        ? `<conversation_history>\n${JSON.stringify(options.history)}\n</conversation_history>\n\n`
-        : '';
-    const textContent = embedSystemPrompt
-        ? `<system>\n${systemPrompt}\n</system>\n\n${historyText}${prompt}`
-        : historyText + prompt;
-
-    let userContent: string | any[];
-    if (images && images.length > 0) {
-        userContent = [
-            ...images.map(img => ({
-                type: 'image',
-                source: { type: 'base64', media_type: img.mimeType, data: img.data },
-            })),
-            { type: 'text', text: textContent },
-        ];
-    } else {
-        userContent = textContent;
-    }
-
-    // Streaming input accepts SDKUserMessage envelopes, one per NDJSON line.
-    // A resumed CLI session already owns its history.
-    const inputMessage = {
-        type: 'user',
-        message: { role: 'user', content: userContent },
-        parent_tool_use_id: null,
-    };
-
-    // Remove ANTHROPIC_API_KEY so Claude Code manages its own auth
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    delete env.ANTHROPIC_API_KEY;
-
-    const proc = spawn(claudeCodePath, args, {
-        env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    const onAbort = () => proc.kill();
-    if (signal) {
-        if (signal.aborted) {
-            proc.kill();
-            throw new Error('Claude Code cancelado antes de iniciar.');
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    proc.stdin.write(JSON.stringify(inputMessage) + '\n');
-    proc.stdin.end();
-
-    let stderrOutput = '';
-    proc.stderr.on('data', (chunk) => { stderrOutput += chunk.toString(); });
-
-    let exitResolve: () => void;
-    let exitReject: (err: Error) => void;
-    const exitPromise = new Promise<void>((resolve, reject) => {
-        exitResolve = resolve;
-        exitReject = reject;
-    });
-
-    proc.on('error', (err) => {
-        exitReject(new Error(
-            `No se pudo iniciar Claude Code: ${err.message}. ` +
-            `Asegúrate de que 'claude' esté instalado y en el PATH, o configura la ruta en Ajustes.`
-        ));
-    });
-
-    let stdoutSnapshot = '';
-    proc.on('close', (code, signal) => {
-        if (code === 0 || (code === null && signal)) {
-            // code=null + signal means killed by OS signal (e.g. SIGTERM from AbortSignal timeout) — treat as cancellation, not error
-            exitResolve();
-        } else {
-            const errorDetail = stderrOutput || stdoutSnapshot;
-            exitReject(new Error(
-                `Claude Code terminó con código ${code}.` +
-                (errorDetail ? ` output: ${errorDetail.slice(0, 300)}` : '')
-            ));
-        }
-    });
-
-    // Register a rejection handler immediately, even if stdout fails first.
-    void exitPromise.catch(() => {});
-    let yieldedAnyText = false;
-    function* consumeLine(line: string): Generator<string> {
-        let msg: any;
-        try { msg = JSON.parse(line); } catch { return; }
-        if (msg.type === 'assistant') {
-            for (const block of msg.message?.content ?? []) {
-                if (block.type === 'text' && block.text) {
-                    yieldedAnyText = true;
-                    yield block.text;
-                } else if (block.type === 'thinking' && block.thinking && options.includeThoughts !== false) {
-                    yield `\x00THOUGHT\x00${block.thinking}`;
-                }
-            }
-        } else if (msg.type === 'result') {
-            if (msg.is_error || msg.subtype !== 'success') {
-                const detail = msg.errors?.join('; ') || msg.result || msg.subtype;
-                throw new Error(`Claude Code: ${detail}`);
-            }
-            const sid = msg.session_id ?? msg.sessionId ?? msg.conversation_id;
-            if (sid) options.onSessionId?.(String(sid));
-            if (!yieldedAnyText && msg.result) {
-                yieldedAnyText = true;
-                yield String(msg.result);
-            }
-        }
-    }
-    try {
-        let buffer = '';
-        for await (const chunk of proc.stdout) {
-            const chunkStr = chunk.toString();
-            stdoutSnapshot = (stdoutSnapshot + chunkStr).slice(-1000);
-            buffer += chunkStr;
-            const lines = buffer.split('\n');
-            buffer = lines.pop() ?? '';
-            for (const line of lines) {
-                if (line.trim()) yield* consumeLine(line.trim());
-            }
-        }
-        if (buffer.trim()) yield* consumeLine(buffer.trim());
-    } finally {
-        signal?.removeEventListener('abort', onAbort);
-        // An early consumer exit must not leave the CLI running.
-        proc.kill();
-    }
-    await exitPromise;
 }
 
+/** Only an existing absolute path overrides the CLI bundled with the SDK. */
+function resolveExecutable(claudeCodePath?: string): string | undefined {
+    const value = claudeCodePath?.trim();
+    return value && path.isAbsolute(value) && existsSync(value) ? value : undefined;
+}
+
+export function buildClaudeQueryOptions(config: ClaudeQueryConfig, abortController: AbortController): Options {
+    const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: 'apa-editor' };
+    // With an API key in the environment the CLI would bill the API instead of the subscription.
+    delete env.ANTHROPIC_API_KEY;
+    return {
+        model: normalizeClaudeCodeModel(config.modelId),
+        systemPrompt: config.systemPrompt,
+        tools: [],
+        strictMcpConfig: true,
+        settings: { disableClaudeAiConnectors: true },
+        settingSources: [],
+        skills: [],
+        agents: {},
+        persistSession: false,
+        includePartialMessages: true,
+        abortController,
+        env,
+        pathToClaudeCodeExecutable: resolveExecutable(config.claudeCodePath),
+    };
+}
+
+/** Earlier turns as context for a fresh, stateless query. */
+export function formatClaudeHistory(history: Array<{ role: string; content: string }>): string {
+    const turns = history
+        .filter(turn => turn.content?.trim())
+        .map(turn => `${turn.role === 'assistant' ? 'Asistente' : 'Usuario'}:\n${turn.content.trim()}`);
+    return turns.length > 0 ? `<historial_de_conversacion>\n${turns.join('\n\n')}\n</historial_de_conversacion>\n\n` : '';
+}
+
+export function buildClaudeUserMessage(text: string, images: { data: string; mimeType: string }[] = []): SDKUserMessage {
+    return {
+        type: 'user',
+        parent_tool_use_id: null,
+        message: {
+            role: 'user',
+            content: images.length === 0 ? text : [
+                ...images.map(image => ({
+                    type: 'image' as const,
+                    source: { type: 'base64' as const, media_type: image.mimeType as 'image/png', data: image.data },
+                })),
+                { type: 'text' as const, text },
+            ],
+        },
+    };
+}
+
+/**
+ * Runs a query and yields its messages. The prompt stays open until the result
+ * arrives: in-process MCP tools talk to the CLI over the same channel, so the
+ * input must not end while the agent may still call them.
+ */
+export async function* runClaudeQuery(params: {
+    config: ClaudeQueryConfig;
+    message: SDKUserMessage;
+    options?: Partial<Options>;
+}): AsyncGenerator<SDKMessage> {
+    const abortController = new AbortController();
+    const onAbort = () => abortController.abort();
+    if (params.config.signal?.aborted) throw new Error('Claude cancelado antes de iniciar.');
+    params.config.signal?.addEventListener('abort', onAbort, { once: true });
+
+    let finishInput: () => void = () => {};
+    const inputDone = new Promise<void>(resolve => { finishInput = resolve; });
+    async function* input(): AsyncGenerator<SDKUserMessage> {
+        yield params.message;
+        await inputDone;
+    }
+
+    const q = query({
+        prompt: input(),
+        options: { ...buildClaudeQueryOptions(params.config, abortController), ...params.options },
+    });
+    try {
+        for await (const message of q) {
+            yield message;
+            if (message.type === 'result') break;
+        }
+    } finally {
+        finishInput();
+        params.config.signal?.removeEventListener('abort', onAbort);
+        q.close();
+    }
+}
+
+export function claudeResultError(message: Extract<SDKMessage, { type: 'result' }>): Error | null {
+    if (message.subtype === 'success' && !message.is_error) return null;
+    const detail = 'errors' in message && message.errors?.length ? message.errors.join('; ') : message.subtype;
+    return new Error(`Claude Code: ${detail}`);
+}
+
+/**
+ * One answer without tools, streamed as it is written. Thoughts are yielded
+ * with the \x00THOUGHT\x00 prefix used by every provider.
+ */
 export async function* streamClaudeCode(options: {
     systemPrompt: string;
     prompt: string;
@@ -202,26 +129,31 @@ export async function* streamClaudeCode(options: {
     signal?: AbortSignal;
     images?: { data: string; mimeType: string }[];
     includeThoughts?: boolean;
-    blockNativeTools?: boolean;
     history?: { role: 'user' | 'assistant'; content: string }[];
-    sessionId?: string;
-    resumeSessionId?: string;
     onSessionId?: (sessionId: string) => void;
 }): AsyncGenerator<string> {
-    yield* runClaudeProcess({
-        systemPrompt: options.systemPrompt,
-        prompt: options.prompt,
-        claudeCodePath: options.claudeCodePath?.trim() || 'claude',
-        modelId: normalizeClaudeCodeModel(options.modelId),
-        signal: options.signal,
-        images: options.images,
-        includeThoughts: options.includeThoughts,
-        blockNativeTools: options.blockNativeTools ?? true,
-        history: options.history,
-        sessionId: options.sessionId,
-        resumeSessionId: options.resumeSessionId,
-        onSessionId: options.onSessionId,
-    });
+    const text = formatClaudeHistory(options.history ?? []) + options.prompt;
+    let yieldedText = false;
+    for await (const message of runClaudeQuery({
+        config: options,
+        message: buildClaudeUserMessage(text, options.images),
+        options: { maxTurns: 1 },
+    })) {
+        if (message.type === 'stream_event' && message.event.type === 'content_block_delta') {
+            const delta = message.event.delta;
+            if (delta.type === 'text_delta' && delta.text) {
+                yieldedText = true;
+                yield delta.text;
+            } else if (delta.type === 'thinking_delta' && delta.thinking && options.includeThoughts !== false) {
+                yield `\x00THOUGHT\x00${delta.thinking}`;
+            }
+        } else if (message.type === 'result') {
+            const error = claudeResultError(message);
+            if (error) throw error;
+            options.onSessionId?.(message.session_id);
+            if (!yieldedText && message.subtype === 'success' && message.result) yield message.result;
+        }
+    }
 }
 
 export async function invokeClaudeCode(options: {
@@ -230,11 +162,8 @@ export async function invokeClaudeCode(options: {
     claudeCodePath?: string;
     modelId?: string;
     signal?: AbortSignal;
-    blockNativeTools?: boolean;
 }): Promise<string> {
     let result = '';
-    for await (const chunk of streamClaudeCode(options)) {
-        result += chunk;
-    }
+    for await (const chunk of streamClaudeCode({ ...options, includeThoughts: false })) result += chunk;
     return result;
 }

@@ -91,7 +91,7 @@ describe('canvas workspace', () => {
     );
 
     expect(html).toContain('data-testid="document-pages"');
-    expect(html).toContain('Pagina 1');
+    expect(html).toContain('Página 1');
     expect(html).toContain('Carta');
     expect(html).toContain('data-highlighted="true"');
     expect(html).toContain('Comentarios');

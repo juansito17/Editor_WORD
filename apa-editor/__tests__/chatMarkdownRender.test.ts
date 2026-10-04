@@ -193,5 +193,19 @@ describe('normalizeChatMarkdown', () => {
       '**2. Justificación** Expone la necesidad...',
     );
   });
+
+  it('no fusiona los elementos de una lista cuyos textos van en negrita', () => {
+    const input = [
+      '¿Qué quieres que sea el producto descrito en la SRS?',
+      '',
+      '1. **Un sitio web biográfico sobre Elon Musk.**',
+      '2. **Una aplicación móvil informativa sobre Elon Musk.**',
+      '3. **Completar solamente los datos de autor.**',
+      '4. **Otro producto relacionado con Elon Musk** — indica cuál.',
+    ].join('\n');
+    expect(normalizeChatMarkdown(input)).toBe(input);
+    expect(normalizeChatMarkdown('- **Uno**\n- **Dos**')).toBe('- **Uno**\n- **Dos**');
+    expect(normalizeChatMarkdown('**Resumen**\n## Detalle')).toContain('\n');
+  });
 });
 

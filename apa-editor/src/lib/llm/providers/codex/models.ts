@@ -11,6 +11,10 @@ export type CodexModelInfo = {
     maxOutputTokens?: number;
 };
 
+/** Client identity the Codex backend expects; its model catalog requires the version. */
+export const CODEX_CLIENT_ORIGINATOR = 'codex_cli_rs';
+export const CODEX_CLIENT_VERSION = '0.144.5';
+
 const OPENCLAW_CODEX_CONTEXT_WINDOW = 272_000;
 const OPENCLAW_CODEX_MAX_OUTPUT_TOKENS = 128_000;
 
@@ -56,22 +60,20 @@ function parseConfiguredModels(value: string | undefined): CodexModelInfo[] {
 function normalizeModelRecord(record: unknown): CodexModelInfo | null {
     if (!record || typeof record !== 'object') return null;
     const obj = record as Record<string, unknown>;
-    const rawId = typeof obj.id === 'string'
-        ? obj.id
-        : typeof obj.name === 'string'
-            ? obj.name
-            : undefined;
-    if (!rawId?.trim()) return null;
+    // The account catalog lists internal models too; only listed ones are offered.
+    if (obj.visibility === 'hide' || obj.supported_in_api === false) return null;
+    const rawId = [obj.slug, obj.id, obj.name].find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+    if (!rawId) return null;
     const id = normalizeCodexModelId(rawId);
-    const input = Array.isArray(obj.input)
-        ? obj.input.filter((item): item is 'text' | 'image' => item === 'text' || item === 'image')
-        : ['text', 'image'] as Array<'text' | 'image'>;
+    const modalities = Array.isArray(obj.input) ? obj.input : Array.isArray(obj.input_modalities) ? obj.input_modalities : ['text', 'image'];
+    const input = modalities.filter((item): item is 'text' | 'image' => item === 'text' || item === 'image');
+    const contextWindow = typeof obj.contextWindow === 'number' ? obj.contextWindow : typeof obj.context_window === 'number' ? obj.context_window : undefined;
     return {
         id,
-        label: typeof obj.label === 'string' ? obj.label : id,
+        label: typeof obj.display_name === 'string' ? obj.display_name : typeof obj.label === 'string' ? obj.label : id,
         reasoning: obj.reasoning !== false,
         input: input.length > 0 ? input : ['text'],
-        contextWindow: typeof obj.contextWindow === 'number' ? obj.contextWindow : undefined,
+        contextWindow,
         maxOutputTokens: typeof obj.maxOutputTokens === 'number' ? obj.maxOutputTokens : undefined,
     };
 }
@@ -83,6 +85,7 @@ export function normalizeCodexModelId(model: string | undefined): string {
 
 export async function discoverCodexModels(options?: {
     token?: string;
+    accountId?: string;
     baseUrl?: string;
     fetchImpl?: typeof fetch;
     cacheTtlMs?: number;
@@ -100,13 +103,14 @@ export async function discoverCodexModels(options?: {
     const cachedDynamicModels = dynamicModelCache.get(cacheKey);
     if (cachedDynamicModels && Date.now() - cachedDynamicModels.fetchedAt < cacheTtlMs) { options?.onSource?.('authenticated'); return cachedDynamicModels.models; }
     try {
-        const res = await fetchImpl(`${baseUrl}/models`, {
+        const res = await fetchImpl(`${baseUrl}/models?client_version=${CODEX_CLIENT_VERSION}`, {
             headers: {
                 Authorization: `Bearer ${token}`,
                 Accept: 'application/json',
-                originator: 'apa-editor',
-                version: '1.0.0',
-                'User-Agent': 'apa-editor/1.0.0',
+                originator: CODEX_CLIENT_ORIGINATOR,
+                version: CODEX_CLIENT_VERSION,
+                'User-Agent': `${CODEX_CLIENT_ORIGINATOR}/${CODEX_CLIENT_VERSION}`,
+                ...(options?.accountId ? { 'ChatGPT-Account-Id': options.accountId } : {}),
             },
             signal: AbortSignal.timeout(10_000),
         });
@@ -119,7 +123,10 @@ export async function discoverCodexModels(options?: {
                 : Array.isArray((parsed as { models?: unknown })?.models)
                     ? (parsed as { models: unknown[] }).models
                     : [];
-        const models = records.map(normalizeModelRecord).filter((item): item is CodexModelInfo => Boolean(item));
+        const models = [...records]
+            .sort((a: any, b: any) => Number(a?.priority ?? 0) - Number(b?.priority ?? 0))
+            .map(normalizeModelRecord)
+            .filter((item): item is CodexModelInfo => Boolean(item));
         if (models.length === 0) { options?.onSource?.('static'); return fallback; }
         if (dynamicModelCache.size >= 100) dynamicModelCache.delete(dynamicModelCache.keys().next().value!);
         dynamicModelCache.set(cacheKey, { fetchedAt: Date.now(), models });

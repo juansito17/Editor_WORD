@@ -8,7 +8,7 @@ import type { CodexNativeWebSearchEvent } from '../llm/providers/codex/agent-tra
 import { clearCodexAuthFileCredentials, resolveCodexCredential } from '../llm/providers/codex/credentials';
 import { ensureCodexAuthFileCredentials } from '../llm/providers/codex/auth-file';
 import { normalizeCodexModelId } from '../llm/providers/codex/models';
-import { parseNativeToolCallChunk } from '../chat-edit/editLoopRunner';
+import { parseNativeToolCallChunk } from '../chat-edit/agentLoop';
 
 function sseResponse(events: string[]) {
     const body = new ReadableStream({
@@ -443,12 +443,10 @@ describe('OpenAICodexProvider', () => {
             type: 'function',
             name: 'search_document',
             description: 'Busca',
-            strict: true,
+            strict: false,
             parameters: {
                 type: 'object',
                 properties: { query: { type: 'string' } },
-                required: ['query'],
-                additionalProperties: false,
             },
         }]);
     });
@@ -479,17 +477,16 @@ describe('OpenAICodexProvider', () => {
             type: 'function',
             name: 'grep_search',
             description: 'Busca',
-            strict: true,
+            strict: false,
             parameters: {
                 type: 'object',
                 properties: { regex: { type: 'string' } },
                 required: ['regex'],
-                additionalProperties: false,
             },
         }]);
     });
 
-    it('normaliza objetos anidados en arrays para schemas estrictos de Codex', async () => {
+    it('conserva los objetos libres y los campos opcionales de las herramientas', async () => {
         const fetchMock = global.fetch as any;
         fetchMock.mockResolvedValue(
             sseResponse([
@@ -511,11 +508,15 @@ describe('OpenAICodexProvider', () => {
                             items: {
                                 type: 'object',
                                 properties: {
+                                    op: { type: 'string' },
+                                    after: { type: 'integer' },
                                     blocks: {
                                         type: 'array',
                                         items: { type: 'object' },
                                     },
+                                    block: { type: 'object', properties: { type: { type: 'string' }, metadata: { type: 'object' } } },
                                 },
+                                required: ['op'],
                             },
                         },
                     },
@@ -524,13 +525,14 @@ describe('OpenAICodexProvider', () => {
         });
 
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-        const blockItemSchema = payload.tools[0].parameters.properties.ops.items.properties.blocks.items;
-        expect(blockItemSchema).toEqual({
-            type: 'object',
-            properties: {},
-            required: [],
-            additionalProperties: false,
-        });
+        const opSchema = payload.tools[0].parameters.properties.ops.items;
+        // Optional fields stay optional: the model must not invent values for them.
+        expect(opSchema.required).toEqual(['op']);
+        // Free-form objects stay open: a block's metadata and a list of blocks can carry any field.
+        expect(opSchema.properties.blocks.items).toEqual({ type: 'object' });
+        expect(opSchema.properties.block.properties.metadata).toEqual({ type: 'object' });
+        expect(JSON.stringify(payload.tools[0].parameters)).not.toContain('additionalProperties');
+        expect(payload.tools[0].strict).toBe(false);
     });
 
     it('refresca credenciales JSON pegadas antes de llamar Codex', async () => {

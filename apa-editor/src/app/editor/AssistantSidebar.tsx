@@ -1,12 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Image from 'next/image';
-import { AnimatePresence, motion } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   Bot,
-  Brain,
-  ChevronDown,
   FilePlus,
   ImagePlus,
   Loader2,
@@ -16,7 +13,6 @@ import {
   PlusCircle,
   Undo2,
   User,
-  Wrench,
   X,
   Check,
 } from 'lucide-react';
@@ -43,13 +39,12 @@ import {
   type ClaudeCodeModelId,
 } from '@/lib/claudeCodeModels';
 import { ChatInputArea, type ChatInputAreaHandle } from './ChatInputArea';
+import { AgentActivityCard } from './AgentActivityCard';
+import { useCodexAccountModels } from './useCodexAccountModels';
 import {
-  getDisplayStepState,
-  getProcessSummary,
   repairVisibleText,
   type ChatImageAttachment,
   type ChatMessage,
-  type ReasoningStep,
 } from './chatSidebarShared';
 import { parsePipeTableRows } from './pageHelpers';
 import { MediaJobCard, MediaPreview } from './MediaPanel';
@@ -229,6 +224,15 @@ export function AssistantSidebar({
   getGeminiCliPrimaryModel,
   setGeminiCliPrimaryModel,
 }: AssistantSidebarProps) {
+  // Codex offers only the models of the signed-in plan; a stored model the plan
+  // does not serve is replaced, so the selector shows the model actually used.
+  const codexAccountModels = useCodexAccountModels(isOpen && aiProvider === 'openai-codex');
+  useEffect(() => {
+    if (!codexAccountModels || codexAccountModels.includes(codexModelInput)) return;
+    setCodexModelInput(codexAccountModels[0]);
+    try { localStorage.setItem('apa-codex-model', codexAccountModels[0]); } catch { /* storage unavailable */ }
+  }, [codexAccountModels, codexModelInput, setCodexModelInput]);
+
   if (!isOpen) return null;
 
   const providerOptions: Array<{ value: AiProviderId; label: string }> = [
@@ -238,12 +242,13 @@ export function AssistantSidebar({
     { value: 'gemini-api', label: 'Gemini API' },
     { value: 'gemini-cli', label: 'Gemini CLI' },
     { value: 'github-copilot', label: 'Copilot' },
-    { value: 'claude-code', label: 'Claude Code' },
+    { value: 'claude-code', label: 'Claude (suscripción)' },
     { value: 'zai', label: 'Z.AI' },
     { value: 'deepseek', label: 'DeepSeek' },
     { value: 'ollama', label: 'Ollama' },
   ];
   const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
+
   const currentModelLabel =
     aiProvider === 'openai-codex' ? codexModelInput
       : aiProvider === 'gemini-api' ? getGeminiApiPrimaryModel()
@@ -418,7 +423,7 @@ export function AssistantSidebar({
                       </span>
                     </div>
                     {(msg.reasoningSteps && msg.reasoningSteps.length > 0) || (msg.thoughts && msg.thoughts.length > 0) || (msg.thinkingStream && msg.content === '__thinking__')
-                      ? <MessageProcessCard index={i} msg={msg} expandedThoughts={expandedThoughts} setExpandedThoughts={setExpandedThoughts} />
+                      ? <AgentActivityCard index={i} msg={msg} toggledCards={expandedThoughts} setToggledCards={setExpandedThoughts} />
                       : null}
                     <MessageBody msg={msg} />
                     {msg.attachments?.map(file => <MediaPreview key={file.id} attachment={file} onInsert={onMediaInsert} />)}
@@ -480,7 +485,9 @@ export function AssistantSidebar({
                     {msg.role === 'assistant' && msg.costInfo && (
                       <div className="mt-1.5 border-t border-neutral-100 pt-1.5 text-[10px] text-neutral-400">
                         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          <span className="font-medium text-neutral-500">${msg.costInfo.totalCost.toFixed(6)} USD</span>
+                          <span className="font-medium text-neutral-500">
+                            {msg.costInfo.billing === 'subscription' ? 'Suscripción' : `$${msg.costInfo.totalCost.toFixed(6)} USD`}
+                          </span>
                           <span className="text-neutral-300">-</span>
                           <span className="truncate max-w-[150px]" title={msg.costInfo.model}>{msg.costInfo.model}</span>
                           {formatDurationMs(msg.costInfo.durationMs) && (
@@ -494,7 +501,9 @@ export function AssistantSidebar({
                           <span>{msg.costInfo.inputTokens.toLocaleString()} entrada</span>
                           <span>{msg.costInfo.outputTokens.toLocaleString()} salida</span>
                           <span>{(msg.costInfo.cacheHitTokens ?? 0).toLocaleString()} cache</span>
-                          <span>{(msg.costInfo.billableInputTokens ?? Math.max(0, msg.costInfo.inputTokens - (msg.costInfo.cacheHitTokens ?? 0))).toLocaleString()} entrada facturable</span>
+                          {msg.costInfo.billing !== 'subscription' && (
+                            <span>{(msg.costInfo.billableInputTokens ?? Math.max(0, msg.costInfo.inputTokens - (msg.costInfo.cacheHitTokens ?? 0))).toLocaleString()} entrada facturable</span>
+                          )}
                         </div>
                       </div>
                     )}
@@ -612,7 +621,8 @@ export function AssistantSidebar({
                 />
               </div>
 
-              <div className="mt-1 flex h-6 items-center gap-1.5 pt-1 text-[11px] text-slate-500">
+              {/* Each select sizes to its own value; on a narrow panel the row wraps instead of clipping. */}
+              <div className="mt-1 flex min-h-6 flex-wrap items-center gap-x-1.5 gap-y-0.5 pt-1 text-[11px] text-slate-500">
                 <div ref={attachMenuRef} className="relative shrink-0">
                   <button
                     type="button"
@@ -676,7 +686,7 @@ export function AssistantSidebar({
 
                 <span className="text-slate-300">·</span>
 
-                <label className="flex min-w-0 flex-1 items-center gap-1">
+                <label className="flex min-w-0 items-center gap-1">
                   {aiProvider === 'openai-api' || aiProvider === 'anthropic-api' ? <span className="truncate text-slate-500">Modelo API ↑</span> : aiProvider === 'ollama' ? (
                     <input
                       value={ollamaModelInput}
@@ -685,7 +695,7 @@ export function AssistantSidebar({
                         setOllamaModelInput(e.target.value);
                         if (typeof window !== 'undefined') localStorage.setItem('apa-ollama-model', e.target.value.trim());
                       }}
-                      className="min-w-0 bg-transparent font-medium text-slate-700 outline-none placeholder:text-slate-400 disabled:opacity-60"
+                      className="field-sizing-content min-w-[4rem] max-w-[10rem] bg-transparent font-medium text-slate-700 outline-none placeholder:text-slate-400 disabled:opacity-60"
                       placeholder="modelo"
                       title="Modelo"
                     />
@@ -716,10 +726,10 @@ export function AssistantSidebar({
                           if (typeof window !== 'undefined') localStorage.setItem('apa-deepseek-model', value);
                         }
                       }}
-                      className="min-w-0 bg-transparent font-medium text-slate-700 outline-none disabled:opacity-60"
+                      className="field-sizing-content max-w-[10rem] cursor-pointer truncate bg-transparent font-medium text-slate-700 outline-none disabled:cursor-default disabled:opacity-60"
                       title="Modelo"
                     >
-                      {(aiProvider === 'openai-codex' ? CODEX_MODEL_OPTIONS
+                      {(aiProvider === 'openai-codex' ? (codexAccountModels ?? CODEX_MODEL_OPTIONS)
                         : aiProvider === 'gemini-api' ? Array.from(new Set([getGeminiApiPrimaryModel(), ...GEMINI_REST_MODEL_OPTIONS]))
                           : aiProvider === 'gemini-cli' ? GEMINI_CLI_MODEL_OPTIONS
                             : aiProvider === 'github-copilot' ? GITHUB_COPILOT_MODEL_OPTIONS
@@ -730,12 +740,12 @@ export function AssistantSidebar({
                   )}
                 </label>
 
-                <label className="flex min-w-0 max-w-[34%] items-center">
+                <label className="ml-1 flex min-w-0 items-center">
                   <select
                     value={aiProvider}
                     disabled={isChatting}
                     onChange={e => updateProvider(e.target.value as AiProviderId)}
-                    className="min-w-0 bg-transparent font-medium text-slate-400 outline-none disabled:opacity-60"
+                    className="field-sizing-content max-w-[9rem] cursor-pointer truncate bg-transparent font-medium text-slate-400 outline-none disabled:cursor-default disabled:opacity-60"
                     title="Proveedor"
                   >
                     {providerOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -744,8 +754,7 @@ export function AssistantSidebar({
 
                 {(aiProvider === 'openai-codex' || (aiProvider === 'github-copilot' && githubCopilotReasoningEffortOptions.length > 0)) && (
                   <>
-                    <span className="text-slate-300">·</span>
-                    <label className="flex min-w-0 items-center">
+                    <label className="ml-1 flex min-w-0 items-center">
                     <select
                       value={aiProvider === 'openai-codex' ? codexReasoningEffort : githubCopilotReasoningEffort}
                       disabled={isChatting}
@@ -760,7 +769,7 @@ export function AssistantSidebar({
                           if (typeof window !== 'undefined') localStorage.setItem('apa-github-copilot-reasoning-effort', value);
                         }
                       }}
-                      className="bg-transparent font-medium text-slate-600 outline-none disabled:opacity-60"
+                      className="field-sizing-content cursor-pointer bg-transparent font-medium text-slate-600 outline-none disabled:cursor-default disabled:opacity-60"
                       title="Nivel de esfuerzo"
                     >
                       {(aiProvider === 'openai-codex' ? ['low', 'medium', 'high', 'xhigh'] : githubCopilotReasoningEffortOptions).map(option => (
@@ -776,614 +785,6 @@ export function AssistantSidebar({
         </>
       )}
     </aside>
-  );
-}
-
-function MessageProcessCard({
-  index,
-  msg,
-  expandedThoughts,
-  setExpandedThoughts,
-}: {
-  index: number;
-  msg: ChatMessage;
-  expandedThoughts: Set<number>;
-  setExpandedThoughts: React.Dispatch<React.SetStateAction<Set<number>>>;
-}) {
-  const isOpen = expandedThoughts.has(index);
-  const baseSteps: ReasoningStep[] = msg.reasoningSteps ?? [];
-  const msgFinished = typeof msg.content === 'string' &&
-    msg.content !== '' &&
-    msg.content !== '__thinking__' &&
-    msg.content !== '__searching__' &&
-    msg.content !== '__checkpoint__';
-
-  const baseHasThoughts = baseSteps.some(step => step.phase === 'thought');
-  const maxBaseStepIndex = baseSteps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
-  const fallbackThoughtSteps: ReasoningStep[] = baseHasThoughts
-    ? []
-    : (msg.thoughts ?? []).map((thought, thoughtIdx) => ({
-        phase: 'thought' as const,
-        stepIndex: maxBaseStepIndex + 0.01 + thoughtIdx / 100,
-        label: `Pensamiento ${thoughtIdx + 1}`,
-        detail: summarizeProcessText(repairVisibleText(thought), 180),
-        fullText: thought,
-        status: 'completed' as const,
-        outcome: 'ok' as const,
-      }));
-  const liveThinkingStep: ReasoningStep[] = msg.thinkingStream && msg.content === '__thinking__'
-    ? [{
-        phase: 'thought',
-        stepIndex: maxBaseStepIndex + fallbackThoughtSteps.length + 0.05,
-        label: 'Pensando...',
-        detail: summarizeProcessText(repairVisibleText(msg.thinkingStream), 180),
-        fullText: msg.thinkingStream,
-        status: 'running',
-      }]
-    : [];
-  const rawSteps = [...baseSteps, ...fallbackThoughtSteps, ...liveThinkingStep].sort((a, b) => a.stepIndex - b.stepIndex);
-  const steps = rawSteps.map((step, stepIdx) => {
-    if (step.status !== 'running' || stepIdx === rawSteps.length - 1) return step;
-    return { ...step, status: 'completed' as const, outcome: step.outcome ?? 'ok' as const };
-  });
-  const { counts, activeStep, headerLabel, totalCount } = getProcessSummary(steps, msgFinished, msg.taskPlan);
-  const safeHeaderLabel = repairVisibleText(headerLabel);
-  const safeActiveDetail = repairVisibleText(activeStep?.detail);
-  const hasRunning = counts.running > 0;
-  const hasPending = counts.pending > 0;
-  const hasFailures = counts.failed > 0;
-  const planCount = msg.taskPlan?.steps.length ?? 0;
-  const visibleTotal = Math.max(totalCount, planCount, 1);
-  const progressValue = Math.max(8, Math.min(100, Math.round((counts.completed / visibleTotal) * 100)));
-  const activeSummary = activeStep?.phase === 'thought'
-    ? 'Organizando la respuesta y revisando el contexto disponible.'
-    : safeActiveDetail;
-  const statusLabel = hasFailures
-    ? 'Revisar'
-    : hasRunning
-      ? 'En curso'
-      : hasPending
-        ? 'Preparando'
-        : 'Completado';
-  const processTone = hasFailures
-    ? 'text-amber-700'
-    : hasRunning
-      ? 'text-blue-600'
-      : hasPending
-        ? 'text-sky-600'
-        : 'text-neutral-600';
-
-  return (
-    <div className="mb-2 min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white text-xs shadow-sm">
-      <button
-        type="button"
-        onClick={() => setExpandedThoughts(prev => {
-          const next = new Set(prev);
-          if (next.has(index)) next.delete(index);
-          else next.add(index);
-          return next;
-        })}
-        className="group w-full cursor-pointer select-none px-3 py-2.5 text-left transition-colors hover:bg-slate-50/80"
-      >
-        <div className="flex items-start gap-2">
-          {hasFailures ? (
-            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-50 text-[11px] font-semibold text-amber-600">!</span>
-          ) : hasRunning ? (
-            <span className="mt-0.5 shrink-0 inline-block h-4 w-4 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
-          ) : hasPending ? (
-            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center text-sky-500">
-              <span className="h-1.5 w-1.5 rounded-full bg-current" />
-            </span>
-          ) : (
-            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-              <Check className="h-3 w-3 stroke-[3]" />
-            </span>
-          )}
-
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <div className={`min-w-0 flex-1 truncate text-[12px] font-semibold ${processTone}`}>{safeHeaderLabel}</div>
-              <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${
-                hasFailures ? 'bg-amber-50 text-amber-700'
-                  : hasRunning ? 'bg-blue-50 text-blue-700'
-                    : hasPending ? 'bg-sky-50 text-sky-700'
-                      : 'bg-emerald-50 text-emerald-700'
-              }`}>
-                {statusLabel}
-              </span>
-            </div>
-            {(activeStep?.detail || totalCount > 0 || planCount > 0) && (
-              <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-neutral-500">
-                {activeStep?.detail
-                  ? activeSummary
-                  : totalCount > 0
-                    ? `${counts.completed} listo${counts.completed !== 1 ? 's' : ''} · ${counts.pending} pendiente${counts.pending !== 1 ? 's' : ''}${counts.failed > 0 ? ` · ${counts.failed} alerta${counts.failed !== 1 ? 's' : ''}` : ''}`
-                    : `${planCount} paso${planCount !== 1 ? 's' : ''} planificado${planCount !== 1 ? 's' : ''}`}
-              </div>
-            )}
-            {(totalCount > 0 || planCount > 0) && (
-              <div className="mt-2 h-1 overflow-hidden rounded-full bg-slate-100">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${hasFailures ? 'bg-amber-400' : hasRunning ? 'bg-blue-500' : 'bg-emerald-500'}`}
-                  style={{ width: `${hasRunning || hasPending ? progressValue : 100}%` }}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1 pt-0.5">
-            <span className="text-[10px] tabular-nums text-neutral-400">{totalCount > 0 ? totalCount : planCount}</span>
-            <ChevronDown className={`h-3.5 w-3.5 text-neutral-400 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
-          </div>
-        </div>
-      </button>
-
-      <AnimatePresence initial={false}>
-        {isOpen && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.18, ease: 'easeOut' }}
-            className="overflow-hidden"
-          >
-            <div className="border-t border-slate-100 bg-slate-50/40 px-3 pb-3 pt-2">
-              {msg.taskPlan && (
-                <div className="mb-3 rounded-lg border border-slate-200 bg-white px-2.5 py-2">
-                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
-                    <span className="font-semibold uppercase tracking-wide">Plan</span>
-                    <span>{msg.taskPlan.steps.length} paso{msg.taskPlan.steps.length !== 1 ? 's' : ''}</span>
-                    <span>·</span>
-                    <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteración estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
-                    {msg.taskPlan.selectedSkills.length > 0 && (
-                      <>
-                        <span>·</span>
-                        <span>{msg.taskPlan.selectedSkills.length} habilidad{msg.taskPlan.selectedSkills.length !== 1 ? 'es' : ''}</span>
-                      </>
-                    )}
-                  </div>
-                  {msg.taskPlan.steps.length > 0 && (
-                    <ol className="space-y-1 text-[10.5px] text-neutral-600">
-                      {msg.taskPlan.steps.slice(0, 6).map((planStep, planIdx) => (
-                        <li key={planIdx} className="flex gap-2">
-                          <span className="w-4 shrink-0 tabular-nums text-neutral-300">{planIdx + 1}.</span>
-                          <span className="min-w-0 flex-1">{repairVisibleText(planStep)}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </div>
-              )}
-
-              {steps.length > 0 && (
-                <div className="relative">
-                  <div className="absolute bottom-2 left-[7px] top-2 w-px bg-slate-200" />
-                  <div className="space-y-2">
-                    {steps.map((step, stepIdx) => {
-                      const safeStepLabel = repairVisibleText(step.label);
-                      const safeStepDetail = repairVisibleText(step.detail);
-                      const safeFullText = repairVisibleText(step.fullText);
-                      const state = getDisplayStepState(step, msgFinished);
-                      const isThoughtStep = step.phase === 'thought';
-                      const phaseChanged = stepIdx === 0 || steps[stepIdx - 1]?.phase !== step.phase;
-                      const markerClass = isThoughtStep
-                        ? 'border-indigo-300 bg-indigo-50 text-indigo-500'
-                        : state === 'failed'
-                          ? 'border-amber-400 bg-amber-50 text-amber-600'
-                          : state === 'running'
-                            ? 'border-blue-500 bg-blue-50 text-blue-600'
-                            : state === 'completed'
-                              ? 'border-emerald-500 bg-emerald-50 text-emerald-600'
-                              : 'border-neutral-300 bg-white text-neutral-400';
-                      const textColor = isThoughtStep
-                        ? 'text-indigo-700'
-                        : state === 'failed'
-                          ? 'text-amber-700'
-                          : state === 'running'
-                            ? 'text-blue-700'
-                            : 'text-neutral-700';
-
-                      return (
-                        <motion.div
-                          key={`${step.stepIndex}-${stepIdx}`}
-                          initial={{ opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{ duration: 0.16, delay: Math.min(stepIdx * 0.015, 0.12) }}
-                          className="relative pl-6"
-                        >
-                          {phaseChanged && (
-                            <div className="mb-1 text-[9px] font-semibold uppercase tracking-wide text-slate-400">
-                              {getPhaseLabel(step.phase)}
-                            </div>
-                          )}
-                          <div className={`absolute left-0 top-4 z-10 flex h-3.5 w-3.5 items-center justify-center rounded-full border ${markerClass}`}>
-                            {isThoughtStep ? (
-                              <Brain className="h-2.5 w-2.5" />
-                            ) : state === 'failed' ? (
-                              <span className="text-[9px] font-bold leading-none">!</span>
-                            ) : state === 'running' ? (
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                            ) : state === 'completed' ? (
-                              <Check className="h-2.5 w-2.5 stroke-[3]" />
-                            ) : (
-                              <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                            )}
-                          </div>
-
-                          <div className="min-w-0 pb-1">
-                            <div className={`flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] font-medium ${textColor}`}>
-                              <span className="truncate">{safeStepLabel}</span>
-                              {state === 'running' && (
-                                <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-pulse" />
-                              )}
-                              {step.toolName && (
-                                <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] text-slate-500">
-                                  <Wrench className="h-2.5 w-2.5 shrink-0" />
-                                  <span className="truncate">{formatToolName(step.toolName)}</span>
-                                </span>
-                              )}
-                            </div>
-
-                            {safeStepDetail && (
-                              isThoughtStep ? (
-                                <details className="group mt-1">
-                                  <summary className="flex cursor-pointer select-none items-center gap-1 text-[10px] text-indigo-500 transition-colors hover:text-indigo-700 list-none">
-                                    <span className="min-w-0 flex-1 truncate">{summarizeProcessText(safeStepDetail, 150)}</span>
-                                    {safeFullText && (
-                                      <span className="shrink-0 text-[9px] tabular-nums text-indigo-300">{safeFullText.length.toLocaleString()} car.</span>
-                                    )}
-                                    <ChevronDown className="h-3 w-3 shrink-0 text-indigo-300 transition-transform duration-200 group-open:rotate-180" />
-                                  </summary>
-                                  <div className="mt-1 max-h-44 overflow-y-auto break-words [overflow-wrap:anywhere] rounded-md bg-indigo-50/60 px-2 py-1.5 text-[10px] leading-relaxed text-slate-600 whitespace-pre-wrap">
-                                    {safeFullText || safeStepDetail}
-                                    {state === 'running' && (
-                                      <span className="ml-0.5 inline-block h-3 w-1 bg-indigo-400 align-middle animate-pulse" />
-                                    )}
-                                  </div>
-                                </details>
-                              ) : (
-                                <p title={safeStepDetail} className={`mt-0.5 break-words [overflow-wrap:anywhere] text-[10px] leading-relaxed ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'}`}>
-                                  {summarizeProcessText(safeStepDetail, 180)}
-                                </p>
-                              )
-                            )}
-                          </div>
-                        </motion.div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-function _LegacyMessageProcessCard({
-  index,
-  msg,
-  expandedThoughts,
-  setExpandedThoughts,
-}: {
-  index: number;
-  msg: ChatMessage;
-  expandedThoughts: Set<number>;
-  setExpandedThoughts: React.Dispatch<React.SetStateAction<Set<number>>>;
-}) {
-  const isOpen = expandedThoughts.has(index);
-  const steps: ReasoningStep[] = msg.reasoningSteps ?? [];
-  const msgFinished = typeof msg.content === 'string' &&
-    msg.content !== '' &&
-    msg.content !== '__thinking__' &&
-    msg.content !== '__searching__' &&
-    msg.content !== '__checkpoint__';
-  const { counts, activeStep, headerLabel, totalCount } = getProcessSummary(steps, msgFinished, msg.taskPlan);
-  const hasTimelineThoughts = steps.some(step => step.phase === 'thought');
-  const safeHeaderLabel = repairVisibleText(headerLabel);
-  const safeActiveDetail = repairVisibleText(activeStep?.detail);
-  const hasRunning = counts.running > 0;
-  const hasPending = counts.pending > 0;
-  const hasFailures = counts.failed > 0;
-  const processTone = hasFailures
-    ? 'text-amber-700'
-    : hasRunning
-      ? 'text-blue-600'
-      : hasPending
-        ? 'text-sky-600'
-        : 'text-neutral-600';
-
-  // Orden estrictamente cronológico
-  const sortedSteps = [...steps].sort((a, b) => a.stepIndex - b.stepIndex);
-  const groupedSteps = groupProcessSteps(sortedSteps);
-
-  return (
-    <div className="mb-2 overflow-hidden rounded-lg border border-slate-200 bg-white text-xs shadow-sm">
-      <button
-        onClick={() => setExpandedThoughts(prev => {
-          const next = new Set(prev);
-          if (next.has(index)) next.delete(index);
-          else next.add(index);
-          return next;
-        })}
-        className="w-full cursor-pointer select-none bg-slate-50 px-3 py-2 text-left transition-colors hover:bg-slate-100"
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {hasFailures ? (
-            <span className="shrink-0 text-amber-500 text-[11px]">!</span>
-          ) : hasRunning ? (
-            <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-blue-400 border-t-transparent animate-spin" />
-          ) : hasPending ? (
-            <span className="shrink-0 text-sky-500 text-[11px]">•</span>
-          ) : (
-            <span className="shrink-0 text-emerald-500 text-[11px]">?</span>
-          )}
-          <div className="min-w-0">
-            <div className={`truncate ${processTone}`}>{safeHeaderLabel}</div>
-            {(activeStep?.detail || totalCount > 0 || (msg.taskPlan?.steps?.length ?? 0) > 0) && (
-              <div className="truncate text-[10px] text-neutral-400">
-                {activeStep?.detail
-                  ? safeActiveDetail
-                  : totalCount > 0
-                    ? `${counts.completed} completado${counts.completed !== 1 ? 's' : ''} - ${counts.pending} pendiente${counts.pending !== 1 ? 's' : ''}${counts.failed > 0 ? ` - ${counts.failed} con alerta` : ''}`
-                    : `${msg.taskPlan?.steps?.length ?? 0} paso${(msg.taskPlan?.steps?.length ?? 0) !== 1 ? 's' : ''} planificado${(msg.taskPlan?.steps?.length ?? 0) !== 1 ? 's' : ''}`}
-              </div>
-            )}
-          </div>
-        </div>
-        <span className={`shrink-0 transition-transform duration-200 text-neutral-400 text-[10px] ${isOpen ? 'rotate-180' : ''}`}>?</span>
-      </button>
-
-      {isOpen && (
-        <div className="px-2.5 pb-2.5 pt-2 border-t border-neutral-100 space-y-0.5">
-          {msg.taskPlan && (
-            <div className="mb-2 rounded-md border border-neutral-100 bg-neutral-50 px-2 py-1.5">
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-500">
-                <span className="font-semibold uppercase tracking-wide text-neutral-400">Plan</span>
-                <span>{msg.taskPlan.steps.length} paso{msg.taskPlan.steps.length !== 1 ? 's' : ''}</span>
-                <span>-</span>
-                <span>{msg.taskPlan.estimatedLoops === 1 ? '1 iteración estimada' : `${msg.taskPlan.estimatedLoops} iteraciones estimadas`}</span>
-                {msg.taskPlan.selectedSkills.length > 0 && (
-                  <>
-                    <span>-</span>
-                    <span>{msg.taskPlan.selectedSkills.length} habilidad{msg.taskPlan.selectedSkills.length !== 1 ? 'es' : ''}</span>
-                  </>
-                )}
-              </div>
-              {msg.taskPlan.steps.length > 0 && (
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {msg.taskPlan.steps.slice(0, 6).map((planStep, planIdx) => (
-                    <span key={planIdx} className="rounded bg-white px-1.5 py-0.5 text-[10px] text-neutral-500 border border-neutral-200">
-                      {repairVisibleText(planStep)}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {groupedSteps.length > 0 && (
-            <div className="space-y-3 py-1">
-              {groupedSteps.map(group => (
-                <div key={`${group.phase}-${group.startIndex}`} className="space-y-1.5">
-                  <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                    <span>{getPhaseLabel(group.phase)}</span>
-                    <span className="h-px flex-1 bg-slate-100" />
-                    <span>{group.steps.length}</span>
-                  </div>
-                  <div className="space-y-1.5">
-                    {group.steps.map((step, stepIdx) => {
-                      const safeStepLabel = repairVisibleText(step.label);
-                      const safeStepDetail = repairVisibleText(step.detail);
-                      const safeFullText = repairVisibleText(step.fullText);
-                      const state = getDisplayStepState(step, msgFinished);
-                      const isThoughtStep = step.phase === 'thought';
-
-                      const isLast = stepIdx === sortedSteps.length - 1;
-
-                      // Iconos y colores según el estado
-                      const statusColor = isThoughtStep
-                        ? 'bg-indigo-50 border-indigo-300 text-indigo-500'
-                        : state === 'failed'
-                        ? 'bg-amber-100 border-amber-400 text-amber-600'
-                        : state === 'running'
-                          ? 'bg-blue-100 border-blue-500 text-blue-600'
-                          : state === 'completed'
-                            ? 'bg-emerald-100 border-emerald-500 text-emerald-600'
-                            : 'bg-neutral-100 border-neutral-300 text-neutral-400';
-
-                      const textColor = isThoughtStep
-                        ? 'text-indigo-700'
-                        : state === 'failed'
-                        ? 'text-amber-700'
-                        : state === 'running'
-                          ? 'text-blue-700'
-                          : state === 'completed'
-                            ? 'text-neutral-800'
-                            : 'text-neutral-500';
-
-                      return (
-                        <div key={`${step.stepIndex}-${stepIdx}`} className="relative flex items-start gap-2.5 rounded-md border border-slate-200 bg-white px-2.5 py-2">
-                          {/* Columna izquierda: Icono y línea */}
-                          <div className="relative flex flex-col items-center w-5 shrink-0">
-                            <div className={`flex h-5 w-5 items-center justify-center rounded-full border-[1.5px] ${statusColor} z-10 bg-white`}>
-                              {isThoughtStep ? (
-                                <Brain className="w-3 h-3" />
-                              ) : state === 'failed' ? (
-                                <span className="text-[10px] font-bold">!</span>
-                              ) : state === 'running' ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : state === 'completed' ? (
-                                <Check className="w-3 h-3 stroke-[3]" />
-                              ) : (
-                                <div className="h-1.5 w-1.5 rounded-full bg-neutral-300" />
-                              )}
-                            </div>
-                            {!isLast && (
-                              <div className={`absolute top-5 w-[2px] h-[calc(100%+12px)] ${state === 'completed' ? 'bg-emerald-200' : 'bg-neutral-200'}`} />
-                            )}
-                          </div>
-
-                          {/* Columna derecha: Contenido del paso */}
-                          <div className={`flex-1 text-[11px] min-w-0 pt-0.5 ${textColor}`}>
-                            <div className={`flex min-w-0 flex-wrap items-center gap-1.5 font-medium ${state === 'running' ? 'font-semibold text-blue-700' : ''}`}>
-                              <span className="truncate">{safeStepLabel}</span>
-                              {step.toolName && (
-                                <span className="inline-flex max-w-full items-center gap-1 rounded bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-500 ring-1 ring-slate-200">
-                                  <Wrench className="h-2.5 w-2.5 shrink-0" />
-                                  <span className="truncate">{formatToolName(step.toolName)}</span>
-                                </span>
-                              )}
-                            </div>
-                            {safeStepDetail && (
-                              isThoughtStep ? (
-                                <details className="mt-1 group rounded border border-indigo-100 bg-indigo-50/50">
-                                  <summary className="flex cursor-pointer select-none items-center gap-1 px-2 py-1 text-[10px] text-indigo-600 list-none">
-                                    <span className="min-w-0 flex-1 truncate">{summarizeProcessText(safeStepDetail, 150)}</span>
-                                    {safeFullText && (
-                                      <span className="shrink-0 text-[9px] tabular-nums text-indigo-300">{safeFullText.length.toLocaleString()} car.</span>
-                                    )}
-                                    <ChevronDown className="h-3 w-3 shrink-0 text-indigo-400 transition-transform group-open:rotate-180" />
-                                  </summary>
-                                  <div className="max-h-44 overflow-y-auto border-t border-indigo-100 px-2 py-1.5 text-[10px] leading-relaxed text-slate-600 whitespace-pre-wrap">
-                                    {safeFullText || safeStepDetail}
-                                  </div>
-                                </details>
-                              ) : (
-                                <p title={safeStepDetail} className={`mt-1 ${state === 'running' ? 'text-blue-600/80' : 'text-neutral-500'} leading-relaxed`}>
-                                  {summarizeProcessText(safeStepDetail, 180)}
-                                </p>
-                              )
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {msg.thinkingStream && msg.content === '__thinking__' && (
-            <ThinkingStreamPanel text={msg.thinkingStream} isActive />
-          )}
-
-          {msg.thoughts && msg.thoughts.length > 0 && !hasTimelineThoughts && (
-            <details className="pt-2 border-t border-slate-100 mt-2 group">
-              <summary className="flex items-center gap-1.5 text-[11px] text-slate-500 cursor-pointer select-none list-none hover:text-slate-700 transition-colors">
-                <Brain className="h-3 w-3 shrink-0" />
-                <span>Detalle del análisis - {msg.thoughts.reduce((sum, thought) => sum + thought.length, 0).toLocaleString()} caracteres</span>
-                <ChevronDown className="ml-auto h-3 w-3 transition-transform group-open:rotate-180" />
-              </summary>
-              <div className="mt-2 max-h-56 overflow-y-auto rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2">
-                {msg.thoughts.map((thought, thoughtIdx) => (
-                  <p key={thoughtIdx} className="mt-1 first:mt-0 text-[10px] leading-relaxed text-slate-500 whitespace-pre-wrap">
-                    {repairVisibleText(thought)}
-                  </p>
-                ))}
-              </div>
-            </details>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function groupProcessSteps(steps: ReasoningStep[]) {
-  const groups: Array<{ phase: ReasoningStep['phase']; startIndex: number; steps: ReasoningStep[] }> = [];
-  for (const step of steps) {
-    const last = groups.at(-1);
-    if (last && last.phase === step.phase) {
-      last.steps.push(step);
-    } else {
-      groups.push({ phase: step.phase, startIndex: step.stepIndex, steps: [step] });
-    }
-  }
-  return groups;
-}
-
-function getPhaseLabel(phase: ReasoningStep['phase']) {
-  switch (phase) {
-    case 'plan':
-      return 'Planificación';
-    case 'skill_route':
-      return 'Especialización';
-    case 'execute':
-      return 'Herramientas';
-    case 'verify':
-      return 'Verificación';
-    case 'reflect':
-      return 'Síntesis';
-    case 'thought':
-      return 'Pensamiento';
-    default:
-      return 'Proceso';
-  }
-}
-
-function summarizeProcessText(value: string, limit: number) {
-  const compact = value.replace(/\s+/g, ' ').trim();
-  if (compact.length <= limit) return compact;
-  return `${compact.slice(0, Math.max(0, limit - 1)).trimEnd()}...`;
-}
-
-function formatToolName(name: string) {
-  return name.replace(/^skill_/, '').replace(/_/g, ' ');
-}
-
-/** Panel colapsable que muestra el pensamiento del modelo en streaming (tiempo real). */
-function ThinkingStreamPanel({ text, isActive }: { text: string; isActive: boolean }) {
-  const [collapsed, setCollapsed] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const prevLenRef = useRef(0);
-
-  // Auto-scroll cuando llega nuevo texto
-  useEffect(() => {
-    if (text.length > prevLenRef.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-    prevLenRef.current = text.length;
-  }, [text]);
-
-  const charCount = text.length;
-
-  return (
-    <div className="rounded-md border border-indigo-100 bg-indigo-50/40 overflow-hidden">
-      <button
-        type="button"
-        onClick={() => setCollapsed(c => !c)}
-        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[10px] font-medium text-indigo-600 hover:bg-indigo-50 transition-colors select-none"
-      >
-        {isActive ? (
-          <span className="shrink-0 inline-block w-3 h-3 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin" />
-        ) : (
-          <Check className="h-3 w-3 shrink-0 text-emerald-500" />
-        )}
-        <span className="flex-1 text-left truncate">
-          {isActive ? 'Pensando...' : 'Pensamiento completado'}
-        </span>
-        <span className="text-indigo-300 text-[9px] tabular-nums">{charCount.toLocaleString()} car.</span>
-        <ChevronDown
-          className={`w-3 h-3 text-indigo-400 transition-transform duration-200 ${collapsed ? '' : 'rotate-180'}`}
-        />
-      </button>
-
-      {!collapsed && (
-        <div
-          ref={scrollRef}
-          className="max-h-48 overflow-y-auto px-2.5 pb-2 text-[10px] leading-relaxed text-neutral-500 font-mono whitespace-pre-wrap break-words border-t border-indigo-100"
-        >
-          {repairVisibleText(text)}
-          {isActive && (
-            <span className="inline-block w-1.5 h-3 bg-indigo-400 animate-pulse ml-0.5 align-middle" />
-          )}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -1586,7 +987,8 @@ function normalizeGluedLists(text: string): string {
     .replace(new RegExp(`(APA\\s+7:)\\s*${dash}\\s*([A-Z]:)`, 'gi'), '$1\n$2')
     .replace(new RegExp(`(^|\\n)\\s*${dash}\\s*([A-Z]):`, 'g'), '$1$2:')
     .replace(/([^:\n][\p{L}0-9)][.!?]?)\s*-\s+([\p{L}0-9*])/gu, '$1\n- $2')
-    .replace(/([!?])\s*(\d+\.\s+[\p{L}0-9*])/gu, '$1\n$2');
+    // Only a list glued on the same line; existing line breaks stay as written.
+    .replace(/([!?])[ \t]*(\d+\.\s+[\p{L}0-9*])/gu, '$1\n$2');
 }
 
 function normalizeGluedNumberedLists(text: string): string {
@@ -1689,7 +1091,9 @@ function normalizeBoldQuestionBlocks(text: string): string {
 
 function separateGluedBoldText(text: string): string {
   let result = text.replace(/(\*\*|__)([^\*\n_]+?)\1([\p{L}\d])/gu, '$1$2$1 $3');
-  result = result.replace(/(\*\*|__)([^\*\n_]+?)\1\r?\n([\p{L}\d])/gu, '$1$2$1 $3');
+  // A bold label glued to its value on the next line, unless that line starts
+  // its own block (list item, heading, quote): joining it would merge list items.
+  result = result.replace(/(\*\*|__)([^\*\n_]+?)\1\r?\n(?![ \t]*(?:\d+[.)][ \t]|[-*+][ \t]|#|>))([\p{L}\d])/gu, '$1$2$1 $3');
   return result;
 }
 
@@ -1818,11 +1222,6 @@ function MessageBody({ msg }: { msg: ChatMessage }) {
           <span className="animate-spin inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full shrink-0" />
           Analizando...
         </span>
-        {msg.thoughts && msg.thoughts.length > 0 && (
-          <p className="text-neutral-400 text-[11px] leading-snug mt-0.5 line-clamp-3">
-            {repairVisibleText(msg.thoughts[msg.thoughts.length - 1])}
-          </p>
-        )}
       </div>
     );
   }

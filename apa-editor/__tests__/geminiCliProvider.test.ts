@@ -10,7 +10,7 @@ vi.mock('@/lib/gemini-cli', () => ({ GeminiCliClient: class {
     }
 } }));
 import { GeminiCliProvider } from '@/lib/llm/providers/gemini-cli';
-import { parseNativeToolCallChunk } from '@/lib/chat-edit/editLoopRunner';
+import { parseNativeToolCallChunk } from '@/lib/chat-edit/agentLoop';
 
 describe('Gemini CLI provider contract', () => {
     beforeEach(() => { vi.clearAllMocks(); });

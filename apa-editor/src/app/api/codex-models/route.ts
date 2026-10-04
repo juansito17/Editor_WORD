@@ -11,8 +11,10 @@ export async function POST(req: Request) {
         ensureCodexAuthFileCredentials();
         const credential = await resolveCodexCredential(body.codexToken?.trim() || undefined);
         const token = credential?.accessToken || resolveCodexToken(body.codexToken?.trim() || undefined);
-        const models = await discoverCodexModels({ token });
-        return NextResponse.json({ models });
+        let source: 'static' | 'authenticated' = 'static';
+        const models = await discoverCodexModels({ token, accountId: credential?.accountId, onSource: value => { source = value; } });
+        // `authenticated` means the list is what this account's plan serves.
+        return NextResponse.json({ models, source });
     } catch (error) {
         return NextResponse.json(
             { error: error instanceof Error ? error.message : String(error) },

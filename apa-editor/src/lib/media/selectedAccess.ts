@@ -1,6 +1,8 @@
 import { getModelCapabilities } from '@/lib/llm/capabilities';
 import { selectedProviderModel } from '@/lib/llm/modelSelection';
 import { MEDIA_MODELS, type MediaProvider } from './types';
+import { normalizeSearchEngine } from './searchEngine';
+import { DEFAULT_WEB_SEARCH_PRIMARY_MODEL } from '@/lib/llm/modelCatalog';
 
 /** Subscription transports never inherit the capabilities of a separate paid API. */
 export function selectedAccess(provider: string, config: Record<string, any> = {}) {
@@ -24,17 +26,34 @@ export function selectedAccess(provider: string, config: Record<string, any> = {
 export function automaticAccessConfig(body: Record<string, any>): Record<string, any> {
     if (body.automaticCapabilities !== true) return body;
     const access = selectedAccess(body.provider || 'gemini-api', body);
+    const engine = normalizeSearchEngine(body.searchEngine);
+    const explicit = engine !== 'auto';
+    const managedSearch = explicit ? engine : access.managedSearch;
+    const nativeSearch = !explicit && access.nativeSearch;
+    const searchKey = explicit && typeof body.searchEngineApiKey === 'string' ? body.searchEngineApiKey.trim() || undefined : undefined;
     return {
         ...body,
-        nativeWebSearchEnabled: access.nativeSearch && body.provider !== 'openai-codex',
-        codexNativeWebSearchEnabled: body.provider === 'openai-codex' && access.nativeSearch,
-        codexManagedWebSearchEnabled: false,
-        managedWebSearchEnabled: !!access.managedSearch,
-        webSearchBackend: access.managedSearch || 'disabled',
-        webSearchPrimaryModel: access.model,
-        webSearchApiKey: access.managedSearch === 'gemini-api' ? body.apiKey : undefined,
-        zaiSearchApiKey: access.managedSearch === 'zai' ? body.apiKey : undefined,
-        alternativeSearchApiKey: undefined,
+        searchEngine: engine,
+        nativeWebSearchEnabled: nativeSearch && body.provider !== 'openai-codex',
+        codexNativeWebSearchEnabled: body.provider === 'openai-codex' && nativeSearch,
+        codexManagedWebSearchEnabled: body.provider === 'openai-codex' && !!managedSearch,
+        managedWebSearchEnabled: !!managedSearch,
+        webSearchBackend: managedSearch || 'disabled',
+        webSearchPrimaryModel: explicit ? DEFAULT_WEB_SEARCH_PRIMARY_MODEL : access.model,
+        webSearchApiKey: managedSearch === 'gemini-api' ? explicit ? searchKey : body.apiKey : undefined,
+        zaiSearchApiKey: managedSearch === 'zai' ? explicit ? searchKey : body.apiKey : undefined,
+        alternativeSearchApiKey: managedSearch === 'serper' || managedSearch === 'brave' ? searchKey : undefined,
         embeddingsApiKey: undefined,
+    };
+}
+
+/** Explicit engines use their search credential, never the selected chat account. */
+export function searchRuntimeCredentials(body: Record<string, any>) {
+    const automatic = body.automaticCapabilities === true;
+    const ownAccess = automatic && normalizeSearchEngine(body.searchEngine) === 'auto';
+    const gemini = !automatic || body.webSearchBackend === 'gemini-api';
+    return {
+        effectiveApiKey: gemini ? body.webSearchApiKey?.trim() || process.env[ownAccess ? 'GEMINI_API_KEY' : 'GEMINI_SEARCH_API_KEY'] : undefined,
+        zaiSearchApiKey: body.webSearchBackend === 'zai' ? body.zaiSearchApiKey?.trim() || process.env[ownAccess ? 'ZAI_API_KEY' : 'ZAI_SEARCH_API_KEY'] : undefined,
     };
 }

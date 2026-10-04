@@ -5,8 +5,10 @@ export function buildResponsesInput(system: string, messages: LLMMessage[]): unk
     const items: unknown[] = system ? [{ role: 'developer', content: system }] : [];
     const pending: Array<{ id: string; name: string }> = [];
     messages.forEach((message, index) => {
-        const parts = (message.parts ?? []) as Array<{ functionCall?: { id?: string; name: string; args?: unknown }; functionResponse?: { id?: string; name: string; response?: { result?: unknown } } }>;
+        const parts = (message.parts ?? []) as Array<{ responsesItem?: unknown; functionCall?: { id?: string; name: string; args?: unknown }; functionResponse?: { id?: string; name: string; response?: { result?: unknown } } }>;
         for (const part of parts) {
+            // An opaque Responses item (encrypted reasoning) goes back exactly as received.
+            if (part.responsesItem) items.push(part.responsesItem);
             if (part.functionCall) {
                 const call = part.functionCall;
                 const id = call.id || `call_${index}_${pending.length}`;

@@ -148,7 +148,7 @@ export function runEditChartTool(call: ToolCallLike, blocks: any[]): string {
         '1. Analiza los datos (data), el tipo de gráfico (chart_type) y el estilo (estilo, colores, etc.) de esta especificación.',
         '2. Realiza los cambios solicitados por el usuario sobre estos datos.',
         '3. Genera un NUEVO bloque de tipo "chart-request" con el "spec" actualizado.',
-        `4. Emite una operación "modify" en el campo ops[] que sustituya el bloque en el índice ${index} por este nuevo "chart-request".`,
+        `4. Aplica con edit_document una operación "modify" que sustituya el bloque en el índice ${index} por este nuevo "chart-request".`,
         '5. El sistema detectará el cambio y regenerará la gráfica automáticamente.',
     ].join('\n');
 }

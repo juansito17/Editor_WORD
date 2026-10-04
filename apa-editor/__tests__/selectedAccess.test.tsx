@@ -3,7 +3,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { selectedAccess, automaticAccessConfig } from '../src/lib/media/selectedAccess';
+import { selectedAccess, automaticAccessConfig, searchRuntimeCredentials } from '../src/lib/media/selectedAccess';
+import { readSearchConfig } from '../src/lib/media/clientConfig';
+import { SEARCH_ENGINES } from '../src/lib/media/searchEngine';
+import { runWebSearchTool } from '../src/lib/chat-edit/webSearchTool';
 import { startSelectedMediaJob } from '../src/lib/media/chatGeneration';
 import { executeMediaJob } from '../src/lib/media/jobs';
 import { MediaPanel } from '../src/app/editor/MediaPanel';
@@ -35,6 +38,50 @@ describe('automatic functions follow the selected access', () => {
         expect(selectedAccess('zai', { zaiEndpointId: 'zai-coding-global' })).toMatchObject({ operations: [], mediaProvider: undefined, managedSearch: undefined });
         expect(selectedAccess('zai', { zaiEndpointId: 'zai-cn' })).toMatchObject({ operations: [], mediaProvider: undefined, managedSearch: undefined });
         for (const provider of ['github-copilot', 'deepseek', 'ollama', 'claude-code']) expect(selectedAccess(provider).managedSearch).toBeUndefined();
+    });
+    it('honors every explicitly selected search engine while keeping Codex as the chat access', async () => {
+        for (const { id } of SEARCH_ENGINES.filter(engine => engine.id !== 'auto')) {
+            const body = automaticAccessConfig({ automaticCapabilities: true, provider: 'openai-codex', codexModel: 'gpt-6.1-sol', codexToken: 'own-session', searchEngine: id, searchEngineApiKey: 'search-only', apiKey: 'unrelated-chat-key' });
+            const parsed = await parseChatEditRequest(new Request('http://local/api/chat-edit', { method: 'POST', body: JSON.stringify(body) }));
+            expect(parsed).toMatchObject({ provider: 'openai-codex', codexToken: 'own-session', codexManagedWebSearchEnabled: true, codexNativeWebSearchEnabled: false, webSearchBackend: id });
+            expect(body.nativeWebSearchEnabled).toBe(false);
+            expect(body.webSearchPrimaryModel).not.toBe('gpt-6.1-sol');
+            expect(getAvailableToolDeclarations({ provider: parsed.provider, managedWebSearchEnabled: body.managedWebSearchEnabled, codexManagedWebSearchEnabled: parsed.codexManagedWebSearchEnabled }).some(tool => tool.name === 'web_search')).toBe(true);
+            expect(selectedAccess(parsed.provider, body).operations).toEqual([]);
+            expect(body.webSearchApiKey).toBe(id === 'gemini-api' ? 'search-only' : undefined);
+            expect(body.zaiSearchApiKey).toBe(id === 'zai' ? 'search-only' : undefined);
+            expect(body.alternativeSearchApiKey).toBe(['brave', 'serper'].includes(id) ? 'search-only' : undefined);
+        }
+    });
+    it('uses isolated environment credentials for explicit search and restores native search in auto', () => {
+        vi.stubEnv('GEMINI_API_KEY', 'gemini-chat'); vi.stubEnv('GEMINI_SEARCH_API_KEY', 'gemini-search');
+        vi.stubEnv('ZAI_API_KEY', 'zai-chat'); vi.stubEnv('ZAI_SEARCH_API_KEY', 'zai-search');
+        const base = { automaticCapabilities: true, provider: 'openai-codex', apiKey: 'must-not-leak', webSearchApiKey: 'stale-key' };
+        expect(searchRuntimeCredentials(automaticAccessConfig({ ...base, searchEngine: 'gemini-api' }))).toEqual({ effectiveApiKey: 'gemini-search', zaiSearchApiKey: undefined });
+        expect(searchRuntimeCredentials(automaticAccessConfig({ ...base, searchEngine: 'zai' }))).toEqual({ effectiveApiKey: undefined, zaiSearchApiKey: 'zai-search' });
+        expect(searchRuntimeCredentials(automaticAccessConfig({ ...base, searchEngine: 'brave' }))).toEqual({ effectiveApiKey: undefined, zaiSearchApiKey: undefined });
+        expect(automaticAccessConfig({ ...base, searchEngine: 'auto' })).toMatchObject({ codexNativeWebSearchEnabled: true, codexManagedWebSearchEnabled: false, webSearchBackend: 'disabled' });
+    });
+    it('reads the saved engine with only its search key, independent of the selected chat provider', () => {
+        const local = new Map([['apa-web-search-backend', 'brave'], ['apa-gemini-api-key', 'unrelated']]);
+        const session = new Map([['apa-search-brave-key', 'brave-only'], ['apa-search-gemini-api-key', 'gemini-only']]);
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('localStorage', { getItem: (key: string) => local.get(key) });
+        vi.stubGlobal('sessionStorage', { getItem: (key: string) => session.get(key) });
+        expect(readSearchConfig('openai-codex')).toEqual({ automaticCapabilities: true, searchEngine: 'brave', searchEngineApiKey: 'brave-only' });
+        local.set('apa-web-search-backend', 'auto');
+        expect(readSearchConfig('openai-codex')).toEqual({ automaticCapabilities: true, searchEngine: 'auto', searchEngineApiKey: undefined });
+        local.set('apa-web-search-backend', 'gemini');
+        expect(readSearchConfig('deepseek').searchEngine).toBe('gemini-api');
+    });
+    it('sends managed Codex search to the selected engine with its own key', async () => {
+        const fetch = vi.fn().mockResolvedValue(Response.json({ web: { results: [{ title: 'Test source', url: 'https://example.org/source', description: 'Matching query evidence' }] } })); vi.stubGlobal('fetch', fetch);
+        const body = automaticAccessConfig({ automaticCapabilities: true, provider: 'openai-codex', searchEngine: 'brave', searchEngineApiKey: 'brave-only', codexToken: 'own-session' });
+        const result = await runWebSearchTool({ call: { args: { query: 'Matching query evidence' } }, blocks: [], apiKey: undefined, webSearchPrimaryModel: undefined, docTitle: '', send: vi.fn(), userMessage: 'Matching query evidence', addStep: vi.fn(), runtimeOptions: { provider: body.provider, codexManagedWebSearchEnabled: body.codexManagedWebSearchEnabled, webSearchBackend: body.webSearchBackend, alternativeSearchApiKey: body.alternativeSearchApiKey } });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetch.mock.calls[0][0]).toContain('api.search.brave.com');
+        expect(fetch.mock.calls[0][1].headers['X-Subscription-Token']).toBe('brave-only');
+        expect(result).toContain('https://example.org/source');
     });
     it('hides auxiliary controls and accepts only supported attachments for Codex', () => {
         const html = renderToStaticMarkup(<MediaPanel attachments={[]} onChange={() => {}} provider="openai-codex" model="gpt-6.1-sol" />);

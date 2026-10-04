@@ -1,5 +1,6 @@
 import { ANTHROPIC_API_MODEL_OPTIONS, OPENAI_API_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
 import type { MediaProvider } from './types';
+import { normalizeSearchEngine } from './searchEngine';
 export type OfficialProvider = 'openai-api' | 'anthropic-api';
 export function officialModels(provider: OfficialProvider): readonly string[] { return provider === 'openai-api' ? OPENAI_API_MODEL_OPTIONS : ANTHROPIC_API_MODEL_OPTIONS; }
 export function readOfficialConfig(provider: string): Record<string, string | boolean | undefined> {
@@ -18,7 +19,9 @@ export function readGenerationKey(provider: MediaProvider): string {
         : localStorage.getItem(provider === 'gemini-api' ? 'apa-gemini-api-key' : 'apa-zai-api-key') || '';
 }
 export function readSearchConfig(_provider: string) {
-    return { automaticCapabilities: true };
+    const engine = normalizeSearchEngine(typeof window === 'undefined' ? undefined : localStorage.getItem('apa-web-search-backend'));
+    const key = typeof window === 'undefined' || engine === 'auto' ? undefined : sessionStorage.getItem(`apa-search-${engine}-key`) || undefined;
+    return { automaticCapabilities: true, searchEngine: engine, searchEngineApiKey: key };
 }
 export async function uploadMediaFile(file: File) {
     const form = new FormData(); form.append('file', file);
