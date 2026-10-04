@@ -1,5 +1,6 @@
 import { info, warn } from '@/lib/logger';
-import { isReferenceSemanticBlock as isExplicitReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { isReferenceSemanticBlock as isExplicitReferenceSemanticBlock, isSemanticBlockType } from '@/lib/semanticBlockType';
+import { findBlockIndexById, isBlockId, withFreshBlockId } from '@/lib/blockIds';
 import {
     normalizeDecimalCommaSpacing as normalizeSharedDecimalCommaSpacing,
     normalizeSpacing as normalizeSharedSpacing,
@@ -33,10 +34,19 @@ export function normalizeUnicode(text: string): string {
 }
 
 export function extractBlockTextForSearch(obj: any): string {
-    if (typeof obj === 'string') return normalizeUnicode(obj);
-    if (Array.isArray(obj)) return obj.map(extractBlockTextForSearch).join(' ');
-    if (obj && typeof obj === 'object') return Object.values(obj).map(extractBlockTextForSearch).join(' ');
-    return '';
+    const walk = (value: any, isBlockLevel: boolean): string => {
+        if (typeof value === 'string') return normalizeUnicode(value);
+        if (Array.isArray(value)) return value.map(item => walk(item, isBlockLevel)).join(' ');
+        if (value && typeof value === 'object') {
+            // The stable block id is an address, not content: it must never satisfy a text search.
+            return Object.entries(value)
+                .filter(([key]) => !(isBlockLevel && key === 'id'))
+                .map(([, nested]) => walk(nested, false))
+                .join(' ');
+        }
+        return '';
+    };
+    return walk(obj, true);
 }
 
 /**
@@ -158,7 +168,12 @@ export function reindexOps(ops: any[]): any[] {
             offset -= 1;
             return adjusted;
         }
-        if (op.op === 'modify' && typeof op.index === 'number') {
+        if ((op.op === 'modify' || op.op === 'update_metadata') && typeof op.index === 'number') {
+            return { ...op, index: transformIndex(op.index + offset) };
+        }
+        // patch_text is content-addressed unless the model pins it to an index;
+        // a pinned index is positional and drifts like any other.
+        if (op.op === 'patch_text' && typeof op.index === 'number') {
             return { ...op, index: transformIndex(op.index + offset) };
         }
         if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
@@ -291,11 +306,9 @@ function findHeadingStart(blocks: any[], heading: string, isHeading: (block: any
     return candidates.length === 1 ? candidates[0] : -1;
 }
 
-export function findSectionByHeading(blocks: any[], heading: unknown): { start: number; end: number; level: number } | null {
-    if (typeof heading !== 'string' || !heading.trim()) return null;
-    const start = findHeadingStart(blocks, heading, block => headingLevel(block) !== null);
-    if (start === -1) return null;
-    const level = headingLevel(blocks[start]) ?? 1;
+function findSectionAtIndex(blocks: any[], start: number): { start: number; end: number; level: number } | null {
+    const level = headingLevel(blocks[start]);
+    if (level === null) return null;
     let end = blocks.length - 1;
     for (let i = start + 1; i < blocks.length; i++) {
         const currentLevel = headingLevel(blocks[i]);
@@ -305,6 +318,32 @@ export function findSectionByHeading(blocks: any[], heading: unknown): { start: 
         }
     }
     return { start, end, level };
+}
+
+export function findSectionByHeading(blocks: any[], heading: unknown): { start: number; end: number; level: number } | null {
+    if (typeof heading !== 'string' || !heading.trim()) return null;
+    const start = findHeadingStart(blocks, heading, block => headingLevel(block) !== null);
+    if (start === -1) return null;
+    return findSectionAtIndex(blocks, start);
+}
+
+/** Section whose heading block carries the given stable id. */
+export function findSectionById(blocks: any[], id: unknown): { start: number; end: number; level: number } | null {
+    const start = findBlockIndexById(blocks, id);
+    return start === -1 ? null : findSectionAtIndex(blocks, start);
+}
+
+/** Resolves a section from `<idKey>` when declared, otherwise from the heading text in `<textKey>`. */
+function locateSection(blocks: any[], op: any, idKey: string, textKey: string): { start: number; end: number; level: number } | null {
+    return isBlockId(op?.[idKey])
+        ? findSectionById(blocks, op[idKey])
+        : findSectionByHeading(blocks, op?.[textKey]);
+}
+
+function describeSectionTarget(op: any, idKey: string, textKey: string): string {
+    return isBlockId(op?.[idKey])
+        ? `id "${String(op[idKey]).slice(0, 80)}"`
+        : `heading "${String(op?.[textKey] ?? '').slice(0, 80)}"`;
 }
 
 export function findHeadingIndex(blocks: any[], heading: unknown): number {
@@ -343,6 +382,170 @@ export function summarizeApplyOpResults(results?: ApplyOpResult[]): string {
         counts.skipped ? `${counts.skipped} omitidas` : '',
         counts.failed ? `${counts.failed} fallidas` : '',
     ].filter(Boolean).join(', ');
+}
+
+const ID_ADDRESSED_INDEX_OPS = new Set(['modify', 'delete', 'patch_text', 'update_metadata']);
+
+function describeBlockForError(block: any, index: number): string {
+    const handle = isBlockId(block?.id) ? ` id=${block.id}` : '';
+    const text = extractBlockTextForSearch(block).replace(/\s+/g, ' ').trim().slice(0, 80);
+    return `[${index}]${handle} ${String(block?.type ?? 'Block')} | ${text}`;
+}
+
+/**
+ * Turns stable-id addressing (`id`, `afterId`, `beforeId`) into the numeric
+ * positions the rest of applyOps works with. It runs per operation against the
+ * CURRENT blocks, so an id keeps pointing at the same block no matter which
+ * insertions, deletions or moves ran earlier in the batch.
+ */
+function resolveIdTargets(op: any, blocks: any[], originalBlocks: any[]): { op: any } | { error: string } {
+    if (!op || typeof op !== 'object') return { op };
+    let next = op;
+
+    const locate = (key: string): number | { error: string } => {
+        const index = findBlockIndexById(blocks, op[key]);
+        return index === -1
+            ? { error: `Op ${String(op.op)}: ${key} "${String(op[key]).slice(0, 80)}" no existe en el documento actual. Relee los bloques (read_blocks/search_document) para obtener ids vigentes.` }
+            : index;
+    };
+
+    if (ID_ADDRESSED_INDEX_OPS.has(op.op) && isBlockId(op.id)) {
+        const index = locate('id');
+        if (typeof index !== 'number') return index;
+        next = { ...next, index };
+    }
+
+    if (op.op === 'insert') {
+        if (isBlockId(op.afterId)) {
+            const index = locate('afterId');
+            if (typeof index !== 'number') return index;
+            next = { ...next, after: index };
+        } else if (isBlockId(op.beforeId)) {
+            const index = locate('beforeId');
+            if (typeof index !== 'number') return index;
+            next = { ...next, after: index - 1 };
+        }
+    }
+
+    if (op.op === 'move' && isBlockId(op.id)) {
+        const from = locate('id');
+        if (typeof from !== 'number') return from;
+        let to: number;
+        if (isBlockId(op.afterId) || isBlockId(op.beforeId)) {
+            const key = isBlockId(op.afterId) ? 'afterId' : 'beforeId';
+            const target = locate(key);
+            if (typeof target !== 'number') return target;
+            if (target === from) return { error: `Op move: ${key} apunta al mismo bloque que se mueve.` };
+            // `to` is the final position once the block has been removed and reinserted.
+            const targetAfterRemoval = target > from ? target - 1 : target;
+            to = key === 'afterId' ? targetAfterRemoval + 1 : targetAfterRemoval;
+        } else if (typeof op.to === 'number') {
+            to = op.to;
+        } else {
+            return { error: 'Op move: con id declara afterId o beforeId (o un índice final "to").' };
+        }
+        next = { ...next, from, to, originalFrom: originalBlocks.indexOf(blocks[from]) };
+    }
+
+    return { op: next };
+}
+
+type BlockExpectation = { ok: true } | { ok: false; message: string };
+
+/** Optional compare-and-swap guards: `expect_type` and `expect_text`. */
+function checkBlockExpectation(op: any, block: any, index: number): BlockExpectation {
+    if (op.expect_type && block?.type !== op.expect_type) {
+        return {
+            ok: false,
+            message: `Op ${op.op}[${index}]: bloque es tipo "${block?.type}", esperado "${op.expect_type}". Op omitida. Texto real del bloque: "${typeof block?.text === 'string' ? block.text.slice(0, 100) : '(sin texto)'}". Si necesitas editar este bloque, usa el tipo correcto o elimina expect_type.`,
+        };
+    }
+    if (typeof op.expect_text === 'string' && op.expect_text.trim()) {
+        const haystack = normalizeTextForMatching(extractBlockTextForSearch(block));
+        if (!haystack.includes(normalizeTextForMatching(op.expect_text))) {
+            return {
+                ok: false,
+                message: `Op ${op.op}[${index}]: el bloque ya no contiene el texto esperado "${op.expect_text.slice(0, 60)}"; cambió desde que lo leíste. Op omitida. Bloque actual: ${describeBlockForError(block, index)}.`,
+            };
+        }
+    }
+    return { ok: true };
+}
+
+/**
+ * Declared Word citations (metadata.presentation.citations) point at their literal with a UTF-16
+ * offset into the block text. When a text patch changes the text, offsets after the change would
+ * silently point at the wrong characters. This keeps them exact: a citation before the change is
+ * untouched, one after it moves by the length difference, and one that overlaps the change keeps its
+ * offset only if its literal is still there (otherwise the offset is dropped and the literal is
+ * matched by content). Nothing is inferred from the words of the citation.
+ */
+export function reanchorCitationSpans(before: any, after: any): any {
+    const oldText = typeof before?.text === 'string' ? before.text : null;
+    const newText = typeof after?.text === 'string' ? after.text : null;
+    const citations = after?.metadata?.presentation?.citations;
+    if (oldText === null || newText === null || oldText === newText || !Array.isArray(citations)) return after;
+
+    let prefix = 0;
+    while (prefix < oldText.length && prefix < newText.length && oldText[prefix] === newText[prefix]) prefix++;
+    let suffix = 0;
+    while (
+        suffix < oldText.length - prefix
+        && suffix < newText.length - prefix
+        && oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]
+    ) suffix++;
+    const oldChangedEnd = oldText.length - suffix;
+    const delta = newText.length - oldText.length;
+
+    const moved = citations.map((citation: any) => {
+        if (!citation || typeof citation !== 'object' || !Number.isInteger(citation.start)) return citation;
+        const literal = String(citation.text ?? '');
+        const end = citation.start + literal.length;
+        if (end <= prefix) return citation;
+        if (citation.start >= oldChangedEnd) return { ...citation, start: citation.start + delta };
+        if (newText.slice(citation.start, citation.start + literal.length) === literal) return citation;
+        const { start: _dropped, ...withoutStart } = citation;
+        return withoutStart;
+    });
+    return {
+        ...after,
+        metadata: { ...after.metadata, presentation: { ...after.metadata.presentation, citations: moved } },
+    };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Deep-merges plain objects; arrays and scalars replace; `null` removes the key. */
+export function mergeBlockMetadata(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...base };
+    for (const [key, value] of Object.entries(patch)) {
+        if (value === null) {
+            delete out[key];
+        } else if (isPlainRecord(value) && isPlainRecord(out[key])) {
+            out[key] = mergeBlockMetadata(out[key] as Record<string, unknown>, value);
+        } else {
+            out[key] = value;
+        }
+    }
+    return out;
+}
+
+/** Indices of the blocks whose searchable text contains `search` (case-insensitive, Unicode-normalized). */
+function findBlocksContainingText(blocks: any[], search: string): number[] {
+    const needle = normalizeUnicode(search).toLowerCase();
+    if (!needle) return [];
+    const hits: number[] = [];
+    blocks.forEach((block, index) => {
+        if (extractBlockTextForSearch(block).toLowerCase().includes(needle)) hits.push(index);
+    });
+    return hits;
+}
+
+function ambiguousTextTargetMessage(opName: string, search: string, hits: number[], blocks: any[]): string {
+    const candidates = hits.slice(0, 5).map(index => describeBlockForError(blocks[index], index)).join('; ');
+    return `Op ${opName}: la frase "${search.slice(0, 60)}" aparece en ${hits.length} bloques (${candidates}${hits.length > 5 ? '; ...' : ''}). Op omitida para no editar el bloque equivocado: indica "id" o "index" del bloque objetivo, alarga el "search" hasta que sea único o usa patch_text_all si quieres cambiarlos todos.`;
 }
 
 export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: boolean): { blocks: any[]; warnings: string[]; appliedCount: number; results: ApplyOpResult[] } {
@@ -385,7 +588,13 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
         record(op, 'failed', message, affectedBlocks);
     };
 
-    for (const op of valid) {
+    for (const declaredOp of valid) {
+        const idResolution = resolveIdTargets(declaredOp, result, originalBlocks);
+        if ('error' in idResolution) {
+            failClosedAndRecord(declaredOp, idResolution.error);
+            continue;
+        }
+        const op = idResolution.op;
         if (op.op === 'sort_references') {
             const referenceIndices = result
                 .map((block, index) => isReferenceSemanticBlock(block) ? index : -1)
@@ -488,45 +697,53 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             appliedCount++;
             record(op, 'applied', `Orden explicito de referencias aplicado (${referenceIndices.length}).`, referenceIndices);
         } else if (op.op === 'delete_section') {
-            const section = findSectionByHeading(result, op.heading);
+            const section = locateSection(result, op, 'headingId', 'heading');
             if (!section) {
-                const w = `Op delete_section: no se encontró heading "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
+                const w = `Op delete_section: no se encontró ${describeSectionTarget(op, 'headingId', 'heading')}. Op omitida.`;
                 warnAndRecord(op, w);
                 continue;
             }
             const affected = Array.from({ length: section.end - section.start + 1 }, (_, idx) => section.start + idx);
             result.splice(section.start, section.end - section.start + 1);
             appliedCount++;
-            record(op, 'applied', `Seccion "${String(op.heading)}" eliminada.`, affected);
+            record(op, 'applied', `Seccion ${describeSectionTarget(op, 'headingId', 'heading')} eliminada.`, affected);
         } else if (op.op === 'move_section') {
-            const section = findSectionByHeading(result, op.heading);
+            const section = locateSection(result, op, 'headingId', 'heading');
             if (!section) {
-                const w = `Op move_section: no se encontró heading origen "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
+                const w = `Op move_section: no se encontró el origen ${describeSectionTarget(op, 'headingId', 'heading')}. Op omitida.`;
                 warnAndRecord(op, w);
                 continue;
             }
             const affected = Array.from({ length: section.end - section.start + 1 }, (_, idx) => section.start + idx);
             const moved = result.splice(section.start, section.end - section.start + 1);
-            const rawTarget = typeof op.before_heading === 'string'
-                ? findHeadingIndex(result, op.before_heading)
-                : typeof op.after_heading === 'string'
-                    ? findSectionByHeading(result, op.after_heading)?.end ?? -1
-                    : -1;
+            const placesBefore = isBlockId(op.beforeHeadingId) || typeof op.before_heading === 'string';
+            const rawTarget = isBlockId(op.beforeHeadingId)
+                ? findBlockIndexById(result, op.beforeHeadingId)
+                : typeof op.before_heading === 'string'
+                    ? findHeadingIndex(result, op.before_heading)
+                    : isBlockId(op.afterHeadingId)
+                        ? findSectionById(result, op.afterHeadingId)?.end ?? -1
+                        : typeof op.after_heading === 'string'
+                            ? findSectionByHeading(result, op.after_heading)?.end ?? -1
+                            : -1;
             if (rawTarget === -1) {
                 result.splice(section.start, 0, ...moved);
-                const target = String(op.before_heading ?? op.after_heading ?? '').slice(0, 80);
-                const w = `Op move_section: no se encontró heading destino "${target}". Op omitida.`;
+                const targetOp = isBlockId(op.beforeHeadingId) ? 'beforeHeadingId'
+                    : typeof op.before_heading === 'string' ? 'before_heading'
+                        : isBlockId(op.afterHeadingId) ? 'afterHeadingId' : 'after_heading';
+                const target = String(op[targetOp] ?? '').slice(0, 80);
+                const w = `Op move_section: no se encontró el destino ${targetOp} "${target}". Op omitida.`;
                 warnAndRecord(op, w, affected);
                 continue;
             }
-            const insertAt = typeof op.before_heading === 'string' ? rawTarget : rawTarget + 1;
+            const insertAt = placesBefore ? rawTarget : rawTarget + 1;
             result.splice(insertAt, 0, ...moved);
             appliedCount++;
-            record(op, 'applied', `Seccion "${String(op.heading)}" movida.`, affected);
+            record(op, 'applied', `Seccion ${describeSectionTarget(op, 'headingId', 'heading')} movida.`, affected);
         } else if ((op.op === 'insert_before_section' || op.op === 'insert_after_section') && Array.isArray(op.blocks)) {
-            const target = findSectionByHeading(result, op.heading);
+            const target = locateSection(result, op, 'headingId', 'heading');
             if (!target) {
-                const w = `Op ${op.op}: no se encontró heading "${String(op.heading ?? '').slice(0, 80)}". Op omitida.`;
+                const w = `Op ${op.op}: no se encontró ${describeSectionTarget(op, 'headingId', 'heading')}. Op omitida.`;
                 warnAndRecord(op, w);
                 continue;
             }
@@ -539,7 +756,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             const insertAt = op.op === 'insert_before_section' ? target.start : target.end + 1;
             result.splice(insertAt, 0, ...blocksToInsert);
             appliedCount++;
-            record(op, 'applied', `${blocksToInsert.length} bloque(s) insertado(s) ${op.op === 'insert_before_section' ? 'antes' : 'despues'} de "${String(op.heading)}".`, Array.from({ length: blocksToInsert.length }, (_, idx) => insertAt + idx));
+            record(op, 'applied', `${blocksToInsert.length} bloque(s) insertado(s) ${op.op === 'insert_before_section' ? 'antes' : 'despues'} de ${describeSectionTarget(op, 'headingId', 'heading')}.`, Array.from({ length: blocksToInsert.length }, (_, idx) => insertAt + idx));
         } else if (op.op === 'normalize_decimal_commas') {
             const targets = Array.isArray(op.indices)
                 ? new Set(op.indices.filter((idx: unknown): idx is number => typeof idx === 'number'))
@@ -570,15 +787,57 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     warn('applyOps', w);
                 }
             }
+        } else if (op.op === 'update_metadata' && (typeof op.index === 'number' || Array.isArray(op.ids))) {
+            // Targeted property change: merge `metadata` (null removes a key) and optionally
+            // retag `type`, without resending the block text.
+            const patch = isPlainRecord(op.metadata) ? op.metadata : null;
+            const removeKeys = Array.isArray(op.remove) ? op.remove.filter((key: unknown): key is string => typeof key === 'string') : [];
+            const nextType = op.type === undefined ? undefined : op.type;
+            if (!patch && removeKeys.length === 0 && nextType === undefined) {
+                failClosedAndRecord(op, 'Op update_metadata: declara "metadata" (objeto), "remove" (lista de claves) o "type". Documento conservado.');
+                continue;
+            }
+            if (nextType !== undefined && !isSemanticBlockType(nextType)) {
+                failClosedAndRecord(op, 'Op update_metadata: "type" no es una etiqueta de bloque válida. Documento conservado.');
+                continue;
+            }
+            const targets: number[] = Array.isArray(op.ids)
+                ? op.ids.map((id: unknown) => findBlockIndexById(result, id))
+                : [op.index];
+            const missing = Array.isArray(op.ids) ? op.ids.filter((_: unknown, i: number) => targets[i] === -1) : [];
+            if (missing.length > 0) {
+                failClosedAndRecord(op, `Op update_metadata: ids inexistentes: ${missing.slice(0, 5).map((id: unknown) => String(id).slice(0, 40)).join(', ')}. Documento conservado.`);
+                continue;
+            }
+            const outOfRange = targets.filter(index => !Number.isInteger(index) || index < 0 || index >= result.length);
+            if (outOfRange.length > 0) {
+                warnAndRecord(op, `Op update_metadata: índice fuera de rango (${outOfRange.join(', ')}). Op omitida.`);
+                continue;
+            }
+            const expectation = targets.map(index => checkBlockExpectation(op, result[index], index)).find(check => !check.ok);
+            if (expectation && !expectation.ok) {
+                warnAndRecord(op, expectation.message, targets);
+                continue;
+            }
+            for (const index of targets) {
+                const original = result[index];
+                const baseMetadata = isPlainRecord(original?.metadata) ? original.metadata as Record<string, unknown> : {};
+                const metadata = patch ? mergeBlockMetadata(baseMetadata, patch) : { ...baseMetadata };
+                for (const key of removeKeys) delete metadata[key];
+                result[index] = {
+                    ...original,
+                    ...(nextType !== undefined ? { type: String(nextType).trim() } : {}),
+                    ...(Object.keys(metadata).length > 0 || isPlainRecord(original?.metadata) ? { metadata } : {}),
+                };
+            }
+            appliedCount++;
+            record(op, 'applied', `Propiedades actualizadas en ${targets.length} bloque(s).`, targets);
         } else if (op.op === 'modify' && typeof op.index === 'number' && op.block) {
             if (op.index >= 0 && op.index < result.length) {
-                // Guard opcional: si expect_type no coincide, saltar la op
-                if (op.expect_type && result[op.index]?.type !== op.expect_type) {
-                    const actualText = typeof result[op.index]?.text === 'string'
-                        ? result[op.index].text.slice(0, 100) : '(sin texto)';
-                    const w = `Op modify[${op.index}]: bloque es tipo "${result[op.index]?.type}", esperado "${op.expect_type}". Op omitida. Texto real del bloque: "${actualText}". Si necesitas editar este bloque, usa el tipo correcto o elimina expect_type.`;
-                    warnings.push(w);
-                    warn('applyOps', w);
+                // Guard opcional: si expect_type / expect_text no coinciden, saltar la op
+                const expectation = checkBlockExpectation(op, result[op.index], op.index);
+                if (!expectation.ok) {
+                    warnAndRecord(op, expectation.message, [op.index]);
                 } else {
                     const original = result[op.index];
                     // Guard: evitar reemplazo destructivo de contenido textual
@@ -590,18 +849,21 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         warn('applyOps', w);
                     }
                     if (origText.length > 100 && newText.length < origText.length * 0.15 && newText.length < 60) {
-                        const w = `Op modify[${op.index}]: rechazada por riesgo de pérdida de contenido (original ${origText.length} chars → nuevo ${newText.length} chars).`;
-                        warnings.push(w);
-                        warn('applyOps', w);
+                        warnAndRecord(op, `Op modify[${op.index}]: rechazada por riesgo de pérdida de contenido (original ${origText.length} chars → nuevo ${newText.length} chars).`, [op.index]);
                     } else {
                         result[op.index] = {
                             ...original,
                             ...op.block,
+                            // The block keeps its identity even when the model resends it without (or with another) id.
+                            ...(isBlockId(original?.id) ? { id: original.id } : {}),
                             commentIds: op.block.commentIds ?? original?.commentIds,
                         };
                         appliedCount++;
+                        record(op, 'applied', `Bloque ${op.index} modificado.`, [op.index]);
                     }
                 }
+            } else {
+                warnAndRecord(op, `Op modify[${op.index}]: índice fuera de rango. Op omitida.`);
             }
         } else if (op.op === 'replace_text' && typeof op.search === 'string' && op.block) {
             // Encuentra el primer bloque cuyo contenido contiene la frase buscada
@@ -610,40 +872,28 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             const searchLen = (op.search ?? '').length;
             const normalizeWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, ' ').trim().toLowerCase();
 
-            // Normalización de citas para mejor matching
-            const normalizeCitations = (text: string) => {
-                return text
-                    .replace(/\(([A-Z]+)\s*\[\1\]/g, '($1')  // (DANE [DANE] → (DANE
-                    .replace(/,\s*20(\d{2})\)/g, ', 20$1)')  // Fix spacing in years
-                    .replace(/(\d+)%/g, '$1 %')  // Fix spacing in percentages
-                    .replace(/(\d+)\s*billones/g, '$1 billones');  // Fix number spacing
-            };
-            const normalizedSearchWithCitations = normalizeCitations(searchLower);
-
-            // Tier 1: exact substring
-            let targetIdx = result.findIndex((b: any) =>
-                extractBlockTextForSearch(b).toLowerCase().includes(searchLower) ||
-                extractBlockTextForSearch(b).toLowerCase().includes(normalizedSearchWithCitations)
-            );
+            // Tier 1: exact substring. More than one hit is ambiguous: editing "the first one"
+            // would silently rewrite the wrong block, so the model must disambiguate.
+            const exactHits = findBlocksContainingText(result, op.search);
+            if (exactHits.length > 1) {
+                failClosedAndRecord(op, ambiguousTextTargetMessage('replace_text', op.search, exactHits, result), exactHits);
+                continue;
+            }
+            let targetIdx = exactHits.length === 1 ? exactHits[0] : -1;
             // Tier 2: normalized whitespace (colapsa múltiples espacios/saltos de línea)
             if (targetIdx === -1) {
                 const normalizedSearch = normalizeWS(op.search);
-                const normalizedSearchCitations = normalizeCitations(normalizedSearch);
                 targetIdx = result.findIndex((b: any) =>
-                    normalizeWS(extractBlockTextForSearch(b)).includes(normalizedSearch) ||
-                    normalizeWS(extractBlockTextForSearch(b)).includes(normalizedSearchCitations)
+                    normalizeWS(extractBlockTextForSearch(b)).includes(normalizedSearch)
                 );
             }
             // Tier 3: anchor match — primeros 60 + últimos 60 chars (para bloques largos)
             if (targetIdx === -1 && op.search.length > 60) {
                 const anchor = searchLower.slice(0, 60);
                 const tail = searchLower.slice(-60);
-                const anchorNormalized = normalizeCitations(anchor);
-                const tailNormalized = normalizeCitations(tail);
                 targetIdx = result.findIndex((b: any) => {
                     const t = extractBlockTextForSearch(b).toLowerCase();
-                    return (t.includes(anchor) && t.includes(tail)) ||
-                           (t.includes(anchorNormalized) && t.includes(tailNormalized));
+                    return t.includes(anchor) && t.includes(tail);
                 });
             }
             // Tier 4: normalización agresiva sin whitespace — resuelve "septiembre17" vs "septiembre 17"
@@ -681,15 +931,12 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     warnings.push(w);
                     warn('applyOps', w);
                 }
+                const keepIdentity = isBlockId(original?.id) ? { id: original.id } : {};
                 if (origTextReplace.length > 100 && newTextReplace.length < origTextReplace.length * 0.15 && newTextReplace.length < 60) {
-                    const w = `Op replace_text[${targetIdx}]: rechazada por riesgo de pérdida de contenido (original ${origTextReplace.length} chars → nuevo ${newTextReplace.length} chars).`;
-                    warnings.push(w);
-                    warn('applyOps', w);
+                    warnAndRecord(op, `Op replace_text[${targetIdx}]: rechazada por riesgo de pérdida de contenido (original ${origTextReplace.length} chars → nuevo ${newTextReplace.length} chars).`, [targetIdx]);
                 // Guard: evitar reemplazo masivo (search corto → newText enorme) — abuso de edit_document para añadir secciones
                 } else if (searchLen < 200 && newTextReplace.length > 800 && newTextReplace.length > searchLen * 5) {
-                    const w = `Op replace_text[${targetIdx}]: rechazada por expansión masiva (search ${searchLen} chars → newText ${newTextReplace.length} chars). Para añadir secciones nuevas usa el editor principal con op "insert", no edit_document.`;
-                    warnings.push(w);
-                    warn('applyOps', w);
+                    warnAndRecord(op, `Op replace_text[${targetIdx}]: rechazada por expansión masiva (search ${searchLen} chars → newText ${newTextReplace.length} chars). Para añadir secciones nuevas usa el editor principal con op "insert", no edit_document.`, [targetIdx]);
                 // Guard: edit_document está diseñado para correcciones acotadas. Si el bloque destino
                 // no es una referencia semántica y el texto nuevo es grande, verificar que sea una edición legítima
                 // (búsqueda sustancial + cambio proporcionado) y no una inserción masiva disfrazada.
@@ -703,29 +950,29 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         result[targetIdx] = {
                             ...original,
                             ...op.block,
+                            ...keepIdentity,
                             commentIds: op.block.commentIds ?? original?.commentIds,
                         };
                         appliedCount++;
+                        record(op, 'applied', `Bloque ${targetIdx} reemplazado.`, [targetIdx]);
                     } else {
-                        const w = `Op replace_text[${targetIdx}]: bloque destino es tipo "${origTypeReplace}" (sin rol de referencia) con cambio desproporcionado (search ${searchLen} chars, ratio ${sizeRatio.toFixed(2)}x). Para modificaciones grandes en este tipo de bloque usa "modify" o "insert".`;
-                        warnings.push(w);
-                        warn('applyOps', w);
+                        warnAndRecord(op, `Op replace_text[${targetIdx}]: bloque destino es tipo "${origTypeReplace}" (sin rol de referencia) con cambio desproporcionado (search ${searchLen} chars, ratio ${sizeRatio.toFixed(2)}x). Para modificaciones grandes en este tipo de bloque usa "modify" o "insert".`, [targetIdx]);
                     }
                 } else {
                     result[targetIdx] = {
                         ...original,
                         ...op.block,
+                        ...keepIdentity,
                         commentIds: op.block.commentIds ?? original?.commentIds,
                     };
                     appliedCount++;
+                    record(op, 'applied', `Bloque ${targetIdx} reemplazado.`, [targetIdx]);
                 }
             } else {
                 const actualTexts = result.map((b: any, i: number) =>
                     `[${i}] ${extractBlockTextForSearch(b).slice(0, 100)}`
                 ).join('\n');
-                const w = `Op replace_text: búsqueda "${op.search.slice(0, 60)}..." no encontrada. Textos disponibles:\n${actualTexts.slice(0, 500)}. Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, `Op replace_text: búsqueda "${op.search.slice(0, 60)}..." no encontrada. Textos disponibles:\n${actualTexts.slice(0, 500)}. Op omitida.`);
             }
         } else if (op.op === 'patch_text_all' && typeof op.search === 'string' && typeof op.replace === 'string') {
             if ((op.search as string).trim().length < 3) {
@@ -799,7 +1046,7 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         warnings.push(w);
                         warn('applyOps', w);
                     }
-                    result[i] = patched;
+                    result[i] = reanchorCitationSpans(blk, patched);
                     changed++;
                     appliedCount++;
                 }
@@ -812,9 +1059,9 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     continue;
                 }
                 const scope = expectedType ? ` en bloques ${expectedType}` : '';
-                const w = `Op patch_text_all: frase "${op.search.slice(0, 60)}" no encontrada${scope}. Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, `Op patch_text_all: frase "${op.search.slice(0, 60)}" no encontrada${scope}. Op omitida.`);
+            } else {
+                record(op, 'applied', `Texto reemplazado en ${changed} bloque(s).`);
             }
         } else if (op.op === 'patch_text' && typeof op.search === 'string' && typeof op.replace === 'string') {
             // Cirugía sub-bloque: reemplaza una frase dentro de block.text sin reescribir todo el bloque
@@ -829,12 +1076,25 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                 continue;
             }
             let ptIdx = typeof op.index === 'number' ? op.index : -1;
+            const hadExplicitTarget = ptIdx >= 0 && ptIdx < result.length;
+            if (hadExplicitTarget) {
+                const expectation = checkBlockExpectation(op, result[ptIdx], ptIdx);
+                if (!expectation.ok) {
+                    warnAndRecord(op, expectation.message, [ptIdx]);
+                    continue;
+                }
+            }
             // Si no se provee index, buscarlo por contenido (misma lógica multi-tier de replace_text)
             if (ptIdx === -1 || ptIdx >= result.length) {
                 const searchLow = normalizeUnicode(ptSearch).toLowerCase();
                 const normalizeWS = (s: string) => normalizeUnicode(s).replace(/\s+/g, ' ').trim().toLowerCase();
-                // Tier 1: exact substring
-                ptIdx = result.findIndex((b: any) => extractBlockTextForSearch(b).toLowerCase().includes(searchLow));
+                // Tier 1: exact substring. Several hits are ambiguous: refuse instead of editing the first one.
+                const exactHits = findBlocksContainingText(result, ptSearch);
+                if (exactHits.length > 1) {
+                    failClosedAndRecord(op, ambiguousTextTargetMessage('patch_text', ptSearch, exactHits, result), exactHits);
+                    continue;
+                }
+                ptIdx = exactHits.length === 1 ? exactHits[0] : -1;
                 // Tier 2: normalized whitespace
                 if (ptIdx === -1) {
                     ptIdx = result.findIndex((b: any) => normalizeWS(extractBlockTextForSearch(b)).includes(normalizeWS(ptSearch)));
@@ -966,25 +1226,27 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                         appliedCount++;
                         continue;
                     }
-                    const w = `Op patch_text[${ptIdx}]: frase "${ptSearch.slice(0, 60)}" no encontrada en el bloque. Op omitida.`;
-                    warnings.push(w);
-                    warn('applyOps', w);
+                    warnAndRecord(op, `Op patch_text[${ptIdx}]: frase "${ptSearch.slice(0, 60)}" no encontrada en el bloque. Op omitida.`, [ptIdx]);
                 } else {
                     if (wouldRemoveReferenceLocator(blk, patched)) {
                         const w = `Op patch_text[${ptIdx}]: la referencia perderá una URL o DOI verificable; se aplica según la decisión del modelo.`;
                         warnings.push(w);
                         warn('applyOps', w);
                     }
-                    result[ptIdx] = patched;
+                    result[ptIdx] = reanchorCitationSpans(blk, patched);
                     appliedCount++;
+                    record(op, 'applied', `Texto parcheado en el bloque ${ptIdx}.`, [ptIdx]);
                 }
             } else {
-                const w = `Op patch_text: no se encontró bloque que contenga "${ptSearch.slice(0, 60)}". Op omitida.`;
-                warnings.push(w);
-                warn('applyOps', w);
+                warnAndRecord(op, `Op patch_text: no se encontró bloque que contenga "${ptSearch.slice(0, 60)}". Op omitida.`);
             }
         } else if (op.op === 'delete' && typeof op.index === 'number') {
             if (op.index >= 0 && op.index < result.length) {
+                const expectation = checkBlockExpectation(op, result[op.index], op.index);
+                if (!expectation.ok) {
+                    warnAndRecord(op, expectation.message, [op.index]);
+                    continue;
+                }
                 const affected = [op.index];
                 result.splice(op.index, 1);
                 appliedCount++;
@@ -1005,9 +1267,14 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
             }
             const after = typeof op.after === 'number' ? op.after : result.length - 1;
             const insertAt = Math.min(Math.max(after + 1, 0), result.length);
-            result.splice(Math.max(insertAt, 0), 0, op.block);
+            // A model-chosen id is kept so later ops in the same batch can target the new block;
+            // an id that already belongs to another block is replaced to keep ids unique.
+            const duplicatedId = isBlockId(op.block?.id) && findBlockIndexById(result, op.block.id) !== -1;
+            if (duplicatedId) warnings.push(`Op insert: el id "${String(op.block.id).slice(0, 40)}" ya existe en otro bloque; se asignó un id nuevo.`);
+            const inserted = duplicatedId ? withFreshBlockId(op.block, result) : op.block;
+            result.splice(Math.max(insertAt, 0), 0, inserted);
             appliedCount++;
-            record(op, 'applied', `Bloque insertado en índice ${Math.max(insertAt, 0)}.`, [Math.max(insertAt, 0)]);
+            record(op, 'applied', `Bloque insertado en índice ${Math.max(insertAt, 0)}${isBlockId(inserted?.id) ? ` (id ${inserted.id})` : ''}.`, [Math.max(insertAt, 0)]);
         } else if (op.op === 'move' && typeof op.from === 'number' && typeof op.to === 'number') {
             const originalFrom = typeof op.originalFrom === 'number' ? op.originalFrom : op.from;
             const originalBlock = originalBlocks[originalFrom];

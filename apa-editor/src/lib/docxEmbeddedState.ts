@@ -20,6 +20,11 @@ export type EmbeddedEditorState = {
      * Absent for APA/IEEE exports, which rely on the editor's own setting.
      */
     documentFormat?: DocumentFormat;
+    /**
+     * Fingerprint of the visible text at export time. When the file is later edited in Word
+     * the fingerprint no longer matches and the embedded blocks are known to be out of date.
+     */
+    textFingerprint?: string;
 };
 
 export const EDITOR_STATE_SCHEMA_URI = 'urn:apa-editor:blocks';
@@ -34,6 +39,37 @@ const MAX_EMBEDDED_BLOCKS = 5_000;
 const MAX_EMBEDDED_COMMENTS = 2_000;
 const MAX_EMBEDDED_TEXT_CHARS = 5_000_000;
 const MAX_EMBEDDED_BASE64_CHARS = 14 * 1024 * 1024;
+/** Paragraph styles that Word regenerates by itself (tables of contents / figures): ignored by the fingerprint. */
+const GENERATED_PARAGRAPH_STYLE = /<w:pStyle w:val="(?:TOC\d*|TDC\d*|TableofFigures|TableOfFigures|Tabladeilustraciones|Tabladeilustraciones\d*)"/i;
+
+/**
+ * Hash of the body text of a .docx (paragraph text only; fields, tables of contents and zero-width
+ * characters are left out so that Word refreshing them does not look like a user edit).
+ */
+export async function computeDocxTextFingerprint(zip: JSZip): Promise<string | undefined> {
+    const file = zip.file('word/document.xml');
+    if (!file) return undefined;
+    const xml = await file.async('string');
+    if (typeof xml !== 'string') return undefined;
+    const text = (xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? [])
+        .filter(paragraph => !GENERATED_PARAGRAPH_STYLE.test(paragraph))
+        .map(paragraph => (paragraph.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) ?? [])
+            .map(run => run.replace(/<[^>]+>/g, ''))
+            .join(''))
+        .join('\n')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return crypto.createHash('sha256').update(text).digest('hex').slice(0, 32);
+}
+
+/** True/false when the file's text still matches the export; undefined when it cannot be known. */
+export async function isEmbeddedStateStale(zip: JSZip, state: EmbeddedEditorState): Promise<boolean | undefined> {
+    if (!state.textFingerprint) return undefined;
+    const current = await computeDocxTextFingerprint(zip);
+    return current ? current !== state.textFingerprint : undefined;
+}
+
 function escapeXmlText(value: string): string {
     return value
         .replace(/&/g, '&amp;')
@@ -87,10 +123,16 @@ function normalizeEmbeddedState(value: unknown): EmbeddedEditorState | null {
     const documentFormat = !Array.isArray(value) && isDocumentFormat(candidate.documentFormat)
         ? candidate.documentFormat
         : undefined;
+    const textFingerprint = !Array.isArray(value)
+        && typeof (candidate as { textFingerprint?: unknown }).textFingerprint === 'string'
+        && /^[0-9a-f]{16,64}$/.test((candidate as { textFingerprint: string }).textFingerprint)
+        ? (candidate as { textFingerprint: string }).textFingerprint
+        : undefined;
     return {
         blocks,
         comments: comments as EmbeddedEditorComment[],
         ...(documentFormat ? { documentFormat } : {}),
+        ...(textFingerprint ? { textFingerprint } : {}),
     };
 }
 
@@ -99,6 +141,7 @@ export function serializeEmbeddedEditorState(state: EmbeddedEditorState): string
         blocks: state.blocks,
         comments: state.comments,
         ...(state.documentFormat ? { documentFormat: state.documentFormat } : {}),
+        ...(state.textFingerprint ? { textFingerprint: state.textFingerprint } : {}),
     }), 'utf-8').toString('base64');
 
     return [
@@ -137,7 +180,8 @@ export async function readEmbeddedEditorState(zip: JSZip): Promise<EmbeddedEdito
 }
 
 export async function attachEmbeddedEditorState(zip: JSZip, state: EmbeddedEditorState): Promise<void> {
-    zip.file(EDITOR_STATE_PART, serializeEmbeddedEditorState(state));
+    const textFingerprint = state.textFingerprint ?? await computeDocxTextFingerprint(zip);
+    zip.file(EDITOR_STATE_PART, serializeEmbeddedEditorState({ ...state, ...(textFingerprint ? { textFingerprint } : {}) }));
     zip.file(
         EDITOR_STATE_PROPS_PART,
         `<?xml version="1.0" encoding="UTF-8" standalone="no"?><ds:datastoreItem ds:itemID="{${crypto.randomUUID().toUpperCase()}}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="${EDITOR_STATE_SCHEMA_URI}"/></ds:schemaRefs></ds:datastoreItem>`

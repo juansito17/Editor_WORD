@@ -10,8 +10,9 @@
 function splitPipeCells(line: string): string[] {
     const trimmed = line.trim();
     if (!trimmed.includes('|')) return [];
-    const normalized = trimmed.replace(/^\|/, '').replace(/\|$/, '');
-    return normalized.split('|').map(cell => cell.trim());
+    const normalized = trimmed.replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+    // A pipe inside a cell is written \| (the importer escapes it): it is text, not a column break.
+    return normalized.split(/(?<!\\)\|/).map(cell => cell.replace(/\\\|/g, '|').trim());
 }
 
 export function isMarkdownSeparatorCell(cell: string): boolean {

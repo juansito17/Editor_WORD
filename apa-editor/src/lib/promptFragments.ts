@@ -32,6 +32,19 @@ export const APA_REFERENCE_RULES = `- Reference: etiqueta visual legacy para una
     La elección es semántica y pertenece al modelo: usa la evidencia de la fuente y los datos que recibió, no una lista de palabras ni una inferencia automática. Si el tipo no está claro, conserva el texto/metadatos disponibles y usa "Misc" o metadata.role:"reference"; el exportador no lo reinterpretará como libro, informe o sitio web.
 `;
 
+/**
+ * What a block can express beyond plain text. The Canvas and the Word export read exactly the same
+ * vocabulary (see inlineMarks, listMarkers, tableModel and pageLayout), so what is declared here is
+ * what the user sees in both.
+ */
+export const DOCUMENT_MODEL_RULES = `
+FORMATO DE TEXTO Y ESTRUCTURA (idéntico en Canvas y Word):
+- Marcas inline dentro de "text": **negrita**, *cursiva*, ***negrita cursiva***, ^superíndice^, <sup>…</sup>, <sub>…</sub>, <u>subrayado</u>, <s>tachado</s>, <mark>resaltado</mark>, <span style="color:#RRGGBB;background-color:#RRGGBB">…</span>, [texto](https://url) y las URL sueltas se vuelven enlaces. Pueden anidarse. No uses _guiones bajos_ para cursiva.
+- ListItem: sin metadata es una viñeta simple. Con metadata.level (0 a 8), metadata.ordered:true o metadata.listStyle ("bullet"|"decimal"|"lower-alpha"|"upper-alpha"|"lower-roman"|"upper-roman"), metadata.start y metadata.restart:true forma listas numeradas y anidadas; el número o la viñeta se calculan, no los escribas en "text".
+- Table: el contenido sigue siendo una tabla Markdown con pipes. Lo que los pipes no pueden expresar va en metadata.presentation.table: {"headerRows":1,"widths":[2,1,1],"align":["left","right","right"],"merges":[{"row":0,"col":1,"colSpan":2},{"row":1,"col":0,"rowSpan":2}],"cells":[{"row":2,"col":3,"bold":true,"fill":"FFF2CC","align":"center"}]}. "row" cuenta desde 0 con el encabezado primero (la línea --- no cuenta); en una celda combinada el texto va en la celda ancla y las celdas que cubre quedan vacías en el texto.
+- Página: metadata.documentPresentation.layout admite "pageSize" ("letter"|"a4"|"legal"|"a5"|{"widthIn":n,"heightIn":n}), "orientation" ("portrait"|"landscape") y "margins" ({"top":1,"right":"2.5cm","bottom":1,"left":1}; un número son pulgadas) o "marginInches". metadata.documentPresentation.footer.text añade un pie de página. Para cambiar una propiedad sin reenviar el bloque usa la op update_metadata.
+`;
+
 /** Neutral JSON response frame (ops / blocks / explanation contract). */
 export const JSON_RESPONSE_FRAME = `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
 
@@ -50,7 +63,7 @@ export const JSON_RESPONSE_FRAME = `FORMATO DE RESPUESTA OBLIGATORIO — JSON PR
    - "resolved_comment_ids" contiene solo comentarios completamente resueltos por los cambios.
    - "edited_comments" puede editar comentarios existentes: [{"id":"ID","text":"Nuevo texto completo"}].
    - "new_comments" se usa solo si se solicitaron comentarios o se llamó add_comments: [{"text":"Texto","blockIndices":[0],"selection":"fragmento"}].
-   - Si un bloque tiene "id", "commentIds" o campos adicionales, cópialos exactamente. Nunca los elimines al devolver el bloque.
+   - Si un bloque tiene "id", "commentIds" o campos adicionales, cópialos exactamente. Nunca los elimines al devolver el bloque. El "id" es la dirección estable del bloque: úsalo en las ops ("id", "afterId", "beforeId") en lugar de calcular índices.
    - Por defecto, los índices de "ops" apuntan al snapshot original. Declara "ops_are_sequential":true en la raíz solo cuando los índices dependan de operaciones anteriores.
 3. Luego escribe exactamente en su propia línea: ---EXPLICACIÓN---
 4. Responde en el idioma del usuario o del documento.
@@ -69,7 +82,7 @@ export const AGENT_RESPONSE_FRAME = `CÓMO RESPONDER:
 - No escribas JSON, ni los marcadores ---JSON--- o ---EXPLICACIÓN---, ni nombres internos de herramientas o pasos.
 - El texto de tu respuesta no modifica el documento: los cambios se aplican solo con las herramientas de edición, cuyas operaciones usan los bloques descritos abajo.
 - Si modificaste el documento, resume en pocas líneas los cambios reales y lo que quedó pendiente. Si no lo modificaste, responde directamente la consulta, con la extensión que necesite.
-- Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Si un bloque tiene "id", "commentIds" o campos adicionales, consérvalos al modificarlo.
+- Conserva el idioma, script, puntuación y espaciado que requiere el contenido. Si un bloque tiene "id", "commentIds" o campos adicionales, consérvalos al modificarlo. Direcciona los bloques por su "id" estable ("id", "afterId", "beforeId") en vez de por índice cuando puedas.
 - Por defecto, los índices de las operaciones apuntan al documento antes del lote. Declara "ops_are_sequential":true solo cuando cada índice dependa de las operaciones anteriores.
 
 `;

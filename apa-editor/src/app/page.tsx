@@ -369,6 +369,8 @@ export default function Home() {
   const streamingActiveRef = useRef<boolean>(false);
   const [uploadPendingFile, setUploadPendingFile] = useState<File | null>(null);
   const [showUploadModeDialog, setShowUploadModeDialog] = useState(false);
+  // True when the Word file was edited after this app exported it, so its embedded blocks are out of date.
+  const [uploadEmbeddedStale, setUploadEmbeddedStale] = useState(false);
   // • Medición real de alturas para paginación fiel •
   const [blockHeights, setBlockHeights] = useState<number[]>([]);
   const blockMeasureRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -1632,9 +1634,10 @@ export default function Home() {
         body: detectFormData,
       });
       if (detectRes.ok) {
-        const { hasEmbeddedBlocks } = await detectRes.json();
+        const { hasEmbeddedBlocks, embeddedStale } = await detectRes.json();
         if (hasEmbeddedBlocks) {
           if (fileInputRef.current) fileInputRef.current.value = '';
+          setUploadEmbeddedStale(embeddedStale === true);
           setUploadPendingFile(file);
           setShowUploadModeDialog(true);
           return;
@@ -3603,6 +3606,11 @@ ${baseMsg}` : ''}`
             <p className="text-sm text-gray-500 mb-4">
               Este archivo contiene bloques de formato APA guardados previamente. Puedes restaurarlos o cargarlo como texto plano.
             </p>
+            {uploadEmbeddedStale && (
+              <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-4" data-testid="upload-stale-warning">
+                {"El texto de este archivo cambi\u00F3 despu\u00E9s de exportarlo (por ejemplo, se edit\u00F3 en Word). Si cargas los bloques guardados, esos cambios se perder\u00E1n; c\u00E1rgalo como texto plano para conservarlos."}
+              </p>
+            )}
             <div className="flex flex-col gap-2">
               <button
                 onClick={() => handleUploadModeChoice('embedded')}

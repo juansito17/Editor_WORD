@@ -17,6 +17,8 @@ import {
   twipsToPx,
 } from '@/lib/srsNumbering';
 import { SRS_PALETTE, hasDeclaredCaption, resolveSrsTablePresentation } from '@/lib/srsStyle';
+import { isCustomListItem, lookupListMarker } from '@/lib/listMarkers';
+import { resolveTableLayout, type TableCell } from '@/lib/tableModel';
 import { paginateBlocksWithHeights, parsePipeTableRows, renderTitlePageValue, type PaginationOptions } from './pageHelpers';
 
 type SrsRenderArgs = {
@@ -130,13 +132,17 @@ export function renderSrsBlock({
           {ri(String(block.text ?? ''))}
         </p>
       );
-    case 'ListItem':
+    case 'ListItem': {
+      // Numbered or nested items use the computed marker (same as Word); the plain bullet is unchanged.
+      const listInfo = isCustomListItem(block) ? lookupListMarker(block, index, allBlocks) : undefined;
+      const levelIndent = twipsToPx(360) * (listInfo?.level ?? 0);
       return (
-        <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start', paddingLeft: `${indentPx}px`, marginBottom: '2pt' }}>
-          <span style={{ width: `${twipsToPx(360)}px`, flexShrink: 0 }}>▪</span>
+        <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start', paddingLeft: `${indentPx + levelIndent}px`, marginBottom: '2pt' }}>
+          <span style={{ width: `${twipsToPx(360)}px`, flexShrink: 0 }}>{listInfo?.marker ?? '▪'}</span>
           <span style={{ flex: 1 }}>{ri(String(block.text ?? '').replace(/^[•▪-]\s*/, ''))}</span>
         </div>
       );
+    }
     case 'Appendix': {
       const metadata = block.metadata || {};
       const title = typeof metadata.title === 'string' ? metadata.title : '';
@@ -186,21 +192,25 @@ function renderSrsTable({
     </p>
   ) : null;
 
+  const layout = resolveTableLayout(block, rows)!;
+  const headerRowTotal = options.header === 'row' ? Math.max(1, layout.headerRows ?? 1) : 0;
   const border = `1px solid ${SRS_PALETTE.gridBorder}`;
-  const cellStyle = (rowIndex: number, columnIndex: number): React.CSSProperties => {
-    const isHeaderRow = options.header === 'row' && rowIndex === 0;
-    const isLabelCell = options.header === 'column' && columnIndex === 0;
+  const cellStyle = (cell: TableCell): React.CSSProperties => {
+    const isHeaderRow = cell.row < headerRowTotal;
+    const isLabelCell = options.header === 'column' && cell.col === 0;
     return {
       ...base,
       border,
       padding: '3px 6px',
       height: '1.6em',
       verticalAlign: 'top',
-      textAlign: options.align[columnIndex] ?? 'left',
+      textAlign: cell.align ?? options.align[cell.col] ?? 'left',
       whiteSpace: 'pre-wrap',
       overflowWrap: 'anywhere',
-      background: isHeaderRow ? SRS_PALETTE.headerShade : isLabelCell ? SRS_PALETTE.labelShade : undefined,
-      fontWeight: isHeaderRow || isLabelCell ? 'bold' : undefined,
+      background: cell.fill ? `#${cell.fill}` : isHeaderRow ? SRS_PALETTE.headerShade : isLabelCell ? SRS_PALETTE.labelShade : undefined,
+      fontWeight: cell.bold ?? (isHeaderRow || isLabelCell) ? 'bold' : undefined,
+      ...(cell.italic ? { fontStyle: 'italic' } : {}),
+      ...(cell.color ? { color: `#${cell.color}` } : {}),
     };
   };
 
@@ -214,10 +224,17 @@ function renderSrsTable({
           </colgroup>
         ) : null}
         <tbody>
-          {rows.map((row, rowIndex) => (
+          {layout.rows.map((row, rowIndex) => (
             <tr key={rowIndex} style={options.rowHeightsPt[rowIndex] ? { height: `${options.rowHeightsPt[rowIndex]}pt` } : undefined}>
-              {row.map((cell, columnIndex) => (
-                <td key={columnIndex} style={cellStyle(rowIndex, columnIndex)}>{renderInline(cell)}</td>
+              {row.map(cell => (
+                <td
+                  key={cell.col}
+                  colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
+                  rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                  style={cellStyle(cell)}
+                >
+                  {renderInline(cell.text)}
+                </td>
               ))}
             </tr>
           ))}

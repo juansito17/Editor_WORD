@@ -4,6 +4,10 @@ import katex from 'katex';
 import type { ApaPaperType, CitationStyle } from '@/lib/citationStyle';
 import { getDocumentFormatProfile, type DocumentFormat } from '@/lib/documentFormat';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
+import { parseInlineMarks, type InlineSegment } from '@/lib/inlineMarks';
+import { lookupListMarker } from '@/lib/listMarkers';
+import { applyPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLayout';
+import { getHeaderRowCount, resolveTableLayout, type TableCell } from '@/lib/tableModel';
 import { isApaLayoutSuppressed } from '@/lib/formatValidation';
 import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock, stringifySemanticMetadata } from '@/lib/semanticBlockType';
 import {
@@ -91,53 +95,49 @@ function getModelDefinedBlockView(block: any): {
   };
 }
 
+function renderInlineSegment(segment: InlineSegment, key: number): React.ReactNode {
+  const hasFormatting = Object.keys(segment).length > 1;
+  if (!hasFormatting) return segment.text;
+
+  let node: React.ReactNode = segment.text;
+  if (segment.superscript) node = <sup>{node}</sup>;
+  if (segment.subscript) node = <sub>{node}</sub>;
+  if (segment.italic) node = <em>{node}</em>;
+  if (segment.bold) node = <strong>{node}</strong>;
+
+  const style: React.CSSProperties = {};
+  const decorations = [segment.underline ? 'underline' : '', segment.strike ? 'line-through' : ''].filter(Boolean);
+  if (decorations.length > 0) style.textDecoration = decorations.join(' ');
+  if (segment.color) style.color = `#${segment.color}`;
+  if (segment.highlight) style.backgroundColor = segment.highlight === true ? '#ffff00' : `#${segment.highlight}`;
+  if (Object.keys(style).length > 0) node = <span style={style}>{node}</span>;
+
+  if (segment.href) {
+    node = (
+      <a
+        href={segment.href}
+        target="_blank"
+        rel="noopener noreferrer"
+        style={{
+          color: segment.color ? `#${segment.color}` : '#0563C1',
+          textDecoration: 'underline',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-all',
+        }}
+      >
+        {node}
+      </a>
+    );
+  }
+  return <React.Fragment key={key}>{node}</React.Fragment>;
+}
+
+/** Same grammar as the Word exporter (see inlineMarks.ts): what the Canvas shows is what Word receives. */
 function renderInline(text: string): React.ReactNode {
   if (!text) return text;
-  const parts = text.split(
-    /(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|_[^_\n]+_|\^[^^]+\^|https?:\/\/[^\s;)>\]]+)/,
-  );
-  if (parts.length === 1) return text;
-
-  return parts.map((part, i) => {
-    if (part.startsWith('***') && part.endsWith('***')) {
-      return (
-        <strong key={i}>
-          <em>{part.slice(3, -3)}</em>
-        </strong>
-      );
-    }
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return <strong key={i}>{part.slice(2, -2)}</strong>;
-    }
-    if (
-      (part.startsWith('*') && part.endsWith('*')) ||
-      (part.startsWith('_') && part.endsWith('_'))
-    ) {
-      return <em key={i}>{part.slice(1, -1)}</em>;
-    }
-    if (part.startsWith('^') && part.endsWith('^')) {
-      return <sup key={i}>{part.slice(1, -1)}</sup>;
-    }
-    if (part.startsWith('http://') || part.startsWith('https://')) {
-      return (
-        <a
-          key={i}
-          href={part}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            color: '#0563C1',
-            textDecoration: 'underline',
-            overflowWrap: 'anywhere',
-            wordBreak: 'break-all',
-          }}
-        >
-          {part}
-        </a>
-      );
-    }
-    return part;
-  });
+  const segments = parseInlineMarks(text);
+  if (segments.length === 1 && Object.keys(segments[0]).length === 1) return text;
+  return segments.map((segment, i) => renderInlineSegment(segment, i));
 }
 
 function renderInlineWithDiff(newText: string, oldText: string): React.ReactNode {
@@ -242,8 +242,12 @@ export function renderDocumentBlock({
   const isIeee = formatProfile.family === 'ieee-paper';
   const isSrs = formatProfile.family === 'srs';
   const isProfessionalApa = formatProfile.family === 'apa' && apaPaperType === 'professional';
-  const paginationOptions = getPaginationOptions(formatProfile.id);
   const presentationContext = resolveDocumentPresentation(allBlocks);
+  // The SRS keeps its template page; other formats use the page setup the document declares.
+  const pageGeometry = isSrs
+    ? formatProfile.page
+    : applyPageLayoutOverride(formatProfile.page, resolvePageLayoutOverride(presentationContext.layout, presentationContext.word));
+  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry: pageGeometry };
   const declaredFontFamily = presentationContext.typography.fontFamily ?? presentationContext.word.fontFamily;
   const fontFamily = typeof declaredFontFamily === 'string' && declaredFontFamily.trim().length > 0
     ? declaredFontFamily
@@ -931,15 +935,17 @@ export function renderDocumentBlock({
         </div>
       );
     }
-    case 'ListItem':
+    case 'ListItem': {
+      const listInfo = lookupListMarker(block, index, allBlocks);
       return (
-        <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start' }}>
-          <span style={{ width: '0.5in', flexShrink: 0 }}>&bull;</span>
+        <div key={index} style={{ ...base, display: 'flex', alignItems: 'flex-start', paddingLeft: listInfo?.level ? `${listInfo.level * 0.5}in` : undefined }}>
+          <span style={{ width: '0.5in', flexShrink: 0 }}>{listInfo?.marker ?? '\u2022'}</span>
           <span style={{ flex: 1 }}>
             {ri(block.text.replace(/^[•-]\s*/, ''))}
           </span>
         </div>
       );
+    }
     case 'Table': {
       const rows = parsePipeTableRows(String(block.text ?? ''));
       if (!rows || rows.length === 0) {
@@ -989,6 +995,39 @@ export function renderDocumentBlock({
         ? block.metadata.specificNotes
         : [];
 
+      const layout = resolveTableLayout(block, rows)!;
+      const headerRowCount = getHeaderRowCount(layout);
+      const tableCellNode = (cell: TableCell) => {
+        const isHeader = cell.row < headerRowCount;
+        const lastRow = cell.row + cell.rowSpan - 1;
+        const style: React.CSSProperties = {
+          ...cellStyle,
+          textAlign: cell.align
+            ?? (isNumericCol[cell.col] ? 'right' : cell.col === 0 ? 'left' : 'center'),
+          ...(isHeader
+            ? {
+              fontWeight: 'bold',
+              borderTop: cell.row === 0 ? '1.5px solid #000' : undefined,
+              borderBottom: lastRow === headerRowCount - 1 ? '1.5px solid #000' : undefined,
+            }
+            : { borderBottom: lastRow === layout.rowCount - 1 ? '1.5px solid #000' : 'none' }),
+          ...(cell.bold ? { fontWeight: 'bold' } : {}),
+          ...(cell.italic ? { fontStyle: 'italic' } : {}),
+          ...(cell.fill ? { background: `#${cell.fill}` } : {}),
+          ...(cell.color ? { color: `#${cell.color}` } : {}),
+        };
+        const key = `${cell.row}:${cell.col}`;
+        const props = {
+          style,
+          ...(cell.colSpan > 1 ? { colSpan: cell.colSpan } : {}),
+          ...(cell.rowSpan > 1 ? { rowSpan: cell.rowSpan } : {}),
+        };
+        return isHeader
+          ? <th key={key} {...props}>{renderInline(cell.text)}</th>
+          : <td key={key} {...props}>{renderInline(cell.text)}</td>;
+      };
+      const totalWidth = layout.widths.reduce((sum, width) => sum + width, 0);
+
       const captionPosition = caption.position === 'below' ? 'below' : 'above';
       const captionNode = (position: 'above' | 'below') => !block._isContinuation
         && captionPosition === position
@@ -1018,48 +1057,21 @@ export function renderDocumentBlock({
               wordWrap: 'break-word',
             }}
           >
-            <thead>
-              <tr>
-                {rows[0].map((cell, cellIndex) => (
-                  <th
-                    key={cellIndex}
-                    style={{
-                      ...cellStyle,
-                      fontWeight: 'bold',
-                      textAlign: isNumericCol[cellIndex]
-                        ? 'right'
-                        : cellIndex === 0
-                          ? 'left'
-                          : 'center',
-                      borderTop: '1.5px solid #000',
-                      borderBottom: '1.5px solid #000',
-                    }}
-                  >
-                    {renderInline(cell)}
-                  </th>
+            {layout.widths.length === layout.columnCount ? (
+              <colgroup>
+                {layout.widths.map((width, columnIndex) => (
+                  <col key={columnIndex} style={{ width: `${(width / totalWidth) * 100}%` }} />
                 ))}
-              </tr>
+              </colgroup>
+            ) : null}
+            <thead>
+              {layout.rows.slice(0, headerRowCount).map((row, rowIndex) => (
+                <tr key={rowIndex}>{row.map(tableCellNode)}</tr>
+              ))}
             </thead>
             <tbody>
-              {dataRows.map((row, rowIndex) => (
-                <tr key={rowIndex}>
-                  {row.map((cell, cellIndex) => (
-                    <td
-                      key={cellIndex}
-                      style={{
-                        ...cellStyle,
-                        textAlign: isNumericCol[cellIndex]
-                          ? 'right'
-                          : cellIndex === 0
-                            ? 'left'
-                            : 'center',
-                        borderBottom: rowIndex === dataRows.length - 1 ? '1.5px solid #000' : 'none',
-                      }}
-                    >
-                      {renderInline(cell)}
-                    </td>
-                  ))}
-                </tr>
+              {layout.rows.slice(headerRowCount).map((row, rowIndex) => (
+                <tr key={rowIndex}>{row.map(tableCellNode)}</tr>
               ))}
             </tbody>
           </table>
@@ -1133,7 +1145,7 @@ export function renderDocumentBlock({
             <Image
               src={metadata.src}
               alt={alternativeText.description || alternativeText.title || caption.title || ''}
-              width={formatProfile.page.contentWidthPx}
+              width={pageGeometry.contentWidthPx}
               height={351}
               unoptimized
               style={{

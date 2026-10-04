@@ -3,6 +3,7 @@ import type { ThinkingChain } from '@/lib/thinkingChain';
 import type { CitationStyle } from '@/lib/citationStyle';
 import type { DocumentFormat } from '@/lib/documentFormat';
 import { info } from '@/lib/logger';
+import { ensureBlockIds } from '@/lib/blockIds';
 import { runAgentLoop, type AgentLoopResult } from './agentLoop';
 import { isStreamAbortError } from './routeHttpUtils';
 import { runClaudeAgentLoop } from './claudeAgentLoop';
@@ -49,7 +50,7 @@ export async function runChatAgent(params: {
     send: (data: object) => Promise<void>;
     warn: (...args: unknown[]) => void;
 }): Promise<void> {
-    let blocks: any[] = Array.isArray(params.blocks) ? params.blocks : [];
+    let blocks: any[] = Array.isArray(params.blocks) ? ensureBlockIds(params.blocks) : [];
     let blocksModified = false;
     let furSummary: { deletedCount: number; total: number; details: string[] } | null = null;
     const sessionOutputs = createAgentSessionOutputs();
@@ -83,7 +84,8 @@ export async function runChatAgent(params: {
         attachmentIds: runtime.editorMessages.flatMap(message => message.attachments?.map(attachment => attachment.id) ?? []),
         bodyApiKey: params.bodyApiKey,
         getBlocks: () => blocks,
-        setBlocks: next => { blocks = next; },
+        // Blocks created by a tool (insertions, templates, generated charts) get an id right away.
+        setBlocks: next => { blocks = ensureBlockIds(next); },
         markModified: () => { blocksModified = true; },
         setFurSummary: summary => { furSummary = summary; },
         sessionOutputs,

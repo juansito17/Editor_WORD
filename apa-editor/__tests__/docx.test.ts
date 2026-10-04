@@ -523,7 +523,9 @@ describe('docxGenerator', () => {
         const contentTypesXml = await zip.file('[Content_Types].xml')!.async('string');
         const relsXml = await zip.file('word/_rels/document.xml.rels')!.async('string');
 
-        expect(embeddedState).toEqual({ blocks, comments });
+        // The blocks and comments are stored verbatim; the text fingerprint lets the importer tell that
+        // the file was edited in Word afterwards.
+        expect(embeddedState).toEqual({ blocks, comments, textFingerprint: expect.stringMatching(/^[0-9a-f]{32}$/) });
         expect(contentTypesXml).toContain('/customXml/itemProps2.xml');
         expect(relsXml).toContain('Target="../customXml/item2.xml"');
     });
@@ -1472,7 +1474,7 @@ describe('docxGenerator', () => {
 
         expect(documentXml).toContain('Matriz de requisitos');
         expect(documentXml).toContain('RF-01 | high');
-        expect(embeddedState).toEqual({ blocks, comments: [] });
+        expect(embeddedState).toEqual({ blocks, comments: [], textFingerprint: expect.stringMatching(/^[0-9a-f]{32}$/) });
     });
 
     it('exports arbitrary model-defined metadata as readable Word content', async () => {

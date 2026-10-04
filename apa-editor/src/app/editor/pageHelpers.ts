@@ -166,6 +166,7 @@ export function generateId(): string {
 }
 
 export { parsePipeTableRows } from '@/lib/pipeTable';
+import { splitTablePresentation } from '@/lib/tableModel';
 
 export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
 
@@ -340,12 +341,19 @@ export function paginateBlocksWithHeights(
       const firstH = availableHeight;
       const secondH = Math.max(50, tableTotalH - spaceForData + overhead * 0.5);
 
+      // Merges and per-cell styles are anchored to row numbers: the second part repeats the header
+      // and continues with the remaining rows, so its decorations move with them.
+      const [firstMetadata, secondMetadata] = splitTablePresentation(
+        block.metadata,
+        Number(block.metadata?.presentation?.table?.headerRows) >= 1 ? Number(block.metadata.presentation.table.headerRows) : 1,
+        rowsWeCanFit,
+      );
       const first = {
         ...block,
         text: firstPartLines.join('\n'),
         _globalIdx: originalIdx,
         _splitHeight: firstH,
-        metadata: { ...block.metadata, note: undefined },
+        metadata: { ...firstMetadata, note: undefined },
       };
       const second = {
         ...block,
@@ -353,7 +361,7 @@ export function paginateBlocksWithHeights(
         _globalIdx: originalIdx,
         _splitHeight: secondH,
         _isContinuation: true,
-        metadata: { ...block.metadata, title: undefined },
+        metadata: { ...secondMetadata, title: undefined },
       };
       return [first, second];
     }

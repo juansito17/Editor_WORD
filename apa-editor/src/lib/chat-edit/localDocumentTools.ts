@@ -1,7 +1,8 @@
 import { extractBlockTextForSearch } from '@/lib/document-ops/applyOps';
-import { describeDocumentPageMetrics, estimateDocumentPageMetrics, getDocumentPageGeometry } from '@/lib/documentPageMetrics';
+import { describeDocumentPageMetrics, estimateDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
 import { getDocumentFormatProfile } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { formatBlockHandle } from '@/lib/blockIds';
 
 type ToolCallLike = {
     args: Record<string, unknown>;
@@ -9,10 +10,16 @@ type ToolCallLike = {
 
 type SanitizeBlocksForAI = (blocks: any[]) => any[];
 
-function extractDeepBlockText(obj: any): string {
+function extractDeepBlockText(obj: any, isBlockLevel = true): string {
     if (typeof obj === 'string') return obj;
-    if (Array.isArray(obj)) return obj.map(extractDeepBlockText).join(' ');
-    if (obj && typeof obj === 'object') return Object.values(obj).map(extractDeepBlockText).join(' ');
+    if (Array.isArray(obj)) return obj.map(item => extractDeepBlockText(item, isBlockLevel)).join(' ');
+    if (obj && typeof obj === 'object') {
+        // The block id is an address, not content.
+        return Object.entries(obj)
+            .filter(([key]) => !(isBlockLevel && key === 'id'))
+            .map(([, nested]) => extractDeepBlockText(nested, false))
+            .join(' ');
+    }
     return '';
 }
 
@@ -57,7 +64,8 @@ export function runGrepSearchTool(call: ToolCallLike, blocks: any[]): string {
                 previewParts.push(metaFields.join(', '));
             }
             const preview = previewParts.join(' | ') || (textToSearch.length > 0 ? textToSearch.slice(0, 150) : metadataToSearch.slice(0, 150));
-            hits.push(`[Índice: ${i}] (${b.type}) -> ${preview}`);
+            const handle = formatBlockHandle(b);
+            hits.push(`[Índice: ${i}]${handle ? ` ${handle}` : ''} (${b.type}) -> ${preview}`);
 
             if (hits.length >= 50) {
                 hits.push('...[Límite de 50 coincidencias alcanzado, refina tu regex si no encuentras lo que buscas]...');
@@ -69,7 +77,7 @@ export function runGrepSearchTool(call: ToolCallLike, blocks: any[]): string {
     if (hits.length === 0) {
         return `No se encontraron coincidencias para la expresión regular "${regexStr}".`;
     }
-    return `RESULTADOS DE GREP_SEARCH (${hits.length} bloques):\n${hits.join('\n')}\n\n-> INSTRUCCIÓN: Copia LITERALMENTE el texto mostrado arriba como "search" en tus operaciones patch_text o replace_text. Si el texto mostrado esta truncado (termina en "...") o necesitas el JSON completo del bloque, USA read_blocks con ese indice ANTES de generar operaciones. NUNCA construyas el search de memoria.`;
+    return `RESULTADOS DE GREP_SEARCH (${hits.length} bloques):\n${hits.join('\n')}\n\n-> INSTRUCCIÓN: Para editar un bloque usa su id (#...) en las operaciones ("id"/"afterId"), que no cambia aunque se inserten o borren bloques. Si usas patch_text o replace_text, copia LITERALMENTE el texto mostrado arriba como "search". Si el texto mostrado esta truncado (termina en "...") o necesitas el JSON completo del bloque, USA read_blocks con ese indice ANTES de generar operaciones. NUNCA construyas el search de memoria.`;
 }
 
 export function runSearchDocumentTool(
@@ -112,9 +120,10 @@ export function runSearchDocumentTool(
         const marker = isMatch ? '>>>' : '   ';
         const alwaysFullJson = isMatch && (b.type === 'Table' || b.type === 'ListItem');
         if ((fullJson || alwaysFullJson) && isMatch) {
-            return `${marker} [${i}] ${JSON.stringify(sanitizeBlockSrcsForAI([{ ...b, _index: i }])[0])}`;
+            return `${marker} [${i}] ${JSON.stringify(sanitizeBlockSrcsForAI([{ ...b, _index: i }])[0])}`; // incluye "id"
         }
-        return `${marker} [${i}] ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 200)}`;
+        const handle = formatBlockHandle(b);
+        return `${marker} [${i}]${handle ? ` ${handle}` : ''} ${b.type} | ${String(b.text ?? b?.metadata?.title ?? '').slice(0, 200)}`;
     });
 
     return `RESULTADOS search_document (${matchIndices.length} coincidencias, ${sortedIndices.length} bloques mostrados con context_radius=${radius}):\n${lines.join('\n')}\n\nCOINCIDENCIAS en índices: [${matchIndices.join(', ')}]`;
@@ -163,7 +172,7 @@ export function runGetDocumentStatsTool(blocks: any[], documentFormat?: unknown)
 
     const referenceCount = blocks.filter(isReferenceSemanticBlock).length;
     const paragraphCount = typeCounts.get('Paragraph') ?? 0;
-    const pageMetrics = estimateDocumentPageMetrics(blocks, getDocumentPageGeometry(documentFormat));
+    const pageMetrics = estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat));
     const calibrationLabel = getDocumentFormatProfile(documentFormat).family === 'srs' ? 'IEEE 830' : 'APA';
     const typeBreakdown = [...typeCounts.entries()]
         .sort((a, b) => b[1] - a[1])

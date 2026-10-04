@@ -1,4 +1,6 @@
 import { LETTER_PAGE_GEOMETRY, getDocumentFormatProfile, type PageGeometry } from './documentFormat';
+import { resolveDocumentPresentation } from './modelPresentation';
+import { applyPageLayoutOverride, resolvePageLayoutOverride } from './pageLayout';
 import { isReferenceSemanticBlock } from './semanticBlockType';
 
 export const APA_PAGE_CONTENT_HEIGHT = LETTER_PAGE_GEOMETRY.contentHeightPx;
@@ -118,9 +120,21 @@ export function formatDocumentPageMetrics(metrics: DocumentPageMetrics, calibrat
 export function describeDocumentPageMetrics(blocks: any[] | null | undefined, documentFormat?: unknown): string {
     const profile = getDocumentFormatProfile(documentFormat);
     return formatDocumentPageMetrics(
-        estimateDocumentPageMetrics(blocks, profile.page),
+        estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat)),
         profile.family === 'srs' ? profile.shortLabel : 'APA',
     );
+}
+
+/**
+ * Page the document actually uses: the format's own, unless the document declares its own
+ * margins, paper size or orientation (read by the Canvas and by Word as well). The SRS keeps
+ * its template page.
+ */
+export function resolveDocumentPageGeometry(blocks: any[] | null | undefined, documentFormat?: unknown): PageGeometry {
+    const profile = getDocumentFormatProfile(documentFormat);
+    if (profile.family === 'srs' || !Array.isArray(blocks) || blocks.length === 0) return profile.page;
+    const context = resolveDocumentPresentation(blocks);
+    return applyPageLayoutOverride(profile.page, resolvePageLayoutOverride(context.layout, context.word));
 }
 
 export function getDocumentPageGeometry(documentFormat?: unknown): PageGeometry {

@@ -11,6 +11,7 @@ import {
 import type { ApaPaperType } from '@/lib/citationStyle';
 import { getDocumentFormatProfile, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
 import { resolveDocumentPresentation, resolveImageAlternativeText } from '@/lib/modelPresentation';
+import { applyPageLayoutOverride, hasPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLayout';
 import { SrsPageFooter, SrsPageHeader } from './SrsPageChrome';
 
 /** The SRS header band (logo + title) is taller than the top margin; Word pushes the body down by the same amount. */
@@ -89,9 +90,13 @@ export function DocumentPages({
     normalizeDocumentFormat(format, citationStyleLabel.toLowerCase() === 'ieee' ? 'ieee' : 'apa7'),
   );
   const isSrs = formatProfile.family === 'srs';
-  const geometry = formatProfile.page;
-  const paginationOptions = getPaginationOptions(formatProfile.id);
   const documentPresentation = resolveDocumentPresentation(result?.blocks ?? []);
+  // The SRS keeps its template page; the other formats follow the page setup the document declares
+  // (margins, paper size, orientation), the same values the Word export reads.
+  const pageOverride = resolvePageLayoutOverride(documentPresentation.layout, documentPresentation.word);
+  const customPage = !isSrs && hasPageLayoutOverride(pageOverride);
+  const geometry = customPage ? applyPageLayoutOverride(formatProfile.page, pageOverride) : formatProfile.page;
+  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry };
   const documentLanguage = documentPresentation.locale || undefined;
   const declaredColumns = Number(documentPresentation.layout.columns ?? documentPresentation.word.columns);
   const columnCount = Number.isSafeInteger(declaredColumns) && declaredColumns >= 1 && declaredColumns <= 4
@@ -107,9 +112,11 @@ export function DocumentPages({
     : 1;
   // The SRS page margins come from the template (A4, 3 cm / 2.5 cm); the other
   // formats keep the declared or default one-inch margin.
+  const pageMargins = pageOverride.margins ?? { top: marginInches, right: marginInches, bottom: marginInches, left: marginInches };
   const pagePadding = isSrs
     ? `${geometry.marginPx.top + SRS_HEADER_ALLOWANCE_PX}px ${geometry.marginPx.right}px ${geometry.marginPx.bottom}px ${geometry.marginPx.left}px`
-    : `${marginInches}in`;
+    : `${pageMargins.top}in ${pageMargins.right}in ${pageMargins.bottom}in ${pageMargins.left}in`;
+  const customPageWidth = `${geometry.widthPx}px`;
   const declaredFontSize = Number(documentPresentation.typography.fontSizePt ?? documentPresentation.word.fontSizePt);
   const fontSizePt = Number.isFinite(declaredFontSize) && declaredFontSize >= 6 && declaredFontSize <= 72
     ? declaredFontSize
@@ -220,23 +227,30 @@ export function DocumentPages({
         <div
           key={pageIndex}
           className={`grid w-full items-start gap-8 animate-in fade-in duration-500 max-xl:grid-cols-1 ${
-            comments.length > 0
-              ? (isSrs ? 'max-w-[1158px] grid-cols-[minmax(0,794px)_minmax(0,320px)]' : 'max-w-[1180px] grid-cols-[minmax(0,816px)_minmax(0,320px)]')
-              : (isSrs ? 'max-w-[794px] grid-cols-1 justify-items-center' : 'max-w-204 grid-cols-1 justify-items-center')
+            customPage
+              ? (comments.length > 0 ? '' : 'grid-cols-1 justify-items-center')
+              : comments.length > 0
+                ? (isSrs ? 'max-w-[1158px] grid-cols-[minmax(0,794px)_minmax(0,320px)]' : 'max-w-[1180px] grid-cols-[minmax(0,816px)_minmax(0,320px)]')
+                : (isSrs ? 'max-w-[794px] grid-cols-1 justify-items-center' : 'max-w-204 grid-cols-1 justify-items-center')
           }`}
+          style={customPage
+            ? (comments.length > 0
+              ? { maxWidth: `${geometry.widthPx + 320 + 32}px`, gridTemplateColumns: `minmax(0, ${geometry.widthPx}px) minmax(0, 320px)` }
+              : { maxWidth: customPageWidth })
+            : undefined}
           data-testid={`document-page-${pageIndex + 1}`}
         >
           <div className="flex flex-col items-center gap-3">
             <div
-              className={`flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 ${isSrs ? '' : 'w-204'}`}
-              style={isSrs ? { width: `${geometry.widthPx}px` } : undefined}
+              className={`flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 ${isSrs || customPage ? '' : 'w-204'}`}
+              style={isSrs || customPage ? { width: `${geometry.widthPx}px` } : undefined}
             >
               <span>Página {pageIndex + 1}</span>
               <span>{geometry.sizeLabel} - {citationStyleLabel}</span>
             </div>
           <div
-            className={`relative shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)] ${isSrs ? '' : 'min-h-264 w-204'}`}
-            style={isSrs
+            className={`relative shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)] ${isSrs || customPage ? '' : 'min-h-264 w-204'}`}
+            style={isSrs || customPage
               ? { padding: pagePadding, width: `${geometry.widthPx}px`, minHeight: `${geometry.heightPx}px` }
               : { padding: pagePadding }}
             data-page-format={formatProfile.id}
@@ -277,7 +291,7 @@ export function DocumentPages({
                   style={{
                     position: 'absolute',
                     top: '0.35in',
-                    left: `${marginInches}in`,
+                    left: `${pageMargins.left}in`,
                     height: '0.48in',
                     width: 'auto',
                     objectFit: 'contain',
@@ -285,12 +299,30 @@ export function DocumentPages({
                 />
               )}
 
+            {!isSrs && typeof documentPresentation.footer.text === 'string' && documentPresentation.footer.text.trim() ? (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: '0.4in',
+                  left: `${pageMargins.left}in`,
+                  right: `${pageMargins.right}in`,
+                  textAlign: 'center',
+                  fontFamily,
+                  fontSize: `${fontSizePt}pt`,
+                  lineHeight: '1',
+                  color: '#000',
+                }}
+              >
+                {documentPresentation.footer.text.trim()}
+              </div>
+            ) : null}
+
             {!isSrs && runningHead && (
               <div
                 style={{
                   position: 'absolute',
                   top: '0.5in',
-                  left: `${marginInches}in`,
+                  left: `${pageMargins.left}in`,
                   fontFamily,
                   fontSize: `${fontSizePt}pt`,
                   lineHeight: '1',
@@ -306,7 +338,7 @@ export function DocumentPages({
               style={{
                 position: 'absolute',
                 top: '0.5in',
-                right: `${marginInches}in`,
+                right: `${pageMargins.right}in`,
                 fontFamily,
                 fontSize: `${fontSizePt}pt`,
                 lineHeight: '1',

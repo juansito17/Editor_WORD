@@ -1,4 +1,8 @@
-import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, HeightRule, ShadingType, TableLayoutType, ImageRun, HeadingLevel, VerticalAlign, TabStopType, CommentRangeStart, CommentRangeEnd, CommentReference } from 'docx';
+import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, HeightRule, ShadingType, TableLayoutType, ImageRun, HeadingLevel, VerticalAlign, TabStopType, CommentRangeStart, CommentRangeEnd, CommentReference, ExternalHyperlink, UnderlineType, Footer, LevelFormat } from 'docx';
+import { parseInlineMarks } from '@/lib/inlineMarks';
+import { LIST_BULLETS, MAX_LIST_LEVEL, isCustomListItem, resolveListMarkers, type ListMarker, type ListStyle } from '@/lib/listMarkers';
+import { getHeaderRowCount, resolveTableLayout, type CellAlign } from '@/lib/tableModel';
+import { resolvePageLayoutOverride, toDocxPageProperties } from '@/lib/pageLayout';
 import { parsePipeTableRows } from './pipeTable';
 import { getImageDimensions } from './imageDimensions';
 import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
@@ -527,6 +531,9 @@ function _parseMarkdownRuns(
  * Detecta citas APA en paréntesis — ej. (García, 2023) — y las convierte en
  * campos CITATION de Word que el gestor de fuentes puede reconocer.
  */
+/** A run, a Word field (citation) or a hyperlink: everything a paragraph can hold inline. */
+type InlineRun = TextRun | SimpleField | ExternalHyperlink;
+
 type ExplicitCitationMatch = {
     start: number;
     end: number;
@@ -588,12 +595,12 @@ function renderExplicitCitationRuns(
     citationPresentation: CitationPresentationResolution,
     sourceTagMap: Map<string, string>,
     citationLcid: string,
-    renderLiteral: (literal: string) => TextRun[],
-): (TextRun | SimpleField)[] {
+    renderLiteral: (literal: string) => InlineRun[],
+): InlineRun[] {
     const matches = resolveExplicitCitationMatches(text, citationPresentation, sourceTagMap);
     if (matches.length === 0) return renderLiteral(text);
 
-    const runs: (TextRun | SimpleField)[] = [];
+    const runs: InlineRun[] = [];
     let last = 0;
     for (const match of matches) {
         if (match.start > last) runs.push(...renderLiteral(text.slice(last, match.start)));
@@ -611,7 +618,7 @@ function parseCitationRuns(
     citationLcid = '',
     citationPresentation?: CitationPresentationResolution,
     sourceTagMap: Map<string, string> = new Map(),
-): (TextRun | SimpleField)[] {
+): InlineRun[] {
     // A Word citation field is a semantic transformation.  It is therefore
     // created only from the model-authored citation contract.  Visible text
     // that merely resembles an APA/IEEE citation remains literal.
@@ -829,26 +836,53 @@ function parseCitationRuns(
  * on each segment with the appropriate runProps. Handles inline variable formatting
  * that the AI generates for paragraph text (e.g. *N*, **v**).
  */
+const LINK_COLOR = '0563C1';
+
+/** Lets Word break a long visible URL at its separators without altering the link target. */
+function withUrlBreakOpportunities(url: string): string {
+    return url.replace(/(https?:\/\/)|([/\-_?&=#.])/g, (match, scheme) => (scheme ? match : `\u200B${match}`));
+}
+
+const DEFAULT_HIGHLIGHT_FILL = 'FFFF00';
+
+/**
+ * Renders a text fragment with the shared inline grammar (see inlineMarks.ts),
+ * so Word shows exactly the marks the Canvas shows.
+ */
 function parseMarkdownLiteralRuns(
     text: string,
     baseRunProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string },
-): TextRun[] {
-    const result: TextRun[] = [];
-    const regex = /\*\*([^*]+)\*\*|\*([^*\n]+)\*|\^([^^]+)\^/g;
-    let last = 0;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
-        if (match.index > last) result.push(new TextRun({ text: text.slice(last, match.index), ...baseRunProps }));
-        if (match[1] !== undefined) {
-            result.push(new TextRun({ text: match[1], ...baseRunProps, bold: true }));
-        } else if (match[2] !== undefined) {
-            result.push(new TextRun({ text: match[2], ...baseRunProps, italics: true }));
-        } else if (match[3] !== undefined) {
-            result.push(new TextRun({ text: match[3], ...baseRunProps, superScript: true }));
+): InlineRun[] {
+    const result: InlineRun[] = [];
+    for (const segment of parseInlineMarks(text)) {
+        const runProps = {
+            ...baseRunProps,
+            ...(segment.bold ? { bold: true } : {}),
+            ...(segment.italic ? { italics: true } : {}),
+            ...(segment.underline ? { underline: { type: UnderlineType.SINGLE } } : {}),
+            ...(segment.strike ? { strike: true } : {}),
+            ...(segment.superscript ? { superScript: true } : {}),
+            ...(segment.subscript ? { subScript: true } : {}),
+            ...(segment.color ? { color: segment.color } : {}),
+            ...(segment.highlight
+                ? { shading: { type: ShadingType.CLEAR, fill: segment.highlight === true ? DEFAULT_HIGHLIGHT_FILL : segment.highlight, color: 'auto' } }
+                : {}),
+        };
+        if (segment.href) {
+            result.push(new ExternalHyperlink({
+                // Reference URLs carry zero-width break opportunities in the visible text, never in the target.
+                link: segment.href.replace(/​/g, ''),
+                children: [new TextRun({
+                    text: segment.text === segment.href ? withUrlBreakOpportunities(segment.text) : segment.text,
+                    ...runProps,
+                    color: segment.color ?? LINK_COLOR,
+                    underline: { type: UnderlineType.SINGLE },
+                })],
+            }));
+        } else {
+            result.push(new TextRun({ text: segment.text, ...runProps }));
         }
-        last = match.index + match[0].length;
     }
-    if (last < text.length) result.push(new TextRun({ text: text.slice(last), ...baseRunProps }));
     return result.length > 0 ? result : [new TextRun({ text, ...baseRunProps })];
 }
 
@@ -859,7 +893,7 @@ function parseMarkdownAndCitationRuns(
     citationLcid = '',
     citationPresentation?: CitationPresentationResolution,
     sourceTagMap: Map<string, string> = new Map(),
-): (TextRun | SimpleField)[] {
+): InlineRun[] {
     if (!citationPresentation?.declared) return parseMarkdownLiteralRuns(text, baseRunProps);
     const explicitRuns = renderExplicitCitationRuns(
         text,
@@ -898,6 +932,47 @@ function parseMarkdownAndCitationRuns(
     }
     return result.length > 0 ? result : [new TextRun({ text, ...baseRunProps })];
 }
+
+const LIST_LEVEL_FORMATS: Record<ListStyle, (typeof LevelFormat)[keyof typeof LevelFormat]> = {
+    bullet: LevelFormat.BULLET,
+    decimal: LevelFormat.DECIMAL,
+    'lower-alpha': LevelFormat.LOWER_LETTER,
+    'upper-alpha': LevelFormat.UPPER_LETTER,
+    'lower-roman': LevelFormat.LOWER_ROMAN,
+    'upper-roman': LevelFormat.UPPER_ROMAN,
+};
+
+/**
+ * Native Word numbering for the lists of an APA / IEEE document: one definition per list style (and
+ * custom first number), nine levels each, hanging 0.5 in deeper per level. Word then owns the numbers,
+ * the user keeps editing the list in Word, and re-importing the file recovers it as a list.
+ */
+function buildListNumberingConfig(markers: Map<number, ListMarker>, font: string, size: number) {
+    const samples = new Map<string, ListMarker>();
+    for (const marker of markers.values()) {
+        if (!samples.has(marker.reference)) samples.set(marker.reference, marker);
+    }
+    if (samples.size === 0) return undefined;
+    return {
+        config: [...samples.entries()].map(([reference, sample]) => ({
+            reference,
+            levels: Array.from({ length: MAX_LIST_LEVEL + 1 }, (_, level) => ({
+                level,
+                format: LIST_LEVEL_FORMATS[sample.style],
+                text: sample.style === 'bullet' ? LIST_BULLETS[level % LIST_BULLETS.length] : `%${level + 1}.`,
+                alignment: AlignmentType.LEFT,
+                start: sample.start,
+                style: {
+                    paragraph: { indent: { left: 720 * (level + 1), hanging: 720 } },
+                    run: { font, size },
+                },
+            })),
+        })),
+    };
+}
+
+/** Text width of a Letter page with 1 in margins (APA / IEEE tables). */
+const APA_TABLE_TEXT_WIDTH_TWIPS = 9360;
 
 function buildTableBlock(
     block: any,
@@ -942,37 +1017,74 @@ function buildTableBlock(
         return filled.filter(v => isNumericPattern.test(v)).length / filled.length >= 0.5;
     });
 
-    const elementRows = rows.map((rowCells: string[], rowIndex: number) => {
-        const isHeader = rowIndex === 0;
+    const layout = resolveTableLayout(block, rows)!;
+    const headerRowCount = getHeaderRowCount(layout);
+    const lineBorder = { style: BorderStyle.SINGLE, size: 1, color: "000000" };
+    const noBorder = { style: BorderStyle.NONE };
+    const alignmentOf: Record<CellAlign, (typeof AlignmentType)[keyof typeof AlignmentType]> = {
+        left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT,
+    };
+    // Declared relative widths become fixed column widths over the text width (Letter, 1 in margins).
+    const columnWidthsTwips = layout.widths.length === layout.columnCount
+        ? (() => {
+            const total = layout.widths.reduce((sum, width) => sum + width, 0);
+            const scaled = layout.widths.map(width => Math.round((APA_TABLE_TEXT_WIDTH_TWIPS * width) / total));
+            scaled[scaled.length - 1] += APA_TABLE_TEXT_WIDTH_TWIPS - scaled.reduce((sum, width) => sum + width, 0);
+            return scaled;
+        })()
+        : undefined;
+
+    const elementRows = layout.rows.map((rowCells, rowIndex: number) => {
+        const isHeaderRow = rowIndex < headerRowCount;
         return new TableRow({
-                tableHeader: isHeader,
-                children: rowCells.map((cell: string, cellIndex: number) => {
-                    const alignment = isNumericCol[cellIndex]
-                        ? AlignmentType.RIGHT
-                        : cellIndex === 0 ? AlignmentType.LEFT : AlignmentType.CENTER;
-                    return new TableCell({
-                        children: [
-                            new Paragraph({
-                                children: parseMarkdownAndCitationRuns(cell, tagMap, { font: profile.font, size: runSize, bold: isHeader }, citationLcid, citationPresentation, sourceTagMap),
-                                alignment,
-                                spacing: paragraphSpacing,
-                            })
-                        ],
-                        margins: { top: 60, bottom: 60, left: 90, right: 90 },
-                        verticalAlign: VerticalAlign.TOP,
-                        borders: isHeader
-                            ? { top: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
-                            : rowIndex === rows.length - 1
-                                ? { bottom: { style: BorderStyle.SINGLE, size: 1, color: "000000" }, top: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } }
-                                : { top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, left: { style: BorderStyle.NONE }, right: { style: BorderStyle.NONE } },
-                    });
-                })
-            });
+            tableHeader: isHeaderRow,
+            children: rowCells.map(cell => {
+                const isHeader = cell.row < headerRowCount;
+                const lastRow = cell.row + cell.rowSpan - 1;
+                const defaultAlignment = isNumericCol[cell.col]
+                    ? AlignmentType.RIGHT
+                    : cell.col === 0 ? AlignmentType.LEFT : AlignmentType.CENTER;
+                const closesHeader = isHeader && lastRow === headerRowCount - 1;
+                const closesTable = !isHeader && lastRow === layout.rowCount - 1;
+                const widthTwips = columnWidthsTwips
+                    ? columnWidthsTwips.slice(cell.col, cell.col + cell.colSpan).reduce((sum, width) => sum + width, 0)
+                    : undefined;
+                return new TableCell({
+                    children: [
+                        new Paragraph({
+                            children: parseMarkdownAndCitationRuns(cell.text, tagMap, {
+                                font: profile.font,
+                                size: runSize,
+                                bold: isHeader || cell.bold === true,
+                                ...(cell.italic ? { italics: true } : {}),
+                                ...(cell.color ? { color: cell.color } : {}),
+                            }, citationLcid, citationPresentation, sourceTagMap),
+                            alignment: cell.align ? alignmentOf[cell.align] : defaultAlignment,
+                            spacing: paragraphSpacing,
+                        })
+                    ],
+                    ...(cell.colSpan > 1 ? { columnSpan: cell.colSpan } : {}),
+                    ...(cell.rowSpan > 1 ? { rowSpan: cell.rowSpan } : {}),
+                    ...(widthTwips ? { width: { size: widthTwips, type: WidthType.DXA } } : {}),
+                    ...(cell.fill ? { shading: { type: ShadingType.CLEAR, fill: cell.fill, color: 'auto' } } : {}),
+                    margins: { top: 60, bottom: 60, left: 90, right: 90 },
+                    verticalAlign: VerticalAlign.TOP,
+                    borders: {
+                        top: cell.row === 0 && isHeader ? lineBorder : noBorder,
+                        bottom: closesHeader || closesTable ? lineBorder : noBorder,
+                        left: noBorder,
+                        right: noBorder,
+                    },
+                });
+            }),
+        });
     });
 
     const docxTable = new Table({
         rows: elementRows,
-        width: { size: 100, type: WidthType.PERCENTAGE },
+        ...(columnWidthsTwips
+            ? { width: { size: APA_TABLE_TEXT_WIDTH_TWIPS, type: WidthType.DXA }, columnWidths: columnWidthsTwips, layout: TableLayoutType.FIXED }
+            : { width: { size: 100, type: WidthType.PERCENTAGE } }),
         borders: {
             top: { style: BorderStyle.NONE },
             bottom: { style: BorderStyle.NONE },
@@ -1077,31 +1189,38 @@ function buildSrsTableBlock(
 
     const gridBorder = { style: BorderStyle.SINGLE, size: 4, color: srsWordColor(SRS_PALETTE.gridBorder) };
     const alignments = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT } as const;
-    const runsFor = (cell: string, bold: boolean) => cell
+    const runsFor = (cell: string, bold: boolean, style?: { italic?: boolean; color?: string }) => cell
         .split(/([\u2610\u2611\u2612])/)
         .filter(piece => piece !== '')
         .flatMap(piece => /^[\u2610\u2611\u2612]$/.test(piece)
             ? [new TextRun({ text: piece, font: SRS_SYMBOL_FONT_FAMILY, size, bold })]
-            : parseMarkdownAndCitationRuns(piece, tagMap, { font, size, bold, color: '000000' }, citationLcid, citationPresentation, sourceTagMap));
+            : parseMarkdownAndCitationRuns(piece, tagMap, { font, size, bold, ...(style?.italic ? { italics: true } : {}), color: style?.color ?? '000000' }, citationLcid, citationPresentation, sourceTagMap));
 
-    const tableRows = rows.map((cells: string[], rowIndex: number) => {
-        const isHeaderRow = options.header === 'row' && rowIndex === 0;
+    const layout = resolveTableLayout(block, rows)!;
+    const headerRowTotal = options.header === 'row' ? Math.max(1, layout.headerRows ?? 1) : 0;
+    const tableRows = layout.rows.map((cells, rowIndex: number) => {
+        const isHeaderRow = rowIndex < headerRowTotal;
         const rowHeight = options.rowHeightsPt[rowIndex];
         return new TableRow({
             tableHeader: isHeaderRow,
             cantSplit: true,
             ...(rowHeight ? { height: { value: Math.round(rowHeight * 20), rule: HeightRule.ATLEAST } } : {}),
-            children: cells.map((cell: string, columnIndex: number) => {
-                const isLabelCell = options.header === 'column' && columnIndex === 0;
-                const fill = isHeaderRow ? srsWordColor(SRS_PALETTE.headerShade) : isLabelCell ? srsWordColor(SRS_PALETTE.labelShade) : undefined;
+            children: cells.map(cell => {
+                const isLabelCell = options.header === 'column' && cell.col === 0;
+                const inHeader = cell.row < headerRowTotal;
+                const fill = cell.fill
+                    ?? (inHeader ? srsWordColor(SRS_PALETTE.headerShade) : isLabelCell ? srsWordColor(SRS_PALETTE.labelShade) : undefined);
+                const spanWidth = columnWidths.slice(cell.col, cell.col + cell.colSpan).reduce((sum, width) => sum + width, 0);
                 return new TableCell({
-                    width: { size: columnWidths[columnIndex], type: WidthType.DXA },
+                    width: { size: spanWidth, type: WidthType.DXA },
                     margins: { top: 60, bottom: 60, left: 100, right: 100 },
                     verticalAlign: VerticalAlign.TOP,
+                    ...(cell.colSpan > 1 ? { columnSpan: cell.colSpan } : {}),
+                    ...(cell.rowSpan > 1 ? { rowSpan: cell.rowSpan } : {}),
                     ...(fill ? { shading: { type: ShadingType.CLEAR, fill, color: 'auto' } } : {}),
                     children: [new Paragraph({
-                        children: runsFor(cell, isHeaderRow || isLabelCell),
-                        alignment: alignments[options.align[columnIndex] ?? 'left'],
+                        children: runsFor(cell.text, cell.bold ?? (inHeader || isLabelCell), cell),
+                        alignment: alignments[cell.align ?? options.align[cell.col] ?? 'left'],
                         spacing: profile.table.spacing,
                     })],
                 });
@@ -1661,6 +1780,8 @@ export async function generateDocxBuffer(
     const documentBlocks = blocks
         .map((block: any, index: number) => ({ ...block, __originalIndex: index }))
         .filter((block: any) => block.type !== 'HeaderImage');
+    // Bullet / number / nesting of every list item, computed once for the whole document.
+    const listMarkers = resolveListMarkers(documentBlocks);
 
     // Build comment structures for Word export
     // Map: original block index → list of comment IDs (0-based sequential for Word)
@@ -1792,7 +1913,12 @@ export async function generateDocxBuffer(
     })() : null;
 
     const doc = new Document({
-        ...(srsDocxConfig ? { numbering: srsDocxConfig.numbering } : {}),
+        ...(srsDocxConfig
+            ? { numbering: srsDocxConfig.numbering }
+            : (() => {
+                const numbering = buildListNumberingConfig(listMarkers, baseFont, bodyRunSize);
+                return numbering ? { numbering } : {};
+            })()),
         ...(wordCommentDefs.length > 0 ? {
             comments: {
                 children: wordCommentDefs.map(cd => ({
@@ -2039,18 +2165,34 @@ export async function generateDocxBuffer(
 
                 return headers;
             })(),
-            ...(srsDocxConfig?.footers ? { footers: srsDocxConfig.footers } : {}),
-            properties: srsDocxConfig ? srsDocxConfig.properties : {
-                titlePage: headerImageBlock?.metadata?.excludeFirstPage === true,
-                page: {
-                    margin: {
-                        top: '1in',
-                        right: '1in',
-                        bottom: '1in',
-                        left: '1in',
+            ...(srsDocxConfig?.footers
+                ? { footers: srsDocxConfig.footers }
+                // APA / IEEE: a footer exists only when the document declares its text (documentPresentation.footer.text).
+                : typeof presentationContext.footer.text === 'string' && presentationContext.footer.text.trim()
+                    ? {
+                        footers: {
+                            default: new Footer({
+                                children: [new Paragraph({
+                                    alignment: AlignmentType.CENTER,
+                                    spacing: { before: 0, after: 0 },
+                                    children: parseMarkdownLiteralRuns(presentationContext.footer.text.trim(), { font: baseFont, size: bodyRunSize, color: '000000' }),
+                                })],
+                            }),
+                        },
+                    }
+                    : {}),
+            properties: srsDocxConfig ? srsDocxConfig.properties : (() => {
+                // Page setup declared in the document wins; otherwise the format's own (1 in margins).
+                const declaredPage = toDocxPageProperties(resolvePageLayoutOverride(presentationContext.layout, presentationContext.word));
+                return {
+                    titlePage: headerImageBlock?.metadata?.excludeFirstPage === true,
+                    page: {
+                        margin: { top: '1in', right: '1in', bottom: '1in', left: '1in' },
+                        ...(declaredPage.margin ? { margin: declaredPage.margin } : {}),
+                        ...(declaredPage.size ? { size: declaredPage.size } : {}),
                     },
-                },
-            },
+                };
+            })(),
             children: documentBlocks.flatMap((block: any, index: number) => {
                 // A block type is an explicit semantic decision.  Do not turn
                 // paragraph punctuation into a table behind the model's back.
@@ -2249,9 +2391,9 @@ export async function generateDocxBuffer(
                 // Para headings: limpiar marcadores markdown redundantes (**) que pueden
                 // quedar al importar desde Word cuando el texto tenía formato bold explícito.
                 const HEADING_TYPES_SET = new Set(['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading']);
+                // (URLs get their zero-width break opportunities when the inline link is rendered.)
                 const text = isReference
-                    ? rawText.replace(/(https?:\/\/[^\s]+)/g, (url: string) =>
-                        url.replace(/([/\-_?&=#.])/g, '\u200B$1'))
+                    ? rawText
                     : HEADING_TYPES_SET.has(effectiveBlock.type)
                         ? rawText.replace(/\*\*/g, '').replace(/(?<!\*)\*(?!\*)/g, '').trim()
                         : rawText;
@@ -2271,10 +2413,15 @@ export async function generateDocxBuffer(
                     && !NO_CITATIONS_TYPES.has(effectiveBlock.type);
                 const textRun = new TextRun({ text, ...baseRunProps });
 
+                // Inline marks (bold, italic, underline, links…) apply to every textual block, with or
+                // without a declared citation contract: the Canvas always renders them, so Word must too.
+                // Model-defined blocks carry serialized metadata and stay literal.
                 const paragraphOptions: any = {
                     children: hasCitations
                             ? parseMarkdownAndCitationRuns(text, tagMap, baseRunProps, wordCitationLcid, citationPresentation, sourceTagMap)
-                            : [textRun],
+                            : isModelDefinedBlock
+                                ? [textRun]
+                                : parseMarkdownLiteralRuns(text, baseRunProps),
                     spacing: bodySpacing,
                 };
 
@@ -2302,6 +2449,21 @@ export async function generateDocxBuffer(
                         } else {
                             paragraphOptions.indent = { left: layout.textAtTwips, hanging: layout.textAtTwips - layout.numberAtTwips };
                         }
+                    } else if (effectiveBlock.type === 'ListItem' && isCustomListItem(effectiveBlock)) {
+                        // Numbered or nested items: the marker is computed (shared with the Canvas) and
+                        // the item hangs from the section's body indent.
+                        const listInfo = listMarkers.get(index);
+                        const hanging = 360;
+                        const left = getSrsBodyIndentTwips(depth) + hanging * ((listInfo?.level ?? 0) + 1);
+                        paragraphOptions.indent = { left, hanging };
+                        paragraphOptions.tabStops = [{ type: TabStopType.LEFT, position: left }];
+                        paragraphOptions.keepLines = true;
+                        paragraphOptions.alignment = AlignmentType.LEFT;
+                        paragraphOptions.spacing = { ...bodySpacing, after: 40 };
+                        paragraphOptions.children = [
+                            new TextRun({ text: `${listInfo?.marker ?? '\u2022'}\t`, font: baseFont, size: bodyRunSize, color: '000000' }),
+                            ...srsRuns,
+                        ];
                     } else if (effectiveBlock.type === 'ListItem') {
                         paragraphOptions.numbering = { reference: SRS_BULLETS_NUMBERING_REFERENCE, level: Math.min(depth, 5) };
                         paragraphOptions.keepLines = true;
@@ -2420,7 +2582,7 @@ export async function generateDocxBuffer(
                                         ...(abstractLabel ? [new TextRun({ text: `${abstractLabel} `, font: baseFont, size: bodyRunSize, bold: true, color: '000000' })] : []),
                                         ...(citationPresentation.declared
                                             ? parseMarkdownAndCitationRuns(text, tagMap, { font: baseFont, size: bodyRunSize, color: '000000' }, wordCitationLcid, citationPresentation, sourceTagMap)
-                                            : [new TextRun({ text, font: baseFont, size: bodyRunSize, color: '000000' })]),
+                                            : parseMarkdownLiteralRuns(text, { font: baseFont, size: bodyRunSize, color: '000000' })),
                                     ],
                                     alignment: AlignmentType.JUSTIFIED,
                                     spacing: bodySpacing,
@@ -2456,16 +2618,17 @@ export async function generateDocxBuffer(
                             ...(keywordsParagraph ? [keywordsParagraph] : []),
                         ];
                     }
-                    case 'ListItem':
-                        paragraphOptions.indent = { left: 720, hanging: 720 }; // APA: bullet at margin, text at 0.5"
-                        paragraphOptions.tabStops = [{ type: TabStopType.LEFT, position: 720 }];
+                    case 'ListItem': {
+                        // A native Word list item: bullet at the margin, text at 0.5" (APA), deeper per level.
+                        // The numbering definition (see buildListNumberingConfig) owns marker and indentation.
+                        const listInfo = listMarkers.get(index);
+                        if (listInfo) {
+                            paragraphOptions.numbering = { reference: listInfo.reference, level: listInfo.level, instance: listInfo.instance };
+                        }
                         paragraphOptions.keepLines = true; // Keep each list item together (multi-line)
-                        // Prepend bullet character
-                        paragraphOptions.children = [
-                            new TextRun({ text: '\u2022\t', font: baseFont, size: bodyRunSize, color: '000000' }),
-                            ...parseMarkdownAndCitationRuns(text, tagMap, baseRunProps, wordCitationLcid, citationPresentation, sourceTagMap)
-                        ];
+                        paragraphOptions.children = parseMarkdownAndCitationRuns(text, tagMap, baseRunProps, wordCitationLcid, citationPresentation, sourceTagMap);
                         break;
+                    }
                     case 'Equation': {
                         // Collect equation data for OMML post-processing; emit a placeholder paragraph
                         const eqIdx = equationBlocks.length;

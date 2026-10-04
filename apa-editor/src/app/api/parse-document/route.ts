@@ -1,13 +1,10 @@
 import { NextResponse } from 'next/server';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
-import { hasEmbeddedEditorState, readEmbeddedEditorState } from '@/lib/docxEmbeddedState';
+import { isEmbeddedStateStale, readEmbeddedEditorState } from '@/lib/docxEmbeddedState';
+import { parseMammothHtmlToBlocks, repairMojibake, type ParsedBlock } from '@/lib/docxHtmlImport';
 
-type ParsedBlock = {
-    type: string;
-    text?: string;
-    metadata?: Record<string, unknown>;
-};
+export { repairMojibake };
 
 type ParsedComment = {
     id: string;
@@ -21,20 +18,6 @@ type ParsedComment = {
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : 'Failed to parse DOCX';
-}
-
-function countMojibakeSignals(text: string): number {
-    const matches = text.match(/(?:Ã.|Â.|â.|�)/g);
-    return matches ? matches.length : 0;
-}
-
-export function repairMojibake(text: string): string {
-    if (!text) return text;
-    const suspiciousScore = countMojibakeSignals(text);
-    if (suspiciousScore === 0) return text;
-
-    const repaired = Buffer.from(text, 'latin1').toString('utf8');
-    return countMojibakeSignals(repaired) < suspiciousScore ? repaired : text;
 }
 
 /**
@@ -51,142 +34,6 @@ export function normalizeMetadataStrings(metadata?: Record<string, unknown>): Re
             return [key, repairMojibake(value)];
         })
     );
-}
-
-function decodeHtmlEntities(text: string): string {
-    return repairMojibake(
-        text.replace(/&amp;/g, '&')
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
-            .replace(/&nbsp;/g, ' ')
-    );
-}
-
-function cleanContent(htmlContent: string): string {
-    let text = htmlContent;
-
-    // Convert bold: <strong> or <b>, with or without attributes, supporting newlines
-    text = text.replace(/<(?:strong|b)(?:\s[^>]*)?>([\s\S]*?)<\/(?:strong|b)>/gi, '**$1**');
-
-    // Convert italic: <em> or </em>, with or without attributes, supporting newlines
-    text = text.replace(/<(?:em|i)(?:\s[^>]*)?>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*');
-
-    // Strip other HTML tags
-    text = text.replace(/<[^>]+>/g, '');
-
-    // Decode HTML entities
-    text = decodeHtmlEntities(text);
-
-    return text.trim();
-}
-
-function createBlock(tag: string, content: string): ParsedBlock {
-    // Headings don't need markdown bold/italic markers — their type implies formatting
-    const isHeading = tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6';
-    const text = repairMojibake(isHeading ? content.replace(/\*\*/g, '').replace(/\*/g, '').trim() : content);
-    if (tag === 'h1') return { type: 'Heading1', text };
-    if (tag === 'h2') return { type: 'Heading2', text };
-    if (tag === 'h3') return { type: 'Heading3', text };
-    if (tag === 'h4') return { type: 'Heading4', text };
-    if (tag === 'h5' || tag === 'h6') return { type: 'Heading5', text };
-
-    const bulletRegex = /^[•\-–—*▪◦■∙°]\s*/;
-    if (tag === 'li') {
-        return { type: 'ListItem', text: text.replace(bulletRegex, '').trim() };
-    }
-    if (tag === 'p' && bulletRegex.test(text)) {
-        return { type: 'ListItem', text: text.replace(bulletRegex, '').trim() };
-    }
-
-    return { type: 'Paragraph', text };
-}
-
-function parseMammothHtmlToBlocks(html: string): ParsedBlock[] {
-    const blocks: ParsedBlock[] = [];
-    const regex = /<hr\s*\/?>|<(h[1-6]|p|li|table)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi;
-    let match;
-
-    while ((match = regex.exec(html)) !== null) {
-        if (match[0].toLowerCase().startsWith('<hr')) {
-            blocks.push({ type: 'PageBreak' });
-            continue;
-        }
-
-        const tag = match[1].toLowerCase();
-        let content = match[2] || '';
-
-        if (tag === 'table') {
-            const trRegex = /<tr(?:[^>]*)>([\s\S]*?)<\/tr>/gi;
-            const cellRegex = /<(td|th)(?:[^>]*)>([\s\S]*?)<\/\1>/gi;
-            let trMatch;
-            const rows: string[] = [];
-            while ((trMatch = trRegex.exec(content)) !== null) {
-                const rowContent = trMatch[1];
-                let cellMatch;
-                const cells: string[] = [];
-                while ((cellMatch = cellRegex.exec(rowContent)) !== null) {
-                    let cellText = cellMatch[2].replace(/<[^>]+>/g, '').trim();
-                    cellText = decodeHtmlEntities(cellText).replace(/\|/g, '\\|').replace(/\n/g, ' ');
-                    cells.push(cellText);
-                }
-                if (cells.length > 0) {
-                    rows.push(`| ${cells.join(' | ')} |`);
-                }
-            }
-            if (rows.length > 0) {
-                const headerRow = rows[0];
-                const colCount = headerRow.split('|').length - 2;
-                const separatorRow = `| ${Array(colCount > 0 ? colCount : 1).fill('---').join(' | ')} |`;
-                rows.splice(1, 0, separatorRow);
-                blocks.push({ type: 'Table', text: rows.join('\n') });
-            }
-            continue;
-        }
-
-        const hrRegex = /<hr\s*\/?>/i;
-        if (hrRegex.test(content)) {
-            const parts = content.split(hrRegex);
-            for (let i = 0; i < parts.length; i++) {
-                const partText = cleanContent(parts[i]);
-                if (partText) blocks.push(createBlock(tag, partText));
-                if (i < parts.length - 1) blocks.push({ type: 'PageBreak' });
-            }
-            continue;
-        }
-
-        // Detect embedded images before stripping HTML
-        const imgTagMatch = content.match(/<img\s[^>]*src="([^"]+)"[^>]*\/?>/i);
-        if (imgTagMatch?.[1]) {
-            const altMatch = content.match(/alt="([^"]*)"/i);
-            const altText = altMatch?.[1] ? decodeHtmlEntities(altMatch[1]).trim() : '';
-
-            // An alt text can describe an equation, a figure, or something else
-            // in any language. Preserve it as source data instead of making a
-            // language-dependent semantic decision during import. The model can
-            // later choose Equation/Figure presentation from this JSON.
-            const surroundingText = cleanContent(content.replace(/<img\s[^>]*\/?>/gi, ''));
-            blocks.push({
-                type: 'Figure',
-                text: '',
-                metadata: {
-                    src: imgTagMatch[1],
-                    ...(altText ? { altText } : {}),
-                },
-            });
-            // Text alongside an image is retained as ordinary document content,
-            // rather than being silently promoted to a localized caption.
-            if (surroundingText) blocks.push(createBlock(tag, surroundingText));
-            continue;
-        }
-
-        const cleanedText = cleanContent(content);
-        if (!cleanedText) continue;
-        blocks.push(createBlock(tag, cleanedText));
-    }
-
-    return blocks;
 }
 
 // ── Comment marker cleanup ────────────────────────────────────────────────────
@@ -271,7 +118,12 @@ export async function POST(req: Request) {
 
         // mode=detect: just check if embedded APA blocks exist, return early without full parse.
         if (mode === 'detect') {
-            return NextResponse.json({ hasEmbeddedBlocks: await hasEmbeddedEditorState(zip) });
+            const detected = await readEmbeddedEditorState(zip);
+            return NextResponse.json({
+                hasEmbeddedBlocks: detected !== null,
+                // true = the text was edited after this app exported the file (the embedded blocks are out of date)
+                ...(detected ? { embeddedStale: await isEmbeddedStateStale(zip, detected) ?? false } : {}),
+            });
         }
 
         // Fast-path: docx exported by this app contains original canvas blocks in customXml/item2.xml.
@@ -285,6 +137,7 @@ export async function POST(req: Request) {
                     text: rawText,
                     blocks: embeddedState.blocks,
                     comments: embeddedState.comments,
+                    embeddedStale: await isEmbeddedStateStale(zip, embeddedState) ?? false,
                     // Present only for exports that carry their format (the SRS).
                     ...(embeddedState.documentFormat ? { documentFormat: embeddedState.documentFormat } : {}),
                 });
@@ -393,7 +246,7 @@ export async function POST(req: Request) {
             const htmlResult = await mammoth.convertToHtml(
                 { buffer: workingBuffer },
                 {
-                    styleMap: ["br[type='page'] => hr:fresh"],
+                    styleMap: ["br[type='page'] => hr:fresh", 'u => u'],
                     convertImage: mammoth.images.imgElement((image: { contentType: string; altText?: string; read(format: 'base64'): Promise<string> }) =>
                         image.read('base64').then((data: string) => ({
                             src: `data:${image.contentType};base64,${data}`,

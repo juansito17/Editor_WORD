@@ -15,9 +15,10 @@ import {
     buildSrsSystemPrompt,
     buildStaticIeee830EditorSuffix,
 } from '@/lib/srsPrompts';
-import { APA_WORDS_PER_BODY_PAGE, estimateDocumentPageMetrics, formatDocumentPageMetrics } from '@/lib/documentPageMetrics';
+import { APA_WORDS_PER_BODY_PAGE, estimateDocumentPageMetrics, formatDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
-import { AGENT_RESPONSE_FRAME, APA_REFERENCE_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
+import { formatBlockHandle } from '@/lib/blockIds';
+import { AGENT_RESPONSE_FRAME, APA_REFERENCE_RULES, DOCUMENT_MODEL_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -118,6 +119,11 @@ export function buildLongFormToolContext(params: {
  * Reemplaza srcs base64 de bloques Figure/HeaderImage con tokens numerados __EXISTING_IMG_N__
  * para reducir el tamaño del prompt. resolveImageTokens los restaura usando los bloques originales.
  */
+function handleOf(block: unknown): string {
+    const handle = formatBlockHandle(block);
+    return handle ? ` ${handle}` : '';
+}
+
 function stripBase64SrcsForPrompt(blocks: any[]): any[] {
     let imgCount = 0;
     return blocks.map(block => {
@@ -137,7 +143,7 @@ export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<
 
     if (totalChars <= budget) {
         const lines = sanitized.map((b, i) => `[${i}] ${JSON.stringify(b)}`);
-        return `DOCUMENTO COMPLETO (bloques numerados por índice — usa estos índices en las operaciones):\n${lines.join('\n')}`;
+        return `DOCUMENTO COMPLETO (bloques numerados por índice; cada bloque lleva su "id" estable — direcciona por id ("id"/"afterId") o por índice):\n${lines.join('\n')}`;
     }
 
     const focal = new Set<number>();
@@ -159,12 +165,12 @@ export function buildCompressedDocumentContext(blocks: any[], focalIndices: Set<
         if (isReferenceSemanticBlock(block)) {
             const currentRefIdx = refCount++;
             const m = block?.metadata ?? {};
-            return `[${i}] Reference #${currentRefIdx} | ${m.author ?? ''} (${m.year ?? '?'}) — ${(m.title ?? text).slice(0, 80)}`;
+            return `[${i}]${handleOf(block)} Reference #${currentRefIdx} | ${m.author ?? ''} (${m.year ?? '?'}) — ${(m.title ?? text).slice(0, 80)}`;
         }
-        return `[${i}] ${block?.type ?? 'Block'} | ${text}`;
+        return `[${i}]${handleOf(block)} ${block?.type ?? 'Block'} | ${text}`;
     });
 
-    return `DOCUMENTO (zona focal en JSON completo, resto comprimido — usa los índices en tus operaciones):\n${lines.join('\n')}`;
+    return `DOCUMENTO (zona focal en JSON completo, resto comprimido — direcciona los bloques por su id (#...) o por índice):\n${lines.join('\n')}`;
 }
 
 export function buildDocumentPromptContext(params: {
@@ -187,7 +193,7 @@ export function buildDocumentPromptContext(params: {
     const formatProfile = getDocumentFormatProfile(documentFormat);
     if (hasDocument) {
         const metricsSection = blocks && blocks.length > 0
-            ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks, formatProfile.page), isSrs ? formatProfile.shortLabel : 'APA')}\n${isSrs ? buildSrsOutlineContext(blocks) : ''}`
+            ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat)), isSrs ? formatProfile.shortLabel : 'APA')}\n${isSrs ? buildSrsOutlineContext(blocks) : ''}`
             : '';
         if (sectionInfo) {
             return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):${metricsSection}\n${blocksJson}\n\nCONTRATO DE SECCIÓN: devuelve preferentemente el array completo "blocks" de esta sección. Si devuelves "ops", sus índices son locales al array de sección mostrado arriba. Por defecto, todos los índices corresponden a ese snapshot y solo son secuenciales cuando declaras "ops_are_sequential":true en la raíz del JSON.`;
@@ -197,7 +203,7 @@ export function buildDocumentPromptContext(params: {
         if (blocks && blocks.length > LAZY_DOC_THRESHOLD && !focalIndices?.size) {
             const toc = blocks.map((b: any, i: number) => {
                 const preview = String(b.text ?? b?.metadata?.title ?? b?.metadata?.author ?? '').slice(0, 60);
-                return `[${i}] ${b.type} | ${preview}`;
+                return `[${i}]${handleOf(b)} ${b.type} | ${preview}`;
             }).join('\n');
 
             // En modo references, incluir texto completo y URLs de todas las referencias
@@ -398,10 +404,12 @@ ${agentMode ? buildAgentEditingRules(styleProfile.label) : `TAREAS PRINCIPALES:
          OPERACIONES DISPONIBLES (aplícalas en el orden en que deben ejecutarse):
            - {"op":"modify","index":N,"expect_type":"Tipo","block":{...bloque completo...}}  → reemplaza el bloque N (expect_type es opcional pero recomendado como guarda de seguridad)
            - {"op":"replace_text","search":"frase única del bloque original (≥10 palabras)","block":{...bloque completo...}}  → encuentra el bloque que contiene esa frase y lo reemplaza. MÁS SEGURO que modify cuando no confirmaste el índice exacto.
-           - {"op":"patch_text","index":N,"search":"frase exacta a reemplazar","replace":"nueva frase"}  → CIRUGÍA SUB-BLOQUE: reemplaza solo una frase dentro de un bloque sin reescribirlo completo. Úsalo para corregir una palabra, dato o URL dentro de un párrafo largo. Si omites "index" o es incorrecto, el servidor busca el bloque por contenido automáticamente.
+           - {"op":"patch_text","index":N,"search":"frase exacta a reemplazar","replace":"nueva frase"}  → CIRUGÍA SUB-BLOQUE: reemplaza solo una frase dentro de un bloque sin reescribirlo completo. Úsalo para corregir una palabra, dato o URL dentro de un párrafo largo. Si omites "index" e "id", el servidor busca el bloque por contenido; si la frase aparece en varios bloques la op se rechaza y debes indicar "id".
            - {"op":"delete","index":N}                                  → elimina el bloque N
            - {"op":"insert","after":N,"block":{...bloque completo...}}  → inserta después del bloque N (-1 = al inicio)
            - {"op":"move","from":N,"to":N}                              → mueve el bloque de posición a posición
+           - {"op":"update_metadata","id":"<id>","metadata":{...}}      → cambia solo propiedades (null elimina una clave) sin reenviar el texto; también "ids":[...] y "type"
+         DIRECCIONAMIENTO POR ID (preferido): cada bloque trae un "id" estable. Usa "id" en modify/delete/patch_text/move/update_metadata y "afterId"/"beforeId" en insert/move: el id no cambia aunque otras ops inserten o borren bloques, así que no necesitas calcular desplazamientos. "expect_text" (fragmento que el bloque debe seguir conteniendo) evita pisar un bloque que cambió. No mezcles ids e índices en el mismo lote salvo que declares "ops_are_sequential":true.
          IMPORTANTE: Por defecto, todos los índices corresponden al snapshot original que leíste. Si una op depende del resultado de otra, declara "ops_are_sequential":true en la RAÍZ del JSON; solo entonces sus índices corresponden al estado posterior a las ops anteriores.
          FLUJO RECOMENDADO ANTES DE EDITAR:
            1. Usa search_document(query="frase clave", full_json=true) para localizar el bloque exacto.
@@ -705,9 +713,9 @@ function getStaticEditorSuffix(citationStyle: CitationStyle, documentFormat: Doc
     const frame = contract === 'agent'
         ? AGENT_RESPONSE_FRAME
         : kind === 'apa' ? APA_JSON_RESPONSE_FRAME : JSON_RESPONSE_FRAME;
-    const suffix = kind === 'ieee830'
+    const suffix = (kind === 'ieee830'
         ? buildStaticIeee830EditorSuffix(frame)
-        : kind === 'ieee' ? buildStaticIeeeEditorSuffix(frame) : buildStaticApaEditorSuffix(frame);
+        : kind === 'ieee' ? buildStaticIeeeEditorSuffix(frame) : buildStaticApaEditorSuffix(frame)) + DOCUMENT_MODEL_RULES;
     staticEditorSuffixCache.set(key, suffix);
     return suffix;
 }

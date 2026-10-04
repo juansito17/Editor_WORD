@@ -2,6 +2,7 @@ import { type CitationStyle } from '@/lib/citationStyle';
 import { resolveFormatSelection, type DocumentFormat } from '@/lib/documentFormat';
 import { resolveCodexToken, resolveGithubToken } from './requestContextUtils';
 import { automaticAccessConfig } from '@/lib/media/selectedAccess';
+import { ensureBlockIds } from '@/lib/blockIds';
 
 export async function parseChatEditRequest(req: Request): Promise<{
     body: any;
@@ -105,7 +106,8 @@ export async function parseChatEditRequest(req: Request): Promise<{
 
     return {
         body,
-        blocks: body.blocks,
+        // Every block gets a stable id before any model sees the document; ids then survive edits.
+        blocks: Array.isArray(body.blocks) ? ensureBlockIds(body.blocks) : body.blocks,
         message,
         history,
         provider,
