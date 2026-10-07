@@ -5,8 +5,10 @@ import type { LLMMessage } from '@/lib/llm';
 import { messageImages } from '@/lib/media/messageImages';
 import { buildClaudeUserMessage, claudeResultError, formatClaudeHistory, runClaudeQuery } from '@/lib/claude-code';
 import type { ToolCall, ToolDeclaration } from './plannerToolDeclarations';
+import { ToolDraftTracker, parseToolDraftChunk } from '@/lib/llm/toolDrafts';
 import {
     AGENT_MAX_TURNS,
+    createDraftSteps,
     createToolRunner,
     createTurnTextStreamer,
     nextEditWarnings,
@@ -23,6 +25,7 @@ import {
  */
 
 const MCP_SERVER_NAME = 'editor';
+const MCP_TOOL_PREFIX = `mcp__${MCP_SERVER_NAME}__`;
 
 /** JSON Schema of a declaration as the zod shape the SDK expects. */
 export function toolInputShape(parameters: ToolDeclaration['parameters']): Record<string, z.ZodType> {
@@ -69,6 +72,15 @@ export async function runClaudeAgentLoop(params: {
     let nextStepIndex = 1;
     const allocateStep = () => nextStepIndex++;
     const runTool = createToolRunner({ send, executeTool: params.executeTool, allocateStep });
+    // Tool calls Claude is still writing show as running steps until their handler runs.
+    const draftSteps = createDraftSteps({ send, allocateStep });
+    let drafts = new ToolDraftTracker();
+    const flushDrafts = async () => {
+        for (const chunk of drafts.take()) {
+            const draft = parseToolDraftChunk(chunk);
+            if (draft) await draftSteps.update(draft);
+        }
+    };
 
     const toolCalls: ToolCall[] = [];
     let unresolvedEditWarnings: string[] = [];
@@ -82,7 +94,7 @@ export async function runClaudeAgentLoop(params: {
             async args => {
                 const call: ToolCall = { name: declaration.name, args: (args ?? {}) as Record<string, unknown> };
                 toolCalls.push(call);
-                const executed = await runTool(call);
+                const executed = await runTool(call, draftSteps.claim(call));
                 unresolvedEditWarnings = nextEditWarnings(unresolvedEditWarnings, executed);
                 return { content: [{ type: 'text' as const, text: executed.result }], isError: executed.failed };
             },
@@ -138,10 +150,18 @@ export async function runClaudeAgentLoop(params: {
 
         const streamEvent = event.event;
         if (streamEvent.type === 'message_start') {
+            await draftSteps.closeUnclaimed();
+            drafts = new ToolDraftTracker();
             turns++;
             streamer = createTurnTextStreamer(send, true);
             turnText = '';
             stopReason = null;
+        } else if (streamEvent.type === 'content_block_start' && streamEvent.content_block.type === 'tool_use') {
+            const name = streamEvent.content_block.name;
+            if (name.startsWith(MCP_TOOL_PREFIX)) {
+                drafts.update(String(streamEvent.index), { name: name.slice(MCP_TOOL_PREFIX.length) });
+                await flushDrafts();
+            }
         } else if (streamEvent.type === 'content_block_start' && streamEvent.content_block.type === 'thinking') {
             thinkingOpen = true;
             thought = '';
@@ -150,6 +170,9 @@ export async function runClaudeAgentLoop(params: {
             if (delta.type === 'text_delta') {
                 turnText += delta.text;
                 await streamer.push(delta.text);
+            } else if (delta.type === 'input_json_delta') {
+                drafts.update(String(streamEvent.index), { args: delta.partial_json });
+                await flushDrafts();
             } else if (delta.type === 'thinking_delta' && delta.thinking) {
                 // Some models keep the thinking text private and stream empty
                 // deltas; the panel opens only when there is text to show.
@@ -174,6 +197,8 @@ export async function runClaudeAgentLoop(params: {
             }
         }
     }
+
+    await draftSteps.closeUnclaimed();
 
     return {
         text: finalText.trim(),

@@ -7,6 +7,7 @@ import type { OpenAICodexTextVerbosity } from './providers/openai-codex';
 import type { CodexAgentToolCall, CodexNativeWebSearchEvent } from './providers/codex/agent-transport';
 import type { CodexOAuthCredentials } from './providers/codex/credentials';
 import type { MediaAttachment, LLMEvent } from '@/lib/media/types';
+import { TOOL_DRAFT_CHUNK_PREFIX } from './toolDrafts';
 export type {
     OpenAICodexModelId,
     OpenAICodexReasoningEffort,
@@ -113,6 +114,8 @@ export interface LLMStreamOptions {
     onCodexWebSearchEvent?: (event: CodexNativeWebSearchEvent) => void | Promise<void>;
     /** Codex: emit finished reasoning items as control chunks so an agent loop can replay them. */
     emitReasoningItems?: boolean;
+    /** Emit tool-draft chunks while a tool call's arguments are being written (see toolDrafts.ts). */
+    emitToolDrafts?: boolean;
     /** AbortSignal para cancelar la petición en curso */
     signal?: AbortSignal;
     /**
@@ -183,7 +186,7 @@ export async function collectStream(gen: AsyncGenerator<string>): Promise<string
     const parts: string[] = [];
     for await (const chunk of gen) {
         // Filtrar chunks de control: pensamiento (\x00THOUGHT\x00) y usage metadata (\x00USAGE\x00)
-        if (!chunk.startsWith('\x00THOUGHT\x00') && !chunk.startsWith('\x00USAGE\x00')) parts.push(chunk);
+        if (!chunk.startsWith('\x00THOUGHT\x00') && !chunk.startsWith('\x00USAGE\x00') && !chunk.startsWith(TOOL_DRAFT_CHUNK_PREFIX)) parts.push(chunk);
     }
     return parts.join('');
 }

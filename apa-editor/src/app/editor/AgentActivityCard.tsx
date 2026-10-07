@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { AlertTriangle, Brain, Check, ChevronDown, ChevronRight, ExternalLink, Loader2 } from 'lucide-react';
 import { repairVisibleText, type ChatMessage, type ReasoningStep } from './chatSidebarShared';
 
 /**
@@ -89,9 +89,40 @@ function groupTimeline(steps: ReasoningStep[], finished: boolean): TimelineEntry
   return entries;
 }
 
-/** Duration suffixes (" · 3 ms") belong to the step, not to the merged description. */
-function stripTiming(detail: string): string {
-  return detail.replace(/\s*·\s*\d+(?:[.,]\d+)?\s*(?:ms|s)$/u, '').trim();
+const TIMING = /(?:^|\s*·\s*)(\d+(?:[.,]\d+)?\s*(?:ms|s))$/u;
+
+/** Duration suffixes (" · 3 ms", or a bare "3 ms") belong to the step, not to the merged description. */
+export function stripTiming(detail: string): string {
+  return detail.replace(TIMING, '').trim();
+}
+
+function stepTiming(detail: string): string {
+  return detail.match(TIMING)?.[1] ?? '';
+}
+
+/** Silence before the card says it is waiting on the model. */
+const IDLE_NOTICE_MS = 2500;
+
+/** Current time, ticking every second while `active`. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+/** When the activity last changed (a new step, a step update or more thinking text), to the second of `now`. */
+function useLastActivity(signature: string, now: number): number {
+  const [state, setState] = useState(() => ({ signature, at: now }));
+  if (state.signature !== signature) {
+    const next = { signature, at: now };
+    setState(next);
+    return next.at;
+  }
+  return state.at;
 }
 
 function StepIcon({ phase, state }: { phase: ReasoningStep['phase']; state: StepState }) {
@@ -132,7 +163,56 @@ function ThoughtRow({ step, state }: { step: ReasoningStep; state: StepState }) 
   );
 }
 
-function TimelineRow({ entry }: { entry: TimelineEntry }) {
+type Source = NonNullable<ChatMessage['sources']>[number];
+
+function hostOf(uri: string): string {
+  try { return new URL(uri).hostname.replace(/^www\./, ''); } catch { return uri; }
+}
+
+/** The list a tool row unfolds into: one line per call, and the sources for web searches. */
+function StepDetails({ steps, sources }: { steps: ReasoningStep[]; sources: Source[] }) {
+  return (
+    <div className="mt-1 ml-5 space-y-1">
+      <ul className="space-y-0.5">
+        {steps.map((step, i) => {
+          const text = repairVisibleText(stripTiming(step.detail ?? ''));
+          const timing = stepTiming(step.detail ?? '');
+          return (
+            <li key={`${step.stepIndex}-${i}`} className="flex min-w-0 items-baseline gap-2 text-[11px] text-slate-500">
+              <span className="min-w-0 flex-1 break-words">{text || <span className="italic text-slate-400">sin detalle</span>}</span>
+              {timing && <span className="shrink-0 tabular-nums text-slate-300">{timing}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      {sources.length > 0 && (
+        <div>
+          <p className="text-[10.5px] font-medium uppercase tracking-wide text-slate-400">Fuentes ({sources.length})</p>
+          <ul className="mt-0.5 space-y-0.5">
+            {sources.map(source => (
+              <li key={source.uri} className="min-w-0">
+                <a
+                  href={source.uri}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  title={source.uri}
+                  className="flex min-w-0 items-center gap-1 text-[11px] text-blue-600 hover:underline"
+                >
+                  <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                  <span className="min-w-0 truncate">{source.title && source.title !== source.uri ? source.title : hostOf(source.uri)}</span>
+                  <span className="shrink-0 text-slate-400">· {hostOf(source.uri)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TimelineRow({ entry, sources }: { entry: TimelineEntry; sources: Source[] }) {
+  const [open, setOpen] = useState(false);
   const [first] = entry.steps;
   const { state } = entry;
 
@@ -152,14 +232,49 @@ function TimelineRow({ entry }: { entry: TimelineEntry }) {
   const details = entry.steps.map(step => repairVisibleText(stripTiming(step.detail ?? ''))).filter(Boolean);
   const detail = details.join(', ');
   const tone = state === 'running' ? 'text-slate-800 font-medium' : state === 'done' ? 'text-slate-600' : 'text-amber-700';
-  return (
-    <li className="flex min-w-0 items-center gap-2 text-[11px]">
+  const isWebSearch = first.toolName === 'web_search';
+  const rowSources = isWebSearch && state !== 'running' ? sources : [];
+  // Searches always unfold (queries and sources); other tools when one line cannot hold their details.
+  const expandable = (isWebSearch && (details.length > 0 || rowSources.length > 0)) || details.length > 1 || detail.length > 80;
+  const summary = (
+    <>
       <StepIcon phase={first.phase} state={state} />
       <span className={`shrink-0 ${tone}`}>
         {label}
         {count > 1 && <span className="ml-1 text-slate-400">×{count}</span>}
       </span>
       {detail && <span className="min-w-0 flex-1 truncate text-slate-400" title={detail}>{compact(detail, 160)}</span>}
+    </>
+  );
+  if (!expandable) {
+    return <li className="flex min-w-0 items-center gap-2 text-[11px]">{summary}</li>;
+  }
+  return (
+    <li className="min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen(value => !value)}
+        aria-expanded={open}
+        className="flex w-full min-w-0 items-center gap-2 text-left text-[11px] hover:text-slate-800"
+      >
+        {summary}
+        {!detail && <span className="flex-1" />}
+        <ChevronRight className={`h-3 w-3 shrink-0 text-slate-300 transition-transform ${open ? 'rotate-90' : ''}`} />
+      </button>
+      {open && <StepDetails steps={entry.steps} sources={rowSources} />}
+    </li>
+  );
+}
+
+/** The silent stretch between visible events: the model is writing something not shown yet. */
+function IdleRow({ since, now }: { since: number; now: number }) {
+  const elapsed = now - since;
+  if (elapsed < IDLE_NOTICE_MS) return null;
+  return (
+    <li className="flex min-w-0 items-center gap-2 text-[11px] text-slate-400" aria-live="polite">
+      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-slate-400" />
+      <span>Esperando al modelo…</span>
+      <span className="tabular-nums text-slate-300">{formatDuration(elapsed)}</span>
     </li>
   );
 }
@@ -178,11 +293,17 @@ export function AgentActivityCard({
 }) {
   const finished = isMessageFinished(msg);
   const steps = buildTimeline(msg, finished);
+  const last = steps.at(-1);
+  const now = useNow(!finished);
+  const lastActivity = useLastActivity(`${steps.length}:${last?.stepIndex}:${last?.status}:${last?.detail?.length ?? 0}:${msg.thinkingStream?.length ?? 0}`, now);
   if (steps.length === 0) return null;
 
   const entries = groupTimeline(steps, finished);
   const actions = steps.filter(step => step.phase !== 'thought' && step.phase !== 'message');
   const problems = actions.filter(step => ['failed', 'partial'].includes(stepState(step, finished))).length;
+  const running = finished ? [] : steps.filter(step => stepState(step, finished) === 'running');
+  const current = running.at(-1);
+  const webSources = (msg.sources ?? []).filter(source => source.kind !== 'bibliographic').slice(0, 12);
 
   // Open while the agent works, folded once it answers; a click flips that default.
   const isOpen = toggledCards.has(index) ? finished : !finished;
@@ -194,7 +315,7 @@ export function AgentActivityCard({
   });
 
   let headline: string;
-  if (!finished) headline = 'Trabajando';
+  if (!finished) headline = current ? `Trabajando · ${current.phase === 'thought' ? 'Pensando' : repairVisibleText(current.label)}` : 'Trabajando';
   else if (actions.length > 0) headline = `${actions.length} ${actions.length === 1 ? 'acción' : 'acciones'}${problems > 0 ? ` · ${problems} con aviso` : ''}`;
   else headline = 'Razonamiento';
   const meta = !finished
@@ -233,8 +354,9 @@ export function AgentActivityCard({
           >
             <ul className="ml-[6px] mt-1.5 space-y-1.5 border-l border-slate-200 pl-3">
               {entries.map((entry, i) => (
-                <TimelineRow key={`${entry.steps[0].phase}-${entry.steps[0].stepIndex}-${i}`} entry={entry} />
+                <TimelineRow key={`${entry.steps[0].phase}-${entry.steps[0].stepIndex}-${i}`} entry={entry} sources={webSources} />
               ))}
+              {!finished && running.length === 0 && <IdleRow since={lastActivity} now={now} />}
             </ul>
           </motion.div>
         )}

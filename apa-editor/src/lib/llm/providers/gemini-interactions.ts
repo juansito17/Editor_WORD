@@ -97,7 +97,7 @@ export class GeminiInteractionsProvider implements LLMProvider {
         }
         let completed = false;
         let id: string | undefined;
-        const calls = new FunctionCallAccumulator();
+        const calls = new FunctionCallAccumulator(options?.emitToolDrafts);
         for await (const data of readSseData(response.body)) {
             const event = JSON.parse(data);
             const type = event.event_type;
@@ -116,6 +116,7 @@ export class GeminiInteractionsProvider implements LLMProvider {
                 completed = true;
                 if (event.interaction?.usage) yield `\x00USAGE\x00${JSON.stringify({ model: this.model, usage: event.interaction.usage })}`;
             }
+            yield* calls.takeDrafts();
         }
         if (!completed || !id) throw new Error('Gemini Interactions: stream incompleto.');
         this.previousId = id; this.consumedMessages = messages.length;

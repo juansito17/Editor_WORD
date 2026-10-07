@@ -94,7 +94,7 @@ export class OfficialApiProvider implements LLMProvider {
             body: JSON.stringify(request), signal: options?.signal ?? AbortSignal.timeout(300000),
         });
         if (!response.ok || !response.body) throw new Error(`${this.provider}: HTTP ${response.status}${response.status === 429 ? ' (cuota o límite)' : ''}.`);
-        const calls = new FunctionCallAccumulator();
+        const calls = new FunctionCallAccumulator(options?.emitToolDrafts);
         const callIndexes = new Map<string, number>();
         const callNames = new Map<number, string>();
         const anthropicBlocks = new Map<number, any>();
@@ -146,6 +146,7 @@ export class OfficialApiProvider implements LLMProvider {
                 if (event.usage) yield `\x00USAGE\x00${JSON.stringify({ model, usage: event.usage })}`;
             }
             if (event.type === 'message_stop') completed = true;
+            yield* calls.takeDrafts();
         }
         if (!completed) throw new Error(`${this.provider}: El stream terminó sin confirmar la finalización.`);
         if (anthropic && anthropicBlocks.size) {

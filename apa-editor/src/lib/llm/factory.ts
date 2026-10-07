@@ -3,6 +3,7 @@ import { getProvider, PROVIDER_IDS } from './registry';
 import { ensureCodexAuthFileCredentials } from './providers/codex/auth-file';
 import { prepareMediaMessages, attachLegacyImages } from '@/lib/media/messages';
 import { collectStream } from './types';
+import { TOOL_DRAFT_CHUNK_PREFIX } from './toolDrafts';
 import { DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS } from './modelCatalog';
 import { selectedProviderModel } from './modelSelection';
 import { getModelCapabilities } from './capabilities';
@@ -29,6 +30,7 @@ function withMedia(provider: LLMProvider, type: string, config: Record<string, u
         for await (const chunk of stream(system, input, { ...options, maxOutputTokens, images: undefined, attachments: undefined, zaiEndpointId: options?.zaiEndpointId ?? config.zaiEndpointId as import('./types').ZaiEndpointId })) {
             if (chunk.startsWith('\x00THOUGHT\x00')) await options?.onEvent?.({ type: 'thought', text: chunk.slice(9) });
             else if (chunk.startsWith('\x00TOOL_CALL\x00')) await options?.onEvent?.({ type: 'tool-call', call: JSON.parse(chunk.slice(11)) });
+            else if (chunk.startsWith(TOOL_DRAFT_CHUNK_PREFIX)) { /* progress for the agent loop only */ }
             else if (chunk.startsWith('\x00USAGE\x00')) await options?.onEvent?.({ type: 'usage', usage: JSON.parse(chunk.slice(7)) });
             else await options?.onEvent?.({ type: 'text', text: chunk });
             yield chunk;

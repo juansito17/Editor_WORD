@@ -16,7 +16,7 @@ describe('applyOps — operaciones básicas', () => {
     let applyOps: (...args: any[]) => any[];
 
     beforeEach(async () => {
-        const route = await import('../src/app/api/chat-edit/route');
+        const route = await import('../src/lib/document-ops/applyOps');
         applyOps = (...args: any[]) => route.applyOps(args[0], args[1]).blocks;
     });
 
@@ -57,7 +57,7 @@ describe('applyOps — operaciones básicas', () => {
     });
 
     it('inserta un bloque TableOfTables explícito sin convertir texto manual', async () => {
-        const route = await import('../src/app/api/chat-edit/route');
+        const route = await import('../src/lib/document-ops/applyOps');
         const original = doc(2);
         const result = route.applyOps(original, [{
             op: 'insert',
@@ -90,7 +90,7 @@ describe('applyOps — operaciones básicas', () => {
     });
 
     it('op desconocida se omite y queda reportada', async () => {
-        const route = await import('../src/app/api/chat-edit/route');
+        const route = await import('../src/lib/document-ops/applyOps');
         const original = doc(5);
         const result = route.applyOps(original, [{ op: 'explode', index: 0 }]);
         expect(result.blocks).toHaveLength(5);
@@ -99,7 +99,7 @@ describe('applyOps — operaciones básicas', () => {
     });
 
     it('formatea resultados estructurados para devolverlos al modelo', async () => {
-        const route = await import('../src/app/api/chat-edit/route');
+        const route = await import('../src/lib/document-ops/applyOps');
         const formatted = route.formatApplyOpResults([
             {
                 op: 'sort_references',
@@ -130,7 +130,7 @@ describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)'
     let applyOps: (...args: any[]) => any[];
 
     beforeEach(async () => {
-        const route = await import('../src/app/api/chat-edit/route');
+        const route = await import('../src/lib/document-ops/applyOps');
         applyOps = (...args: any[]) => route.applyOps(args[0], args[1]).blocks;
     });
 
@@ -221,7 +221,7 @@ describe('applyOps — BUG de desplazamiento de índices (sospechoso principal)'
     });
 
     it('ops_are_sequential=true no reindexa inserciones que ya dependen de ops previas', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [blk('A'), blk('B'), blk('C')];
         const result = applyOps(original, [
             { op: 'insert', after: 1, block: blk('X') },
@@ -299,7 +299,7 @@ describe('Invariante de seguridad: applyOps no debe destruir el documento', () =
     let applyOps: (...args: any[]) => any[];
 
     beforeEach(async () => {
-        const route = await import('../src/app/api/chat-edit/route');
+        const route = await import('../src/lib/document-ops/applyOps');
         applyOps = (...args: any[]) => route.applyOps(args[0], args[1]).blocks;
     });
 
@@ -337,7 +337,7 @@ describe('Invariante de seguridad: applyOps no debe destruir el documento', () =
 
 describe('applyOps - busqueda tolerante con coma decimal', () => {
     it('patch_text corrige porcentajes aunque el documento tenga espacio tras la coma decimal', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const result = applyOps(
             [{ type: 'Paragraph', text: 'La cifra fue documentada en el 96, 02% de las microempresas y 13, 5% restante.' }],
             [{
@@ -354,7 +354,7 @@ describe('applyOps - busqueda tolerante con coma decimal', () => {
     });
 
     it('patch_text corrige Z aunque el search no tenga el espacio decimal defectuoso', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const result = applyOps(
             [{ type: 'Paragraph', text: 'Se uso un nivel de confianza del 96 % (Z =2, 054), un margen de error.' }],
             [{
@@ -371,7 +371,7 @@ describe('applyOps - busqueda tolerante con coma decimal', () => {
     });
 
     it('patch_text_all corrige todas las ocurrencias con espacio tras coma decimal', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const result = applyOps(
             [{ type: 'Paragraph', text: 'Mujeres 50, 7% y hombres 49, 3%.' }],
             [
@@ -386,7 +386,7 @@ describe('applyOps - busqueda tolerante con coma decimal', () => {
     });
 
     it('normalize_decimal_commas corrige por estructura sin depender de search literal ni indices antiguos', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const result = applyOps(
             [
                 { type: 'Paragraph', text: 'Ventas 11, 1 % y operaciones 19, 9 %.' },
@@ -402,7 +402,7 @@ describe('applyOps - busqueda tolerante con coma decimal', () => {
     });
 
     it('patch_text decimal redundante no falla si el bloque ya quedo normalizado aunque el search tenga una palabra distinta', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const result = applyOps(
             [{ type: 'Paragraph', text: 'lo que representó un crecimiento del 11,1% en valor y del 19,9% en operaciones frente a 2024.' }],
             [{
@@ -423,7 +423,7 @@ describe('applyOps - busqueda tolerante con coma decimal', () => {
 
 describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     it('conserva una inserción no-Reference en la posición que eligió el modelo', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
             { type: 'Paragraph', text: 'Contenido previo.' },
@@ -450,7 +450,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('preserva el orden y la posición elegidos para varias inserciones', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
             { type: 'Paragraph', text: 'Contenido previo.' },
@@ -474,7 +474,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('conserva una referencia nueva en la posición elegida por el modelo', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Paragraph', text: 'Contenido previo.' },
             { type: 'Heading1', text: 'Referencias' },
@@ -491,7 +491,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('conserva referencias impresas sin URL ni DOI y emite una advertencia', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Paragraph', text: 'Contenido previo.' },
             { type: 'Heading1', text: 'Referencias' },
@@ -510,7 +510,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('permite nuevas referencias con DOI', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Paragraph', text: 'Contenido previo.' },
             { type: 'Heading1', text: 'Referencias' },
@@ -529,7 +529,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('preserva una inserción duplicada explícita y la advierte', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const referenceText = 'Valencia Orozco, C. H., Bedoya Bedoya, M. R., & Ocampo Parias, B. S. (2023). Conflictos en plataformas digitales: precariedad laboral y accion colectiva de los trabajadores de Rappi en Colombia. *Estudios Socio-Juridicos, 26*(1), 1-32. https://doi.org/10.12804/revistas.urosario.edu.co/sociojuridicos/a.13427';
         const original = [
             { type: 'Paragraph', text: 'Contenido previo.' },
@@ -549,7 +549,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('patch_text_all sin type puede modificar referencias cuando el modelo lo solicita', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Paragraph', text: 'Cita antigua en el cuerpo.' },
             { type: 'Reference', text: 'Cita antigua. (2024). Fuente. https://example.com' },
@@ -566,7 +566,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('patch_text_all con type Reference puede modificar referencias explicitamente', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Paragraph', text: 'Cita antigua en el cuerpo.' },
             { type: 'Reference', text: 'Cita antigua. (2024). Fuente. https://example.com' },
@@ -584,7 +584,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('advierte pero aplica patch_text que elimina el localizador de una referencia por decisión del modelo', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable. https://example.com/fuente' },
         ];
@@ -602,7 +602,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('advierte pero aplica modify que quita el localizador de una referencia por decisión del modelo', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Reference', text: 'Autor, A. (2024). Fuente verificable. https://example.com/fuente' },
         ];
@@ -619,7 +619,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('conserva un move de Reference antes del cuerpo cuando el modelo lo solicita', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
             { type: 'Paragraph', text: 'Contenido.' },
@@ -635,7 +635,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('conserva un move no-Reference después de la bibliografía si el modelo lo solicita', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Heading1', text: 'Cuerpo' },
             { type: 'Paragraph', text: 'Contenido.' },
@@ -652,7 +652,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('sort_references aplica literalmente el orden completo de sourceIds elegido por el modelo', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const zeta = { type: 'Reference', text: 'Zapata, A. (2024). Fuente Z.', metadata: { sourceId: 'zeta' } };
         const camara = { type: 'Reference', text: 'Cámara de Comercio. (2023). Informe.', metadata: { sourceId: 'camara' } };
         const alvarez = { type: 'Reference', text: 'Álvarez, B. (2022). Fuente A.', metadata: { sourceId: 'alvarez' } };
@@ -679,7 +679,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('sort_references acepta una permutacion completa de indices sin inferir otra regla', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const first = { type: 'Reference', text: '[9] Referencia Z.' };
         const middle = { type: 'Reference', text: '[2] Referencia A.' };
         const last = { type: 'Reference', text: '[7] Referencia M.' };
@@ -701,7 +701,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('sort_references legacy sin orden explicito falla cerrado y conserva el documento', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Reference', text: 'Z.' },
             { type: 'Reference', text: 'A.' },
@@ -716,7 +716,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('sort_references rechaza ordenes parciales, duplicadas o desconocidas', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Reference', text: 'Uno.', metadata: { sourceId: 'one' } },
             { type: 'Reference', text: 'Dos.', metadata: { sourceId: 'two' } },
@@ -738,7 +738,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('move_section mueve una sección completa antes de otro heading', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Heading1', text: 'Introducción' },
             { type: 'Paragraph', text: 'Intro.' },
@@ -767,7 +767,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('delete_section elimina el rango definido por el nivel del heading', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Heading1', text: 'Introducción' },
             { type: 'Paragraph', text: 'Intro.' },
@@ -791,7 +791,7 @@ describe('applyOps - preserva decisiones de ubicación del modelo', () => {
     });
 
     it('insert_before_section inserta cuerpo antes de Referencias aunque el destino sea la bibliografia', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('../src/lib/document-ops/applyOps');
         const original = [
             { type: 'Heading1', text: 'Introducción' },
             { type: 'Paragraph', text: 'Intro.' },

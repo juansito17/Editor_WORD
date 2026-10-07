@@ -1,5 +1,6 @@
 import type { LLMMessage, LLMStreamOptions } from './types';
 import { messageImages } from '@/lib/media/messageImages';
+import { ToolDraftTracker } from './toolDrafts';
 
 type NativePart = {
     functionCall?: { id?: string; name: string; args?: Record<string, unknown> };
@@ -71,6 +72,12 @@ export function buildCompatibleMessages(system: string, messages: LLMMessage[], 
 
 export class FunctionCallAccumulator {
     private readonly calls = new Map<number, { id?: string; name: string; args: string }>();
+    /** Present when the caller wants calls reported while they are written. */
+    private readonly drafts?: ToolDraftTracker;
+
+    constructor(emitDrafts = false) {
+        if (emitDrafts) this.drafts = new ToolDraftTracker();
+    }
 
     add(deltas: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>): void {
         for (const delta of deltas) {
@@ -80,7 +87,13 @@ export class FunctionCallAccumulator {
             if (delta.function?.name && !call.name) call.name = delta.function.name;
             if (delta.function?.arguments) call.args += delta.function.arguments;
             this.calls.set(index, call);
+            this.drafts?.update(String(index), { id: call.id, name: call.name, args: delta.function?.arguments });
         }
+    }
+
+    /** Draft chunks for the calls still being written (none unless enabled). */
+    *takeDrafts(): Generator<string> {
+        if (this.drafts) yield* this.drafts.take();
     }
 
     *drain(): Generator<string> {
@@ -90,5 +103,6 @@ export class FunctionCallAccumulator {
             yield `\x00TOOL_CALL\x00${JSON.stringify({ name: call.name, args: call.args || '{}', ...(call.id ? { id: call.id } : {}) })}`;
         }
         this.calls.clear();
+        this.drafts?.clear();
     }
 }

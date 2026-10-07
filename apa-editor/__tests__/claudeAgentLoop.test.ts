@@ -120,6 +120,33 @@ describe('runClaudeAgentLoop', () => {
         expect(payloads().some(p => p.delta_reset)).toBe(true);
     });
 
+    it('muestra la herramienta mientras Claude la escribe y la ejecuta en la misma entrada', async () => {
+        let pending: Promise<unknown> | undefined;
+        sdk.script = handlers => (function* () {
+            yield ev({ type: 'message_start', message: {} });
+            yield ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu_1', name: 'mcp__editor__edit_document', input: {} } });
+            yield ev({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"ops":[{"op":"modify"}' } });
+            yield ev({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: {} });
+            yield ev({ type: 'message_stop' });
+            pending = handlers.edit_document({ ops: [{ op: 'modify' }] });
+            yield* turn([text('Listo.')], 'end_turn');
+            yield success('Listo.');
+        })() as any;
+        const { promise, payloads } = run();
+
+        await promise;
+        await pending;
+
+        const steps = payloads().map(p => p.reasoning_step).filter(Boolean);
+        expect(new Set(steps.map(step => step.stepIndex)).size).toBe(1);
+        // The delta lands inside the throttle window of the first report.
+        expect(steps.map(step => [step.status, step.detail.replace(/ · \d+ ms$/, '')])).toEqual([
+            ['running', 'redactando cambios…'],
+            ['running', '1 op · modify'],
+            ['completed', '1 op · modify'],
+        ]);
+    });
+
     it('marca como error una herramienta que falla y lo informa a Claude', async () => {
         let toolResult: any;
         sdk.script = async handlers => {

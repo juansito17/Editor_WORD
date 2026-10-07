@@ -633,7 +633,7 @@ export class OpenAICodexProvider implements LLMProvider {
         let emittedSessionId: string | undefined;
         let emittedThought = false;
         let finished = false;
-        const toolAccumulator = new CodexAgentToolAccumulator();
+        const toolAccumulator = new CodexAgentToolAccumulator({ emitDrafts: _options?.emitToolDrafts });
         for await (const data of readSseData(response.body)) {
             if (data === '[DONE]') { finished = true; break; }
             let event: any;
@@ -656,6 +656,7 @@ export class OpenAICodexProvider implements LLMProvider {
                 await _options?.onToolCall?.(toolCall);
                 yield encodeCodexToolCallChunk(toolCall);
             }
+            yield* toolAccumulator.takeDrafts();
             const responseId = extractCodexResponseId(event);
             if (responseId && responseId !== emittedSessionId) {
                 emittedSessionId = responseId;

@@ -27,6 +27,26 @@ export function formatEditDocumentDetail(args?: Record<string, unknown>): string
     return `${ops.length} op${ops.length > 1 ? 's' : ''} · ${types.join(', ')}${Object.keys(typeCount).length > 2 ? '...' : ''}`;
 }
 
+/** Detail of a tool call the model is still writing: an edit counts its ops as they appear. */
+export function formatToolDraftDetail(name: string, draft: { chars: number; ops: number }): string {
+    if (name === 'edit_document') {
+        return draft.ops > 0 ? `redactando · ${draft.ops} op${draft.ops === 1 ? '' : 's'}` : 'redactando cambios…';
+    }
+    return draft.chars > 2000 ? `preparando · ${Math.round(draft.chars / 1000)} k caracteres` : 'preparando…';
+}
+
+/** One native web search, as the timeline shows it: the query, or the page it opened. */
+export function formatWebSearchAction(action: { type: string; query?: string; url?: string; pattern?: string }): string {
+    let host = '';
+    if (action.url) {
+        try { host = new URL(action.url).hostname; } catch { host = action.url.slice(0, 60); }
+    }
+    if (action.type === 'open_page' && host) return `Abrir ${host}`;
+    if (action.type === 'find_in_page' && action.pattern) return `Buscar "${action.pattern.slice(0, 60)}"${host ? ` en ${host}` : ''}`;
+    if (action.query) return `"${action.query.slice(0, 120)}"`;
+    return host;
+}
+
 export function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
     if (!Array.isArray(ops) || ops.length < 10) return null;
     const deletes = ops.filter(op => op?.op === 'delete');

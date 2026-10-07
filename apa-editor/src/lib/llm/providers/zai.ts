@@ -485,7 +485,7 @@ export class ZaiProvider implements LLMProvider {
             throw new Error(`ZAI API error ${res.status}: ${detail}`);
         }
         let lastUsage: unknown;
-        const calls = new FunctionCallAccumulator();
+        const calls = new FunctionCallAccumulator(options?.emitToolDrafts);
         let finished = false;
         for await (const data of readSseData(res.body)) {
             if (data === '[DONE]') { finished = true; break; }
@@ -505,7 +505,7 @@ export class ZaiProvider implements LLMProvider {
             const delta = choice?.delta;
             if (includeThoughts && delta?.reasoning_content) yield `\x00THOUGHT\x00${delta.reasoning_content}`;
             if (delta?.content) yield delta.content;
-            if (delta?.tool_calls) calls.add(delta.tool_calls);
+            if (delta?.tool_calls) { calls.add(delta.tool_calls); yield* calls.takeDrafts(); }
             if (choice?.finish_reason === 'tool_calls') yield* calls.drain();
         }
         yield* calls.drain();

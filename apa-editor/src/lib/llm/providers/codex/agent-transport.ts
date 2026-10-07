@@ -1,3 +1,5 @@
+import { ToolDraftTracker } from '@/lib/llm/toolDrafts';
+
 export type CodexAgentToolCall = {
     id: string;
     name: string;
@@ -20,7 +22,20 @@ export type CodexNativeWebSearchEvent =
     | {
         kind: 'citation';
         citation: CodexNativeWebSearchCitation;
+    }
+    | {
+        /** What one search did: the query it ran or the page it opened. */
+        kind: 'action';
+        itemId?: string;
+        action: CodexNativeWebSearchAction;
     };
+
+export type CodexNativeWebSearchAction = {
+    type: 'search' | 'open_page' | 'find_in_page' | string;
+    query?: string;
+    url?: string;
+    pattern?: string;
+};
 
 export const CODEX_TOOL_CALL_CHUNK_PREFIX = '\x00TOOL_CALL\x00';
 /** Control chunk carrying a finished reasoning item (encrypted) to replay on the next turn. */
@@ -51,6 +66,29 @@ type PendingToolCall = {
 
 export class CodexAgentToolAccumulator {
     private readonly pending = new Map<string, PendingToolCall>();
+    /** Argument events name the output item (`fc_…`); calls are keyed by `call_id`. */
+    private readonly callIdByItemId = new Map<string, string>();
+    /** A call is reported once, by `arguments.done` or `output_item.done`, whichever comes first. */
+    private readonly emitted = new Set<string>();
+    private readonly drafts?: ToolDraftTracker;
+
+    constructor(options: { emitDrafts?: boolean; now?: () => number } = {}) {
+        if (options.emitDrafts) this.drafts = new ToolDraftTracker(options.now);
+    }
+
+    private resolveId(event: Record<string, any>): string | undefined {
+        if (typeof event.call_id === 'string') return event.call_id;
+        if (typeof event.item_id === 'string') return this.callIdByItemId.get(event.item_id) ?? event.item_id;
+        return undefined;
+    }
+
+    private finish(call: CodexAgentToolCall): CodexAgentToolCall | null {
+        this.pending.delete(call.id);
+        this.drafts?.delete(call.id);
+        if (this.emitted.has(call.id)) return null;
+        this.emitted.add(call.id);
+        return call;
+    }
 
     ingest(event: Record<string, any>): CodexAgentToolCall | null {
         const type = typeof event.type === 'string' ? event.type : '';
@@ -64,47 +102,45 @@ export class CodexAgentToolAccumulator {
                     ? item.id
                     : `call_${this.pending.size + 1}`;
             const name = typeof item.name === 'string' ? item.name : 'unknown_tool';
+            if (typeof item.id === 'string') this.callIdByItemId.set(item.id, id);
             if (type === 'response.output_item.done') {
                 const argumentsJson = typeof item.arguments === 'string' ? item.arguments : '';
-                this.pending.delete(id);
-                return { id, name, argumentsJson };
+                return this.finish({ id, name, argumentsJson });
             }
             this.pending.set(id, { id, name, argumentsJson: '' });
+            this.drafts?.update(id, { id, name });
             return null;
         }
 
         if (type === 'response.function_call_arguments.delta') {
-            const id = typeof event.call_id === 'string'
-                ? event.call_id
-                : typeof event.item_id === 'string'
-                    ? event.item_id
-                    : undefined;
+            const id = this.resolveId(event);
             if (!id) return null;
             const pending = this.pending.get(id);
             if (!pending) return null;
             if (typeof event.delta === 'string') {
                 pending.argumentsJson += event.delta;
+                this.drafts?.update(id, { args: event.delta });
             }
             return null;
         }
 
         if (type === 'response.function_call_arguments.done') {
-            const id = typeof event.call_id === 'string'
-                ? event.call_id
-                : typeof event.item_id === 'string'
-                    ? event.item_id
-                    : undefined;
+            const id = this.resolveId(event);
             if (!id) return null;
             const pending = this.pending.get(id);
             if (!pending) return null;
             if (typeof event.arguments === 'string') {
                 pending.argumentsJson = event.arguments;
             }
-            this.pending.delete(id);
-            return pending;
+            return this.finish(pending);
         }
 
         return null;
+    }
+
+    /** Draft chunks for the calls still being written (none unless enabled). */
+    *takeDrafts(): Generator<string> {
+        if (this.drafts) yield* this.drafts.take();
     }
 }
 
@@ -137,6 +173,23 @@ function normalizeCitation(value: unknown): CodexNativeWebSearchCitation | null 
             : undefined;
 
     return { url, title, startIndex, endIndex };
+}
+
+function normalizeWebSearchAction(item: unknown): CodexNativeWebSearchAction | null {
+    if (!item || typeof item !== 'object') return null;
+    const record = item as Record<string, any>;
+    if (record.type !== 'web_search_call' || !record.action || typeof record.action !== 'object') return null;
+    const raw = record.action as Record<string, unknown>;
+    const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined;
+    const queries = Array.isArray(raw.queries) ? raw.queries.map(text).filter(Boolean) as string[] : [];
+    const query = text(raw.query) ?? (queries.length ? queries.join(' | ') : undefined);
+    const action: CodexNativeWebSearchAction = {
+        type: text(raw.type) ?? 'search',
+        ...(query ? { query } : {}),
+        ...(text(raw.url) ? { url: text(raw.url) } : {}),
+        ...(text(raw.pattern) ? { pattern: text(raw.pattern) } : {}),
+    };
+    return action.query || action.url || action.pattern ? action : null;
 }
 
 function citationEventsFromContent(content: unknown): CodexNativeWebSearchEvent[] {
@@ -176,6 +229,11 @@ export function parseCodexNativeWebSearchEvents(event: Record<string, any>): Cod
     if (type === 'response.output_text.annotation.added') {
         const citation = normalizeCitation(event.annotation);
         if (citation) events.push({ kind: 'citation', citation });
+    }
+
+    if (type === 'response.output_item.added' || type === 'response.output_item.done') {
+        const action = normalizeWebSearchAction(event.item);
+        if (action) events.push({ kind: 'action', itemId: typeof event.item?.id === 'string' ? event.item.id : undefined, action });
     }
 
     if (type === 'response.output_item.done') {

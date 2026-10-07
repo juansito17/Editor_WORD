@@ -7,7 +7,8 @@ import type { CitationStyle } from '@/lib/citationStyle';
 import type { ToolCall, ToolDeclaration } from '@/lib/chat-edit/plannerToolDeclarations';
 import { buildTextToolDescriptions, stripAllToolMarkers, TOOL_CALL_END, TOOL_CALL_MARKER, TOOL_RESULT_END, TOOL_RESULT_MARKER } from '@/lib/chat-edit/textModeToolCalls';
 import { guardToolResult } from '@/lib/chat-edit/toolResultGuards';
-import { resultLooksLikeToolError, toolStepInfo } from '@/lib/chat-edit/toolStepPresentation';
+import { formatToolDraftDetail, formatWebSearchAction, resultLooksLikeToolError, toolStepInfo } from '@/lib/chat-edit/toolStepPresentation';
+import { parseToolDraftChunk, TOOL_DRAFT_CHUNK_PREFIX, type ToolDraft } from '@/lib/llm/toolDrafts';
 import { promotePlainTextToolCalls } from '@/lib/chat-edit/plainTextToolCallCompat';
 
 /**
@@ -157,9 +158,9 @@ export function createToolRunner(params: {
     executeTool: (call: ToolCall) => Promise<string>;
     allocateStep: () => number;
 }) {
-    return async (call: ToolCall): Promise<{ call: ToolCall; result: string; failed: boolean }> => {
+    /** `stepIndex`: the timeline entry already opened for this call while it was written. */
+    return async (call: ToolCall, stepIndex: number = params.allocateStep()): Promise<{ call: ToolCall; result: string; failed: boolean }> => {
         const { label, detail } = toolStepInfo(call.name, call.args as Record<string, unknown> | undefined);
-        const stepIndex = params.allocateStep();
         await params.send({ reasoning_step: { phase: 'execute', stepIndex, label, detail, toolName: call.name, status: 'running' } });
         const startedAt = Date.now();
         let result: string;
@@ -184,6 +185,56 @@ export function createToolRunner(params: {
             },
         });
         return { call, result, failed };
+    };
+}
+
+/**
+ * Timeline entries for tool calls the model is still writing. A draft becomes
+ * a running step at once and its finished call claims that step, so the entry
+ * goes from "writing" to "running" to done without a second row. Drafts no
+ * call claimed by the end of the turn are closed as not executed.
+ */
+export function createDraftSteps(params: {
+    send: (data: object) => Promise<void>;
+    allocateStep: () => number;
+}) {
+    let drafts: Array<{ key: string; id?: string; name: string; stepIndex: number; claimed: boolean }> = [];
+    const step = (entry: { name: string; stepIndex: number }, detail: string, done: boolean) => ({
+        reasoning_step: {
+            phase: 'execute',
+            stepIndex: entry.stepIndex,
+            label: toolStepInfo(entry.name).label,
+            detail,
+            toolName: entry.name,
+            status: done ? 'completed' : 'running',
+            ...(done ? { outcome: 'failed' } : {}),
+        },
+    });
+    return {
+        async update(draft: ToolDraft) {
+            let entry = drafts.find(item => item.key === draft.key && !item.claimed);
+            if (!entry) {
+                entry = { key: draft.key, name: draft.name, stepIndex: params.allocateStep(), claimed: false };
+                drafts.push(entry);
+            }
+            if (draft.id) entry.id = draft.id;
+            await params.send(step(entry, formatToolDraftDetail(draft.name, draft), false));
+        },
+        /** The step opened for this call, matched by id, else by name when either side has no id. */
+        claim(call: ToolCall): number | undefined {
+            const open = drafts.filter(item => !item.claimed);
+            const entry = (call.id ? open.find(item => item.id === call.id) : undefined)
+                ?? open.find(item => item.name === call.name && (!item.id || !call.id));
+            if (!entry) return undefined;
+            entry.claimed = true;
+            return entry.stepIndex;
+        },
+        async closeUnclaimed() {
+            for (const entry of drafts.filter(item => !item.claimed)) {
+                await params.send(step(entry, 'llamada incompleta · no se ejecutó', true));
+            }
+            drafts = [];
+        },
     };
 }
 
@@ -225,7 +276,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     const allToolCalls: ToolCall[] = [];
     let unresolvedEditWarnings: string[] = [];
     const nativeWebSearchCitations = new Map<string, CodexNativeWebSearchCitation>();
-    const nativeWebSearchSteps = new Map<string, number>();
+    const nativeWebSearchSteps = new Map<string, { stepIndex: number; done: boolean; detail: string }>();
     const activeNativeWebSearches = new Set<string>();
     let anonymousSearchCounter = 0;
     // Cost is priced per turn (price tiers depend on each request's size) and
@@ -272,6 +323,27 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         usageTotals.totalCost += cost.totalCost;
     };
 
+    // One timeline entry per search; its lifecycle and action events update that entry.
+    const nativeWebSearchStep = (key: string) => {
+        let step = nativeWebSearchSteps.get(key);
+        if (!step) {
+            step = { stepIndex: allocateStep(), done: false, detail: '' };
+            nativeWebSearchSteps.set(key, step);
+        }
+        return step;
+    };
+    const sendNativeWebSearchStep = (step: { stepIndex: number; done: boolean; detail: string }) => send({
+        reasoning_step: {
+            phase: 'execute',
+            stepIndex: step.stepIndex,
+            label: 'Búsqueda web',
+            detail: step.detail,
+            toolName: 'web_search',
+            status: step.done ? 'completed' : 'running',
+            outcome: 'ok',
+        },
+    });
+
     const onCodexWebSearchEvent = async (event: CodexNativeWebSearchEvent) => {
         await llmOptions.onCodexWebSearchEvent?.(event);
         if (event.kind === 'citation') {
@@ -279,27 +351,24 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
             await send({ llm_event: { type: 'sources', provider: 'openai-codex', sources: [{ title: event.citation.title || event.citation.url, uri: event.citation.url }] } });
             return;
         }
+        if (event.kind === 'action') {
+            // The query is known only by item id; an anonymous action cannot be placed.
+            const itemId = event.itemId?.trim();
+            const detail = formatWebSearchAction(event.action);
+            if (!itemId || !detail) return;
+            const step = nativeWebSearchStep(itemId);
+            if (step.detail === detail) return;
+            step.detail = detail;
+            await sendNativeWebSearchStep(step);
+            return;
+        }
         const itemId = event.itemId?.trim();
         const key = itemId || `anonymous-${anonymousSearchCounter++}`;
         if (event.status === 'completed') activeNativeWebSearches.delete(itemId || 'anonymous');
         else activeNativeWebSearches.add(itemId || 'anonymous');
-        // One timeline entry per search; its lifecycle events update that entry.
-        let stepIndex = nativeWebSearchSteps.get(key);
-        if (stepIndex === undefined) {
-            stepIndex = allocateStep();
-            nativeWebSearchSteps.set(key, stepIndex);
-        }
-        await send({
-            reasoning_step: {
-                phase: 'execute',
-                stepIndex,
-                label: event.status === 'completed' ? 'Búsqueda web completada' : 'Buscando en la web',
-                detail: '',
-                toolName: 'web_search',
-                status: event.status === 'completed' ? 'completed' : 'running',
-                outcome: 'ok',
-            },
-        });
+        const step = nativeWebSearchStep(key);
+        step.done = event.status === 'completed';
+        await sendNativeWebSearchStep(step);
         await send({
             status: activeNativeWebSearches.size > 0 ? 'searching' : 'thinking',
             webSearchSource: 'codex-native',
@@ -308,6 +377,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     };
 
     const runTool = createToolRunner({ send, executeTool, allocateStep });
+    const draftSteps = createDraftSteps({ send, allocateStep });
 
     let turns = 0;
     let exitReason: AgentExitReason = 'completed';
@@ -335,6 +405,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
             ...llmOptions,
             onCodexWebSearchEvent,
             emitReasoningItems: !isTextMode,
+            emitToolDrafts: !isTextMode && !toolsDisabled,
             ...(isTextMode || toolsDisabled ? {} : { tools: tools as unknown[], toolChoice: { mode: 'AUTO' } }),
         };
 
@@ -352,6 +423,9 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
                 const call = parseNativeToolCallChunk(chunk);
                 if (call) toolCalls.push(call);
                 else warn(`[agent] tool call malformado: ${chunk.slice(0, 200)}`);
+            } else if (chunk.startsWith(TOOL_DRAFT_CHUNK_PREFIX)) {
+                const draft = parseToolDraftChunk(chunk);
+                if (draft) await draftSteps.update(draft);
             } else if (chunk.startsWith('\x00THOUGHT\x00')) {
                 const piece = chunk.slice('\x00THOUGHT\x00'.length);
                 thought += piece;
@@ -389,6 +463,8 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
             toolCalls.length = 0;
         }
         info(`[agent] turno ${turns}: ${toolCalls.length ? toolCalls.map(call => call.name).join(', ') : 'respuesta'} (${Date.now() - startedAt}ms, ${text.length} chars)`);
+        const draftedSteps = toolCalls.map(call => draftSteps.claim(call));
+        await draftSteps.closeUnclaimed();
 
         const visibleText = stripAllToolMarkers(text).trim();
 
@@ -430,7 +506,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
 
         allToolCalls.push(...toolCalls);
         emptyAnswerRetries = 0;
-        const executed = await Promise.all(toolCalls.map(runTool));
+        const executed = await Promise.all(toolCalls.map((call, i) => runTool(call, draftedSteps[i])));
 
         for (const item of executed) unresolvedEditWarnings = nextEditWarnings(unresolvedEditWarnings, item);
 
