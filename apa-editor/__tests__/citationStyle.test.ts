@@ -24,7 +24,7 @@ describe('citation style profiles', () => {
 
   it('normaliza listas y rangos IEEE segun reglas de citas multiples', () => {
     expect(normalizeIeeeCitationText('Resultados [3, 1, 2, 2] y soporte [7-5].')).toBe(
-      'Resultados [1], [2], [3] y soporte [5], [6], [7].',
+      'Resultados [1]–[3] y soporte [5]–[7].',
     );
     expect(normalizeIeeeCitationText('Contraste [1, 3, 4, 6].')).toBe('Contraste [1], [3], [4], [6].');
   });
@@ -266,8 +266,8 @@ describe('citation style profiles', () => {
 
     expect(result.modifiedBlocks).toBe(2);
     expect(result.modifiedCitations).toBe(2);
-    expect(result.blocks[0].text).toBe('Resultados [1], [2], [3].');
+    expect(result.blocks[0].text).toBe('Resultados [1]–[3].');
     expect(result.blocks[2].text).toBe('Sin cambios en esta cita [4].');
-    expect(result.blocks[3].metadata.note).toBe('Notas [1], [2], [3]');
+    expect(result.blocks[3].metadata.note).toBe('Notas [1]–[3]');
   });
 });

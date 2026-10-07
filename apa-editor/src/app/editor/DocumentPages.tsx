@@ -107,12 +107,17 @@ export function DocumentPages({
     ? declaredColumnGap
     : 0.24;
   const declaredMargin = Number(documentPresentation.layout.marginInches ?? documentPresentation.word.marginInches);
-  const marginInches = Number.isFinite(declaredMargin) && declaredMargin >= 0.2 && declaredMargin <= 3
-    ? declaredMargin
-    : 1;
-  // The SRS page margins come from the template (A4, 3 cm / 2.5 cm); the other
-  // formats keep the declared or default one-inch margin.
-  const pageMargins = pageOverride.margins ?? { top: marginInches, right: marginInches, bottom: marginInches, left: marginInches };
+  const hasDeclaredMargin = Number.isFinite(declaredMargin) && declaredMargin >= 0.2 && declaredMargin <= 3;
+  // The SRS page margins come from the template (A4, 3 cm / 2.5 cm); the other formats keep the
+  // declared margin or their own default (APA: 1 in; IEEE: the conference template margins).
+  const pageMargins = pageOverride.margins ?? (hasDeclaredMargin
+    ? { top: declaredMargin, right: declaredMargin, bottom: declaredMargin, left: declaredMargin }
+    : {
+      top: formatProfile.page.marginPx.top / 96,
+      right: formatProfile.page.marginPx.right / 96,
+      bottom: formatProfile.page.marginPx.bottom / 96,
+      left: formatProfile.page.marginPx.left / 96,
+    });
   const pagePadding = isSrs
     ? `${geometry.marginPx.top + SRS_HEADER_ALLOWANCE_PX}px ${geometry.marginPx.right}px ${geometry.marginPx.bottom}px ${geometry.marginPx.left}px`
     : `${pageMargins.top}in ${pageMargins.right}in ${pageMargins.bottom}in ${pageMargins.left}in`;
@@ -466,7 +471,7 @@ export function DocumentPages({
                     ? block._splitHeight
                     : blockHeights[globalIdx] && blockHeights[globalIdx] > 0
                       ? blockHeights[globalIdx]
-                      : estimateBlockHeight(block, geometry);
+                      : estimateBlockHeight(block, geometry, paginationOptions);
 
                 return (
                   <div

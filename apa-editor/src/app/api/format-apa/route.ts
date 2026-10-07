@@ -16,6 +16,7 @@ import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormat
 import { normalizeSemanticBlockType } from '@/lib/semanticBlockType';
 import { isSrsFormat, resolveFormatSelection } from '@/lib/documentFormat';
 import { SRS_EVALUATOR_INSTRUCTIONS, SRS_STRUCTURER_INSTRUCTIONS, buildSrsStyleInstructions } from '@/lib/srsPrompts';
+import { IEEE_PAPER_STRUCTURE_RULES } from '@/lib/promptFragments';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { automaticAccessConfig } from '@/lib/media/selectedAccess';
 import {
@@ -78,6 +79,9 @@ const IEEE_STYLE_INSTRUCTIONS = [
 const IEEE_STRUCTURER_INSTRUCTIONS = `# Editor Estructural IEEE (Actor)
 
 Convierte el documento en un objeto JSON {"blocks":[...]} listo para el renderizador. Detecta la estructura académica real y conserva todo el contenido sustantivo, los bloques semánticos y sus campos. Los tipos habituales (TitlePage, Abstract, Heading1-Heading5, Paragraph, BlockQuote, ListItem, Table, Figure, Reference y PageBreak) no son un enum cerrado: conserva tipos personalizados seguros para JSON. No recategorices ni elimines contenido por palabras, URL, posición, puntuación o apariencia aislada.
+
+${IEEE_PAPER_STRUCTURE_RULES}
+Cuando la entrada sea texto o un Word importado sin estructura, reconoce el bloque de título (un único TitlePage), el resumen y los términos de índice (Abstract con metadata.keywords), las secciones y sus niveles, las leyendas de tabla y figura (metadata.presentation.caption en el bloque Table o Figure, no párrafos sueltos) y la lista de referencias. Conserva literalmente los números de sección que ya traiga el texto.
 
 Cuando la entrada ya sea estructurada, conserva todos los bloques y todos sus campos, incluidos id, commentIds, metadata, presentation, sourceId y spec. Solo realiza cambios respaldados por el estilo IEEE o por la evidencia del documento. Usa metadata.role/semanticRole:"reference" para declarar explícitamente una fuente y metadata.role:"reference-heading" para su encabezado; no deduzcas esos roles mediante patrones. Para citas interoperables, usa metadata.sourceId único y metadata.presentation.citations con el texto literal y sus sourceIds.
 

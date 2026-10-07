@@ -173,7 +173,7 @@ export function runGetDocumentStatsTool(blocks: any[], documentFormat?: unknown)
     const referenceCount = blocks.filter(isReferenceSemanticBlock).length;
     const paragraphCount = typeCounts.get('Paragraph') ?? 0;
     const pageMetrics = estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat));
-    const calibrationLabel = getDocumentFormatProfile(documentFormat).family === 'srs' ? 'IEEE 830' : 'APA';
+    const calibrationLabel = getDocumentFormatProfile(documentFormat).shortLabel;
     const typeBreakdown = [...typeCounts.entries()]
         .sort((a, b) => b[1] - a[1])
         .map(([type, count]) => `  ${type}: ${count}`)

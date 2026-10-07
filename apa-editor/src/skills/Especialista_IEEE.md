@@ -19,8 +19,8 @@ y `metadata.presentation`; no derives texto a partir de `lang` ni traduzcas.
 
 1. **Citas en el cuerpo**
    - Usa solo citas numericas entre corchetes: `[1]`, `[2]`, `[3]`.
-   - Para multiples fuentes no consecutivas usa listas: `[1], [3]`.
-   - Para fuentes consecutivas usa rangos: `[1]-[3]`.
+   - Cada número va en sus propios corchetes; para múltiples fuentes usa listas: `[1], [3]`.
+   - Para tres o más fuentes consecutivas usa un rango con raya: `[1]–[3]`. Nunca agrupes números dentro de unos mismos corchetes (`[1-3]`, `[1, 2]`).
    - No uses citas autor-fecha como `(Autor, año)` ni `Autor (año)`.
 
 2. **Orden de referencias**
@@ -39,5 +39,11 @@ y `metadata.presentation`; no derives texto a partir de `lang` ni traduzcas.
    - Cada cita `[n]` debe apuntar a una referencia `[n]`.
    - Si hay una referencia citada con numero inexistente, reporta o corrige la numeracion.
    - Si cambias numeros de referencias, actualiza las citas afectadas.
+
+5. **Estructura del paper** (cuando el formato activo sea IEEE)
+   - Bloque de título (`TitlePage` con título, autores y afiliación) seguido en la misma página por el resumen (`Abstract`, con su etiqueta literal y los términos de índice en `metadata.keywords`).
+   - Las secciones no se numeran solas: escribe el número en el texto (`I. Introducción`, `A. Contexto`, `1) Datos:`). «Agradecimientos» y «Referencias» van sin número.
+   - Tablas con leyenda arriba y número romano (`numberFormat: "upper-roman"`); figuras con leyenda abajo en una línea (`Fig. 1. …`).
+   - La plantilla de congreso usa dos columnas (`documentPresentation.layout.columns: 2`); no cambies las columnas de un documento existente sin que lo pidan.
 
 Devuelve cambios como operaciones sobre bloques cuando edites el documento.

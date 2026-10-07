@@ -271,13 +271,19 @@ export function normalizeChatSession(session: ChatSession): ChatSession {
   };
 }
 
-export function estimateBlockHeight(block: any, geometry: PageGeometry = LETTER_PAGE_GEOMETRY): number {
+export function estimateBlockHeight(
+  block: any,
+  geometry: PageGeometry = LETTER_PAGE_GEOMETRY,
+  options: { titlePageFillsPage?: boolean } = {},
+): number {
   switch (block.type) {
+    case 'TitlePage':
+      // An IEEE paper opens with its title block on the first page, followed by the abstract.
+      return options.titlePageFillsPage === false ? geometry.lineHeightPx * 8 : geometry.contentHeightPx;
     case 'PageBreak':
     case 'TableOfContents':
     case 'TableOfFigures':
     case 'TableOfTables':
-    case 'TitlePage':
       return geometry.contentHeightPx;
     default: {
       return estimateBlockPageHeight(block, geometry);
@@ -291,16 +297,20 @@ export type PaginationOptions = {
   pageBreakBeforeReferences?: boolean;
   /** APA starts every appendix on a new page; the SRS numbers its annexes as ordinary sections. */
   pageBreakBeforeAppendix?: boolean;
+  /** APA and the SRS give the title page a page of its own; an IEEE paper continues on the same page. */
+  titlePageFillsPage?: boolean;
 };
 
 /** Pagination rules of a document format (geometry and format-specific page breaks). */
 export function getPaginationOptions(format?: unknown): PaginationOptions {
   const profile = getDocumentFormatProfile(format);
-  const isSrs = profile.family === 'srs';
+  // Only APA moves the reference list and each appendix to a new page; IEEE and the SRS keep them in the flow.
+  const isApa = profile.family === 'apa';
   return {
     geometry: profile.page,
-    pageBreakBeforeReferences: !isSrs,
-    pageBreakBeforeAppendix: !isSrs,
+    pageBreakBeforeReferences: isApa,
+    pageBreakBeforeAppendix: isApa,
+    titlePageFillsPage: profile.family !== 'ieee-paper',
   };
 }
 
@@ -312,6 +322,7 @@ export function paginateBlocksWithHeights(
   const geometry = options.geometry ?? LETTER_PAGE_GEOMETRY;
   const pageBreakBeforeReferences = options.pageBreakBeforeReferences !== false;
   const pageBreakBeforeAppendix = options.pageBreakBeforeAppendix !== false;
+  const titlePageFillsPage = options.titlePageFillsPage !== false;
   const pageHeight = geometry.contentHeightPx;
   const lineH = geometry.lineHeightPx;
   const cpl = geometry.charsPerLine;
@@ -350,11 +361,11 @@ export function paginateBlocksWithHeights(
   };
 
   const getH = (block: any, originalIdx: number): number => {
-    if (block?.type === 'TitlePage') return pageHeight;
+    if (block?.type === 'TitlePage' && titlePageFillsPage) return pageHeight;
     if (isStandaloneIndexBlock(block)) return pageHeight;
     if (typeof block?._splitHeight === 'number') return block._splitHeight;
     const measured = measuredHeights[originalIdx];
-    return measured && measured > 0 ? measured : estimateBlockHeight(block, geometry);
+    return measured && measured > 0 ? measured : estimateBlockHeight(block, geometry, { titlePageFillsPage });
   };
 
   const trySplit = (

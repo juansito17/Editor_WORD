@@ -27,8 +27,8 @@ describe('deterministic APA/IEEE normalization', () => {
     expect(normalized[4].text).toMatch(/^\[3\]/);
   });
 
-  it('uses individual IEEE citations, never compact ranges', () => {
-    expect(normalizeIeeeCitationText('Véanse [1]-[3] y [5, 4].')).toBe('Véanse [1], [2], [3] y [4], [5].');
+  it('writes one bracket per citation and an en-dash range for three or more consecutive numbers', () => {
+    expect(normalizeIeeeCitationText('Véanse [1]-[3] y [5, 4].')).toBe('Véanse [1]–[3] y [4], [5].');
   });
 
   it('leaves oversized IEEE ranges literal and bounded', () => {
@@ -52,10 +52,10 @@ describe('deterministic APA/IEEE normalization', () => {
       },
     }]);
 
-    expect(result.blocks[0].text).toBe('A [1], [2], [3]; B [5]. Extra [8-9].');
+    expect(result.blocks[0].text).toBe('A [1]–[3]; B [5]. Extra [8-9].');
     expect(result.blocks[0].metadata.presentation.citations).toEqual([
-      { text: '[1], [2], [3]', start: 2, sourceIds: ['range-source'] },
-      { text: '[5]', start: 19, sourceIds: ['single-source'] },
+      { text: '[1]–[3]', start: 2, sourceIds: ['range-source'] },
+      { text: '[5]', start: 13, sourceIds: ['single-source'] },
     ]);
     expect(result.modifiedBlocks).toBe(1);
     expect(result.modifiedCitations).toBe(1);

@@ -425,8 +425,9 @@ function validateIeee(blocks: any[], issues: FormatIssue[]): void {
         const blockId = String(block?.id ?? index);
         const citationPresentation = resolveCitationPresentation(block);
         for (const text of getBlockSearchTexts(block)) {
-            if (!citationPresentation.declared && (/\[\s*\d+\s*\]\s*[-–—]\s*\[\s*\d+\s*\]/.test(text) || /\[\s*\d+\s*[-–—]\s*\d+/.test(text))) {
-                issues.push({ code: 'IEEE_RANGE_NOT_EXPANDED', severity: 'warning', blockId, message: 'La cita IEEE usa un rango compacto; debe expandirse en números individuales.', fixable: true });
+            // "[1]–[3]" is IEEE; a range or list inside one pair of brackets ("[1-3]", "[1, 2]") is not.
+            if (!citationPresentation.declared && /\[\s*\d+\s*(?:[-–—]|,)\s*\d+/.test(text)) {
+                issues.push({ code: 'IEEE_RANGE_NOT_EXPANDED', severity: 'warning', blockId, message: 'La cita IEEE agrupa varios números en unos mismos corchetes; usa un corchete por número ([1], [3]) y, para tres o más consecutivos, un rango con raya ([1]–[3]).', fixable: true });
             }
             if (!citationPresentation.declared && IEEE_AUTHOR_DATE_RE.test(text)) {
                 IEEE_AUTHOR_DATE_RE.lastIndex = 0;

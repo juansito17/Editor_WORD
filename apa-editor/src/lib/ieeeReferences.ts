@@ -115,9 +115,25 @@ function getCitationNumbersFromText(text: string): number[] {
     return numbers;
 }
 
+/**
+ * IEEE style: every number in its own brackets, separated by commas; three or
+ * more consecutive numbers become a range with an en dash ("[1]–[3]").
+ * Compact forms such as "[1-3]" or "[1, 2]" are not IEEE.
+ */
 function formatIndividualIeeeCitations(numbers: number[]): string {
     const unique = Array.from(new Set(numbers.filter(value => Number.isFinite(value) && value > 0).map(value => Math.trunc(value)))).sort((a, b) => a - b);
-    return unique.map(value => `[${value}]`).join(', ');
+    const parts: string[] = [];
+    for (let start = 0; start < unique.length;) {
+        let end = start;
+        while (end + 1 < unique.length && unique[end + 1] === unique[end] + 1) end += 1;
+        if (end - start >= 2) {
+            parts.push(`[${unique[start]}]–[${unique[end]}]`);
+        } else {
+            for (let index = start; index <= end; index += 1) parts.push(`[${unique[index]}]`);
+        }
+        start = end + 1;
+    }
+    return parts.join(', ');
 }
 
 export function collectIeeeCitationNumbers(blocks: any[]): number[] {

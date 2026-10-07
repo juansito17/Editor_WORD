@@ -15,10 +15,10 @@ import {
     buildSrsSystemPrompt,
     buildStaticIeee830EditorSuffix,
 } from '@/lib/srsPrompts';
-import { APA_WORDS_PER_BODY_PAGE, estimateDocumentPageMetrics, formatDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
+import { estimateDocumentPageMetrics, formatDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { formatBlockHandle } from '@/lib/blockIds';
-import { AGENT_RESPONSE_FRAME, APA_REFERENCE_RULES, DOCUMENT_MODEL_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
+import { AGENT_RESPONSE_FRAME, APA_REFERENCE_RULES, DOCUMENT_MODEL_RULES, IEEE_PAPER_STRUCTURE_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
 
@@ -88,7 +88,9 @@ export function buildLongFormToolContext(params: {
 }): string {
     const pages = clampPageCount(params.pages);
     const isSrs = isSrsFormat(params.documentFormat);
-    const wordsPerPage = isSrs ? getDocumentFormatProfile(params.documentFormat).page.wordsPerBodyPage : APA_WORDS_PER_BODY_PAGE;
+    const formatProfile = getDocumentFormatProfile(params.documentFormat);
+    const citationLabel = getCitationStyleProfile(formatProfile.citationStyle).label;
+    const wordsPerPage = formatProfile.page.wordsPerBodyPage;
     const targetWords = pages * wordsPerPage;
     const rawTopic = String(params.topic ?? params.docTitle ?? params.message ?? '');
     const topic = rawTopic
@@ -100,16 +102,16 @@ export function buildLongFormToolContext(params: {
 
     return [
         `MODO REDACCIÓN EXTENSA ACTIVADO: ${pages} página(s) solicitadas.`,
-        `Objetivo de extensión: ~${targetWords} palabras de cuerpo (calibración ${isSrs ? 'IEEE 830' : 'APA'}/canvas/Word: ~${wordsPerPage} palabras por página).`,
+        `Objetivo de extensión: ~${targetWords} palabras de cuerpo (calibración ${formatProfile.shortLabel}/canvas/Word: ~${wordsPerPage} palabras por página).`,
         `Tema objetivo: ${topic || 'Tema indicado por el usuario'}.`,
         'GUÍA ADAPTATIVA:',
         '- Diseña la estructura y profundidad de forma autónoma según el tema y la instrucción actual.',
         isSrs
             ? '- Respeta la estructura de la plantilla IEEE 830 (secciones y ids srsSection); amplía el contenido dentro de cada sección con requisitos verificables, sin relleno repetitivo.'
-            : '- Usa subtítulos APA cuando mejoren claridad y cobertura; evita relleno repetitivo.',
+            : `- Usa subtítulos ${formatProfile.shortLabel} cuando mejoren claridad y cobertura; evita relleno repetitivo.`,
         '- Si el documento ya existe, usa get_document_stats despues de editar para comprobar paginas estimadas de cuerpo y ajustar si falta o sobra extension.',
         '- Para cumplir N paginas, prioriza contenido de cuerpo suficiente; portada, indices y referencias cuentan en el total del archivo, pero no sustituyen paginas de desarrollo.',
-        '- Si el usuario pide referencias, integra citas y referencias finales coherentes con APA 7.',
+        `- Si el usuario pide referencias, integra citas y referencias finales coherentes con ${citationLabel}.`,
         '- Prioriza cumplir la extensión pedida sin sacrificar coherencia.',
         '- Si estás editando documento, devuelve bloques válidos para insertar directamente.',
     ].join('\n');
@@ -193,7 +195,7 @@ export function buildDocumentPromptContext(params: {
     const formatProfile = getDocumentFormatProfile(documentFormat);
     if (hasDocument) {
         const metricsSection = blocks && blocks.length > 0
-            ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat)), isSrs ? formatProfile.shortLabel : 'APA')}\n${isSrs ? buildSrsOutlineContext(blocks) : ''}`
+            ? `\n\nMETRICAS DE EXTENSION ACTUALES (estimacion compartida canvas/Word):\n${formatDocumentPageMetrics(estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat)), formatProfile.shortLabel)}\n${isSrs ? buildSrsOutlineContext(blocks) : ''}`
             : '';
         if (sectionInfo) {
             return `SECCIÓN A MODIFICAR — "${editScope}" (el resto del documento se reconstruye automáticamente en el servidor; devuelve SOLO los bloques de esta sección):${metricsSection}\n${blocksJson}\n\nCONTRATO DE SECCIÓN: devuelve preferentemente el array completo "blocks" de esta sección. Si devuelves "ops", sus índices son locales al array de sección mostrado arriba. Por defecto, todos los índices corresponden a ese snapshot y solo son secuenciales cuando declaras "ops_are_sequential":true en la raíz del JSON.`;
@@ -679,8 +681,9 @@ CITAS Y REFERENCIAS IEEE:
 - Formato visible IEEE habitual, adaptado al tipo de fuente y a la evidencia: [n] iniciales y apellido, “título,” contenedor, volumen/número/páginas, fecha, DOI o URL cuando exista. No inventes datos ni descartes fuentes válidas sin URL.
 - Metadatos bibliográficos cuando estén respaldados: "type", "sourceId", "author", "authors", "year", "title", "journal", "volume", "issue", "pages", "publisher", "bookTitle", "editor", "edition", "conferenceName", "institution", "doi", "url" y otros campos semánticos pertinentes. Prefiere autores estructurados: [{"last":"Apellido","first":"A."},{"corporate":"Organización"}]. El intérprete no vuelve a analizar el texto si recibe metadatos estructurados.
 
+${IEEE_PAPER_STRUCTURE_RULES}
 TIPOS SEMÁNTICOS Y PRESENTACIÓN:
-- TitlePage: úsalo solo si el documento o el usuario requieren portada. Conserva exclusivamente los campos aportados y pertinentes; no inventes curso, institución, autores, fecha, encabezados ni plantilla.
+- TitlePage: úsalo solo si el documento o el usuario requieren portada o bloque de título. Conserva exclusivamente los campos aportados y pertinentes; no inventes curso, institución, autores, fecha, encabezados ni plantilla.
 - PageBreak: bloque vacío para un salto explícito. No lo añadas por una plantilla genérica.
 - Abstract y Keywords: conserva el contenido en "text" y declara las etiquetas visibles en metadata.label, metadata.keywordsLabel o metadata.presentation. No incrustes y dupliques la etiqueta dentro del texto.
 - Heading1/2/3: encabezados semánticos de nivel correspondiente. Heading4/5 puede declarar un encabezado inline mediante "metadata.presentation.inlineHeading":{"heading":"<literal>","separator":"<literal>","text":"<literal>"}; no esperes que el runtime agregue un punto o un espacio.
@@ -721,6 +724,20 @@ function getStaticEditorSuffix(citationStyle: CitationStyle, documentFormat: Doc
 }
 
 /**
+ * The working rules of the main editor skill (bias to action, edit workflow,
+ * figures, indexes, length targets) apply to every format. Its first paragraph
+ * (APA citation defaults) and its per-format sections do not, so only the
+ * sections between them are reused.
+ */
+export function extractFormatNeutralEditorRules(body: string | undefined): string {
+    if (!body) return '';
+    const start = body.indexOf('\n## ');
+    if (start === -1) return '';
+    const formatSection = body.indexOf('\n## Formato del documento', start);
+    return body.slice(start, formatSection === -1 ? undefined : formatSection).trim();
+}
+
+/**
  * System prompt of the main editor for each document format. APA keeps the
  * `main_editor` skill; IEEE and the SRS have their own independent contract.
  */
@@ -728,10 +745,15 @@ export function getMainSystemPrompt(citationStyle: CitationStyle, documentFormat
     const format = normalizeDocumentFormat(documentFormat, citationStyle);
     if (isSrsFormat(format)) return buildSrsSystemPrompt(findSkill('Especialista_IEEE830')?.body);
     const styleProfile = getCitationStyleProfile(citationStyle);
-    return citationStyle === 'ieee'
-        ? `Eres un editor asistente experto en ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. ${styleProfile.promptRules}`
-        : (findSkill('main_editor')?.body
-            ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema.');
+    if (citationStyle === 'ieee') {
+        const operationalRules = extractFormatNeutralEditorRules(findSkill('main_editor')?.body);
+        return [
+            `Eres un editor asistente experto en papers ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. ${styleProfile.promptRules}`,
+            operationalRules,
+        ].filter(Boolean).join('\n\n');
+    }
+    return findSkill('main_editor')?.body
+            ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema.';
 }
 
 export function buildMainEditorPrompt(params: {

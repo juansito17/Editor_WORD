@@ -97,8 +97,34 @@ function asText(value: unknown): string {
     return typeof value === 'string' ? value : '';
 }
 
-function asNumberText(value: unknown, automaticValue: number): string {
-    if (value === 'auto') return String(automaticValue);
+function toRoman(value: number): string {
+    const numerals: Array<[number, string]> = [
+        [1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'],
+        [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I'],
+    ];
+    let rest = Math.trunc(value);
+    let result = '';
+    for (const [amount, numeral] of numerals) {
+        while (rest >= amount) {
+            result += numeral;
+            rest -= amount;
+        }
+    }
+    return result;
+}
+
+/**
+ * Format of an automatic caption number, declared by the model (IEEE numbers
+ * its tables "TABLE I"). Anything else keeps the decimal ordinal.
+ */
+function formatAutomaticNumber(value: number, format: unknown): string {
+    if (value >= 1 && value < 4000 && format === 'upper-roman') return toRoman(value);
+    if (value >= 1 && value < 4000 && format === 'lower-roman') return toRoman(value).toLowerCase();
+    return String(value);
+}
+
+function asNumberText(value: unknown, automaticValue: number, format?: unknown): string {
+    if (value === 'auto') return formatAutomaticNumber(automaticValue, format);
     if (typeof value === 'number' && Number.isFinite(value)) return String(value);
     return asText(value);
 }
@@ -220,7 +246,8 @@ export function resolveCaptionPresentation(
     const caption = getCaptionRecord(block);
     const label = firstText(caption.label, resolvePresentationLabel(block, context, kind));
     const configuredNumber = caption.number ?? presentation.number ?? metadata.captionNumber ?? context.numbering[kind];
-    const number = asNumberText(configuredNumber, ordinal);
+    const numberFormat = caption.numberFormat ?? context.numbering[`${kind}Format`];
+    const number = asNumberText(configuredNumber, ordinal, numberFormat);
     const text = firstText(caption.text);
     const title = firstText(caption.title, metadata.title);
     const generatedCaption = [label, number].filter(Boolean).join(' ');

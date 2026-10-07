@@ -121,7 +121,7 @@ export function describeDocumentPageMetrics(blocks: any[] | null | undefined, do
     const profile = getDocumentFormatProfile(documentFormat);
     return formatDocumentPageMetrics(
         estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat)),
-        profile.family === 'srs' ? profile.shortLabel : 'APA',
+        profile.shortLabel,
     );
 }
 

@@ -34,6 +34,23 @@ export const APA_REFERENCE_RULES = `- Reference: etiqueta visual legacy para una
 `;
 
 /**
+ * Structure of an IEEE paper (conference template). The renderer applies the
+ * layout (title block on the first page, centered small-caps section headings,
+ * italic subsections, 8 pt reference list, template margins); the model writes
+ * every visible string, including the section numbers.
+ */
+export const IEEE_PAPER_STRUCTURE_RULES = `ESTRUCTURA DE UN PAPER IEEE (plantilla de congreso):
+- Bloque de título: un TitlePage con "title", "author"/"authors" y "affiliation" (nombre, departamento, institución, ciudad, país y correo si se conocen). No ocupa una página propia: el resumen sigue en la misma primera página. No incluyas curso, docente ni fecha salvo que el usuario los pida.
+- Resumen: bloque Abstract de un solo párrafo (en general 150–250 palabras), sin citas, ecuaciones ni abreviaturas sin definir. Declara su etiqueta literal en metadata.label (por ejemplo "Abstract—" o "Resumen—") y los términos de índice en metadata.keywords con metadata.keywordsLabel ("Index Terms—" o su equivalente).
+- Secciones: Heading1 para cada sección principal, Heading2 para subsecciones y Heading3 para el tercer nivel. El renderizador centra Heading1 en versalitas y pone en cursiva los subniveles, pero NO numera: escribe el número literal en el texto con la convención IEEE — Heading1 con números romanos ("I. Introducción", "II. Trabajos relacionados"), Heading2 con letras ("A. Contexto"), Heading3 con arábigos y paréntesis ("1) Datos:"). Las secciones sin número son "Agradecimientos" y "Referencias".
+- Tablas: leyenda ARRIBA con número romano. Usa metadata.presentation.caption {"label":"TABLA" o "TABLE","number":"auto","numberFormat":"upper-roman","title":"…","position":"above"} (o metadata.documentPresentation.numbering {"table":"auto","tableFormat":"upper-roman"} para todo el documento).
+- Figuras: leyenda DEBAJO en una sola línea. Usa metadata.presentation.caption {"text":"Fig. 1.","title":"…","position":"below"} o un "text" con la leyenda completa; numeración arábiga.
+- Ecuaciones: bloque Equation con metadata.number para las referenciadas en el texto; se citan como "(1)".
+- Referencias: ReferenceHeading sin número seguido de las fuentes en orden de primera cita, cada una empezando por "[n]". El renderizador las compone a 8 pt con sangría francesa y sin salto de página previo.
+- Columnas: la plantilla de congreso usa dos columnas. Al crear un paper IEEE declara metadata.documentPresentation.layout.columns: 2 en el TitlePage salvo que el usuario pida una columna; no cambies las columnas de un documento existente sin que te lo pidan.
+`;
+
+/**
  * What a block can express beyond plain text. The Canvas and the Word export read exactly the same
  * vocabulary (see inlineMarks, listMarkers, tableModel and pageLayout), so what is declared here is
  * what the user sees in both.

@@ -44,6 +44,9 @@ interface RenderDocumentBlockArgs {
   apaPaperType?: ApaPaperType;
 }
 
+/** First-line indent of IEEE body text and run-in subsections (0.2 in in the conference template). */
+const IEEE_INDENT = '0.2in';
+
 const BUILT_IN_BLOCK_TYPES = new Set([
   'HeaderImage', 'PageBreak', 'TitlePage', 'Title',
   'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6',
@@ -278,6 +281,10 @@ export function renderDocumentBlock({
     color: '#000',
   };
 
+  // IEEE conference template: section headings centered in small caps, subsections in italics.
+  const ieeeHeading1Style: React.CSSProperties = { ...base, fontVariant: 'small-caps', textAlign: 'center', marginTop: '8pt', marginBottom: '4pt' };
+  const ieeeSubheadingStyle: React.CSSProperties = { ...base, fontStyle: 'italic', textAlign: 'left', marginTop: '6pt', marginBottom: '3pt' };
+
   if (!isIeee && isApaLayoutSuppressed(block)) return null;
 
   if (!BUILT_IN_BLOCK_TYPES.has(block.type) && !isReferenceSemanticBlock(block)) {
@@ -368,8 +375,8 @@ export function renderDocumentBlock({
       ).trim();
       if (isIeee) {
         return (
-          <div key={index} style={{ ...base, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0 }}>
-            <p style={{ ...base, fontSize: '12pt', fontWeight: 'bold', textAlign: 'center', whiteSpace: 'pre-line' }}>
+          <div key={index} style={{ ...base, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0, marginBottom: '12pt' }}>
+            <p style={{ ...base, fontSize: '24pt', lineHeight: 1.1, textAlign: 'center', whiteSpace: 'pre-line', marginBottom: '12pt' }}>
               {renderTitlePageValue(metadata.title) || ''}
             </p>
             <p style={{ ...base, textAlign: 'center', whiteSpace: 'pre-line' }}>
@@ -443,13 +450,13 @@ export function renderDocumentBlock({
     case 'Heading1':
     case 'ReferenceHeading':
       return (
-        <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: isIeee ? 'left' : 'center' }}>
+        <p key={index} style={isIeee ? ieeeHeading1Style : { ...base, fontWeight: 'bold', textAlign: 'center' }}>
           {ri(block.text)}
         </p>
       );
     case 'Heading2':
       return (
-        <p key={index} style={{ ...base, fontWeight: 'bold', textAlign: 'left' }}>
+        <p key={index} style={isIeee ? ieeeSubheadingStyle : { ...base, fontWeight: 'bold', textAlign: 'left' }}>
           {ri(block.text)}
         </p>
       );
@@ -457,7 +464,7 @@ export function renderDocumentBlock({
       return (
         <p
           key={index}
-          style={{ ...base, fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic', textAlign: 'left' }}
+          style={isIeee ? { ...ieeeSubheadingStyle, textIndent: IEEE_INDENT } : { ...base, fontWeight: 'bold', fontStyle: 'italic', textAlign: 'left' }}
         >
           {ri(block.text)}
         </p>
@@ -466,8 +473,8 @@ export function renderDocumentBlock({
       const inlineHeading = resolveInlineHeadingPresentation(block);
       if (inlineHeading.declared) {
         return (
-          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
-            <span style={{ fontWeight: 'bold' }}>{ri(inlineHeading.heading)}</span>
+          <p key={index} style={{ ...base, textIndent: isIeee ? IEEE_INDENT : '0.5in' }}>
+            <span style={isIeee ? { fontStyle: 'italic' } : { fontWeight: 'bold' }}>{ri(inlineHeading.heading)}</span>
             {ri(`${inlineHeading.separator}${inlineHeading.text}`)}
           </p>
         );
@@ -475,14 +482,14 @@ export function renderDocumentBlock({
       const dot = block.text?.indexOf('. ');
       if (dot > -1) {
         return (
-          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
-            <span style={{ fontWeight: 'bold' }}>{ri(block.text.slice(0, dot + 1))}</span>
+          <p key={index} style={{ ...base, textIndent: isIeee ? IEEE_INDENT : '0.5in' }}>
+            <span style={isIeee ? { fontStyle: 'italic' } : { fontWeight: 'bold' }}>{ri(block.text.slice(0, dot + 1))}</span>
             {ri(block.text.slice(dot + 1))}
           </p>
         );
       }
       return (
-        <p key={index} style={{ ...base, fontWeight: 'bold', textIndent: isIeee ? 0 : '0.5in' }}>
+        <p key={index} style={isIeee ? { ...base, fontStyle: 'italic', textIndent: IEEE_INDENT } : { ...base, fontWeight: 'bold', textIndent: '0.5in' }}>
           {ri(block.text)}
         </p>
       );
@@ -491,8 +498,8 @@ export function renderDocumentBlock({
       const inlineHeading = resolveInlineHeadingPresentation(block);
       if (inlineHeading.declared) {
         return (
-          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
-            <span style={{ fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic' }}>
+          <p key={index} style={{ ...base, textIndent: isIeee ? IEEE_INDENT : '0.5in' }}>
+            <span style={isIeee ? { fontStyle: 'italic' } : { fontWeight: 'bold', fontStyle: 'italic' }}>
               {ri(inlineHeading.heading)}
             </span>
             {ri(`${inlineHeading.separator}${inlineHeading.text}`)}
@@ -502,8 +509,8 @@ export function renderDocumentBlock({
       const dot = block.text?.indexOf('. ');
       if (dot > -1) {
         return (
-          <p key={index} style={{ ...base, textIndent: isIeee ? 0 : '0.5in' }}>
-            <span style={{ fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic' }}>
+          <p key={index} style={{ ...base, textIndent: isIeee ? IEEE_INDENT : '0.5in' }}>
+            <span style={isIeee ? { fontStyle: 'italic' } : { fontWeight: 'bold', fontStyle: 'italic' }}>
               {ri(block.text.slice(0, dot + 1))}
             </span>
             {ri(block.text.slice(dot + 1))}
@@ -513,7 +520,7 @@ export function renderDocumentBlock({
       return (
         <p
           key={index}
-          style={{ ...base, fontWeight: 'bold', fontStyle: isIeee ? 'normal' : 'italic', textIndent: isIeee ? 0 : '0.5in' }}
+          style={isIeee ? { ...base, fontStyle: 'italic', textIndent: IEEE_INDENT } : { ...base, fontWeight: 'bold', fontStyle: 'italic', textIndent: '0.5in' }}
         >
           {ri(block.text)}
         </p>
@@ -911,8 +918,10 @@ export function renderDocumentBlock({
           <p
             style={{
               ...base,
-              paddingLeft: '0.5in',
-              textIndent: block._isContinuation ? 0 : '-0.5in',
+              // IEEE sets the reference list in 8 pt with the [n] label hanging.
+              ...(isIeee ? { fontSize: '8pt', textAlign: 'justify' as const } : {}),
+              paddingLeft: isIeee ? '0.25in' : '0.5in',
+              textIndent: block._isContinuation ? 0 : isIeee ? '-0.25in' : '-0.5in',
               overflowWrap: 'anywhere',
             }}
           >
@@ -1134,8 +1143,15 @@ export function renderDocumentBlock({
       const centeredCaptions = isIeee || isSrs;
       const captionNode = (position: 'above' | 'below') => captionPosition === position && (caption.text || caption.title) ? (
         <>
-          {caption.text ? <p style={{ ...base, fontWeight: 'bold', textAlign: centeredCaptions ? 'center' : 'left' }}>{caption.text}</p> : null}
-          {caption.title ? <p style={{ ...base, fontStyle: centeredCaptions ? 'normal' : 'italic', textAlign: centeredCaptions ? 'center' : 'left' }}>{caption.title}</p> : null}
+          {isIeee ? (
+            // IEEE: "Fig. 1. Caption" on a single line.
+            <p style={{ ...base, textAlign: 'center' }}>{[caption.text, caption.title].filter(Boolean).join(' ')}</p>
+          ) : (
+            <>
+              {caption.text ? <p style={{ ...base, fontWeight: 'bold', textAlign: centeredCaptions ? 'center' : 'left' }}>{caption.text}</p> : null}
+              {caption.title ? <p style={{ ...base, fontStyle: centeredCaptions ? 'normal' : 'italic', textAlign: centeredCaptions ? 'center' : 'left' }}>{caption.title}</p> : null}
+            </>
+          )}
         </>
       ) : null;
       return (
@@ -1218,7 +1234,7 @@ export function renderDocumentBlock({
     case 'Paragraph':
     default: {
       return (
-        <p key={index} style={{ ...base, textAlign: isIeee ? 'justify' : 'left', textIndent: isIeee || block._isContinuation ? 0 : '0.5in' }}>
+        <p key={index} style={{ ...base, textAlign: isIeee ? 'justify' : 'left', textIndent: block._isContinuation ? 0 : isIeee ? IEEE_INDENT : '0.5in' }}>
           {ri(block.text)}
         </p>
       );

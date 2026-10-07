@@ -5,7 +5,7 @@ import { getHeaderRowCount, resolveTableLayout, type CellAlign } from '@/lib/tab
 import { DEFAULT_PAGE_MARGIN_TWIPS, LETTER_DOCX_PAGE_SIZE, resolvePageLayoutOverride, toDocxPageProperties } from '@/lib/pageLayout';
 import { parsePipeTableRows } from './pipeTable';
 import { getImageDimensions } from './imageDimensions';
-import { isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
+import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
 import { resolveDocxFormatProfile, type DocxFormatProfile } from './docxFormatProfile';
 import {
     SRS_BULLETS_NUMBERING_REFERENCE,
@@ -1294,6 +1294,21 @@ async function buildFigureBlock(
     const captionAlignment = profile.figure.centeredCaptions ? AlignmentType.CENTER : AlignmentType.LEFT;
     const buildCaptionParagraphs = (): Paragraph[] => {
         const paragraphs: Paragraph[] = [];
+        if (profile.isIeee) {
+            // IEEE: "Fig. 1. Caption" on a single line.
+            if (!caption.text && !caption.title && !caption.tocEntry) return paragraphs;
+            paragraphs.push(new Paragraph({
+                style: 'Caption',
+                children: [
+                    ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'F')] : []),
+                    ...(caption.text ? [new TextRun({ text: caption.text, font: profile.font, size: runSize })] : []),
+                    ...(caption.title ? [new TextRun({ text: `${caption.text ? ' ' : ''}${caption.title}`, font: profile.font, size: runSize })] : []),
+                ],
+                spacing: paragraphSpacing,
+                alignment: captionAlignment,
+            }));
+            return paragraphs;
+        }
         if (caption.text || caption.tocEntry) {
             paragraphs.push(new Paragraph({
                 style: 'Caption',
@@ -1613,6 +1628,9 @@ function replacePlaceholderParagraph(docXml: string, placeholder: string, replac
 }
 
 function injectIeeeTwoColumnSections(docXml: string): string {
+    // The one-column title section must use the same page as the rest of the document.
+    const pageSize = docXml.match(/<w:pgSz [^>]*\/>/g)?.at(-1) ?? '<w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/>';
+    const pageMargins = docXml.match(/<w:pgMar [^>]*\/>/g)?.at(-1) ?? '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>';
     const headingMatch = docXml.match(/<w:p[ >](?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Heading1"\s*\/>(?:(?!<\/w:p>)[\s\S])*?<\/w:p>/);
     let nextXml = docXml;
     if (headingMatch?.index && headingMatch.index > 0 && !nextXml.includes('<w:cols w:num="1"/>')) {
@@ -1621,8 +1639,8 @@ function injectIeeeTwoColumnSections(docXml: string): string {
             '<w:pPr>',
             '<w:sectPr>',
             '<w:type w:val="continuous"/>',
-            '<w:pgSz w:w="11906" w:h="16838" w:orient="portrait"/>',
-            '<w:pgMar w:top="1in" w:right="1in" w:bottom="1in" w:left="1in" w:header="708" w:footer="708" w:gutter="0"/>',
+            pageSize,
+            pageMargins,
             '<w:cols w:num="1"/>',
             '</w:sectPr>',
             '</w:pPr>',
@@ -1865,6 +1883,10 @@ export async function generateDocxBuffer(
     });
 
     const APA_HEADING_SPACING = bodySpacing;
+    const IEEE_HEADING1_SPACING = { ...bodySpacing, before: 160, after: 80 };
+    const IEEE_SUBHEADING_SPACING = { ...bodySpacing, before: 120, after: 60 };
+    /** First-line indent of IEEE body text and run-in subsections (0.2 in). */
+    const IEEE_INDENT_TWIPS = 288;
     const APA_HEADING_RUN = { font: baseFont, size: bodyRunSize, color: '000000' };
 
     // Pre-resolve figure blocks (async) before building the Document synchronously
@@ -1938,24 +1960,26 @@ export async function generateDocxBuffer(
                     run: { font: baseFont, size: bodyRunSize, color: '000000' },
                     paragraph: { spacing: bodySpacing },
                 },
+                // APA: bold headings (centered / left / bold italic). IEEE conference template: section
+                // headings centered in small caps, subsections in italics, never bold.
                 heading1: {
-                    run: { ...APA_HEADING_RUN, bold: true },
-                    paragraph: { spacing: APA_HEADING_SPACING, alignment: isIeee ? AlignmentType.LEFT : AlignmentType.CENTER },
+                    run: isIeee ? { ...APA_HEADING_RUN, smallCaps: true } : { ...APA_HEADING_RUN, bold: true },
+                    paragraph: { spacing: isIeee ? IEEE_HEADING1_SPACING : APA_HEADING_SPACING, alignment: AlignmentType.CENTER },
                 },
                 heading2: {
-                    run: { ...APA_HEADING_RUN, bold: true },
-                    paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
+                    run: isIeee ? { ...APA_HEADING_RUN, italics: true } : { ...APA_HEADING_RUN, bold: true },
+                    paragraph: { spacing: isIeee ? IEEE_SUBHEADING_SPACING : APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 heading3: {
-                    run: { ...APA_HEADING_RUN, bold: true, italics: !isIeee },
-                    paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
+                    run: isIeee ? { ...APA_HEADING_RUN, italics: true } : { ...APA_HEADING_RUN, bold: true, italics: true },
+                    paragraph: { spacing: isIeee ? IEEE_SUBHEADING_SPACING : APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 heading4: {
-                    run: { ...APA_HEADING_RUN, bold: true },
+                    run: isIeee ? { ...APA_HEADING_RUN, italics: true } : { ...APA_HEADING_RUN, bold: true },
                     paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 heading5: {
-                    run: { ...APA_HEADING_RUN, bold: true, italics: !isIeee },
+                    run: isIeee ? { ...APA_HEADING_RUN, italics: true } : { ...APA_HEADING_RUN, bold: true, italics: true },
                     paragraph: { spacing: APA_HEADING_SPACING, alignment: AlignmentType.LEFT },
                 },
                 hyperlink: {
@@ -2183,14 +2207,18 @@ export async function generateDocxBuffer(
                     }
                     : {}),
             properties: srsDocxConfig ? srsDocxConfig.properties : (() => {
-                // Page setup declared in the document wins; otherwise the format's own: Letter with 1 in
-                // margins, the page the Canvas shows (the docx library would default to A4).
+                // Page setup declared in the document wins; otherwise the format's own, the page the Canvas
+                // shows: Letter with 1 in margins (APA) or the IEEE template margins (the docx library would default to A4).
                 const declaredPage = toDocxPageProperties(resolvePageLayoutOverride(presentationContext.layout, presentationContext.word));
+                const formatMarginPx = getDocumentFormatProfile(documentFormat).page.marginPx;
+                const pxToTwips = (px: number) => Math.round(px * 15);
                 return {
                     titlePage: headerImageBlock?.metadata?.excludeFirstPage === true,
                     page: {
                         size: LETTER_DOCX_PAGE_SIZE,
-                        margin: { top: DEFAULT_PAGE_MARGIN_TWIPS, right: DEFAULT_PAGE_MARGIN_TWIPS, bottom: DEFAULT_PAGE_MARGIN_TWIPS, left: DEFAULT_PAGE_MARGIN_TWIPS },
+                        margin: isIeee
+                            ? { top: pxToTwips(formatMarginPx.top), right: pxToTwips(formatMarginPx.right), bottom: pxToTwips(formatMarginPx.bottom), left: pxToTwips(formatMarginPx.left) }
+                            : { top: DEFAULT_PAGE_MARGIN_TWIPS, right: DEFAULT_PAGE_MARGIN_TWIPS, bottom: DEFAULT_PAGE_MARGIN_TWIPS, left: DEFAULT_PAGE_MARGIN_TWIPS },
                         ...(declaredPage.margin ? { margin: declaredPage.margin } : {}),
                         ...(declaredPage.size ? { size: declaredPage.size } : {}),
                     },
@@ -2227,11 +2255,11 @@ export async function generateDocxBuffer(
                         });
                     }
                     if (isIeee) {
+                        // IEEE: title (24 pt) and byline open the first page; the abstract follows on the same page.
                         return [
-                            ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.title) || '', { bold: true, size: 24, spacing: bodySpacing }),
+                            ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.title) || '', { size: 48, spacing: { ...bodySpacing, after: 240 } }),
                             ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.author ?? m.authors) || '', { size: bodyRunSize, spacing: bodySpacing }),
-                            ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.affiliation ?? m.institution ?? m.university ?? m.organization) || '', { size: bodyRunSize, spacing: bodySpacing }),
-                            new Paragraph({ children: [new PageBreak()], spacing: bodySpacing }),
+                            ...buildCenteredTitlePageParagraphs(renderTitlePageValue(m.affiliation ?? m.institution ?? m.university ?? m.organization) || '', { size: bodyRunSize, spacing: { ...bodySpacing, after: 240 } }),
                         ];
                     }
                     if (isProfessionalApa) {
@@ -2285,7 +2313,8 @@ export async function generateDocxBuffer(
                     const citationPresentation = resolveCitationPresentation(effectiveBlock);
                     const appendixBody = String(effectiveBlock.text ?? m.content ?? '').trim();
                     const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
-                    const needsPageBreak = Boolean(previousBlock && previousBlock.type !== 'PageBreak');
+                    // APA starts each appendix on a new page; an IEEE appendix is an ordinary section.
+                    const needsPageBreak = !isIeee && Boolean(previousBlock && previousBlock.type !== 'PageBreak');
 
                     if (isSrs) {
                         const appendixIndent = { left: getSrsBodyIndentTwips(srsStructure?.depths[effectiveBlock.__originalIndex] ?? 0) };
@@ -2402,9 +2431,15 @@ export async function generateDocxBuffer(
                         : rawText;
 
                 // Base text format
-                const isBold = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading'].includes(effectiveBlock.type);
-                const isItalic = !isIeee && ['Heading3', 'Heading5'].includes(effectiveBlock.type);
-                const baseRunProps = { font: baseFont, size: bodyRunSize, bold: isBold, italics: isItalic, color: '000000' };
+                const isHeadingType = ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading'].includes(effectiveBlock.type);
+                const isBold = !isIeee && isHeadingType;
+                const isItalic = isIeee
+                    ? ['Heading2', 'Heading3', 'Heading4', 'Heading5'].includes(effectiveBlock.type)
+                    : ['Heading3', 'Heading5'].includes(effectiveBlock.type);
+                const isSmallCaps = isIeee && ['Title', 'Heading1', 'ReferenceHeading'].includes(effectiveBlock.type);
+                // IEEE sets its reference list in 8 pt.
+                const runSize = isIeee && isReference ? 16 : bodyRunSize;
+                const baseRunProps = { font: baseFont, size: runSize, bold: isBold, italics: isItalic, ...(isSmallCaps ? { smallCaps: true } : {}), color: '000000' };
                 const citationPresentation = resolveCitationPresentation(effectiveBlock);
                 const inlineHeadingPresentation = resolveInlineHeadingPresentation(effectiveBlock);
 
@@ -2434,7 +2469,9 @@ export async function generateDocxBuffer(
                     if (citationStyle === 'apa7') {
                         paragraphOptions.style = 'Bibliography';
                     }
-                    paragraphOptions.indent = { left: 720, hanging: 720 };
+                    // APA: 0.5 in hanging indent. IEEE: the [n] label hangs 0.25 in, justified.
+                    paragraphOptions.indent = isIeee ? { left: 360, hanging: 360 } : { left: 720, hanging: 720 };
+                    if (isIeee) paragraphOptions.alignment = AlignmentType.JUSTIFIED;
                 } else if (isSrs && (getSrsHeadingLevel(effectiveBlock) > 0 || effectiveBlock.type === 'Paragraph' || effectiveBlock.type === 'ListItem')) {
                     const srsIndex = typeof block.__originalIndex === 'number' ? block.__originalIndex : -1;
                     const depth = srsStructure?.depths[srsIndex] ?? 0;
@@ -2481,20 +2518,26 @@ export async function generateDocxBuffer(
                     case 'Title':
                     case 'Heading1':
                     case 'ReferenceHeading':
-                        paragraphOptions.alignment = isIeee ? AlignmentType.LEFT : AlignmentType.CENTER;
+                        paragraphOptions.alignment = AlignmentType.CENTER;
                         paragraphOptions.heading = HeadingLevel.HEADING_1;
+                        if (isIeee) paragraphOptions.spacing = IEEE_HEADING1_SPACING;
                         paragraphOptions.keepNext = true;
                         // No indent
                         break;
                     case 'Heading2':
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         paragraphOptions.heading = HeadingLevel.HEADING_2;
+                        if (isIeee) paragraphOptions.spacing = IEEE_SUBHEADING_SPACING;
                         paragraphOptions.keepNext = true;
                         // No indent
                         break;
                     case 'Heading3':
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         paragraphOptions.heading = HeadingLevel.HEADING_3;
+                        if (isIeee) {
+                            paragraphOptions.spacing = IEEE_SUBHEADING_SPACING;
+                            paragraphOptions.indent = { firstLine: IEEE_INDENT_TWIPS };
+                        }
                         paragraphOptions.keepNext = true;
                         // No indent
                         break;
@@ -2502,7 +2545,7 @@ export async function generateDocxBuffer(
                     case 'Heading5': {
                         paragraphOptions.heading = effectiveBlock.type === 'Heading4' ? HeadingLevel.HEADING_4 : HeadingLevel.HEADING_5;
                         paragraphOptions.alignment = AlignmentType.LEFT;
-                        paragraphOptions.indent = isIeee ? {} : { firstLine: 720 }; // APA 7: H4/H5 son párrafos con sangría de primera línea (igual que Paragraph)
+                        paragraphOptions.indent = { firstLine: isIeee ? IEEE_INDENT_TWIPS : 720 }; // APA 7: H4/H5 son párrafos con sangría de primera línea (igual que Paragraph); IEEE: 0.2 in
                         // The model can declare the inline split without making a
                         // period or a space into a language-specific parser rule.
                         if (inlineHeadingPresentation.declared) {
@@ -2512,8 +2555,8 @@ export async function generateDocxBuffer(
                                     text: inlineHeadingPresentation.heading,
                                     font: baseFont,
                                     size: bodyRunSize,
-                                    bold: true,
-                                    italics: !isIeee && effectiveBlock.type === 'Heading5',
+                                    bold: !isIeee,
+                                    italics: isIeee || effectiveBlock.type === 'Heading5',
                                     color: '000000',
                                 })] : []),
                                 ...(continuationText
@@ -2532,8 +2575,8 @@ export async function generateDocxBuffer(
                                     text: text.slice(0, dotIdx + 1),
                                     font: baseFont,
                                     size: bodyRunSize,
-                                    bold: true,
-                                    italics: !isIeee && effectiveBlock.type === 'Heading5',
+                                    bold: !isIeee,
+                                    italics: isIeee || effectiveBlock.type === 'Heading5',
                                     color: '000000'
                                 }),
                                 new TextRun({
@@ -2550,8 +2593,8 @@ export async function generateDocxBuffer(
                                     text,
                                     font: baseFont,
                                     size: bodyRunSize,
-                                    bold: true,
-                                    italics: !isIeee && effectiveBlock.type === 'Heading5',
+                                    bold: !isIeee,
+                                    italics: isIeee || effectiveBlock.type === 'Heading5',
                                     color: '000000'
                                 }),
                             ];
@@ -2645,7 +2688,7 @@ export async function generateDocxBuffer(
                     }
                     case 'Paragraph':
                     default:
-                        paragraphOptions.indent = isIeee ? {} : { firstLine: 720 };
+                        paragraphOptions.indent = { firstLine: isIeee ? IEEE_INDENT_TWIPS : 720 };
                         if (isIeee) paragraphOptions.alignment = AlignmentType.JUSTIFIED;
                         break;
                 }
@@ -2666,7 +2709,8 @@ export async function generateDocxBuffer(
                     paragraphOptions.children = wrapped;
                 }
 
-                if (!isSrs && isReferenceHeadingBlock(effectiveBlock)) {
+                // APA starts the reference list on a new page; IEEE and the SRS keep it in the flow.
+                if (!isSrs && !isIeee && isReferenceHeadingBlock(effectiveBlock)) {
                     const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
                     const needsPageBreak = previousBlock
                         && !['TitlePage', 'PageBreak', 'TableOfContents', 'TableOfFigures', 'TableOfTables'].includes(previousBlock.type);
@@ -2698,7 +2742,7 @@ export async function generateDocxBuffer(
     // when no model-declared source IDs need to be linked by Word.
     if (citationStyle === 'ieee' && sourceTagMap.size === 0) {
         const zip = await JSZip.loadAsync(rawBuffer);
-        if (Number(presentationContext.word.columns) === 2) {
+        if (Number(presentationContext.layout.columns ?? presentationContext.word.columns) === 2) {
             const docXmlFile = zip.file('word/document.xml');
             if (docXmlFile) {
                 zip.file('word/document.xml', injectIeeeTwoColumnSections(await docXmlFile.async('string')));
@@ -2725,7 +2769,7 @@ export async function generateDocxBuffer(
 
     // Inject Bibliography XML and/or TOC field using JSZip
     const zip = await JSZip.loadAsync(rawBuffer);
-    if (citationStyle === 'ieee' && Number(presentationContext.word.columns) === 2) {
+    if (citationStyle === 'ieee' && Number(presentationContext.layout.columns ?? presentationContext.word.columns) === 2) {
         const docXmlFile = zip.file('word/document.xml');
         if (docXmlFile) {
             zip.file('word/document.xml', injectIeeeTwoColumnSections(await docXmlFile.async('string')));

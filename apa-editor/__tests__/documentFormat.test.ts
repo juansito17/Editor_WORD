@@ -56,23 +56,35 @@ describe('documentFormat', () => {
         expect(getPageGeometry('apa7').paragraphSpacingPx).toBeUndefined();
     });
 
-    it('keeps the APA and IEEE geometry exactly as the Canvas has always used it', () => {
-        for (const id of ['apa7', 'ieee'] as const) {
-            const page = getPageGeometry(id);
-            expect(page).toMatchObject({
-                size: 'letter',
-                widthPx: 816,
-                heightPx: 1056,
-                contentWidthPx: 624,
-                contentHeightPx: 864,
-                lineHeightPx: 32,
-                charsPerLine: 76,
-                estimateCharsPerLine: 78,
-                wordsPerBodyPage: 330,
-            });
-        }
+    it('keeps the APA geometry exactly as the Canvas has always used it', () => {
+        expect(getPageGeometry('apa7')).toMatchObject({
+            size: 'letter',
+            widthPx: 816,
+            heightPx: 1056,
+            contentWidthPx: 624,
+            contentHeightPx: 864,
+            lineHeightPx: 32,
+            charsPerLine: 76,
+            estimateCharsPerLine: 78,
+            wordsPerBodyPage: 330,
+        });
         expect(DOCUMENT_FORMAT_PROFILES.apa7.typography).toMatchObject({ fontSizePt: 12, lineHeight: 2 });
         expect(DOCUMENT_FORMAT_PROFILES.ieee.typography).toMatchObject({ fontSizePt: 10, lineHeight: 1.2 });
+    });
+
+    it('gives IEEE the conference template margins and a 10 pt single-spaced line model', () => {
+        const page = getPageGeometry('ieee');
+        expect(page).toMatchObject({
+            size: 'letter',
+            widthPx: 816,
+            heightPx: 1056,
+            marginPx: { top: 72, right: 60, bottom: 96, left: 60 },
+            contentWidthPx: 696,
+            contentHeightPx: 888,
+            lineHeightPx: 16,
+        });
+        // 10 pt text at 1.2 line height holds far more than a double-spaced APA page.
+        expect(page.wordsPerBodyPage).toBeGreaterThan(2 * getPageGeometry('apa7').wordsPerBodyPage);
     });
 
     it('lists every format for the settings selector', () => {

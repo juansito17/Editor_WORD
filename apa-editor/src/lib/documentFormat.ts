@@ -6,7 +6,7 @@ import { normalizeCitationStyle, type CitationStyle } from './citationStyle';
  * every format declares the citation style it uses.
  *
  * - `apa7`: APA 7 paper (Letter, Times New Roman, double spaced).
- * - `ieee`: IEEE conference-style paper (Letter, Times New Roman, 10 pt).
+ * - `ieee`: IEEE conference-style paper (Letter with the template margins, Times New Roman, 10 pt).
  * - `ieee830`: Software Requirements Specification following the course
  *   template (A4, Arial, numbered headings). Citations and references use APA 7.
  */
@@ -78,6 +78,26 @@ export const LETTER_PAGE_GEOMETRY: PageGeometry = {
 };
 
 /**
+ * Letter with the IEEE conference template margins (0.75 in top, 0.625 in
+ * left/right, 1 in bottom). Times New Roman 10 pt at 1.2 line height gives a
+ * 16 px line and roughly 112 characters per line; a single-column page holds
+ * about 850 words once headings, captions and equations are accounted for.
+ */
+export const IEEE_PAGE_GEOMETRY: PageGeometry = {
+    size: 'letter',
+    sizeLabel: 'Carta',
+    widthPx: 816,
+    heightPx: 1056,
+    marginPx: { top: 72, right: 60, bottom: 96, left: 60 },
+    contentWidthPx: 696,
+    contentHeightPx: 888,
+    lineHeightPx: 16,
+    charsPerLine: 112,
+    estimateCharsPerLine: 115,
+    wordsPerBodyPage: 850,
+};
+
+/**
  * A4 with the template margins (3 cm left/right, 2.5 cm top/bottom). The
  * writable height leaves room for the header band that Word pushes into the
  * body area; 10 pt single-spaced text fits roughly 500 words per page once
@@ -120,7 +140,7 @@ export const DOCUMENT_FORMAT_PROFILES: Record<DocumentFormat, DocumentFormatProf
         citationStyle: 'ieee',
         fileSuffix: 'IEEE',
         promptLabel: 'IEEE',
-        page: LETTER_PAGE_GEOMETRY,
+        page: IEEE_PAGE_GEOMETRY,
         typography: { fontFamily: SERIF_STACK, fontSizePt: 10, lineHeight: 1.2 },
         supportsPaperType: false,
     },

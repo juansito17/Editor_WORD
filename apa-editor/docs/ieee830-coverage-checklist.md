@@ -43,7 +43,7 @@ Principio del repositorio que se respeta: el JSON del modelo es la fuente de ver
 
 | Área | Estado | Implementación | Pruebas / evidencia | Notas |
 | --- | --- | --- | --- | --- |
-| Registro de formatos y perfiles | [x] | `src/lib/documentFormat.ts` | `__tests__/documentFormat.test.ts` | APA e IEEE conservan su geometría Carta exacta; SRS usa A4 |
+| Registro de formatos y perfiles | [x] | `src/lib/documentFormat.ts` | `__tests__/documentFormat.test.ts` | APA conserva su geometría Carta; IEEE usa Carta con los márgenes de la plantilla de congreso y un modelo de línea de 10 pt; SRS usa A4 |
 | Esqueleto determinista de la plantilla | [x] | `src/lib/srsTemplate.ts` | `__tests__/srsTemplate.test.ts` | Portada, ficha, firmas, contenido y secciones 1–5 con marcadores `[Completar: …]` |
 | Secciones 1 a 5 de la plantilla | [x] | `src/lib/srsTemplate.ts` (`SRS_SECTIONS`) | `__tests__/srsTemplate.test.ts` | 1.1–1.6, 2.1–2.6, 3.1.x–3.4, 4 Diseño del Proyecto, ANEXOS |
 | Numeración automática `1`, `1.1`, `1.1.1` | [x] | `src/lib/srsNumbering.ts` | `__tests__/srsNumbering.test.ts` | El texto de los títulos no lleva números manuales |
@@ -108,4 +108,4 @@ Principio del repositorio que se respeta: el JSON del modelo es la fuente de ver
 - La fidelidad visual final en Word no se puede renderizar en el entorno de desarrollo (sin Word ni LibreOffice): las pruebas validan la estructura XML y se recomienda abrir el `.docx` en Word para la confirmación visual.
 - La completitud de una SRS depende de información del dominio que solo puede aportar el usuario; el editor no la certifica.
 - Para una exigencia contractual o normativa vigente, se debe solicitar la revisión bajo ISO/IEC/IEEE 29148:2018; seguir la plantilla IEEE 830 no declara conformidad actual.
-- El canvas APA/IEEE es Carta y el Word APA sale en A4 por defecto de `docx`; esa diferencia previa no se modifica aquí.
+- APA e IEEE se exportan en Carta, la misma página que muestra el canvas.

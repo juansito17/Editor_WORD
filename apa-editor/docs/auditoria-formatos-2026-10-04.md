@@ -112,4 +112,24 @@ Criterios de aceptación por formato: el `.docx` resultante tiene la estructura 
 3. **Importación (F1, F2, F3, F5):** exponer los `messages` de Mammoth y avisar cuando el archivo contenga ecuaciones, cuadros de texto o cambios controlados; embeber `documentFormat` también en APA e IEEE.
 4. **Referencias desde DOI (A4):** que `buildApaFromCrossRef` use el tipo de CrossRef (capítulo, actas, informe, dataset), o que la herramienta entregue solo metadatos y no una referencia «lista».
 5. **Pruebas:** añadir pruebas de exportación IEEE que fijen el comportamiento esperado de §4.2 (hoy `docx.test.ts` fija el actual: por ejemplo, no comprueba que el título comparta página con el resumen).
-6. Actualizar `docs/ieee830-coverage-checklist.md:111` cuando se confirme el arreglo de página Carta.
+6. ~~Actualizar `docs/ieee830-coverage-checklist.md:111` cuando se confirme el arreglo de página Carta.~~ Hecho.
+
+## 8. Seguimiento: correcciones IEEE (2026-10-07)
+
+| Hallazgo | Estado | Cambio |
+| --- | --- | --- |
+| I1 | Corregido | El bloque de título IEEE ya no fuerza un salto de página ni en Word ni en el Canvas (`getPaginationOptions().titlePageFillsPage`); el título sale a 24 pt. |
+| I2 | Corregido | El salto de página antes de la lista de referencias, y antes de cada apéndice, es solo de APA. |
+| I3 | Corregido | Márgenes de la plantilla de congreso en Word y en el Canvas; Heading1 centrado en versalitas; subniveles en cursiva sin negrita; párrafos con sangría de 0,2 in; referencias a 8 pt con sangría francesa de 0,25 in. Las dos columnas siguen siendo una decisión declarada (`layout.columns: 2`), ahora recomendada por el prompt al crear un paper. |
+| I4 | Corregido | `caption.numberFormat` o `documentPresentation.numbering.tableFormat` = `"upper-roman"` produce «TABLE IV» en Canvas y Word; la leyenda de figura IEEE sale en una sola línea. |
+| I5 | Corregido | El prompt de sistema IEEE incluye las reglas operativas de `Editor_Principal` (sin su párrafo de citas APA) y el contrato de bloques, el actor de estructuración y la skill reciben la estructura de un paper IEEE (`IEEE_PAPER_STRUCTURE_RULES`). |
+| I6 | Corregido | Geometría IEEE propia (`IEEE_PAGE_GEOMETRY`: línea de 16 px, ~850 palabras por página). La calibración de `get_document_stats`, de las métricas del prompt y de `plan_long_form_writing` usa el formato activo. 3 000 palabras pasan de 14 páginas estimadas a 4. |
+| I7 | Corregido | Una sola regla: un corchete por número y, para tres o más consecutivos, `[1]–[3]`. La normalización ya no expande los rangos y el validador solo avisa de números agrupados en unos mismos corchetes (`[1-3]`, `[1, 2]`). |
+| I8 | Pendiente | Sin validación estructural IEEE ni generador IEEE desde DOI. |
+
+Fallos encontrados durante la corrección y resueltos con ella:
+
+- Con dos columnas, la sección de una columna del título se escribía en A4 con márgenes de 1 in aunque el documento fuera Carta.
+- Word solo activaba las dos columnas con `word.columns`; el prompt y el Canvas usan `layout.columns`, que ahora también se respeta al exportar.
+
+Pruebas: `__tests__/ieeePaper.test.ts` fija este comportamiento (11 pruebas).
