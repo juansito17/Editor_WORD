@@ -10,6 +10,7 @@ import { runClaudeAgentLoop } from './claudeAgentLoop';
 import { sendAgentFinalResponse } from './agentResponse';
 import { createAgentSessionOutputs } from './agentSessionTools';
 import { buildSingleLoopRuntime, buildSingleLoopToolDispatcher } from './singleLoopRuntime';
+import type { DocumentImage } from './documentImagesTool';
 
 const FORWARDED_LLM_EVENTS = new Set(['sources', 'media', 'media-job']);
 /** Settings values of the Claude effort selector. */
@@ -54,6 +55,9 @@ export async function runChatAgent(params: {
     let blocksModified = false;
     let furSummary: { deletedCount: number; total: number; details: string[] } | null = null;
     const sessionOutputs = createAgentSessionOutputs();
+    // Document images a tool asked to show; the loop hands them to the model on its next turn.
+    const toolImages: DocumentImage[] = [];
+    const takeToolImages = () => toolImages.splice(0);
     const snapshotMessage = params.intentMessage || params.message || '';
 
     const runtime = buildSingleLoopRuntime({
@@ -89,6 +93,7 @@ export async function runChatAgent(params: {
         markModified: () => { blocksModified = true; },
         setFurSummary: summary => { furSummary = summary; },
         sessionOutputs,
+        visionSink: toolImages,
         intentMessage: params.intentMessage,
         originalMessage: params.message,
         // The loop draws one step per tool call; steps a tool publishes on its
@@ -125,6 +130,7 @@ export async function runChatAgent(params: {
                 tools: runtime.allToolDeclarations,
                 send: params.send,
                 executeTool: trackedExecuteTool,
+                takeToolImages,
                 claudeCodePath: params.providerGenerationConfig.claudeCodePath,
                 modelId: params.providerGenerationConfig.claudeCodeModel,
                 signal: params.providerGenerationConfig.signal,
@@ -151,6 +157,7 @@ export async function runChatAgent(params: {
                 },
                 send: params.send,
                 executeTool: trackedExecuteTool,
+                takeToolImages,
                 mode: runtime.loopMode,
                 citationStyle: params.citationStyle,
             });

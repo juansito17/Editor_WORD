@@ -59,6 +59,8 @@ export async function runClaudeAgentLoop(params: {
     tools: ToolDeclaration[];
     send: (data: object) => Promise<void>;
     executeTool: (call: ToolCall) => Promise<string>;
+    /** Images a tool produced (view_document_images); returned with that tool's result. */
+    takeToolImages?: () => Array<{ data: string; mimeType: string }>;
     claudeCodePath?: string;
     modelId?: string;
     signal?: AbortSignal;
@@ -96,7 +98,8 @@ export async function runClaudeAgentLoop(params: {
                 toolCalls.push(call);
                 const executed = await runTool(call, draftSteps.claim(call));
                 unresolvedEditWarnings = nextEditWarnings(unresolvedEditWarnings, executed);
-                return { content: [{ type: 'text' as const, text: executed.result }], isError: executed.failed };
+                const images = (params.takeToolImages?.() ?? []).map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }));
+                return { content: [{ type: 'text' as const, text: executed.result }, ...images], isError: executed.failed };
             },
         )),
     });

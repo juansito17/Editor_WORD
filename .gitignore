@@ -13,7 +13,7 @@ next-env.d.ts
 !.env.example
 *.pem
 .vercel/
-.claude/settings.local.json
+.claude/
 
 # Runtime data and temporary files
 .cache/

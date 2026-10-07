@@ -119,6 +119,10 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
         return { label: 'Editar documento', detail: formatEditDocumentDetail(arg) };
     }
     if (name === 'get_document_stats') return { label: 'Estadísticas del doc', detail: '' };
+    if (name === 'view_document_images') {
+        const indices = Array.isArray(arg.indices) ? arg.indices.filter(index => Number.isInteger(index)) : [];
+        return { label: 'Ver imágenes del doc', detail: indices.length ? `bloque${indices.length === 1 ? '' : 's'} ${indices.join(', ')}` : '' };
+    }
     if (name === 'add_comments' || name === 'edit_comments') {
         const count = Array.isArray(arg.comments) ? arg.comments.length : 0;
         return { label: name === 'add_comments' ? 'Agregar comentarios' : 'Editar comentarios', detail: count ? `${count} comentario${count === 1 ? '' : 's'}` : '' };

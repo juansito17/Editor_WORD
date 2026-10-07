@@ -17,6 +17,7 @@ import { selectedProviderModel } from '@/lib/llm/modelSelection';
 import { selectedAccess } from '@/lib/media/selectedAccess';
 import { startSelectedMediaJob } from '@/lib/media/chatGeneration';
 import { after } from 'next/server';
+import { documentImageIndices, runViewDocumentImagesTool, viewDocumentImagesDeclaration, VIEW_DOCUMENT_IMAGES_TOOL, type DocumentImage } from './documentImagesTool';
 
 const REVIEW_ONLY_BLOCKED_TOOL_NAMES = new Set([
     'add_comments',
@@ -145,6 +146,12 @@ export function buildSingleLoopRuntime(params: {
         parameters: { type: 'object', properties: { operation: { type: 'string', enum: access.operations }, prompt: { type: 'string', description: 'Instrucciones del usuario o texto para voz. Vacío para transcripción.' }, inputIds: { type: 'array', items: { type: 'string' }, description: 'Un ID de archivo para edición/transcripción; vacío para generación.' } }, required: ['operation', 'prompt'] },
     });
 
+    // Document images reach the prompt as tokens; a vision model can ask to see them.
+    const documentBlocks = Array.isArray(params.blocks) ? params.blocks : [];
+    if (access.capabilities.input.includes('image') && documentImageIndices(documentBlocks).length) {
+        allToolDeclarations.push(viewDocumentImagesDeclaration(documentBlocks));
+    }
+
     const initialPrompt = buildSingleLoopInitialPrompt(params);
 
     const editorMessages: LLMMessage[] = [
@@ -182,6 +189,8 @@ export function buildSingleLoopToolDispatcher(params: {
     markModified: () => void;
     setFurSummary: (summary: any) => void;
     sessionOutputs: AgentSessionOutputs;
+    /** Receives the document images requested with view_document_images for the next model turn. */
+    visionSink?: DocumentImage[];
     intentMessage: string;
     originalMessage: string;
     send: (data: object) => Promise<void>;
@@ -266,6 +275,13 @@ export function buildSingleLoopToolDispatcher(params: {
                 await params.send({ llm_event: { type: 'media-job', job } });
                 return JSON.stringify({ jobId: job.id, status: job.status, provider: job.provider, model: job.model, message: 'La tarea se inició. El chat mostrará el resultado cuando termine; no vuelvas a generar esta misma solicitud.' });
             } catch (error) { return JSON.stringify({ error: (error as Error).message }); }
+        }
+        if (call.name === VIEW_DOCUMENT_IMAGES_TOOL) {
+            const { capabilities } = selectedAccess(params.provider, params.providerGenerationConfig);
+            if (!capabilities.input.includes('image') || !params.visionSink) return 'Error: el modelo seleccionado no admite imágenes.';
+            const { result, images } = runViewDocumentImagesTool(call, params.getBlocks(), capabilities.maxInputBytes);
+            params.visionSink.push(...images);
+            return result;
         }
         if (call.name === 'read_attachment') {
             if (!params.attachmentIds?.includes(call.args?.id)) return JSON.stringify({ error: 'El archivo no pertenece a esta conversación.' });

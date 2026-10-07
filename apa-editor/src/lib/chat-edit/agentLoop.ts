@@ -41,6 +41,8 @@ export interface AgentLoopParams {
     llmOptions: LLMStreamOptions;
     send: (data: object) => Promise<void>;
     executeTool: (call: ToolCall) => Promise<string>;
+    /** Images tools produced during the last round (view_document_images); shown to the model next turn. */
+    takeToolImages?: () => Array<{ data: string; mimeType: string }>;
     /** 'native' = API function calling. 'text' = <|tool_call|> markers inside the text. */
     mode?: 'native' | 'text';
     citationStyle?: CitationStyle;
@@ -553,6 +555,15 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
                 parts: executed.map(({ call, result }) => ({
                     functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response: { result } },
                 })),
+            });
+        }
+        // Function outputs carry only text, so requested images follow as a user turn.
+        const toolImages = params.takeToolImages?.() ?? [];
+        if (toolImages.length) {
+            messages.push({
+                role: 'user',
+                content: '[Sistema] Imágenes del documento solicitadas con view_document_images, en el orden indicado por la herramienta.',
+                attachments: toolImages.map((image, i) => ({ id: '', name: `imagen-documento-${i}`, kind: 'image' as const, mimeType: image.mimeType, data: image.data, size: 0 })),
             });
         }
     }
