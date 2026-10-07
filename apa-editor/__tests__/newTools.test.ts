@@ -719,7 +719,7 @@ describe('executeTool — version history tools', () => {
 
     it('lista las versiones recientes del documento', async () => {
         const versionStore = await import('@/lib/documentVersionStore');
-        vi.mocked(versionStore.listVersions).mockReturnValue([
+        vi.mocked(versionStore.listVersions).mockResolvedValue([
             {
                 id: 'v2',
                 timestamp: Date.parse('2026-04-17T14:00:00.000Z'),
@@ -750,7 +750,7 @@ describe('executeTool — version history tools', () => {
 
     it('lee bloques de una versión anterior filtrando referencias', async () => {
         const versionStore = await import('@/lib/documentVersionStore');
-        vi.mocked(versionStore.listVersions).mockReturnValue([
+        vi.mocked(versionStore.listVersions).mockResolvedValue([
             {
                 id: 'v-prev',
                 timestamp: Date.parse('2026-04-17T13:50:00.000Z'),
@@ -759,7 +759,7 @@ describe('executeTool — version history tools', () => {
                 checksum: 'def456',
             },
         ] as any);
-        vi.mocked(versionStore.restoreVersion).mockReturnValue([
+        vi.mocked(versionStore.restoreVersion).mockResolvedValue([
             { type: 'Paragraph', text: 'Texto normal.' },
             {
                 type: 'Reference',

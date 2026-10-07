@@ -88,7 +88,7 @@ export function handleSingleLoopEditDocument(params: {
     const pageMetrics = `\n\nMETRICAS DESPUES DE EDITAR:\n${describeDocumentPageMetrics(applyResult.blocks, params.documentFormat)}`;
 
     if (modified && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
+        void snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     if (applyResult.warnings?.length > 0) {
         params.warn(`[single-loop edit_document] warnings: ${applyResult.warnings.join('; ')}`);
@@ -157,7 +157,7 @@ export function handleSingleLoopInsertSrsTemplate(params: {
             message: 'El documento ya contiene todas las secciones de la plantilla IEEE 830; no se insertó nada. Revisa o completa su contenido con edit_document.',
         };
     }
-    if (typeof params.sessionId === 'string') snapshotVersion(params.sessionId, current, params.snapshotMessage);
+    if (typeof params.sessionId === 'string') void snapshotVersion(params.sessionId, current, params.snapshotMessage);
     params.info(`[single-loop insert_srs_template] secciones añadidas: ${result.insertedIds.join(', ')}`);
     return {
         blocks: result.blocks,
@@ -197,7 +197,7 @@ export function handleSingleLoopAddSrsRequirement(params: {
     if (result.error || result.insertedAt === undefined) {
         return { blocks: current, modified: false, message: `add_srs_requirement no insertó nada: ${result.error ?? 'error desconocido'}` };
     }
-    if (typeof params.sessionId === 'string') snapshotVersion(params.sessionId, current, params.snapshotMessage);
+    if (typeof params.sessionId === 'string') void snapshotVersion(params.sessionId, current, params.snapshotMessage);
     const first = result.insertedAt;
     const last = first + (result.insertedCount ?? 1) - 1;
     params.info(`[single-loop add_srs_requirement] ${input.id} insertado en los bloques ${first}-${last}`);
@@ -233,7 +233,7 @@ export async function handleSingleLoopCorrectInTextCitations(params: {
 
     const modCount = countStructuredReviewChanges(result);
     if (modCount > 0 && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
+        void snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     params.info(`[single-loop correct_in_text_citations] ${modCount} bloques ajustados (${Date.now() - t0}ms)`);
 
@@ -273,7 +273,7 @@ export async function handleSingleLoopCorrectReferences(params: {
 
     const modCount = countStructuredReviewChanges(result);
     if (modCount > 0 && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
+        void snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     params.info(`[single-loop correct_references] ${modCount} referencias ajustadas (${Date.now() - t0}ms)`);
 
@@ -453,7 +453,7 @@ export async function handleSingleLoopFixMergedWords(params: {
     }
 
     if (appliedCount > 0 && typeof params.sessionId === 'string') {
-        snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
+        void snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
     }
     params.info(`[single-loop fix_merged_words] ${appliedCount} bloques corregidos, ${changesSummary.length} palabras separadas (${Date.now() - t0}ms)`);
 

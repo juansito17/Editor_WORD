@@ -53,6 +53,19 @@ Las credenciales y opciones de los proveedores se gestionan desde la aplicación
 
 `data/` guarda sesiones, imágenes y versiones de documentos. `.cache/` guarda resultados reutilizables y benchmarks. Ambas carpetas son locales y están ignoradas por Git. No deben borrarse como parte de una limpieza de código sin revisar su contenido.
 
+### Base de datos (PostgreSQL)
+
+Con `DATABASE_URL` configurada (ver `.env.example`), las sesiones, imágenes, versiones, metadatos de media, caché y chat-jobs se guardan en PostgreSQL. Los binarios de media siguen en `data/media`.
+
+```bash
+npm run db:up       # Postgres 17 en Docker, puerto 127.0.0.1:5433
+npm run db:import -- --verify   # copia data/ y .cache/ a la base y compara cada sesión
+```
+
+- Las migraciones (`drizzle/`) se aplican solas al primer acceso. Tras cambiar `src/lib/db/schema.ts`, ejecuta `npm run db:generate`.
+- `STORAGE_BACKEND=file` vuelve a los archivos JSON. El import nunca los modifica, así que siguen sirviendo como respaldo.
+- Los tests usan los archivos JSON o PGlite en memoria; no necesitan Docker.
+
 ## Documentación funcional
 
 - [Cobertura y límites de APA 7](docs/apa7-coverage-checklist.md)

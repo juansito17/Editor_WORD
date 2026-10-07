@@ -82,7 +82,8 @@ describe('Codex transport', () => {
         expect(formatToolDraftDetail('edit_document', { chars: 900, ops: 23 })).toBe('redactando · 23 ops');
         expect(formatToolDraftDetail('add_srs_requirement', { chars: 40, ops: 0 })).toBe('preparando…');
         expect(formatWebSearchAction({ type: 'search', query: 'requisitos no funcionales' })).toBe('"requisitos no funcionales"');
-        expect(formatWebSearchAction({ type: 'open_page', url: 'https://www.ieee.org/standards' })).toBe('Abrir www.ieee.org');
+        expect(formatWebSearchAction({ type: 'open_page', url: 'https://www.ieee.org/standards' })).toBe('Abrir ieee.org');
+        expect(formatWebSearchAction({ type: 'search', query: 'site:presidencia.gov.co "Abelardo" "Biografía"' })).toBe('site:presidencia.gov.co "Abelardo" "Biografía"');
         expect(formatWebSearchAction({ type: 'find_in_page', pattern: 'SRS', url: 'https://ieee.org/x' })).toBe('Buscar "SRS" en ieee.org');
     });
 });

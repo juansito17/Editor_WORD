@@ -22,6 +22,7 @@ function generateId(): string {
   });
 }
 import React, { useRef, useState, useEffect, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import 'katex/dist/katex.min.css';
 import { FileText, CheckCircle, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu, TriangleAlert } from 'lucide-react';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
@@ -34,9 +35,10 @@ import { MediaPanel } from './editor/MediaPanel';
 import { readOfficialConfig, readSearchConfig, uploadMediaFile } from '@/lib/media/clientConfig';
 import { normalizeSearchEngine, type SearchEngine } from '@/lib/media/searchEngine';
 import type { MediaAttachment, MediaJob } from '@/lib/media/types';
-import { resolveSessionLastMessageAt, SidebarSessionCard, sortSidebarSessions } from './editor/EditorSidebarHistory';
+import { resolveSessionLastMessageAt, SessionJobBadge, SidebarSessionCard, sortSidebarSessions } from './editor/EditorSidebarHistory';
 import { SidebarNavButton } from './editor/SidebarNavButton';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
+import { checkpointContext, createSessionBaseline, diffSession, isEmptyDelta, SESSION_COLLECTIONS, type SessionBaseline } from './editor/sessionDelta';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import {
@@ -331,6 +333,162 @@ function extractTextFromBlocks(blocks: any[]): string {
 
 const MAX_RATE_LIMIT_RETRIES = 2;
 
+type SessionJobStatus = 'running' | 'done' | 'error';
+// Chats that finished in the background and have not been opened since.
+const UNSEEN_JOB_STATUS_STORAGE_KEY = 'apa-unseen-chat-jobs';
+const PENDING_ASSISTANT_CONTENTS = new Set(['__thinking__', '__searching__', '__verifying__']);
+const MAX_JOB_RECONNECTS = 5;
+
+/** What the client needs to replay a chat turn that is running on the server. */
+interface ChatJobReplayContext {
+  sessionId: string;
+  userMsg: string;
+  baseMsg: string;
+  message: string;
+  chatMode: 'plan' | 'edit';
+  solvingCommentId?: string;
+}
+
+interface ServerChatJob {
+  id: string;
+  sessionId: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  context?: ChatJobReplayContext;
+}
+
+function isPendingAssistantMessage(message: ChatMessage | undefined): boolean {
+  return message?.role === 'assistant' && (!message.content || PENDING_ASSISTANT_CONTENTS.has(message.content));
+}
+
+function pruneCheckpointsForThread(checkpoints: Checkpoint[], thread: ChatMessage[]): Checkpoint[] {
+  const referencedIds = new Set(thread.flatMap(m => m.checkpoint?.id ? [m.checkpoint.id] : []));
+  return checkpoints.filter(cp => referencedIds.has(cp.id));
+}
+
+/** The session as it is saved: derived title, trimmed canvas history and only referenced checkpoints. */
+function toPersistedSession(session: ChatSession): ChatSession {
+  const thread = session.chatThread ?? [];
+  const history = session.canvasHistory ?? [];
+  const keptHistory = history.slice(-20);
+  const droppedRevisions = history.length - keptHistory.length;
+  return {
+    ...session,
+    title: session.isRenamed ? session.title : smartSessionTitle(thread),
+    docTitle: getDocTitle(session.blocks ?? []),
+    canvasHistory: keptHistory,
+    canvasHistoryIndex: keptHistory.length === 0
+      ? -1
+      : Math.min(Math.max((session.canvasHistoryIndex ?? keptHistory.length - 1) - droppedRevisions, 0), keptHistory.length - 1),
+    checkpoints: pruneCheckpointsForThread(session.checkpoints ?? [], thread),
+    messageCount: thread.length,
+    totalCost: Math.max(session.totalCost ?? 0, thread.reduce((sum, msg) => sum + (msg.costInfo?.totalCost ?? 0), 0)),
+  };
+}
+
+function upsertSessionEntry(sessions: ChatSession[], session: ChatSession): ChatSession[] {
+  const existing = sessions.find(s => s.id === session.id);
+  if (!existing) return [session, ...sessions];
+  const merged: ChatSession = {
+    ...session,
+    favorite: existing.favorite,
+    title: existing.isRenamed ? existing.title : session.title,
+    isRenamed: existing.isRenamed || session.isRenamed,
+    totalCost: Math.max(existing.totalCost ?? 0, session.totalCost ?? 0),
+  };
+  return sessions.map(s => s.id === session.id ? merged : s);
+}
+
+/** Pushes a chat revision onto a session that is not on screen (same rules as the visible canvas). */
+function pushRevisionToSession(session: ChatSession, blocks: any[], summary: string, comments: Comment[]): ChatSession {
+  const style = getCitationStyleForFormat(session.documentFormat, session.citationStyle);
+  const normalizedBlocks = style === 'apa7' ? normalizeApaLayoutBlocks(blocks, style) : blocks;
+  const revisions = session.canvasHistory ?? [];
+  const index = session.canvasHistoryIndex ?? revisions.length - 1;
+  const truncated = index >= 0 ? revisions.slice(0, index + 1) : [];
+  const current = truncated[truncated.length - 1];
+  const nextRevisions = current && areBlocksEqual(current.blocks, normalizedBlocks)
+    ? truncated
+    : [...truncated, createCanvasRevision(normalizedBlocks, comments, 'chat', summary)];
+  return {
+    ...session,
+    blocks: cloneBlocks(normalizedBlocks),
+    comments,
+    canvasHistory: nextRevisions,
+    canvasHistoryIndex: nextRevisions.length - 1,
+  };
+}
+
+/** Puts back the images the server could not resolve into the final blocks of a turn. */
+function resolveBlockImageTokens(blocks: any[], previousBlocks: any[], sentImages: { data: string; mimeType: string }[] | null): any[] {
+  // Srcs base64 del documento anterior indexadas por posición global del bloque.
+  // El token __EXISTING_IMG_N__ usa N = índice global del bloque en el documento.
+  const existingSrcs = previousBlocks
+    .filter((b: any) => (b.type === 'Figure' || b.type === 'HeaderImage') &&
+      typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
+    .map((b: any) => b.metadata.src as string);
+  return blocks.map((block: any) => {
+    if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
+      const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
+      if (attachedMatch && sentImages?.length) {
+        const img = sentImages[parseInt(attachedMatch[1], 10)];
+        if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
+      }
+      const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
+      if (existingMatch) {
+        const idx = parseInt(existingMatch[1], 10);
+        // Intento 1: índice global del documento (nuevo comportamiento)
+        const byDocIdx = previousBlocks[idx];
+        if (byDocIdx &&
+          (byDocIdx.type === 'Figure' || byDocIdx.type === 'HeaderImage') &&
+          typeof byDocIdx.metadata?.src === 'string' &&
+          byDocIdx.metadata.src.startsWith('data:')) {
+          return { ...block, metadata: { ...block.metadata, src: byDocIdx.metadata.src } };
+        }
+        // Fallback: resolución secuencial legacy
+        const src = existingSrcs[idx] ?? existingSrcs[0];
+        if (src) return { ...block, metadata: { ...block.metadata, src } };
+      }
+    }
+    return block;
+  });
+}
+
+function createAiComments(raw: { text?: string; blockIndices?: number[]; selection?: string }[]): Comment[] {
+  const now = new Date().toLocaleDateString('es-ES');
+  return raw.map(c => ({
+    id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    text: c.text ?? '',
+    blockIndices: Array.isArray(c.blockIndices) ? c.blockIndices : [],
+    selection: c.selection ?? '',
+    status: 'pending' as const,
+    author: 'IA',
+    date: now,
+  }));
+}
+
+function applyEditedComments(comments: Comment[], edited: unknown): Comment[] {
+  if (!Array.isArray(edited) || edited.length === 0) return comments;
+  const updated = [...comments];
+  edited.forEach((ec: { id: string; text: string }) => {
+    const idx = updated.findIndex(c => c.id === ec.id);
+    if (idx !== -1) updated[idx] = { ...updated[idx], text: ec.text };
+  });
+  return updated;
+}
+
+/** Comment state after a turn delivers final blocks: re-anchored, resolved, created and edited. */
+function commentsAfterFinalBlocks(comments: Comment[], payload: any, solvingCommentId?: string): { comments: Comment[]; resolved: Set<string> } {
+  const resolved = new Set<string>(Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []);
+  if (solvingCommentId) resolved.add(solvingCommentId);
+  let next = syncCommentIndicesFromBlocks(comments, payload.blocks).map(c =>
+    resolved.has(c.id) ? { ...c, status: 'completed' as const } : c
+  );
+  if (Array.isArray(payload.newComments) && payload.newComments.length > 0) {
+    next = [...next, ...createAiComments(payload.newComments)];
+  }
+  return { comments: applyEditedComments(next, payload.editedComments), resolved };
+}
+
 export default function Home() {
   const [content, setContent] = useState('');
   const [comments, setComments] = useState<Comment[]>([]);
@@ -347,21 +505,18 @@ export default function Home() {
   const chatSidebarRef = useRef<HTMLElement | null>(null);
   const [chatDropActive, setChatDropActive] = useState(false);
   const [chatThread, setChatthread] = useState<ChatMessage[]>([]);
-  const [isChatting, setIsChatting] = useState(false);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  // Chat turns run as server jobs, one per session at most; they keep going while another chat is open.
+  const [sessionJobStatus, setSessionJobStatus] = useState<Record<string, SessionJobStatus>>({});
+  const [preparingSessionId, setPreparingSessionId] = useState<string | null>(null);
+  const activeJobsRef = useRef<Map<string, { jobId: string; abortController: AbortController }>>(new Map());
+  // Sessions a job is writing to while they are not the one on screen.
+  const backgroundSessionsRef = useRef<Map<string, ChatSession>>(new Map());
+  const backgroundPersistTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const applyApaAbortControllerRef = useRef<AbortController | null>(null);
   const lastSentImagesRef = useRef<{ data: string; mimeType: string }[] | null>(null);
   const solvingCommentRef = useRef<Comment | null>(null);
-  const thinkingStreamRef = useRef<string>('');
-  const lastThinkingFlushRef = useRef<number>(0);
-  const streamedTextRef = useRef<string>('');
-  const lastDeltaFlushRef = useRef<number>(0);
-  // Trailing flushes for throttled stream updates (see the delta handlers).
-  const pendingDeltaFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingThinkingFlushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Automatic retries already spent on the current rate-limited message.
   const rateLimitRetriesRef = useRef(0);
-  const streamingActiveRef = useRef<boolean>(false);
   const [uploadPendingFile, setUploadPendingFile] = useState<File | null>(null);
   const [showUploadModeDialog, setShowUploadModeDialog] = useState(false);
   // True when the Word file was edited after this app exported it, so its embedded blocks are out of date.
@@ -380,6 +535,12 @@ export default function Home() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [visibleSessionCount, setVisibleSessionCount] = useState(50);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => generateId());
+  // Updated together with setCurrentSessionId so running jobs know at once where to write.
+  const currentSessionIdRef = useRef(currentSessionId);
+  const isChatting = preparingSessionId === currentSessionId || sessionJobStatus[currentSessionId] === 'running';
+  const runningJobCount = Object.values(sessionJobStatus).filter(status => status === 'running').length;
+  // Aviso de un chat que terminó mientras se veía otro.
+  const [finishedJobNotice, setFinishedJobNotice] = useState<{ sessionId: string; title: string; failed: boolean } | null>(null);
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [chatMode, setChatMode] = useState<'plan' | 'edit'>('edit');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
@@ -758,7 +919,7 @@ export default function Home() {
     const id = generateId();
     const count = chatThread.filter(m => m.checkpoint).length + 1;
     const label = `Checkpoint ${count}`;
-    setCheckpoints(prev => [...prev, {
+    const checkpoint: Checkpoint = {
       id,
       label,
       createdAt: Date.now(),
@@ -770,8 +931,11 @@ export default function Home() {
       citationStyle,
       documentFormat,
       apaPaperType,
-    }]);
-    setChatthread(prev => [...prev, { role: 'assistant', content: '__checkpoint__', checkpoint: { id, label } }]);
+    };
+    const message: ChatMessage = { role: 'assistant', content: '__checkpoint__', checkpoint: { id, label } };
+    setCheckpoints(prev => [...prev, checkpoint]);
+    setChatthread(prev => [...prev, message]);
+    return { checkpoint, message };
   };
 
   const restoreCheckpoint = (checkpointId: string, withChanges: boolean) => {
@@ -1231,13 +1395,87 @@ export default function Home() {
     return obj;
   }, []);
 
-  const persistSession = useCallback(async (session: any) => {
-    try {
-      const sessionForSave = await extractImages(normalizeChatSession(session));
-      const payload = JSON.stringify(sessionForSave);
-      await fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: payload });
-    } catch { /* too large or network error */ }
-  }, [extractImages]);
+  // What the server last confirmed for each session (see sessionDelta.ts). Without one, or when
+  // the server answers 409, the whole session is sent and becomes the new baseline.
+  const sessionBaselinesRef = useRef<Map<string, SessionBaseline>>(new Map());
+  // Saves of one session run one after another; a save still waiting only sends the newest state.
+  const sessionSaveQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const latestSessionToSaveRef = useRef<Map<string, any>>(new Map());
+
+  const enqueueSessionSave = useCallback((sessionId: string, task: () => Promise<void>): Promise<void> => {
+    const queue = sessionSaveQueueRef.current;
+    const next = (queue.get(sessionId) ?? Promise.resolve()).then(task).catch(() => { /* too large or network error */ });
+    queue.set(sessionId, next);
+    void next.then(() => { if (queue.get(sessionId) === next) queue.delete(sessionId); });
+    return next;
+  }, []);
+
+  /** PATCH with `__delta`: the new revision, or null when the server wants the full session. */
+  const patchSessionDelta = useCallback(async (sessionId: string, body: Record<string, unknown>, baseRevision: number): Promise<number | null> => {
+    const res = await fetch('/api/sessions', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, id: sessionId, __delta: { ...(body.__delta as object | undefined), baseRevision } }),
+    });
+    if (res.status === 409) return null;
+    if (!res.ok) throw new Error(`PATCH ${res.status}`);
+    const { revision } = await res.json();
+    if (typeof revision !== 'number') throw new Error('PATCH without revision');
+    return revision;
+  }, []);
+
+  const saveSessionNow = useCallback(async (session: any) => {
+    const normalized = normalizeChatSession(session);
+    const baselines = sessionBaselinesRef.current;
+    const baseline = baselines.get(session.id);
+    if (baseline) {
+      const delta = diffSession(session, normalized as any, baseline);
+      if (isEmptyDelta(delta)) return;
+      const collections: Record<string, { length: number; items: Array<[number, unknown]> }> = {};
+      for (const [key, change] of Object.entries(delta.collections)) {
+        collections[key] = { length: change.length, items: await Promise.all(change.items.map(async ([position, item]) => [position, await extractImages(item)] as [number, unknown])) };
+      }
+      const header = await extractImages(delta.header);
+      const revision = await patchSessionDelta(session.id, { ...header, __delta: { collections } }, baseline.revision);
+      if (revision !== null) {
+        baselines.set(session.id, createSessionBaseline(session, normalized as any, checkpointContext(normalized as any), revision));
+        return;
+      }
+      baselines.delete(session.id);
+    }
+    const sessionForSave = await extractImages(normalized);
+    const res = await fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sessionForSave) });
+    if (!res.ok) return;
+    const { revision } = await res.json().catch(() => ({}));
+    // A merge keeps arrays the request left out, so they are unknown to the baseline.
+    if (typeof revision === 'number' && SESSION_COLLECTIONS.every(key => Array.isArray(session[key]))) {
+      baselines.set(session.id, createSessionBaseline(session, normalized as any, checkpointContext(normalized as any), revision));
+    }
+  }, [extractImages, patchSessionDelta]);
+
+  const persistSession = useCallback((session: any): Promise<void> => {
+    latestSessionToSaveRef.current.set(session.id, session);
+    return enqueueSessionSave(session.id, async () => {
+      const latest = latestSessionToSaveRef.current.get(session.id);
+      if (!latest) return;
+      latestSessionToSaveRef.current.delete(session.id);
+      await saveSessionNow(latest);
+    });
+  }, [enqueueSessionSave, saveSessionNow]);
+
+  /** Saves a few top-level fields (rename, favorite) without sending the whole session. */
+  const patchSessionFields = useCallback((sessionId: string, fields: Record<string, unknown>) => enqueueSessionSave(sessionId, async () => {
+    const baseline = sessionBaselinesRef.current.get(sessionId);
+    if (baseline) {
+      const revision = await patchSessionDelta(sessionId, fields, baseline.revision);
+      if (revision !== null) {
+        sessionBaselinesRef.current.set(sessionId, { ...baseline, revision, header: { ...baseline.header, ...fields } });
+        return;
+      }
+      sessionBaselinesRef.current.delete(sessionId);
+    }
+    await fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...fields, id: sessionId }) });
+  }), [enqueueSessionSave, patchSessionDelta]);
 
   // Ref para acceder a la sesión actual desde el listener de teclado
   const pendingSessionRef = useRef<any>(null);
@@ -1260,7 +1498,7 @@ export default function Home() {
     if (!currentSessionId || chatThread.length === 0) return;
     // Evitar setSessions durante streaming activo para prevenir cascadas de re-renders
     // que pueden exceder el límite de profundidad de actualizaciones de React.
-    if (streamingActiveRef.current) return;
+    if (activeJobsRef.current.has(currentSessionId)) return;
     setSessions(prev => {
       const existing = prev.find(s => s.id === currentSessionId);
       const restoredActivity = restoringSessionActivityRef.current?.id === currentSessionId
@@ -1329,8 +1567,145 @@ export default function Home() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [persistSession]);
 
+  // • Trabajos en segundo plano •
+  // Each chat turn is a server job tied to its session. While the session is on screen the job
+  // writes to React state; otherwise it writes to a snapshot in backgroundSessionsRef that is
+  // saved to disk, so switching chats, starting another one or reloading never loses the answer.
+  const pendingBackgroundOpsRef = useRef<Map<string, Array<(session: ChatSession) => ChatSession>>>(new Map());
+  // True once the server's job list is known: before that a "thinking" placeholder may still be live.
+  const chatJobsLoadedRef = useRef(false);
+
+  const setJobStatus = useCallback((sessionId: string, status: SessionJobStatus | null) => {
+    setSessionJobStatus(prev => {
+      if ((prev[sessionId] ?? null) === status) return prev;
+      const next = { ...prev };
+      if (status) next[sessionId] = status;
+      else delete next[sessionId];
+      try {
+        const unseen = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== 'running'));
+        localStorage.setItem(UNSEEN_JOB_STATUS_STORAGE_KEY, JSON.stringify(unseen));
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    try {
+      const unseen = JSON.parse(localStorage.getItem(UNSEEN_JOB_STATUS_STORAGE_KEY) ?? '{}') as Record<string, SessionJobStatus>;
+      setSessionJobStatus(prev => ({ ...unseen, ...prev }));
+    } catch { /* ignore */ }
+  }, []);
+
+  const persistBackgroundSession = useCallback((sessionId: string, delayMs = 1500): Promise<void> => {
+    const timers = backgroundPersistTimersRef.current;
+    const pending = timers.get(sessionId);
+    if (pending) clearTimeout(pending);
+    timers.delete(sessionId);
+    const flush = async () => {
+      timers.delete(sessionId);
+      const snapshot = backgroundSessionsRef.current.get(sessionId);
+      if (!snapshot) return;
+      const record = toPersistedSession(snapshot);
+      setSessions(prev => upsertSessionEntry(prev, record));
+      await persistSession(record);
+    };
+    if (delayMs <= 0) return flush();
+    timers.set(sessionId, setTimeout(() => { void flush(); }, delayMs));
+    return Promise.resolve();
+  }, [persistSession]);
+
+  /** Applies a change to a session that is not on screen (queued until its snapshot exists). */
+  const updateBackgroundSession = useCallback((sessionId: string, op: (session: ChatSession) => ChatSession) => {
+    const current = backgroundSessionsRef.current.get(sessionId);
+    if (!current) {
+      const queue = pendingBackgroundOpsRef.current.get(sessionId) ?? [];
+      queue.push(op);
+      pendingBackgroundOpsRef.current.set(sessionId, queue);
+      return;
+    }
+    backgroundSessionsRef.current.set(sessionId, op(current));
+    void persistBackgroundSession(sessionId);
+  }, [persistBackgroundSession]);
+
+  const installBackgroundSession = useCallback((sessionId: string, snapshot: ChatSession) => {
+    let next = snapshot;
+    for (const op of pendingBackgroundOpsRef.current.get(sessionId) ?? []) next = op(next);
+    pendingBackgroundOpsRef.current.delete(sessionId);
+    backgroundSessionsRef.current.set(sessionId, next);
+    void persistBackgroundSession(sessionId);
+  }, [persistBackgroundSession]);
+
+  // Latest render values, read when the visible session moves to the background.
+  const liveSessionStateRef = useRef<{
+    sessions: ChatSession[];
+    checkpoints: Checkpoint[];
+    citationStyle: CitationStyle;
+    documentFormat: DocumentFormat;
+    apaPaperType: ApaPaperType;
+    content: string;
+    claudeCodeSessionId?: string;
+    codexSessionId?: string;
+  } | null>(null);
+
+  const captureVisibleSession = (sessionId: string, chatThreadValue: ChatMessage[]): ChatSession => {
+    const live = liveSessionStateRef.current;
+    const existing = live?.sessions.find(s => s.id === sessionId);
+    const revisions = canvasHistoryRef.current;
+    const index = canvasHistoryIndexRef.current;
+    return {
+      id: sessionId,
+      title: existing?.title ?? 'Nueva sesión',
+      isRenamed: existing?.isRenamed,
+      favorite: existing?.favorite,
+      docTitle: existing?.docTitle ?? 'Sin documento',
+      createdAt: existing?.createdAt ?? Date.now(),
+      lastMessageAt: existing?.lastMessageAt ?? Date.now(),
+      blocks: index >= 0 && revisions[index] ? cloneBlocks(revisions[index].blocks) : [],
+      chatThread: chatThreadValue,
+      canvasHistory: revisions,
+      canvasHistoryIndex: index,
+      comments: commentsRef.current,
+      checkpoints: live?.checkpoints ?? [],
+      citationStyle: live?.citationStyle,
+      documentFormat: live?.documentFormat,
+      apaPaperType: live?.apaPaperType,
+      rawContent: live?.content,
+      claudeCodeSessionId: live?.claudeCodeSessionId,
+      codexSessionId: live?.codexSessionId,
+      totalCost: existing?.totalCost,
+    };
+  };
+
+  /**
+   * Before another session takes the screen: if the visible one has a running job, its state moves
+   * to the background store. The thread is read inside a state updater so stream updates still
+   * queued for it are included; anything arriving meanwhile waits in the pending queue.
+   */
+  const moveVisibleSessionToBackground = () => {
+    const sessionId = currentSessionIdRef.current;
+    if (!activeJobsRef.current.has(sessionId)) return;
+    if (!pendingBackgroundOpsRef.current.has(sessionId)) pendingBackgroundOpsRef.current.set(sessionId, []);
+    // Canvas and comments live in refs that the next session overwrites right away: read them now.
+    const snapshot = captureVisibleSession(sessionId, []);
+    let installed = false;
+    setChatthread(prev => {
+      // Updaters may run twice (Strict Mode), and the session may be back on screen already.
+      if (!installed && currentSessionIdRef.current !== sessionId) {
+        installed = true;
+        installBackgroundSession(sessionId, { ...snapshot, chatThread: prev });
+      }
+      return prev;
+    });
+  };
+
+  const switchVisibleSession = (sessionId: string) => {
+    currentSessionIdRef.current = sessionId;
+    setCurrentSessionId(sessionId);
+  };
+
   const createNewSession = (keepBlocks: boolean) => {
-    setCurrentSessionId(generateId());
+    moveVisibleSessionToBackground();
+    switchVisibleSession(generateId());
     setChatthread([]);
     setClaudeCodeSessionId(undefined);
     setCodexSessionId(undefined);
@@ -1344,12 +1719,19 @@ export default function Home() {
     setChatView('chat');
   };
 
-  const restoreSession = async (session: ChatSession) => {
-    let full: ChatSession = session;
+  /** Full saved session with its image references turned back into data URIs. */
+  const loadFullSession = async (sessionId: string): Promise<ChatSession | null> => {
+    let full: ChatSession | null = null;
+    let revision: number | null = null;
     try {
-      const res = await fetch(`/api/sessions?id=${encodeURIComponent(session.id)}`);
-      if (res.ok) full = await res.json();
-    } catch { /* usar datos en memoria */ }
+      const res = await fetch(`/api/sessions?id=${encodeURIComponent(sessionId)}`);
+      if (res.ok) {
+        full = await res.json();
+        const header = res.headers.get('X-Session-Revision');
+        revision = header !== null && /^\d+$/.test(header) ? Number(header) : null;
+      }
+    } catch { /* sin conexión */ }
+    if (!full) return null;
 
     // Rehydrate image references: __IMAGE_REF__{hash}__ • data URI
     // Step 1: collect all unique hashes
@@ -1392,11 +1774,22 @@ export default function Home() {
       }
       return obj;
     };
-    full = rehydrateImages(full);
+    const rehydrated: ChatSession = rehydrateImages(full);
+    // The loaded objects are what the server holds: later saves of this chat only send changes.
+    if (revision !== null) {
+      sessionBaselinesRef.current.set(sessionId, createSessionBaseline(rehydrated as any, rehydrated as any, checkpointContext(normalizeChatSession(rehydrated) as any), revision));
+    } else {
+      sessionBaselinesRef.current.delete(sessionId);
+    }
+    return rehydrated;
+  };
+
+  /** Shows a session on screen: chat, canvas history, comments and format. */
+  const showSession = (full: ChatSession, fallback?: ChatSession) => {
     restoringSessionActivityRef.current = {
       id: full.id,
-      lastMessageAt: full.lastMessageAt ?? session.lastMessageAt,
-      messageCount: full.chatThread?.length ?? session.chatThread?.length ?? session.messageCount ?? 0,
+      lastMessageAt: full.lastMessageAt ?? fallback?.lastMessageAt,
+      messageCount: full.chatThread?.length ?? fallback?.chatThread?.length ?? fallback?.messageCount ?? 0,
     };
 
     const restoredHistory = full.canvasHistory && full.canvasHistory.length > 0
@@ -1414,7 +1807,7 @@ export default function Home() {
       full.isRenamed = true;
     }
 
-    setCurrentSessionId(full.id);
+    switchVisibleSession(full.id);
     setSessions(prev => prev.map(s => s.id === full.id ? { ...s, isRenamed: full.isRenamed } : s));
     setChatthread(full.chatThread ?? []);
     setClaudeCodeSessionId(full.claudeCodeSessionId);
@@ -1423,6 +1816,7 @@ export default function Home() {
     setApaPaperType(normalizeApaPaperType(full.apaPaperType));
     syncCanvasHistoryState(restoredHistory, restoredIndex);
     setComments(restoredComments);
+    commentsRef.current = restoredComments;
     setCheckpoints(full.checkpoints ?? []);
     setContent(full.rawContent ?? '');
     setChatView('chat');
@@ -1430,22 +1824,70 @@ export default function Home() {
     setTimeout(scrollToBottom, 150);
   };
 
+  const restoreSession = async (session: ChatSession) => {
+    // The open chat is already the freshest copy of itself.
+    if (session.id === currentSessionIdRef.current) {
+      setIsChatOpen(true);
+      return;
+    }
+    let full: ChatSession = backgroundSessionsRef.current.get(session.id)
+      ?? await loadFullSession(session.id)
+      ?? session;
+    // A job may have written to the background copy while the saved one was loading.
+    const background = backgroundSessionsRef.current.get(session.id);
+    if (background) {
+      full = background;
+      backgroundSessionsRef.current.delete(session.id);
+      const timer = backgroundPersistTimersRef.current.get(session.id);
+      if (timer) clearTimeout(timer);
+      backgroundPersistTimersRef.current.delete(session.id);
+    } else if (chatJobsLoadedRef.current && !activeJobsRef.current.has(session.id) && isPendingAssistantMessage(full.chatThread?.[full.chatThread.length - 1])) {
+      // Its job is gone (e.g. the server restarted): say so instead of thinking forever.
+      const thread = [...full.chatThread];
+      const last = thread[thread.length - 1];
+      thread[thread.length - 1] = { ...last, content: '⚠️ El trabajo se interrumpió antes de terminar. Vuelve a enviar el mensaje.', thinkingStream: undefined };
+      full = { ...full, chatThread: thread };
+    }
+    if (session.id === currentSessionIdRef.current) return;
+
+    moveVisibleSessionToBackground();
+    showSession(full, session);
+    if (sessionJobStatus[session.id] !== 'running') setJobStatus(session.id, null);
+  };
+
+  const cancelSessionJob = (sessionId: string) => {
+    const job = activeJobsRef.current.get(sessionId);
+    if (!job) return;
+    void fetch('/api/chat-jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'cancel', id: job.jobId }),
+    }).catch(() => { });
+    job.abortController.abort();
+  };
+
   const deleteSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    cancelSessionJob(id);
+    backgroundSessionsRef.current.delete(id);
+    pendingBackgroundOpsRef.current.delete(id);
+    const timer = backgroundPersistTimersRef.current.get(id);
+    if (timer) clearTimeout(timer);
+    backgroundPersistTimersRef.current.delete(id);
+    setJobStatus(id, null);
     setSessions(prev => prev.filter(s => s.id !== id));
+    sessionBaselinesRef.current.delete(id);
+    latestSessionToSaveRef.current.delete(id);
     fetch(`/api/sessions?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => { });
   };
 
   const toggleFavorite = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setSessions(prev => {
-      const updated = prev.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s);
-      const session = updated.find(s => s.id === id);
-      if (session) {
-        fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(session) }).catch(() => { });
-      }
-      return updated;
-    });
+    const session = sessions.find(s => s.id === id);
+    if (!session) return;
+    const favorite = !session.favorite;
+    setSessions(prev => prev.map(s => s.id === id ? { ...s, favorite } : s));
+    void patchSessionFields(id, { favorite });
   };
 
   const renameSession = (id: string, e: React.MouseEvent) => {
@@ -1456,18 +1898,8 @@ export default function Home() {
     const nextTitle = window.prompt('Nuevo nombre del chat', currentTitle)?.trim();
     if (!nextTitle || nextTitle === currentTitle) return;
 
-    setSessions(prev => {
-      const updated = prev.map(s => s.id === id ? { ...s, title: nextTitle, isRenamed: true } : s);
-      const renamed = updated.find(s => s.id === id);
-      if (renamed) {
-        fetch('/api/sessions', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(renamed)
-        }).catch(() => { });
-      }
-      return updated;
-    });
+    setSessions(prev => prev.map(s => s.id === id ? { ...s, title: nextTitle, isRenamed: true } : s));
+    void patchSessionFields(id, { title: nextTitle, isRenamed: true });
     setHistoryMenuSessionId(null);
   };
 
@@ -1964,13 +2396,782 @@ export default function Home() {
     });
   };
 
+  /**
+   * Reads a chat job's event stream and applies it to the job's own session, whether that session
+   * is on screen or in the background. Re-attaches if the connection drops before the job ends.
+   */
+  const consumeChatJob = async ({
+    ctx,
+    jobId,
+    previousBlocks,
+    live,
+    abortController,
+    initialResponse,
+  }: {
+    ctx: ChatJobReplayContext;
+    jobId: string;
+    previousBlocks: any[];
+    /** False when replaying a job after a reload: nothing is retried automatically. */
+    live: boolean;
+    abortController: AbortController;
+    initialResponse?: Promise<Response>;
+  }): Promise<{ failed: boolean }> => {
+    const sid = ctx.sessionId;
+    const userMsg = ctx.userMsg;
+    const effectiveChatMode = ctx.chatMode;
+    const isVisible = () => currentSessionIdRef.current === sid;
+    const updateThread = (fn: (prev: ChatMessage[]) => ChatMessage[]) => {
+      if (isVisible()) setChatthread(fn);
+      else updateBackgroundSession(sid, session => ({ ...session, chatThread: fn(session.chatThread ?? []) }));
+    };
+    const scroll = () => { if (isVisible()) scrollToBottom(); };
+
+    let failed = false;
+    let jobEnded = false;
+    let processedEvents = 0;
+    let reconnects = 0;
+    let streamedText = '';
+    let finalExplanation = '';
+    let thinkingText = '';
+    let lastThinkingFlush = 0;
+    let lastDeltaFlush = 0;
+    // Trailing flushes for throttled stream updates (see the delta handlers).
+    let pendingDeltaFlush: ReturnType<typeof setTimeout> | null = null;
+    let pendingThinkingFlush: ReturnType<typeof setTimeout> | null = null;
+
+    const handlePayload = (payload: any) => {
+      if (payload.job_end) {
+        jobEnded = true;
+        if (payload.job_end === 'error') failed = true;
+        return;
+      }
+      if (payload.cancelled) {
+        failed = true;
+        updateThread(prev => {
+          const last = prev[prev.length - 1];
+          if (!isPendingAssistantMessage(last)) return prev;
+          const next = [...prev];
+          next[next.length - 1] = { role: 'assistant', content: '• Generación cancelada.', thoughts: last.thoughts, jobId };
+          return next;
+        });
+        return;
+      }
+      if (payload.error) failed = true;
+      if (payload.llm_event?.type === 'media-job') {
+        const job = payload.llm_event.job;
+        updateThread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, mediaJobs: [...new Map([...(item.mediaJobs || []), job].map(job => [job.id, job])).values()] } : item));
+      }
+      if (payload.llm_event?.type === 'sources') {
+        const sources = payload.llm_event.sources.filter((source: any) => /^https?:\/\//.test(source.uri));
+        updateThread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, sources: [...new Map([...(item.sources || []), ...sources].map((source: any) => [source.uri, source])).values()] as any } : item));
+      }
+
+      if (payload.error === 'rate_limit') {
+        // A couple of automatic retries; after that the limit is reported instead of looping.
+        // Only the chat on screen retries by itself: a background or replayed one just reports it.
+        if (!live || !isVisible() || rateLimitRetriesRef.current >= MAX_RATE_LIMIT_RETRIES) {
+          rateLimitRetriesRef.current = 0;
+          updateThread(prev => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            next[next.length - 1] = { role: 'assistant', content: '⚠️ El proveedor sigue limitando las peticiones. Inténtalo de nuevo en unos minutos o cambia de modelo.', thoughts: last?.thoughts, jobId };
+            return next;
+          });
+          return;
+        }
+        rateLimitRetriesRef.current += 1;
+        const wait = payload.waitSeconds ?? 15;
+        const countdownMsg = (sec: number) => `⏳ Límite de velocidad — reintentando en ${sec}s…`;
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = { role: 'assistant', content: countdownMsg(wait), thoughts: last?.thoughts, jobId };
+          return next;
+        });
+        let remaining = wait;
+        const countdownInterval = setInterval(() => {
+          remaining--;
+          if (remaining > 0) {
+            updateThread(prev => {
+              const next = [...prev];
+              const last = next[next.length - 1];
+              next[next.length - 1] = { role: 'assistant', content: countdownMsg(remaining), thoughts: last?.thoughts, jobId };
+              return next;
+            });
+            return;
+          }
+          clearInterval(countdownInterval);
+          if (!isVisible()) {
+            updateThread(prev => {
+              const next = [...prev];
+              const last = next[next.length - 1];
+              next[next.length - 1] = { role: 'assistant', content: '⚠️ El proveedor limitó las peticiones. Vuelve a enviar el mensaje.', thoughts: last?.thoughts, jobId };
+              return next;
+            });
+            return;
+          }
+          // The retry sends the message again, so both the failed answer
+          // and the message it answered leave the thread first.
+          setChatthread(prev => {
+            const next = [...prev];
+            if (next.length > 0 && next[next.length - 1]?.role === 'assistant') {
+              next.pop();
+            }
+            if (next.length > 0 && next[next.length - 1]?.role === 'user') {
+              next.pop();
+            }
+            return next;
+          });
+          setTimeout(() => {
+            if (isVisible()) handleSubmitRef.current(ctx.baseMsg || ctx.message);
+          }, 300);
+        }, 1000);
+        return;
+      }
+
+      if (payload.error === 'timeout') {
+        const msg = typeof payload.message === 'string'
+          ? `⚠️ ${payload.message}`
+          : '⚠️ La solicitud tardó demasiado. Intenta de nuevo o reduce el alcance del pedido.';
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = { role: 'assistant', content: msg, thoughts: last?.thoughts, jobId };
+          return next;
+        });
+        return;
+      }
+
+      if (payload.error) {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = { role: 'assistant', content: `⚠️ ${payload.error}`, thoughts: last?.thoughts, jobId };
+          return next;
+        });
+        return;
+      }
+
+      if (payload.explanation && typeof payload.explanation === 'string') {
+        finalExplanation = payload.explanation;
+        rateLimitRetriesRef.current = 0;
+      }
+
+      // Pensamientos del agente (modo legado • acumulados)
+      if (payload.thought && typeof payload.thought === 'string') {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last && last.role === 'assistant') {
+            const steps = last.reasoningSteps ?? [];
+            const maxStepIndex = steps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
+            const thoughtStep: ReasoningStep = {
+              phase: 'thought',
+              stepIndex: maxStepIndex + 0.1,
+              label: 'Pensamiento',
+              detail: summarizeTimelineThought(payload.thought),
+              fullText: payload.thought,
+              status: 'completed',
+              outcome: 'ok',
+            };
+            next[next.length - 1] = {
+              ...last,
+              thoughts: [...(last.thoughts || []), payload.thought],
+              reasoningSteps: [...steps, thoughtStep],
+            };
+          }
+          return next;
+        });
+        scroll();
+      }
+
+      // Pensamiento en streaming tiempo real (🤔 Thinking... estilo Claude Code)
+      // Usa variable local + throttle para evitar saturar React con miles de updates por token
+      if (payload.thinking_start) {
+        thinkingText = '';
+        lastThinkingFlush = 0;
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === 'assistant') {
+            next[next.length - 1] = { ...last, thinkingStream: '' };
+          }
+          return next;
+        });
+      }
+      if (payload.thinking_delta && typeof payload.thinking_delta === 'string') {
+        thinkingText += payload.thinking_delta;
+        const flushThinking = () => {
+          const snap = thinkingText;
+          if (!snap) return;
+          lastThinkingFlush = performance.now();
+          updateThread(prev => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (last?.role === 'assistant') {
+              next[next.length - 1] = { ...last, thinkingStream: snap };
+            }
+            return next;
+          });
+          scroll();
+        };
+        if (performance.now() - lastThinkingFlush > 80) {
+          flushThinking();
+        } else if (!pendingThinkingFlush) {
+          pendingThinkingFlush = setTimeout(() => {
+            pendingThinkingFlush = null;
+            flushThinking();
+          }, 90);
+        }
+      }
+      if (payload.thinking_end && typeof payload.thinking_end === 'string') {
+        thinkingText = '';
+        lastThinkingFlush = 0;
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === 'assistant') {
+            const steps = last.reasoningSteps ?? [];
+            const maxStepIndex = steps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
+            const thoughtStep: ReasoningStep = {
+              phase: 'thought',
+              stepIndex: maxStepIndex + 0.1,
+              label: 'Pensamiento',
+              detail: summarizeTimelineThought(payload.thinking_end),
+              fullText: payload.thinking_end,
+              status: 'completed',
+              outcome: 'ok',
+            };
+            next[next.length - 1] = {
+              ...last,
+              thinkingStream: undefined,
+              thoughts: [...(last.thoughts || []), payload.thinking_end],
+              reasoningSteps: [...steps, thoughtStep],
+            };
+          }
+          return next;
+        });
+      }
+
+      // Paso de razonamiento estructurado
+      if (payload.reasoning_step) {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last && last.role === 'assistant') {
+            const steps = last.reasoningSteps ?? [];
+            const existingIdx = steps.findIndex(
+              (s: ReasoningStep) => s.phase === payload.reasoning_step.phase && s.stepIndex === payload.reasoning_step.stepIndex
+            );
+            const newSteps: ReasoningStep[] = existingIdx >= 0
+              ? [...steps.slice(0, existingIdx), payload.reasoning_step, ...steps.slice(existingIdx + 1)]
+              : [...steps, payload.reasoning_step];
+            next[next.length - 1] = { ...last, reasoningSteps: newSteps };
+          }
+          return next;
+        });
+        // The activity card grows with each step; keep it in view.
+        scroll();
+      }
+
+      // El modelo declaró explícitamente que no hay cambios necesarios
+      if (payload.plan_no_changes === true) {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last && last.role === 'assistant') {
+            next[next.length - 1] = {
+              ...last,
+              planApproval: {
+                ...(last.planApproval ?? { status: 'pending', originalUserRequest: userMsg }),
+                noChangesNeeded: true,
+              },
+            };
+          }
+          return next;
+        });
+      }
+
+      // Resultado de verificación
+      if (payload.verification_result) {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last && last.role === 'assistant') {
+            next[next.length - 1] = { ...last, verificationResult: payload.verification_result };
+          }
+          return next;
+        });
+      }
+
+      // Costo de la solicitud
+      if (payload.cost_info) {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last && last.role === 'assistant') {
+            next[next.length - 1] = { ...last, costInfo: payload.cost_info };
+          }
+          return next;
+        });
+        // Acumular costo total en la sesión para que no se pierda al restaurar checkpoint
+        setSessions(prev => prev.map(s => {
+          if (s.id !== sid) return s;
+          return { ...s, totalCost: (s.totalCost ?? 0) + payload.cost_info.totalCost };
+        }));
+        if (!isVisible()) {
+          updateBackgroundSession(sid, session => ({ ...session, totalCost: (session.totalCost ?? 0) + payload.cost_info.totalCost }));
+        }
+      }
+
+      // Guardar preferencias del usuario en memoria persistente (con categoría tipificada)
+      if (Array.isArray(payload.memory_set) && payload.memory_set.length > 0) {
+        try {
+          const existing = JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]');
+          const updated = payload.memory_set.reduce(
+            (acc: { key: string; value: string; updatedAt: number; category?: string }[], entry: { key: string; value: string; category?: string }) => {
+              const cleaned = acc.filter((e) => e.key !== entry.key);
+              // Inferir categoría si la IA no la declaró explícitamente
+              const category = entry.category ?? inferMemoryCategory(entry.key, entry.value);
+              return [...cleaned, { key: entry.key, value: entry.value, updatedAt: Date.now(), category }];
+            },
+            existing
+          );
+          localStorage.setItem('apa-user-memory', JSON.stringify(updated.slice(-50)));
+        } catch { /* silencioso */ }
+      }
+
+      // El texto que el agente escribió antes de llamar herramientas pasa a la
+      // línea de tiempo: se vacía el área de respuesta y vuelve el indicador.
+      if (payload.delta_reset) {
+        streamedText = '';
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === 'assistant') {
+            next[next.length - 1] = { ...last, content: '__thinking__' };
+          }
+          return next;
+        });
+      }
+
+      // Delta: texto en tiempo real desde el modelo
+      // Usa throttle (50ms) para evitar miles de state updates por segundo
+      if (payload.delta) {
+        streamedText += payload.delta;
+        const flushDelta = () => {
+          const snap = streamedText;
+          // A delta_reset may have moved the text to the timeline meanwhile.
+          if (!snap) return;
+          lastDeltaFlush = performance.now();
+          updateThread(prev => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            next[next.length - 1] = { ...last, role: 'assistant', content: snap };
+            return next;
+          });
+          scroll();
+        };
+        if (performance.now() - lastDeltaFlush > 50) {
+          flushDelta();
+        } else if (!pendingDeltaFlush) {
+          // Throttled: still paint the last chunk, or a pause leaves the text cut mid-sentence.
+          pendingDeltaFlush = setTimeout(() => {
+            pendingDeltaFlush = null;
+            flushDelta();
+          }, 60);
+        }
+      }
+
+      // Estado de búsqueda web
+      if (payload.status === 'searching') {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = {
+            ...last,
+            role: 'assistant',
+            content: '__searching__',
+            activityLabel: payload.webSearchSource === 'codex-native'
+              ? 'Codex está buscando en la web...'
+              : 'Buscando en internet...',
+          };
+          return next;
+        });
+      }
+
+      // Volver a "pensando" cuando termina la búsqueda
+      if (payload.status === 'thinking') {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === 'assistant' && last.content === '__searching__') {
+            next[next.length - 1] = { ...last, content: '__thinking__', activityLabel: undefined };
+          }
+          return next;
+        });
+      }
+
+      // Estado de verificación de links
+      if (payload.status === 'verifying') {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = { ...last, role: 'assistant', content: '__verifying__' };
+          return next;
+        });
+      }
+
+      // Bloques finales • actualizar el documento (solo si blocks no es null)
+      if (payload.blocks && Array.isArray(payload.blocks)) {
+        // Resolver tokens de imagen que el servidor no haya podido resolver
+        const newBlocks = resolveBlockImageTokens(payload.blocks, previousBlocks, live ? lastSentImagesRef.current : null);
+        const summary = payload.explanation || finalExplanation || ctx.baseMsg || 'Cambio aplicado por el chat';
+
+        if (isVisible()) {
+          // El id es identidad, no contenido: la primera edición le da id a todos los bloques y eso
+          // no debe marcar el documento entero como modificado.
+          const { changed, prevTexts } = diffBlocks(previousBlocks, newBlocks);
+          if (changed.size > 0) {
+            setHighlightedBlocks(changed);
+            setChangedBlockTexts(prevTexts);
+          }
+          setIsEditorOpen(false);
+
+          // Calcular el estado final de los comentarios para el historial
+          const { comments: nextComments, resolved } = commentsAfterFinalBlocks(commentsRef.current, payload, ctx.solvingCommentId);
+          pushCanvasRevision(newBlocks, summary, nextComments);
+          setComments(nextComments);
+          commentsRef.current = nextComments;
+
+          if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
+            setAutoResolvedIds(resolved);
+            setTimeout(() => setAutoResolvedIds(new Set()), 3000);
+          }
+        } else {
+          updateBackgroundSession(sid, session => {
+            const { comments: nextComments } = commentsAfterFinalBlocks(session.comments ?? [], payload, ctx.solvingCommentId);
+            return pushRevisionToSession(session, newBlocks, summary, nextComments);
+          });
+        }
+        // La explicación final es el texto definitivo (ya limpio); reemplaza lo transmitido.
+        if (payload.explanation) {
+          updateThread(prev => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            next[next.length - 1] = { ...last, role: 'assistant', content: payload.explanation };
+            return next;
+          });
+          streamedText = '';
+        }
+      }
+
+      if (!payload.blocks && Array.isArray(payload.newComments) && payload.newComments.length > 0) {
+        const created = createAiComments(payload.newComments);
+        if (isVisible()) setComments(prev => [...prev, ...created]);
+        else updateBackgroundSession(sid, session => ({ ...session, comments: [...(session.comments ?? []), ...created] }));
+      }
+
+      if (!payload.blocks && Array.isArray(payload.editedComments) && payload.editedComments.length > 0) {
+        if (isVisible()) setComments(prev => applyEditedComments(prev, payload.editedComments));
+        else updateBackgroundSession(sid, session => ({ ...session, comments: applyEditedComments(session.comments ?? [], payload.editedComments) }));
+      }
+
+      if (!payload.blocks && payload.explanation) {
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = {
+            ...last,
+            role: 'assistant',
+            content: payload.explanation,
+            planApproval: effectiveChatMode === 'plan'
+              ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last?.planApproval?.noChangesNeeded }
+              : last?.planApproval,
+          };
+          return next;
+        });
+        streamedText = '';
+      }
+
+      if (payload.claude_session_id) {
+        if (isVisible()) setClaudeCodeSessionId(payload.claude_session_id);
+        else updateBackgroundSession(sid, session => ({ ...session, claudeCodeSessionId: payload.claude_session_id }));
+      }
+      if (payload.codex_session_id) {
+        if (isVisible()) setCodexSessionId(payload.codex_session_id);
+        else updateBackgroundSession(sid, session => ({ ...session, codexSessionId: payload.codex_session_id }));
+      }
+    };
+
+    const markInterrupted = (content: string) => {
+      failed = true;
+      updateThread(prev => {
+        const last = prev[prev.length - 1];
+        if (!isPendingAssistantMessage(last)) return prev;
+        const next = [...prev];
+        next[next.length - 1] = { ...last, content, thinkingStream: undefined };
+        return next;
+      });
+    };
+
+    try {
+      let pendingResponse = initialResponse;
+      while (!jobEnded) {
+        const response = await (pendingResponse ?? fetch(
+          `/api/chat-jobs?id=${encodeURIComponent(jobId)}&from=${processedEvents}`,
+          { signal: abortController.signal },
+        ));
+        pendingResponse = undefined;
+
+        if (response.status === 404 && (processedEvents > 0 || !initialResponse)) {
+          markInterrupted('⚠️ El trabajo se interrumpió antes de terminar (el servidor se reinició). Vuelve a enviar el mensaje.');
+          break;
+        }
+        if (!response.ok || !response.body) {
+          let detail = '';
+          try {
+            const text = await response.text();
+            const dataLine = text.split('\n').find(line => line.startsWith('data: '));
+            const rawPayload = dataLine ? dataLine.slice(6) : text;
+            try {
+              const parsed = JSON.parse(rawPayload);
+              detail = String(parsed.message ?? parsed.error ?? text).trim();
+            } catch {
+              detail = text.trim();
+            }
+          } catch {
+            detail = '';
+          }
+          throw new Error(detail || `Error HTTP ${response.status} en chat-edit`);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            // One data line per job event: the count is where a re-attach resumes.
+            processedEvents++;
+            try {
+              handlePayload(JSON.parse(line.slice(6)));
+            } catch { /* ignorar líneas malformadas */ }
+          }
+        }
+
+        if (jobEnded) break;
+        // The connection closed before the job ended: re-attach where it left off.
+        if (++reconnects > MAX_JOB_RECONNECTS) {
+          markInterrupted('⚠️ Se perdió la conexión con el trabajo. Recarga la página para recuperarlo.');
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000 * reconnects));
+      }
+
+      if (pendingDeltaFlush) clearTimeout(pendingDeltaFlush);
+      if (pendingThinkingFlush) clearTimeout(pendingThinkingFlush);
+
+      // Flush final: commitear cualquier delta de texto pendiente
+      if (streamedText) {
+        const pendingText = streamedText;
+        streamedText = '';
+        updateThread(prev => {
+          const last = prev[prev.length - 1];
+          if (last?.role === 'assistant') {
+            const next = [...prev];
+            next[next.length - 1] = {
+              ...last,
+              content: pendingText || last.content,
+              planApproval: effectiveChatMode === 'plan'
+                ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
+                : last.planApproval,
+            };
+            return next;
+          }
+          return prev;
+        });
+      }
+
+      // Flush final: commitear cualquier thinking delta pendiente
+      if (thinkingText) {
+        const pendingSnap = thinkingText;
+        thinkingText = '';
+        updateThread(prev => {
+          const last = prev[prev.length - 1];
+          if (last?.role === 'assistant') {
+            const next = [...prev];
+            next[next.length - 1] = { ...last, thinkingStream: pendingSnap };
+            return next;
+          }
+          return prev;
+        });
+      }
+
+      // Si después de todo el stream el último mensaje quedó en estado thinking, poner fallback
+      updateThread(prev => {
+        const last = prev[prev.length - 1];
+        if (isPendingAssistantMessage(last)) {
+          const next = [...prev];
+          next[next.length - 1] = {
+            ...last,
+            role: 'assistant',
+            content: finalExplanation || 'No se aplicaron cambios visibles.',
+            planApproval: effectiveChatMode === 'plan'
+              ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
+              : last.planApproval,
+          };
+          return next;
+        }
+        return prev;
+      });
+
+      if (isVisible()) setTimeout(scrollToBottom, 100);
+    } catch (error: any) {
+      failed = true;
+      if (pendingDeltaFlush) clearTimeout(pendingDeltaFlush);
+      if (pendingThinkingFlush) clearTimeout(pendingThinkingFlush);
+      if (error?.name === 'AbortError') {
+        updateThread(prev => {
+          const last = prev[prev.length - 1];
+          if (isPendingAssistantMessage(last)) {
+            const next = [...prev];
+            next[next.length - 1] = { role: 'assistant', content: '• Generación cancelada.', thoughts: last.thoughts, jobId };
+            return next;
+          }
+          return prev;
+        });
+      } else {
+        console.warn('[chat-edit]', error?.message ?? error);
+        const errorMessage = error?.message
+          ? `Lo siento, hubo un error al procesar tu solicitud: ${error.message}`
+          : 'Lo siento, hubo un error al procesar tu solicitud.';
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          next[next.length - 1] = { role: 'assistant', content: errorMessage, thoughts: last?.thoughts, jobId };
+          return next;
+        });
+      }
+    } finally {
+      await finishChatJob(sid, jobId, failed);
+    }
+    return { failed };
+  };
+
+  /** Saves the session a job wrote to, marks its chat as finished and releases the server job. */
+  const finishChatJob = async (sessionId: string, jobId: string, failed: boolean) => {
+    if (activeJobsRef.current.get(sessionId)?.jobId === jobId) activeJobsRef.current.delete(sessionId);
+    const acknowledge = () => fetch('/api/chat-jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'ack', id: jobId }),
+    }).catch(() => { });
+
+    if (currentSessionIdRef.current === sessionId) {
+      setJobStatus(sessionId, null);
+      // Forzar re-render para que el efecto de sesión guarde el estado final
+      setChatthread(prev => [...prev]);
+      // The autosave runs 1.5 s later; until then the job can still rebuild the turn.
+      setTimeout(() => { void acknowledge(); }, 4000);
+      return;
+    }
+
+    setJobStatus(sessionId, failed ? 'error' : 'done');
+    const finishedSession = backgroundSessionsRef.current.get(sessionId);
+    setFinishedJobNotice({
+      sessionId,
+      title: finishedSession?.isRenamed ? finishedSession.title : smartSessionTitle(finishedSession?.chatThread ?? []),
+      failed,
+    });
+    if (backgroundSessionsRef.current.has(sessionId)) {
+      await persistBackgroundSession(sessionId, 0);
+      // Saved: the next time it opens, it comes from disk like any other chat.
+      if (!activeJobsRef.current.has(sessionId) && currentSessionIdRef.current !== sessionId) {
+        backgroundSessionsRef.current.delete(sessionId);
+      }
+    }
+    void acknowledge();
+  };
+
+  /** Re-attaches to a job that was running when the page was reloaded. */
+  const resumeChatJob = async (job: ServerChatJob) => {
+    const ctx = job.context;
+    if (!ctx?.sessionId || activeJobsRef.current.has(ctx.sessionId)) return;
+    const abortController = new AbortController();
+    activeJobsRef.current.set(ctx.sessionId, { jobId: job.id, abortController });
+    if (job.status === 'running') setJobStatus(ctx.sessionId, 'running');
+
+    const saved = await loadFullSession(ctx.sessionId);
+    const thread = saved?.chatThread ?? [];
+    const jobMessageIndex = thread.findIndex(message => message.jobId === job.id);
+    // The answer was already saved and the chat moved on (or the chat is gone): nothing to rebuild.
+    if (!saved || jobMessageIndex < 0 || jobMessageIndex !== thread.length - 1) {
+      activeJobsRef.current.delete(ctx.sessionId);
+      if (job.status === 'running') setJobStatus(ctx.sessionId, null);
+      if (job.status !== 'running') {
+        void fetch('/api/chat-jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ack', id: job.id }),
+        }).catch(() => { });
+      }
+      return;
+    }
+
+    // The replay rebuilds the whole answer, so it starts again from the placeholder.
+    const replayThread = [...thread];
+    replayThread[jobMessageIndex] = { role: 'assistant', content: '__thinking__', jobId: job.id };
+    const session = normalizeChatSession({ ...saved, chatThread: replayThread });
+    const history = session.canvasHistory ?? [];
+    const index = session.canvasHistoryIndex ?? history.length - 1;
+    const previousBlocks = index >= 0 && history[index] ? history[index].blocks : session.blocks ?? [];
+
+    if (currentSessionIdRef.current === ctx.sessionId) {
+      showSession(session);
+    } else {
+      installBackgroundSession(ctx.sessionId, { ...session, blocks: previousBlocks });
+    }
+    await consumeChatJob({ ctx, jobId: job.id, previousBlocks, live: false, abortController });
+  };
+
+  useEffect(() => {
+    if (!finishedJobNotice) return;
+    const timer = setTimeout(() => setFinishedJobNotice(null), 10000);
+    return () => clearTimeout(timer);
+  }, [finishedJobNotice]);
+
+  // Al cargar: retomar los trabajos que seguían en el servidor (recarga de la página).
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/chat-jobs')
+      .then(r => r.ok ? r.json() : [])
+      .then((jobs: ServerChatJob[]) => {
+        chatJobsLoadedRef.current = true;
+        if (cancelled || !Array.isArray(jobs)) return;
+        for (const job of jobs) void resumeChatJob(job);
+      })
+      .catch(() => { chatJobsLoadedRef.current = true; });
+    return () => { cancelled = true; };
+    // Solo al montar: resumeChatJob lee el estado vigente a través de refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleChatSubmit = async (
     message: string,
     modeOverride?: 'plan' | 'edit',
     approvedPlan?: { originalRequest: string; planText: string }
   ) => {
-    if ((!message.trim() && !chatAttachment && !chatImageAttachment.length && !mediaAttachments.length) || isChatting) return;
-    setIsChatting(true);
+    const sessionId = currentSessionIdRef.current;
+    if ((!message.trim() && !chatAttachment && !chatImageAttachment.length && !mediaAttachments.length) || isChatting || activeJobsRef.current.has(sessionId)) return;
+    setPreparingSessionId(sessionId);
     let submittedAttachments = [...mediaAttachments];
     try {
       for (const image of chatImageAttachment) {
@@ -1983,9 +3184,14 @@ export default function Home() {
       });
       if (!preflight.ok) throw new Error((await preflight.json()).error);
     } catch (error) {
-      setIsChatting(false);
+      setPreparingSessionId(null);
       chatInputAreaRef.current?.setValue(message);
       alert((error as Error).message);
+      return;
+    }
+    // The user may have switched chats during the checks: the message belongs to the one it was typed in.
+    if (currentSessionIdRef.current !== sessionId) {
+      setPreparingSessionId(null);
       return;
     }
 
@@ -2008,739 +3214,151 @@ ${baseMsg}` : ''}`
     const capturedSelection = canvasSelection;
     const previousBlocks = result?.blocks ?? [];
     const effectiveChatMode = modeOverride ?? chatMode;
+    const jobId = generateId();
 
     // Auto-checkpoint antes de cada mensaje del usuario (si hay documento)
-    if (result?.blocks?.length) {
-      saveCheckpoint();
-    }
+    const startCheckpoint = result?.blocks?.length ? saveCheckpoint() : null;
 
     const displayMsg = attachment
       ? `• ${attachment.name}${baseMsg ? ` • ${baseMsg}` : ''}`
       : baseMsg;
 
-    setChatthread(prev => [...prev, {
+    const userMessage: ChatMessage = {
       role: 'user',
       content: displayMsg,
       selectionPreview: capturedSelection?.selectedText,
       attachments: submittedAttachments.length ? submittedAttachments : undefined,
-    }]);
+    };
+    // Placeholder de pensando • se reemplaza con la respuesta animada
+    const placeholder: ChatMessage = { role: 'assistant', content: '__thinking__', jobId };
+    setChatthread(prev => [...prev, userMessage, placeholder]);
 
     // Captured reference to pass onto fetch before setting to null
     const imageToUpload = chatImageAttachment.length > 0 ? chatImageAttachment.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
     if (imageToUpload) lastSentImagesRef.current = imageToUpload; // guardar para resolución de tokens en el cliente
 
     setCanvasSelection(null);
-    setIsChatting(true);
 
-    // Crear AbortController para poder cancelar el fetch
+    // Cancelar solo desconecta este cliente; el botón de detener además cancela el trabajo en el servidor.
     const abortController = new AbortController();
-    abortControllerRef.current = abortController;
+    activeJobsRef.current.set(sessionId, { jobId, abortController });
+    setJobStatus(sessionId, 'running');
+    setPreparingSessionId(null);
 
-    // Insertar placeholder de pensando • se reemplazar• con la respuesta animada
-    setChatthread(prev => [...prev, { role: 'assistant', content: '__thinking__' }]);
     chatAutoScrollRef.current = true;
     setTimeout(() => scrollToBottom(true), 0);
 
-    streamingActiveRef.current = true;
+    // Guardar ya el inicio del turno: si se recarga la página, el trabajo se retoma desde aquí.
+    const startThread = [...chatThread, ...(startCheckpoint ? [startCheckpoint.message] : []), userMessage, placeholder];
+    const startRecord = toPersistedSession({
+      ...captureVisibleSession(sessionId, startThread),
+      checkpoints: [...checkpoints, ...(startCheckpoint ? [startCheckpoint.checkpoint] : [])],
+      lastMessageAt: Date.now(),
+    });
+    setSessions(prev => upsertSessionEntry(prev, startRecord));
+    void persistSession(startRecord);
 
-    let chatRequestFailed = false;
-    try {
-      const response = await fetch('/api/chat-edit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: abortController.signal,
-        body: JSON.stringify({
-          blocks: result?.blocks ?? [],
-          citationStyle,
-          documentFormat,
-          message: userMsg,
-          history: chatThread.map(m => ({ role: m.role, content: m.content, attachments: m.attachments, images: m.images })),
-          attachments: submittedAttachments,
-          provider: aiProvider,
-          ...readOfficialConfig(aiProvider),
-          zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
-          apiKey: getEffectiveApiKeyForRequest(),
-          githubToken: githubCopilotTokenInput.trim() || undefined,
-          copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
-          copilotReasoningEffort: aiProvider === 'github-copilot'
-            ? normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort)
+    const ctx: ChatJobReplayContext = {
+      sessionId,
+      userMsg,
+      baseMsg,
+      message,
+      chatMode: effectiveChatMode,
+      solvingCommentId: solvingComment?.id,
+    };
+
+    const initialResponse = fetch('/api/chat-edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: abortController.signal,
+      body: JSON.stringify({
+        jobId,
+        sessionId,
+        jobContext: ctx,
+        blocks: result?.blocks ?? [],
+        citationStyle,
+        documentFormat,
+        message: userMsg,
+        history: chatThread.map(m => ({ role: m.role, content: m.content, attachments: m.attachments, images: m.images })),
+        attachments: submittedAttachments,
+        provider: aiProvider,
+        ...readOfficialConfig(aiProvider),
+        zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
+        apiKey: getEffectiveApiKeyForRequest(),
+        githubToken: githubCopilotTokenInput.trim() || undefined,
+        copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
+        copilotReasoningEffort: aiProvider === 'github-copilot'
+          ? normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort)
+          : undefined,
+        fallbackModels: aiProvider === 'gemini-cli'
+          ? geminiCliFallbackModels
+          : aiProvider === 'gemini-api'
+            ? geminiApiFallbackModels
             : undefined,
-          fallbackModels: aiProvider === 'gemini-cli'
-            ? geminiCliFallbackModels
-            : aiProvider === 'gemini-api'
-              ? geminiApiFallbackModels
-              : undefined,
-          webSearchPrimaryModel: aiProvider === 'gemini-cli'
-            ? getGeminiCliPreferredWebSearchModel()
-            : aiProvider === 'gemini-api'
-              ? getGeminiApiPreferredWebSearchModel()
-              : webSearchPrimaryModel,
-          cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
-          claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
-          claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
-          claudeEffortLevel: aiProvider === 'claude-code' ? claudeEffortLevel : undefined,
-          claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
-          codexSessionId: aiProvider === 'openai-codex' ? codexSessionId : undefined,
-          zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
-          deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
-          chatMode: effectiveChatMode,
-          approvedPlan,
-          ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
-          ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
-          ...readSearchConfig(aiProvider),
-          codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
-          codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
-          codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
-          codexTextVerbosity: aiProvider === 'openai-codex' ? codexTextVerbosity : undefined,
-          codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? (codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) : undefined,
-          codexNativeWebSearchEnabled: aiProvider === 'openai-codex' ? codexNativeWebSearchEnabled : undefined,
-          codexNativeWebSearchMode: aiProvider === 'openai-codex' ? codexNativeWebSearchMode : undefined,
-          codexNativeWebSearchAllowedDomains: aiProvider === 'openai-codex' ? parseCodexAllowedDomainsInput(codexNativeWebSearchAllowedDomainsInput) : undefined,
-          codexNativeWebSearchContextSize: aiProvider === 'openai-codex' ? codexNativeWebSearchContextSize : undefined,
-          streaming: localStorage.getItem('apa-streaming') !== 'false',
-          chatImage: [],
-          selectionContext: capturedSelection ?? undefined,
-          userMemory: (() => { try { return JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]'); } catch { return []; } })(),
-          solvingComment: solvingComment ?? undefined,
-          relatedComments: relatedComments.length > 0 ? relatedComments : undefined,
-          compressedComments: comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, t: c.text.slice(0, 80), b: c.blockIndices })),
-          disableEnrichment: economyMode ? true : !useCrossRef,
-        }),
-      });
-
-      if (!response.ok || !response.body) {
-        let detail = '';
-        try {
-          const text = await response.text();
-          const dataLine = text.split('\n').find(line => line.startsWith('data: '));
-          const rawPayload = dataLine ? dataLine.slice(6) : text;
-          try {
-            const parsed = JSON.parse(rawPayload);
-            detail = String(parsed.message ?? parsed.error ?? text).trim();
-          } catch {
-            detail = text.trim();
-          }
-        } catch {
-          detail = '';
-        }
-        throw new Error(detail || `Error HTTP ${response.status} en chat-edit`);
+        webSearchPrimaryModel: aiProvider === 'gemini-cli'
+          ? getGeminiCliPreferredWebSearchModel()
+          : aiProvider === 'gemini-api'
+            ? getGeminiApiPreferredWebSearchModel()
+            : webSearchPrimaryModel,
+        cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
+        claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
+        claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
+        claudeEffortLevel: aiProvider === 'claude-code' ? claudeEffortLevel : undefined,
+        claudeCodeSessionId: aiProvider === 'claude-code' ? claudeCodeSessionId : undefined,
+        codexSessionId: aiProvider === 'openai-codex' ? codexSessionId : undefined,
+        zaiModels: aiProvider === 'zai' ? [zaiModel as any] : undefined,
+        deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
+        chatMode: effectiveChatMode,
+        approvedPlan,
+        ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
+        ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
+        ...readSearchConfig(aiProvider),
+        codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
+        codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
+        codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
+        codexTextVerbosity: aiProvider === 'openai-codex' ? codexTextVerbosity : undefined,
+        codexManagedWebSearchEnabled: aiProvider === 'openai-codex' ? (codexManagedWebSearchEnabled && !codexNativeWebSearchEnabled) : undefined,
+        codexNativeWebSearchEnabled: aiProvider === 'openai-codex' ? codexNativeWebSearchEnabled : undefined,
+        codexNativeWebSearchMode: aiProvider === 'openai-codex' ? codexNativeWebSearchMode : undefined,
+        codexNativeWebSearchAllowedDomains: aiProvider === 'openai-codex' ? parseCodexAllowedDomainsInput(codexNativeWebSearchAllowedDomainsInput) : undefined,
+        codexNativeWebSearchContextSize: aiProvider === 'openai-codex' ? codexNativeWebSearchContextSize : undefined,
+        streaming: localStorage.getItem('apa-streaming') !== 'false',
+        chatImage: [],
+        selectionContext: capturedSelection ?? undefined,
+        userMemory: (() => { try { return JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]'); } catch { return []; } })(),
+        solvingComment: solvingComment ?? undefined,
+        relatedComments: relatedComments.length > 0 ? relatedComments : undefined,
+        compressedComments: comments.filter(c => c.status === 'pending').map(c => ({ id: c.id, t: c.text.slice(0, 80), b: c.blockIndices })),
+        disableEnrichment: economyMode ? true : !useCrossRef,
+      }),
+    });
+    // Once the server holds the job, the attachments belong to it.
+    initialResponse.then(response => {
+      if (response.ok && currentSessionIdRef.current === sessionId) {
+        setChatAttachment(null);
+        setChatImageAttachment([]);
+        setMediaAttachments([]);
       }
+    }, () => { });
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let streamedText = '';
-      let finalExplanation = '';
-      streamedTextRef.current = '';
-      lastDeltaFlushRef.current = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          try {
-            const payload = JSON.parse(line.slice(6));
-            if (payload.error) chatRequestFailed = true;
-            if (payload.llm_event?.type === 'media-job') {
-              const job = payload.llm_event.job;
-              setChatthread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, mediaJobs: [...new Map([...(item.mediaJobs || []), job].map(job => [job.id, job])).values()] } : item));
-            }
-            if (payload.llm_event?.type === 'sources') {
-              const sources = payload.llm_event.sources.filter((source: any) => /^https?:\/\//.test(source.uri));
-              setChatthread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, sources: [...new Map([...(item.sources || []), ...sources].map((source: any) => [source.uri, source])).values()] as any } : item));
-            }
-
-            if (payload.error === 'rate_limit') {
-              // A couple of automatic retries; after that the limit is reported instead of looping.
-              if (rateLimitRetriesRef.current >= MAX_RATE_LIMIT_RETRIES) {
-                rateLimitRetriesRef.current = 0;
-                setChatthread(prev => {
-                  const next = [...prev];
-                  const last = next[next.length - 1];
-                  next[next.length - 1] = { role: 'assistant', content: '⚠️ El proveedor sigue limitando las peticiones. Inténtalo de nuevo en unos minutos o cambia de modelo.', thoughts: last?.thoughts };
-                  return next;
-                });
-                break;
-              }
-              rateLimitRetriesRef.current += 1;
-              const wait = payload.waitSeconds ?? 15;
-              const countdownMsg = (sec: number) => `⏳ Límite de velocidad — reintentando en ${sec}s…`;
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: countdownMsg(wait), thoughts: last?.thoughts };
-                return next;
-              });
-              let remaining = wait;
-              const countdownInterval = setInterval(() => {
-                remaining--;
-                if (remaining > 0) {
-                  setChatthread(prev => {
-                    const next = [...prev];
-                    const last = next[next.length - 1];
-                    next[next.length - 1] = { role: 'assistant', content: countdownMsg(remaining), thoughts: last?.thoughts };
-                    return next;
-                  });
-                } else {
-                  clearInterval(countdownInterval);
-                  // The retry sends the message again, so both the failed answer
-                  // and the message it answered leave the thread first.
-                  setChatthread(prev => {
-                    const next = [...prev];
-                    if (next.length > 0 && next[next.length - 1]?.role === 'assistant') {
-                      next.pop();
-                    }
-                    if (next.length > 0 && next[next.length - 1]?.role === 'user') {
-                      next.pop();
-                    }
-                    return next;
-                  });
-                  setTimeout(() => {
-                    void handleChatSubmit(baseMsg || message);
-                  }, 300);
-                }
-              }, 1000);
-              break;
-            }
-
-            if (payload.error === 'timeout') {
-              const msg = typeof payload.message === 'string'
-                ? `⚠️ ${payload.message}`
-                : '⚠️ La solicitud tardó demasiado. Intenta de nuevo o reduce el alcance del pedido.';
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: msg, thoughts: last?.thoughts };
-                return next;
-              });
-              break;
-            }
-
-            if (payload.error) {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                next[next.length - 1] = { role: 'assistant', content: `⚠️ ${payload.error}`, thoughts: last?.thoughts };
-                return next;
-              });
-              break;
-            }
-
-            if (payload.explanation && typeof payload.explanation === 'string') {
-              finalExplanation = payload.explanation;
-              rateLimitRetriesRef.current = 0;
-            }
-
-            // Pensamientos del agente (modo legado • acumulados)
-            if (payload.thought && typeof payload.thought === 'string') {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last && last.role === 'assistant') {
-                  const steps = last.reasoningSteps ?? [];
-                  const maxStepIndex = steps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
-                  const thoughtStep: ReasoningStep = {
-                    phase: 'thought',
-                    stepIndex: maxStepIndex + 0.1,
-                    label: 'Pensamiento',
-                    detail: summarizeTimelineThought(payload.thought),
-                    fullText: payload.thought,
-                    status: 'completed',
-                    outcome: 'ok',
-                  };
-                  next[next.length - 1] = {
-                    ...last,
-                    thoughts: [...(last.thoughts || []), payload.thought],
-                    reasoningSteps: [...steps, thoughtStep],
-                  };
-                }
-                return next;
-              });
-              scrollToBottom();
-            }
-
-            // Pensamiento en streaming tiempo real (🤔 Thinking... estilo Claude Code)
-            // Usa ref + throttle para evitar saturar React con miles de updates por token
-            if (payload.thinking_start) {
-              thinkingStreamRef.current = '';
-              lastThinkingFlushRef.current = 0;
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last?.role === 'assistant') {
-                  next[next.length - 1] = { ...last, thinkingStream: '' };
-                }
-                return next;
-              });
-            }
-            if (payload.thinking_delta && typeof payload.thinking_delta === 'string') {
-              thinkingStreamRef.current += payload.thinking_delta;
-              const flushThinking = () => {
-                const snap = thinkingStreamRef.current;
-                if (!snap) return;
-                lastThinkingFlushRef.current = performance.now();
-                setChatthread(prev => {
-                  const next = [...prev];
-                  const last = next[next.length - 1];
-                  if (last?.role === 'assistant') {
-                    next[next.length - 1] = { ...last, thinkingStream: snap };
-                  }
-                  return next;
-                });
-                scrollToBottom();
-              };
-              if (performance.now() - lastThinkingFlushRef.current > 80) {
-                flushThinking();
-              } else if (!pendingThinkingFlushRef.current) {
-                pendingThinkingFlushRef.current = setTimeout(() => {
-                  pendingThinkingFlushRef.current = null;
-                  flushThinking();
-                }, 90);
-              }
-            }
-            if (payload.thinking_end && typeof payload.thinking_end === 'string') {
-              thinkingStreamRef.current = '';
-              lastThinkingFlushRef.current = 0;
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last?.role === 'assistant') {
-                  const steps = last.reasoningSteps ?? [];
-                  const maxStepIndex = steps.reduce((max, step) => Math.max(max, Number(step.stepIndex) || 0), 0);
-                  const thoughtStep: ReasoningStep = {
-                    phase: 'thought',
-                    stepIndex: maxStepIndex + 0.1,
-                    label: 'Pensamiento',
-                    detail: summarizeTimelineThought(payload.thinking_end),
-                    fullText: payload.thinking_end,
-                    status: 'completed',
-                    outcome: 'ok',
-                  };
-                  next[next.length - 1] = {
-                    ...last,
-                    thinkingStream: undefined,
-                    thoughts: [...(last.thoughts || []), payload.thinking_end],
-                    reasoningSteps: [...steps, thoughtStep],
-                  };
-                }
-                return next;
-              });
-            }
-
-            // Paso de razonamiento estructurado
-            if (payload.reasoning_step) {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last && last.role === 'assistant') {
-                  const steps = last.reasoningSteps ?? [];
-                  const existingIdx = steps.findIndex(
-                    (s: ReasoningStep) => s.phase === payload.reasoning_step.phase && s.stepIndex === payload.reasoning_step.stepIndex
-                  );
-                  const newSteps: ReasoningStep[] = existingIdx >= 0
-                    ? [...steps.slice(0, existingIdx), payload.reasoning_step, ...steps.slice(existingIdx + 1)]
-                    : [...steps, payload.reasoning_step];
-                  next[next.length - 1] = { ...last, reasoningSteps: newSteps };
-                }
-                return next;
-              });
-              // The activity card grows with each step; keep it in view.
-              scrollToBottom();
-            }
-
-            // El modelo declaró explícitamente que no hay cambios necesarios
-            if (payload.plan_no_changes === true) {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last && last.role === 'assistant') {
-                  next[next.length - 1] = {
-                    ...last,
-                    planApproval: {
-                      ...(last.planApproval ?? { status: 'pending', originalUserRequest: userMsg }),
-                      noChangesNeeded: true,
-                    },
-                  };
-                }
-                return next;
-              });
-            }
-
-            // Resultado de verificación
-            if (payload.verification_result) {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last && last.role === 'assistant') {
-                  next[next.length - 1] = { ...last, verificationResult: payload.verification_result };
-                }
-                return next;
-              });
-            }
-
-            // Costo de la solicitud
-            if (payload.cost_info) {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last && last.role === 'assistant') {
-                  next[next.length - 1] = { ...last, costInfo: payload.cost_info };
-                }
-                return next;
-              });
-              // Acumular costo total en la sesión para que no se pierda al restaurar checkpoint
-              setSessions(prev => prev.map(s => {
-                if (s.id !== currentSessionId) return s;
-                return { ...s, totalCost: (s.totalCost ?? 0) + payload.cost_info.totalCost };
-              }));
-            }
-
-            // Guardar preferencias del usuario en memoria persistente (con categoría tipificada)
-            if (Array.isArray(payload.memory_set) && payload.memory_set.length > 0) {
-              try {
-                const existing = JSON.parse(localStorage.getItem('apa-user-memory') ?? '[]');
-                const updated = payload.memory_set.reduce(
-                  (acc: { key: string; value: string; updatedAt: number; category?: string }[], entry: { key: string; value: string; category?: string }) => {
-                    const cleaned = acc.filter((e) => e.key !== entry.key);
-                    // Inferir categoría si la IA no la declar• explícitamente
-                    const category = entry.category ?? inferMemoryCategory(entry.key, entry.value);
-                    return [...cleaned, { key: entry.key, value: entry.value, updatedAt: Date.now(), category }];
-                  },
-                  existing
-                );
-                localStorage.setItem('apa-user-memory', JSON.stringify(updated.slice(-50)));
-              } catch { /* silencioso */ }
-            }
-
-            // El texto que el agente escribió antes de llamar herramientas pasa a la
-            // línea de tiempo: se vacía el área de respuesta y vuelve el indicador.
-            if (payload.delta_reset) {
-              streamedText = '';
-              streamedTextRef.current = '';
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last?.role === 'assistant') {
-                  next[next.length - 1] = { ...last, content: '__thinking__' };
-                }
-                return next;
-              });
-            }
-
-            // Delta: texto en tiempo real desde el modelo
-            // Usa ref + throttle (50ms) para evitar miles de state updates por segundo
-            if (payload.delta) {
-              streamedText += payload.delta;
-              streamedTextRef.current = streamedText;
-              const flushDelta = () => {
-                const snap = streamedTextRef.current;
-                // A delta_reset may have moved the text to the timeline meanwhile.
-                if (!snap) return;
-                lastDeltaFlushRef.current = performance.now();
-                setChatthread(prev => {
-                  const next = [...prev];
-                  const last = next[next.length - 1];
-                  next[next.length - 1] = { ...last, role: 'assistant', content: snap };
-                  return next;
-                });
-                scrollToBottom();
-              };
-              if (performance.now() - lastDeltaFlushRef.current > 50) {
-                flushDelta();
-              } else if (!pendingDeltaFlushRef.current) {
-                // Throttled: still paint the last chunk, or a pause leaves the text cut mid-sentence.
-                pendingDeltaFlushRef.current = setTimeout(() => {
-                  pendingDeltaFlushRef.current = null;
-                  flushDelta();
-                }, 60);
-              }
-            }
-
-            // Estado de búsqueda web
-            if (payload.status === 'searching') {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                next[next.length - 1] = {
-                  ...last,
-                  role: 'assistant',
-                  content: '__searching__',
-                  activityLabel: payload.webSearchSource === 'codex-native'
-                    ? 'Codex está buscando en la web...'
-                    : 'Buscando en internet...',
-                };
-                return next;
-              });
-            }
-
-            // Volver a "pensando" cuando termina la búsqueda
-            if (payload.status === 'thinking') {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                if (last?.role === 'assistant' && last.content === '__searching__') {
-                  next[next.length - 1] = { ...last, content: '__thinking__', activityLabel: undefined };
-                }
-                return next;
-              });
-            }
-
-            // Estado de verificación de links
-            if (payload.status === 'verifying') {
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                next[next.length - 1] = { ...last, role: 'assistant', content: '__verifying__' };
-                return next;
-              });
-            }
-
-            // Bloques finales • actualizar el documento (solo si blocks no es null)
-            if (payload.blocks && Array.isArray(payload.blocks)) {
-              // Resolver tokens de imagen que el servidor no haya podido resolver
-              const savedImgs = lastSentImagesRef.current;
-              // Srcs base64 del documento anterior indexadas por posición global del bloque.
-              // El token __EXISTING_IMG_N__ usa N = •índice global del bloque en el documento.
-              const existingSrcs = previousBlocks
-                .filter((b: any) => (b.type === 'Figure' || b.type === 'HeaderImage') &&
-                  typeof b.metadata?.src === 'string' && b.metadata.src.startsWith('data:'))
-                .map((b: any) => b.metadata.src as string);
-              const newBlocks: any[] = payload.blocks.map((block: any) => {
-                if ((block.type === 'Figure' || block.type === 'HeaderImage') && typeof block.metadata?.src === 'string') {
-                  const attachedMatch = block.metadata.src.match(/^__ATTACHED_IMAGE_(\d+)__$/);
-                  if (attachedMatch && savedImgs?.length) {
-                    const img = savedImgs[parseInt(attachedMatch[1], 10)];
-                    if (img) return { ...block, metadata: { ...block.metadata, src: `data:${img.mimeType};base64,${img.data}` } };
-                  }
-                  const existingMatch = block.metadata.src.match(/^__EXISTING_IMG_(\d+)__$/);
-                  if (existingMatch) {
-                    const idx = parseInt(existingMatch[1], 10);
-                    // Intento 1: •índice global del documento (nuevo comportamiento)
-                    const byDocIdx = previousBlocks[idx];
-                    if (byDocIdx &&
-                      (byDocIdx.type === 'Figure' || byDocIdx.type === 'HeaderImage') &&
-                      typeof byDocIdx.metadata?.src === 'string' &&
-                      byDocIdx.metadata.src.startsWith('data:')) {
-                      return { ...block, metadata: { ...block.metadata, src: byDocIdx.metadata.src } };
-                    }
-                    // Fallback: resolución secuencial legacy
-                    const src = existingSrcs[idx] ?? existingSrcs[0];
-                    if (src) return { ...block, metadata: { ...block.metadata, src } };
-                  }
-                }
-                return block;
-              });
-              // El id es identidad, no contenido: la primera edición le da id a todos los bloques y eso
-              // no debe marcar el documento entero como modificado.
-              const { changed, prevTexts } = diffBlocks(previousBlocks, newBlocks);
-              if (changed.size > 0) {
-                setHighlightedBlocks(changed);
-                setChangedBlockTexts(prevTexts);
-              }
-              setIsEditorOpen(false);
-
-              // Calcular el estado final de los comentarios para el historial
-              const resolvedSet = new Set<string>(
-                Array.isArray(payload.resolvedCommentIds) ? payload.resolvedCommentIds : []
-              );
-              if (solvingComment) resolvedSet.add(solvingComment.id);
-
-              let nextComments = syncCommentIndicesFromBlocks(comments, payload.blocks).map(c =>
-                resolvedSet.has(c.id) ? { ...c, status: 'completed' as const } : c
-              );
-
-              if (Array.isArray(payload.newComments) && payload.newComments.length > 0) {
-                const now = new Date().toLocaleDateString('es-ES');
-                const created: Comment[] = payload.newComments.map((c: { text?: string; blockIndices?: number[]; selection?: string }) => ({
-                  id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                  text: c.text ?? '',
-                  blockIndices: Array.isArray(c.blockIndices) ? c.blockIndices : [],
-                  selection: c.selection ?? '',
-                  status: 'pending' as const,
-                  author: 'IA',
-                  date: now,
-                }));
-                nextComments = [...nextComments, ...created];
-              }
-
-              if (Array.isArray(payload.editedComments) && payload.editedComments.length > 0) {
-                payload.editedComments.forEach((ec: { id: string; text: string }) => {
-                  const idx = nextComments.findIndex(c => c.id === ec.id);
-                  if (idx !== -1) nextComments[idx] = { ...nextComments[idx], text: ec.text };
-                });
-              }
-
-              pushCanvasRevision(newBlocks, payload.explanation || finalExplanation || baseMsg || 'Cambio aplicado por el chat', nextComments);
-              setComments(nextComments);
-
-              if (Array.isArray(payload.resolvedCommentIds) && payload.resolvedCommentIds.length > 0) {
-                setAutoResolvedIds(resolvedSet);
-                setTimeout(() => setAutoResolvedIds(new Set()), 3000);
-              }
-              // La explicación final es el texto definitivo (ya limpio); reemplaza lo transmitido.
-              if (payload.explanation) {
-                setChatthread(prev => {
-                  const next = [...prev];
-                  const last = next[next.length - 1];
-                  next[next.length - 1] = { ...last, role: 'assistant', content: payload.explanation };
-                  return next;
-                });
-                streamedText = payload.explanation;
-                streamedTextRef.current = '';
-              }
-            }
-
-            if (!payload.blocks && Array.isArray(payload.newComments) && payload.newComments.length > 0) {
-              const now = new Date().toLocaleDateString('es-ES');
-              const created: Comment[] = payload.newComments.map((c: { text?: string; blockIndices?: number[]; selection?: string }) => ({
-                id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                text: c.text ?? '',
-                blockIndices: Array.isArray(c.blockIndices) ? c.blockIndices : [],
-                selection: c.selection ?? '',
-                status: 'pending' as const,
-                author: 'IA',
-                date: now,
-              }));
-              setComments(prev => [...prev, ...created]);
-            }
-
-            if (!payload.blocks && Array.isArray(payload.editedComments) && payload.editedComments.length > 0) {
-              setComments(prev => {
-                const updated = [...prev];
-                payload.editedComments.forEach((ec: { id: string; text: string }) => {
-                  const idx = updated.findIndex(c => c.id === ec.id);
-                  if (idx !== -1) updated[idx] = { ...updated[idx], text: ec.text };
-                });
-                return updated;
-              });
-            }
-
-            if (!payload.blocks && payload.explanation) {
-              streamedTextRef.current = '';
-              setChatthread(prev => {
-                const next = [...prev];
-                const last = next[next.length - 1];
-                next[next.length - 1] = {
-                  ...last,
-                  role: 'assistant',
-                  content: payload.explanation,
-                  planApproval: effectiveChatMode === 'plan'
-                    ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last?.planApproval?.noChangesNeeded }
-                    : last?.planApproval,
-                };
-                return next;
-              });
-              streamedText = payload.explanation;
-            }
-
-            if (payload.claude_session_id) {
-              setClaudeCodeSessionId(payload.claude_session_id);
-            }
-            if (payload.codex_session_id) {
-              setCodexSessionId(payload.codex_session_id);
-            }
-          } catch { /* ignorar líneas malformadas */ }
-        }
-      }
-
-      // Flush final: commitear cualquier delta de texto pendiente en el ref
-      if (streamedTextRef.current) {
-        const pendingText = streamedTextRef.current;
-        streamedTextRef.current = '';
-        setChatthread(prev => {
-          const last = prev[prev.length - 1];
-          if (last?.role === 'assistant') {
-            const next = [...prev];
-            next[next.length - 1] = {
-              ...last,
-              content: pendingText || last.content,
-              planApproval: effectiveChatMode === 'plan'
-                ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
-                : last.planApproval,
-            };
-            return next;
-          }
-          return prev;
-        });
-      }
-
-      // Flush final: commitear cualquier thinking delta pendiente en el ref
-      if (thinkingStreamRef.current) {
-        const pendingSnap = thinkingStreamRef.current;
-        thinkingStreamRef.current = '';
-        setChatthread(prev => {
-          const last = prev[prev.length - 1];
-          if (last?.role === 'assistant') {
-            const next = [...prev];
-            next[next.length - 1] = { ...last, thinkingStream: pendingSnap };
-            return next;
-          }
-          return prev;
-        });
-      }
-
-      // Si después de todo el stream el úúltimo mensaje qued• en estado thinking, poner fallback
-      setChatthread(prev => {
-        const last = prev[prev.length - 1];
-        if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
-          const next = [...prev];
-          next[next.length - 1] = {
-            ...last,
-            role: 'assistant',
-            content: finalExplanation || 'No se aplicaron cambios visibles.',
-            planApproval: effectiveChatMode === 'plan'
-              ? { status: 'pending', originalUserRequest: userMsg, noChangesNeeded: last.planApproval?.noChangesNeeded }
-              : last.planApproval,
-          };
-          return next;
-        }
-        return prev;
-      });
-
-      setTimeout(scrollToBottom, 100);
-    } catch (error: any) {
-      chatRequestFailed = true;
-      if (error?.name === 'AbortError') {
-        setChatthread(prev => {
-          const last = prev[prev.length - 1];
-          if (last?.role === 'assistant' && (!last.content || last.content === '__thinking__' || last.content === '__searching__' || last.content === '__verifying__')) {
-            const next = [...prev];
-            next[next.length - 1] = { role: 'assistant', content: '• Generación cancelada.', thoughts: last.thoughts };
-            return next;
-          }
-          return prev;
-        });
-      } else {
-        console.warn('[chat-edit]', error?.message ?? error);
-        const errorMessage = error?.message
-          ? `Lo siento, hubo un error al procesar tu solicitud: ${error.message}`
-          : 'Lo siento, hubo un error al procesar tu solicitud.';
-        setChatthread(prev => {
-          const next = [...prev];
-          const last = next[next.length - 1];
-          next[next.length - 1] = { role: 'assistant', content: errorMessage, thoughts: last?.thoughts };
-          return next;
-        });
-      }
-    } finally {
-      if (!chatRequestFailed) { setChatAttachment(null); setChatImageAttachment([]); setMediaAttachments([]); }
-      else chatInputAreaRef.current?.setValue(message);
-      abortControllerRef.current = null;
-      streamingActiveRef.current = false;
-      setIsChatting(false);
-      // Forzar re-render para que el efecto de sesión guarde el estado final
-      setChatthread(prev => [...prev]);
+    const { failed } = await consumeChatJob({ ctx, jobId, previousBlocks, live: true, abortController, initialResponse });
+    if (failed && currentSessionIdRef.current === sessionId && !chatInputValueRef.current.trim()) {
+      chatInputAreaRef.current?.setValue(message);
     }
   };
 
   // Actualizar refs en cada render para que los callbacks estables siempre tengan el closure más reciente
   handleSubmitRef.current = handleChatSubmit;
+  liveSessionStateRef.current = {
+    sessions,
+    checkpoints,
+    citationStyle,
+    documentFormat,
+    apaPaperType,
+    content,
+    claudeCodeSessionId,
+    codexSessionId,
+  };
 
   const switchChatMode = useCallback((nextMode: 'plan' | 'edit') => {
     setChatMode(nextMode);
@@ -3315,6 +3933,11 @@ ${baseMsg}` : ''}`
                   <span className="text-[11px] font-bold uppercase text-slate-500">
                     Historial
                   </span>
+                  {runningJobCount > 0 && (
+                    <span className="ml-auto mr-1.5">
+                      <SessionJobBadge status="running" />
+                    </span>
+                  )}
                   <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200">
                     {sessions.length}
                   </span>
@@ -3334,6 +3957,7 @@ ${baseMsg}` : ''}`
                           key={session.id}
                           session={session}
                           active={session.id === currentSessionId}
+                          jobStatus={sessionJobStatus[session.id]}
                           menuOpen={historyMenuSessionId === session.id}
                           onRestore={() => {
                             restoreSession(session);
@@ -3450,6 +4074,33 @@ ${baseMsg}` : ''}`
           <CanvasProcessingOverlay visible={isProcessing} progressStatus={progressStatus} />
 
           {/* Error al generar gráfica */}
+          {finishedJobNotice && finishedJobNotice.sessionId !== currentSessionId && (
+            <div
+              className={`fixed bottom-6 left-1/2 z-50 flex max-w-md -translate-x-1/2 items-center gap-3 rounded-xl border bg-white px-4 py-3 shadow-lg ${finishedJobNotice.failed ? 'border-red-200' : 'border-emerald-200'}`}
+              role="status"
+            >
+              <SessionJobBadge status={finishedJobNotice.failed ? 'error' : 'done'} />
+              <p className="min-w-0 truncate text-sm text-slate-700">{repairVisibleText(finishedJobNotice.title)}</p>
+              <button
+                onClick={() => {
+                  const target = sessions.find(s => s.id === finishedJobNotice.sessionId);
+                  setFinishedJobNotice(null);
+                  if (target) void restoreSession(target);
+                }}
+                className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+              >
+                Abrir
+              </button>
+              <button
+                onClick={() => setFinishedJobNotice(null)}
+                className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Cerrar aviso"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {chartGenerationError && !isGeneratingChart && (
             <div className="fixed bottom-6 right-6 z-50 max-w-sm bg-red-50 border border-red-200 rounded-xl px-4 py-3 shadow-lg flex items-start gap-3">
               <span className="text-red-500 text-lg">•</span>
@@ -3543,7 +4194,7 @@ ${baseMsg}` : ''}`
           stableOnPaste={stableOnPaste}
           stableOnValueChange={stableOnValueChange}
           resultBlocksExist={Boolean(result?.blocks)}
-          onStop={() => abortControllerRef.current?.abort()}
+          onStop={() => cancelSessionJob(currentSessionIdRef.current)}
           onEnhancePrompt={handleEnhancePrompt}
           aiProvider={aiProvider}
           setAiProvider={setAiProvider}

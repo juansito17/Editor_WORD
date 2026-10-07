@@ -1,7 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { eq, sql } from 'drizzle-orm';
 import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
+import { getDb, isPostgresEnabled } from '@/lib/db/client';
+import { images } from '@/lib/db/schema';
 
 const IMAGES_DIR = path.join(process.cwd(), 'data', 'images');
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -20,7 +23,15 @@ export async function GET(req: Request) {
   if (!hash || !/^[a-f0-9]{64}$/.test(hash))
     return Response.json({ error: 'Invalid hash' }, { status: 400 });
   try {
-    const content = fs.readFileSync(imagePath(hash), 'utf8');
+    let content: string;
+    if (isPostgresEnabled()) {
+      const db = await getDb();
+      const [row] = await db.select({ data: images.data, mimeType: images.mimeType }).from(images).where(eq(images.hash, hash));
+      if (!row) throw new Error('Not found');
+      content = JSON.stringify(row);
+    } else {
+      content = fs.readFileSync(imagePath(hash), 'utf8');
+    }
     return new Response(content, {
       headers: {
         'Content-Type': 'application/json',
@@ -49,6 +60,18 @@ export async function POST(req: Request) {
       return Response.json({ error: 'Image too large' }, { status: 413 });
     }
     const hash = crypto.createHash('sha256').update(data).digest('hex');
+    if (isPostgresEnabled()) {
+      const db = await getDb();
+      const [existing] = await db.select({ hash: images.hash }).from(images).where(eq(images.hash, hash));
+      if (!existing) {
+        const [{ total }] = await db.select({ total: sql<number>`coalesce(sum(${images.size}), 0)::bigint` }).from(images);
+        if (Number(total) + data.length > MAX_IMAGE_STORE_BYTES) {
+          return Response.json({ error: 'Image storage quota exceeded' }, { status: 507 });
+        }
+        await db.insert(images).values({ hash, mimeType, size: data.length, data }).onConflictDoNothing();
+      }
+      return Response.json({ hash });
+    }
     fs.mkdirSync(IMAGES_DIR, { recursive: true });
     const file = imagePath(hash);
     if (!fs.existsSync(file)) {

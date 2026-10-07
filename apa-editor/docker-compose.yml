@@ -1,0 +1,22 @@
+# Local PostgreSQL for apa-editor: `npm run db:up`. Host port 5433 so it does not clash with a native install on 5432.
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: apa-editor-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: apa
+      POSTGRES_PASSWORD: apa
+      POSTGRES_DB: apa_editor
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - apa-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U apa -d apa_editor"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  apa-pg-data:

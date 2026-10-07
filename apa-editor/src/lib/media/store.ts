@@ -2,6 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import mammoth from 'mammoth';
+import { eq, sql } from 'drizzle-orm';
+import { getDb, isPostgresEnabled } from '@/lib/db/client';
+import { mediaAttachments, mediaJobs } from '@/lib/db/schema';
 import type { MediaAttachment, MediaKind, MediaJob } from './types';
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -19,6 +22,8 @@ export class MediaError extends Error {
     constructor(message: string, public status = 400) { super(message); }
 }
 function root() { return path.join(process.env.APA_EDITOR_STATE_DIR || path.join(process.cwd(), 'data'), 'media'); }
+// The bytes always stay on disk (streamed with Range support); with Postgres the attachment
+// metadata and the jobs live in the database instead of the sibling .json files.
 function validateId(id: string) { if (!/^[a-f0-9]{64}$/.test(id)) throw new MediaError('Referencia de archivo inválida.'); }
 function jobPath(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new MediaError('Referencia de tarea inválida.');
@@ -114,6 +119,22 @@ function audioDuration(bytes: Buffer, mime: string): number | undefined {
     }
     return undefined;
 }
+async function storedBytes(): Promise<number> {
+    if (isPostgresEnabled()) {
+        const db = await getDb();
+        const [{ total }] = await db.select({ total: sql<number>`coalesce(sum(${mediaAttachments.size}), 0)::bigint` }).from(mediaAttachments);
+        return Number(total);
+    }
+    const files = (await fs.readdir(root())).filter(file => file.endsWith('.bin'));
+    return (await Promise.all(files.map(file => fs.stat(path.join(root(), file))))).reduce((sum, item) => sum + item.size, 0);
+}
+async function readAttachment(id: string): Promise<MediaAttachment> {
+    if (!isPostgresEnabled()) return JSON.parse(await fs.readFile(path.join(root(), `${id}.json`), 'utf8'));
+    const db = await getDb();
+    const [row] = await db.select({ attachment: mediaAttachments.attachment }).from(mediaAttachments).where(eq(mediaAttachments.id, id));
+    if (!row) throw new MediaError('Archivo no encontrado.', 404);
+    return row.attachment as MediaAttachment;
+}
 export async function saveMedia(bytes: Buffer, name: string, mimeType: string, generated = false): Promise<MediaAttachment> {
     mimeType = mimeType.split(';')[0].toLowerCase();
     const kind = MEDIA_MIME_TYPES[mimeType];
@@ -134,31 +155,49 @@ export async function saveMedia(bytes: Buffer, name: string, mimeType: string, g
         await fs.mkdir(root(), { recursive: true });
         const filename = path.join(root(), `${id}.bin`);
         if (!await fs.stat(filename).catch(() => null)) {
-            const files = (await fs.readdir(root())).filter(file => file.endsWith('.bin'));
-            const total = (await Promise.all(files.map(file => fs.stat(path.join(root(), file))))).reduce((sum, item) => sum + item.size, 0);
-            if (total + bytes.length > MAX_STORE_BYTES) throw new MediaError('El almacén de archivos está lleno. Elimina archivos que ya no necesites.', 507);
+            if (await storedBytes() + bytes.length > MAX_STORE_BYTES) throw new MediaError('El almacén de archivos está lleno. Elimina archivos que ya no necesites.', 507);
             await fs.writeFile(filename, bytes, { flag: 'wx', mode: 0o600 });
         }
-        await atomicJson(path.join(root(), `${id}.json`), attachment);
+        if (isPostgresEnabled()) {
+            const db = await getDb();
+            await db.insert(mediaAttachments).values({ id, size: attachment.size, attachment })
+                .onConflictDoUpdate({ target: mediaAttachments.id, set: { size: attachment.size, attachment } });
+        } else {
+            await atomicJson(path.join(root(), `${id}.json`), attachment);
+        }
         return attachment;
     });
 }
 export async function readMedia(id: string): Promise<{ attachment: MediaAttachment; bytes: Buffer }> {
     validateId(id);
     try {
-        const [json, bytes] = await Promise.all([fs.readFile(path.join(root(), `${id}.json`), 'utf8'), fs.readFile(path.join(root(), `${id}.bin`))]);
-        return { attachment: JSON.parse(json), bytes };
+        const [attachment, bytes] = await Promise.all([readAttachment(id), fs.readFile(path.join(root(), `${id}.bin`))]);
+        return { attachment, bytes };
     } catch { throw new MediaError('Archivo no encontrado.', 404); }
 }
 export async function deleteMedia(id: string): Promise<void> {
     validateId(id);
     await serialized(async () => {
+        if (isPostgresEnabled()) await (await getDb()).delete(mediaAttachments).where(eq(mediaAttachments.id, id));
         await Promise.all([fs.rm(path.join(root(), `${id}.json`), { force: true }), fs.rm(path.join(root(), `${id}.bin`), { force: true })]);
     });
 }
-export async function saveJob(job: MediaJob): Promise<void> { await atomicJson(jobPath(job.id), job); }
+export async function saveJob(job: MediaJob): Promise<void> {
+    const filename = jobPath(job.id);
+    if (!isPostgresEnabled()) return atomicJson(filename, job);
+    const db = await getDb();
+    const row = { status: job.status, updatedAt: job.updatedAt, job };
+    await db.insert(mediaJobs).values({ id: job.id, ...row }).onConflictDoUpdate({ target: mediaJobs.id, set: row });
+}
 export async function readJob(id: string): Promise<MediaJob> {
-    try { return JSON.parse(await fs.readFile(jobPath(id), 'utf8')); }
+    const filename = jobPath(id);
+    if (isPostgresEnabled()) {
+        const db = await getDb();
+        const [row] = await db.select({ job: mediaJobs.job }).from(mediaJobs).where(eq(mediaJobs.id, id));
+        if (!row) throw new MediaError('Tarea no encontrada.', 404);
+        return row.job as MediaJob;
+    }
+    try { return JSON.parse(await fs.readFile(filename, 'utf8')); }
     catch (e) { if (e instanceof MediaError) throw e; throw new MediaError('Tarea no encontrada.', 404); }
 }
 export function mediaHttpError(error: unknown): Response {

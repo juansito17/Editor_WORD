@@ -1,16 +1,20 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { desc, eq, lt, sql } from 'drizzle-orm';
 import { error } from './logger';
+import { getDb, isPostgresEnabled } from './db/client';
+import { cacheEntries } from './db/schema';
 
 const CACHE_DIR = path.join(process.cwd(), '.cache');
 const CACHE_FILE = path.join(CACHE_DIR, 'apa-cache.json');
 const CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 dias TTL
 const CACHE_MAX_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB max
 
-// Ensure cache directory exists
-if (!fs.existsSync(CACHE_DIR)) {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
+function ensureCacheDir() {
+    if (!fs.existsSync(CACHE_DIR)) {
+        fs.mkdirSync(CACHE_DIR, { recursive: true });
+    }
 }
 
 type CacheEntry = { v: unknown; ts: number };
@@ -47,6 +51,7 @@ function loadCache(): CacheIndex {
 
 function saveCache(cache: CacheIndex) {
     try {
+        ensureCacheDir();
         // Evitar crecimiento sin limite: si el archivo supera CACHE_MAX_SIZE_BYTES,
         // eliminar las entradas mas antiguas hasta reducir al 50%
         const json = JSON.stringify(cache);
@@ -71,21 +76,72 @@ export function generateHash(content: string, promptTag: string): string {
     return crypto.createHash('sha256').update(content + promptTag).digest('hex');
 }
 
-export function getFromCache(hash: string): unknown | null {
+const pgCache = {
+    async get(hash: string): Promise<unknown | null> {
+        const db = await getDb();
+        const [row] = await db.select({ value: cacheEntries.value, ts: cacheEntries.ts })
+            .from(cacheEntries).where(eq(cacheEntries.key, hash));
+        if (!row || Date.now() - row.ts >= CACHE_MAX_AGE_MS) return null;
+        return row.value ?? null;
+    },
+    async set(hash: string, data: unknown) {
+        const db = await getDb();
+        const ts = Date.now();
+        await db.insert(cacheEntries).values({ key: hash, value: data, ts })
+            .onConflictDoUpdate({ target: cacheEntries.key, set: { value: data, ts } });
+        await pgCache.prune(ts);
+    },
+    /** Same policy as the file: drop expired entries, and the oldest half past the size budget. */
+    async prune(now: number) {
+        const db = await getDb();
+        await db.delete(cacheEntries).where(lt(cacheEntries.ts, now - CACHE_MAX_AGE_MS));
+        const [{ bytes, count }] = await db.select({
+            bytes: sql<number>`coalesce(sum(octet_length(${cacheEntries.value}::text)), 0)::bigint`,
+            count: sql<number>`count(*)::int`,
+        }).from(cacheEntries);
+        if (Number(bytes) <= CACHE_MAX_SIZE_BYTES) return;
+        const keep = db.select({ key: cacheEntries.key }).from(cacheEntries)
+            .orderBy(desc(cacheEntries.ts)).limit(Math.floor(Number(count) / 2));
+        await db.delete(cacheEntries).where(sql`${cacheEntries.key} not in (${keep})`);
+    },
+};
+
+export async function getFromCache(hash: string): Promise<unknown | null> {
+    if (isPostgresEnabled()) {
+        try {
+            return await pgCache.get(hash);
+        } catch (e) {
+            error("Error loading cache:", e);
+            return null;
+        }
+    }
     const cache = loadCache();
     const entry = cache[hash];
     if (!entry) return null;
     return entry.v ?? null;
 }
 
-export function setToCache(hash: string, data: unknown) {
+export async function setToCache(hash: string, data: unknown): Promise<void> {
+    if (isPostgresEnabled()) {
+        try {
+            await pgCache.set(hash, data);
+        } catch (e) {
+            error("Error saving cache:", e);
+        }
+        return;
+    }
     const cache = loadCache();
     cache[hash] = { v: data, ts: Date.now() };
     saveCache(cache);
 }
 
-export function clearCache() {
+export async function clearCache(): Promise<void> {
     try {
+        if (isPostgresEnabled()) {
+            const db = await getDb();
+            await db.delete(cacheEntries);
+            return;
+        }
         saveCache({});
     } catch (e) {
         error('Error clearing cache:', e);

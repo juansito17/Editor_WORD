@@ -251,12 +251,12 @@ function isFreshExcerptCacheEntry(entry: SourceExcerptCacheEntry | null | undefi
     return Number.isFinite(entry.cachedAt) && (Date.now() - entry.cachedAt) < SOURCE_EXCERPT_CACHE_TTL_MS;
 }
 
-function getCachedSourceExcerpt(uri: string): SourceExcerpt | null {
+async function getCachedSourceExcerpt(uri: string): Promise<SourceExcerpt | null> {
     const cacheKey = buildSourceExcerptCacheKey(uri);
     const memoryEntry = sourceExcerptMemoryCache.get(cacheKey);
     if (isFreshExcerptCacheEntry(memoryEntry)) return { title: memoryEntry.title, uri: memoryEntry.uri, excerpt: memoryEntry.excerpt, metadata: memoryEntry.metadata };
     if (!shouldUsePersistentExcerptCache()) return null;
-    const diskEntry = getFromCache(cacheKey) as SourceExcerptCacheEntry | null;
+    const diskEntry = await getFromCache(cacheKey) as SourceExcerptCacheEntry | null;
     if (!isFreshExcerptCacheEntry(diskEntry)) return null;
     sourceExcerptMemoryCache.set(cacheKey, diskEntry);
     return { title: diskEntry.title, uri: diskEntry.uri, excerpt: diskEntry.excerpt, metadata: diskEntry.metadata };
@@ -273,7 +273,7 @@ function setCachedSourceExcerpt(entry: SourceExcerpt): void {
         }
     }
     sourceExcerptMemoryCache.set(cacheKey, cachedEntry);
-    if (shouldUsePersistentExcerptCache()) setToCache(cacheKey, cachedEntry);
+    if (shouldUsePersistentExcerptCache()) void setToCache(cacheKey, cachedEntry);
 }
 
 /**
@@ -336,7 +336,7 @@ async function enrichWebSearchResult(result: Awaited<ReturnType<typeof webSearch
     const settled = await Promise.allSettled(sourceCandidates.map(async source => {
         const tier = getDomainTier(source.uri);
         if (tier === 'general' && !apiKey?.trim()) return null;
-        const cached = getCachedSourceExcerpt(source.uri);
+        const cached = await getCachedSourceExcerpt(source.uri);
         if (cached) return cached;
         onProgress?.({ type: 'enriching', url: source.uri });
         const fetched = await fetchUrlText(source.uri);

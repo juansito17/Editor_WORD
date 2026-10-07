@@ -8,6 +8,8 @@ export interface ReasoningStep {
   status?: 'pending' | 'running' | 'completed' | 'failed';
   confidence?: number;
   toolName?: string;
+  /** Native web searches: 'search', 'open_page' or 'find_in_page'. */
+  searchAction?: string;
   outcome?: 'ok' | 'partial' | 'skipped' | 'failed';
 }
 
@@ -67,6 +69,8 @@ export interface ChatMessage {
   taskPlan?: TaskPlan;
   verificationResult?: VerificationResult;
   checkpoint?: { id: string; label: string };
+  /** Server job that writes this answer; lets a reloaded page pick the turn back up. */
+  jobId?: string;
   costInfo?: CostInfo;
   planApproval?: {
     status: 'pending' | 'approved' | 'rejected';

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertTriangle, Brain, Check, ChevronDown, ChevronRight, ExternalLink, Loader2 } from 'lucide-react';
+import { AlertTriangle, Brain, Check, ChevronDown, ChevronRight, ExternalLink, FileSearch, Globe, Loader2, Search } from 'lucide-react';
 import { repairVisibleText, type ChatMessage, type ReasoningStep } from './chatSidebarShared';
 
 /**
@@ -170,17 +170,43 @@ function hostOf(uri: string): string {
 }
 
 /** The list a tool row unfolds into: one line per call, and the sources for web searches. */
+type DetailLine = { key: string; text: string; timing: string; count: number; icon?: 'search' | 'page' | 'find' };
+
+/** One line per call; consecutive identical lines (the same page opened twice) merge into one with a count. */
+export function detailLines(steps: ReasoningStep[]): DetailLine[] {
+  const lines: DetailLine[] = [];
+  for (const [i, step] of steps.entries()) {
+    const text = repairVisibleText(stripTiming(step.detail ?? ''));
+    const previous = lines.at(-1);
+    if (text && previous?.text === text) {
+      previous.count++;
+      continue;
+    }
+    const icon = step.toolName !== 'web_search' ? undefined
+      : step.searchAction === 'open_page' ? 'page'
+      : step.searchAction === 'find_in_page' ? 'find'
+      : 'search';
+    lines.push({ key: `${step.stepIndex}-${i}`, text, timing: stepTiming(step.detail ?? ''), count: 1, icon });
+  }
+  return lines;
+}
+
+const DETAIL_ICONS = { search: Search, page: Globe, find: FileSearch };
+
 function StepDetails({ steps, sources }: { steps: ReasoningStep[]; sources: Source[] }) {
   return (
     <div className="mt-1 ml-5 space-y-1">
       <ul className="space-y-0.5">
-        {steps.map((step, i) => {
-          const text = repairVisibleText(stripTiming(step.detail ?? ''));
-          const timing = stepTiming(step.detail ?? '');
+        {detailLines(steps).map(line => {
+          const Icon = line.icon ? DETAIL_ICONS[line.icon] : null;
           return (
-            <li key={`${step.stepIndex}-${i}`} className="flex min-w-0 items-baseline gap-2 text-[11px] text-slate-500">
-              <span className="min-w-0 flex-1 break-words">{text || <span className="italic text-slate-400">sin detalle</span>}</span>
-              {timing && <span className="shrink-0 tabular-nums text-slate-300">{timing}</span>}
+            <li key={line.key} className="flex min-w-0 items-baseline gap-1.5 text-[11px] text-slate-500">
+              {Icon && <Icon className="h-2.5 w-2.5 shrink-0 translate-y-[1px] text-slate-400" aria-hidden />}
+              <span className="min-w-0 flex-1 break-words">
+                {line.text || <span className="italic text-slate-400">sin detalle</span>}
+                {line.count > 1 && <span className="ml-1 text-slate-400">×{line.count}</span>}
+              </span>
+              {line.timing && <span className="shrink-0 tabular-nums text-slate-300">{line.timing}</span>}
             </li>
           );
         })}
@@ -229,7 +255,7 @@ function TimelineRow({ entry, sources }: { entry: TimelineEntry; sources: Source
 
   const label = repairVisibleText(first.label);
   const count = entry.steps.length;
-  const details = entry.steps.map(step => repairVisibleText(stripTiming(step.detail ?? ''))).filter(Boolean);
+  const details = detailLines(entry.steps).filter(line => line.text).map(line => line.count > 1 ? `${line.text} ×${line.count}` : line.text);
   const detail = details.join(', ');
   const tone = state === 'running' ? 'text-slate-800 font-medium' : state === 'done' ? 'text-slate-600' : 'text-amber-700';
   const isWebSearch = first.toolName === 'web_search';

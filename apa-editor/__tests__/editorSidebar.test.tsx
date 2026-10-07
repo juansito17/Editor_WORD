@@ -24,6 +24,29 @@ describe('editor sidebar', () => {
     expect(sessions.map(session => session.id)).toEqual(['old', 'pinned', 'recent']);
   });
 
+  it('muestra si el chat sigue trabajando o si terminó en segundo plano', () => {
+    const session: SidebarSession = { id: 's', title: 'Trabajo', docTitle: 'Doc', createdAt: 1 };
+    const render = (jobStatus?: 'running' | 'done' | 'error') => renderToStaticMarkup(
+      <SidebarSessionCard
+        session={session}
+        active={false}
+        jobStatus={jobStatus}
+        menuOpen={false}
+        onRestore={() => { }}
+        onToggleMenu={() => { }}
+        onToggleFavorite={() => { }}
+        onRename={() => { }}
+        onDelete={() => { }}
+      />
+    );
+
+    expect(render('running')).toContain('Trabajando…');
+    expect(render('running')).toContain('animate-spin');
+    expect(render('done')).toContain('Terminado');
+    expect(render('error')).toContain('Con error');
+    expect(render()).not.toContain('role="status"');
+  });
+
   it('calcula el costo desde totalCost o desde los mensajes del chat', () => {
     expect(getSessionTotalCost({ id: 'a', title: 'A', docTitle: 'Doc', createdAt: 1, totalCost: 0.25 })).toBe(0.25);
     expect(getSessionTotalCost({

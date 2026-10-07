@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { AgentActivityCard, stripTiming } from '../src/app/editor/AgentActivityCard';
+import { AgentActivityCard, detailLines, stripTiming } from '../src/app/editor/AgentActivityCard';
 import type { ChatMessage, ReasoningStep } from '../src/app/editor/chatSidebarShared';
 
 const search = (stepIndex: number, query: string): ReasoningStep => ({
@@ -30,6 +30,15 @@ describe('AgentActivityCard', () => {
         });
         expect(html).toContain('Trabajando · Editar documento');
         expect(html).toContain('redactando · 23 ops');
+    });
+
+    it('merges the same page opened twice and tells searches from pages', () => {
+        const page = (stepIndex: number): ReasoningStep => ({ ...search(stepIndex, ''), detail: 'Abrir cidob.org', searchAction: 'open_page' });
+        const lines = detailLines([search(1, 'IEEE 830'), page(2), page(3)]);
+        expect(lines.map(line => [line.text, line.count, line.icon])).toEqual([
+            ['"IEEE 830"', 1, 'search'],
+            ['Abrir cidob.org', 2, 'page'],
+        ]);
     });
 
     it('lets grouped web searches unfold', () => {

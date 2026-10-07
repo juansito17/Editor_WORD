@@ -20,7 +20,7 @@ export async function GET(req: Request) {
         return Response.json({ error: 'sessionId inválido' }, { status: 400 });
     }
     try {
-        const versions = listVersions(sessionId);
+        const versions = await listVersions(sessionId);
         return Response.json({ versions });
     } catch {
         return Response.json({ error: 'Error interno' }, { status: 500 });
@@ -42,7 +42,7 @@ export async function POST(req: Request) {
         if (!isValidSessionId(sessionId)) {
             return Response.json({ error: 'sessionId inválido' }, { status: 400 });
         }
-        const blocks = restoreVersion(sessionId, versionId);
+        const blocks = await restoreVersion(sessionId, versionId);
         if (!blocks) {
             return Response.json({ error: 'Versión no encontrada' }, { status: 404 });
         }

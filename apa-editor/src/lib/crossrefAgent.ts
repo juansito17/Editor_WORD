@@ -214,7 +214,7 @@ export async function enrichReference(referenceData: any): Promise<any> {
         'crossref-enrichment-v3'
     );
     if (shouldUsePersistentCache()) {
-        const cached = getFromCache(cacheKey);
+        const cached = await getFromCache(cacheKey) as Record<string, unknown> | null;
         if (cached) {
             return { ...cached };
         }
@@ -246,7 +246,7 @@ export async function enrichReference(referenceData: any): Promise<any> {
         if (!response.ok) {
             warn(`CrossRef API returned ${response.status}`);
             if (shouldUsePersistentCache()) {
-                setToCache(cacheKey, enriched);
+                void setToCache(cacheKey, enriched);
             }
             return enriched; // Fallback to original
         }
@@ -317,7 +317,7 @@ export async function enrichReference(referenceData: any): Promise<any> {
     }
 
     if (shouldUsePersistentCache()) {
-        setToCache(cacheKey, enriched);
+        void setToCache(cacheKey, enriched);
     }
 
     return enriched;

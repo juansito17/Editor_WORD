@@ -480,7 +480,7 @@ export async function POST(req: Request) {
                         structured: Boolean(structuredInputBlocks),
                     });
                     const chunkHash = generateHash(currentTextChunk, cacheContract);
-                    const cachedResult = getFromCache(chunkHash);
+                    const cachedResult = await getFromCache(chunkHash);
 
                     // A result cached before the citation contract was enforced may still carry
                     // malformed declarations; it is regenerated instead of served.
@@ -629,7 +629,7 @@ export async function POST(req: Request) {
                         }
 
                         // Save the winner blocks to cache
-                        setToCache(chunkHash, verifiedBlocksForChunk);
+                        await setToCache(chunkHash, verifiedBlocksForChunk);
                         allBlocks = allBlocks.concat(verifiedBlocksForChunk);
                     }
                 }

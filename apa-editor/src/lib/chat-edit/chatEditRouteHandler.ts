@@ -1,7 +1,8 @@
 import { warn } from '@/lib/logger';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { executeTool } from './toolExecutor';
-import { attachElapsedTimeToCostInfo, createSseStreamSender, isStreamAbortError, sse } from './routeHttpUtils';
+import { attachElapsedTimeToCostInfo, isStreamAbortError, sse } from './routeHttpUtils';
+import { chatJobStreamResponse, startChatJob, subscribeChatJob } from './chatJobs';
 import { parseChatEditRequest } from './chatEditRequest';
 import { buildChatEditRuntimeBootstrap } from './chatEditRuntimeBootstrap';
 import { runChatAgent } from './agentRunner';
@@ -31,72 +32,65 @@ export async function createChatEditResponse(req: Request) {
         });
     }
 
-    const stream = new TransformStream();
-    const writer = stream.writable.getWriter();
-    const { send: rawSend } = createSseStreamSender(writer);
-    const send = (data: object) => rawSend(attachElapsedTimeToCostInfo(data, requestStartedAtMs));
-    let streamAborted = false;
+    // The turn runs as a job: it survives the client switching chats, starting another turn or
+    // reloading the page. This response is just the first reader of the job's event stream.
+    const job = startChatJob({
+        id: typeof body.jobId === 'string' ? body.jobId : undefined,
+        sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
+        context: body.jobContext,
+        run: async ({ send: rawSend, signal, markFailed }) => {
+            const send = (data: object) => {
+                if ((data as { error?: unknown }).error) markFailed();
+                return rawSend(attachElapsedTimeToCostInfo(data, requestStartedAtMs));
+            };
+            try {
+                const runtime = await buildChatEditRuntimeBootstrap({
+                    request,
+                    signal,
+                    blocks: request.blocks,
+                    send,
+                    maxHistoryTurns: MAX_HISTORY_TURNS,
+                    historyTokenBudget: HISTORY_TOKEN_BUDGET,
+                });
+                runtime.providerGenerationConfig.signal = signal;
 
-    // Runs in the background so the stream can be returned right away.
-    (async () => {
-        try {
-            const runtime = await buildChatEditRuntimeBootstrap({
-                request,
-                signal: req.signal,
-                blocks: request.blocks,
-                send,
-                maxHistoryTurns: MAX_HISTORY_TURNS,
-                historyTokenBudget: HISTORY_TOKEN_BUDGET,
-            });
-            runtime.providerGenerationConfig.signal = req.signal;
-
-            await runChatAgent({
-                provider: request.provider,
-                providerGenerationConfig: runtime.providerGenerationConfig,
-                effectiveApiKey: runtime.effectiveApiKey,
-                bodyApiKey: request.bodyApiKey as string | undefined,
-                codexManagedWebSearchEnabled: request.codexManagedWebSearchEnabled,
-                webSearchBackend: request.webSearchBackend,
-                webSearchPrimaryModel: request.webSearchPrimaryModel as WebSearchModelId | undefined,
-                sessionId: request.sessionId,
-                message,
-                intentMessage: runtime.intentMessage,
-                blocks: request.blocks,
-                hasDocument: runtime.hasDocument,
-                selectionContext: request.selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
-                focalIndices: runtime.focalIndices,
-                planOnly: runtime.planOnly,
-                recentHistory: runtime.recentHistory,
-                memoryContext: runtime.memoryContext,
-                chatImages,
-                citationStyle: request.citationStyle,
-                documentFormat: request.documentFormat,
-                disableEnrichment: request.disableEnrichment,
-                docTitle: runtime.docTitle,
-                chain: runtime.chain,
-                claudeEffortLevel: body.claudeEffortLevel,
-                executeTool,
-                send,
-                warn,
-            });
-        } catch (err: any) {
-            if (isStreamAbortError(err) || streamAborted) {
-                streamAborted = true;
-                return;
+                await runChatAgent({
+                    provider: request.provider,
+                    providerGenerationConfig: runtime.providerGenerationConfig,
+                    effectiveApiKey: runtime.effectiveApiKey,
+                    bodyApiKey: request.bodyApiKey as string | undefined,
+                    codexManagedWebSearchEnabled: request.codexManagedWebSearchEnabled,
+                    webSearchBackend: request.webSearchBackend,
+                    webSearchPrimaryModel: request.webSearchPrimaryModel as WebSearchModelId | undefined,
+                    sessionId: request.sessionId,
+                    message,
+                    intentMessage: runtime.intentMessage,
+                    blocks: request.blocks,
+                    hasDocument: runtime.hasDocument,
+                    selectionContext: request.selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
+                    focalIndices: runtime.focalIndices,
+                    planOnly: runtime.planOnly,
+                    recentHistory: runtime.recentHistory,
+                    memoryContext: runtime.memoryContext,
+                    chatImages,
+                    citationStyle: request.citationStyle,
+                    documentFormat: request.documentFormat,
+                    disableEnrichment: request.disableEnrichment,
+                    docTitle: runtime.docTitle,
+                    chain: runtime.chain,
+                    claudeEffortLevel: body.claudeEffortLevel,
+                    executeTool,
+                    send,
+                    warn,
+                });
+            } catch (err: any) {
+                // Cancelled by the user: the job already recorded it.
+                if (signal.aborted || isStreamAbortError(err)) return;
+                markFailed();
+                await sendChatEditStreamError({ error: err, send });
             }
-            streamAborted = (await sendChatEditStreamError({ error: err, send })).streamAborted;
-        } finally {
-            if (!streamAborted) {
-                try { await writer.close(); } catch { /* ya cerrado por abort */ }
-            }
-        }
-    })();
-
-    return new Response(stream.readable, {
-        headers: {
-            'Content-Type': 'text/event-stream',
-            'Cache-Control': 'no-cache',
-            'Connection': 'keep-alive',
         },
     });
+
+    return chatJobStreamResponse(subscribeChatJob(job.id)!, job.id);
 }

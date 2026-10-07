@@ -11,7 +11,13 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint .",
-    "test": "vitest run --maxWorkers=1 --no-file-parallelism"
+    "test": "vitest run --maxWorkers=1 --no-file-parallelism",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:studio": "drizzle-kit studio",
+    "db:import": "cross-env NODE_OPTIONS=--max-old-space-size=8192 tsx scripts/migrate-json-to-postgres.ts"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^2.0.47",
@@ -20,6 +26,7 @@
     "@types/katex": "^0.16.8",
     "ai": "^6.0.176",
     "docx": "^9.6.0",
+    "drizzle-orm": "^0.45.3",
     "framer-motion": "^12.35.0",
     "gaxios": "^7.1.4",
     "google-auth-library": "^10.6.1",
@@ -32,6 +39,7 @@
     "next": "16.2.10",
     "openai": "^6.33.0",
     "pdfjs-dist": "^5.5.207",
+    "postgres": "^3.4.9",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-markdown": "^10.1.0",
@@ -39,6 +47,7 @@
     "xmlbuilder2": "^4.0.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.8",
     "@tailwindcss/postcss": "^4",
     "@types/jsdom": "^28.0.1",
     "@types/node": "^20",
@@ -46,9 +55,11 @@
     "@types/react-dom": "^19",
     "@vitest/ui": "^4.0.18",
     "cross-env": "^10.1.0",
+    "drizzle-kit": "^0.31.11",
     "eslint": "^9",
     "eslint-config-next": "16.2.10",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5",
     "vitest": "^4.0.18"
   },

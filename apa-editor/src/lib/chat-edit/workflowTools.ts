@@ -37,10 +37,10 @@ export async function runPlanLongFormWritingTool(
     return context;
 }
 
-export function runListDocumentVersionsTool(sessionId?: string): string {
+export async function runListDocumentVersionsTool(sessionId?: string): Promise<string> {
     const normalizedSessionId = sessionId?.trim();
     if (!normalizedSessionId) return 'No hay sessionId activo; no se puede consultar el historial de versiones.';
-    const versions = listVersions(normalizedSessionId);
+    const versions = await listVersions(normalizedSessionId);
     if (versions.length === 0) return 'No hay versiones guardadas para este documento todavía.';
     return [
         'VERSIONES RECIENTES DEL DOCUMENTO:',
@@ -50,14 +50,14 @@ export function runListDocumentVersionsTool(sessionId?: string): string {
     ].join('\n');
 }
 
-export function runReadVersionBlocksTool(
+export async function runReadVersionBlocksTool(
     call: ToolCallLike,
     sessionId: string | undefined,
     sanitizeBlockSrcsForAI: SanitizeBlocksForAI,
-): string {
+): Promise<string> {
     const normalizedSessionId = sessionId?.trim();
     if (!normalizedSessionId) return 'No hay sessionId activo; no se puede leer el historial de versiones.';
-    const versions = listVersions(normalizedSessionId);
+    const versions = await listVersions(normalizedSessionId);
     if (versions.length === 0) return 'No hay versiones guardadas para este documento todavía.';
 
     const requestedVersionId = String(call.args.versionId ?? '').trim();
@@ -66,7 +66,7 @@ export function runReadVersionBlocksTool(
         : versions[0];
     if (!targetVersion) return `No existe una versión con id ${requestedVersionId}.`;
 
-    const restoredBlocks = restoreVersion(normalizedSessionId, targetVersion.id);
+    const restoredBlocks = await restoreVersion(normalizedSessionId, targetVersion.id);
     if (!Array.isArray(restoredBlocks) || restoredBlocks.length === 0) {
         return `No se pudieron recuperar los bloques de la versión ${targetVersion.id}.`;
     }

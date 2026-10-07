@@ -108,7 +108,7 @@ export async function handleLegacyFinalBlocks(params: {
         }
 
         if (params.sessionId && Array.isArray(params.blocks) && params.blocks.length > 0) {
-            snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
+            void snapshotVersion(params.sessionId, params.blocks, params.snapshotMessage);
         }
         const opsResult = applyOps(params.blocks ?? [], params.parsed.ops, resolveOpsAreSequential(params.parsed));
         finalBlocks = opsResult.blocks;

@@ -39,12 +39,18 @@ export function formatToolDraftDetail(name: string, draft: { chars: number; ops:
 export function formatWebSearchAction(action: { type: string; query?: string; url?: string; pattern?: string }): string {
     let host = '';
     if (action.url) {
-        try { host = new URL(action.url).hostname; } catch { host = action.url.slice(0, 60); }
+        try { host = new URL(action.url).hostname.replace(/^www\./, ''); } catch { host = action.url.slice(0, 60); }
     }
     if (action.type === 'open_page' && host) return `Abrir ${host}`;
-    if (action.type === 'find_in_page' && action.pattern) return `Buscar "${action.pattern.slice(0, 60)}"${host ? ` en ${host}` : ''}`;
-    if (action.query) return `"${action.query.slice(0, 120)}"`;
+    if (action.type === 'find_in_page' && action.pattern) return `Buscar ${quoteQuery(action.pattern, 60)}${host ? ` en ${host}` : ''}`;
+    if (action.query) return quoteQuery(action.query, 120);
     return host;
+}
+
+/** A query in quotes, unless it already carries its own (search operators like `"exact phrase"`). */
+function quoteQuery(query: string, limit: number): string {
+    const text = query.slice(0, limit);
+    return text.includes('"') ? text : `"${text}"`;
 }
 
 export function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {

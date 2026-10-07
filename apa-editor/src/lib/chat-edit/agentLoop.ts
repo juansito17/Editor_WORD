@@ -276,7 +276,8 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     const allToolCalls: ToolCall[] = [];
     let unresolvedEditWarnings: string[] = [];
     const nativeWebSearchCitations = new Map<string, CodexNativeWebSearchCitation>();
-    const nativeWebSearchSteps = new Map<string, { stepIndex: number; done: boolean; detail: string }>();
+    type NativeWebSearchStep = { stepIndex: number; done: boolean; detail: string; searchAction?: string };
+    const nativeWebSearchSteps = new Map<string, NativeWebSearchStep>();
     const activeNativeWebSearches = new Set<string>();
     let anonymousSearchCounter = 0;
     // Cost is priced per turn (price tiers depend on each request's size) and
@@ -332,12 +333,13 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         }
         return step;
     };
-    const sendNativeWebSearchStep = (step: { stepIndex: number; done: boolean; detail: string }) => send({
+    const sendNativeWebSearchStep = (step: NativeWebSearchStep) => send({
         reasoning_step: {
             phase: 'execute',
             stepIndex: step.stepIndex,
             label: 'Búsqueda web',
             detail: step.detail,
+            ...(step.searchAction ? { searchAction: step.searchAction } : {}),
             toolName: 'web_search',
             status: step.done ? 'completed' : 'running',
             outcome: 'ok',
@@ -359,6 +361,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
             const step = nativeWebSearchStep(itemId);
             if (step.detail === detail) return;
             step.detail = detail;
+            step.searchAction = event.action.type;
             await sendNativeWebSearchStep(step);
             return;
         }

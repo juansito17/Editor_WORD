@@ -92,7 +92,7 @@ function applyLegacyDocumentChanges(params: {
             params.notes.push(risky);
             return null;
         }
-        if (params.sessionId && blocks.length > 0) snapshotVersion(params.sessionId, blocks, params.snapshotMessage);
+        if (params.sessionId && blocks.length > 0) void snapshotVersion(params.sessionId, blocks, params.snapshotMessage);
         const result = applyOps(blocks, parsed.ops, resolveOpsAreSequential(parsed));
         if (result.warnings.length > 0) {
             params.notes.push(`Algunas operaciones no se aplicaron:\n${result.warnings.map((w: string) => `- ${w}`).join('\n')}`);
@@ -105,7 +105,7 @@ function applyLegacyDocumentChanges(params: {
             params.notes.push(`Se bloqueó una salida parcial: el modelo devolvió ${parsed.blocks.length} de ${blocks.length} bloques.`);
             return null;
         }
-        if (params.sessionId && blocks.length > 0) snapshotVersion(params.sessionId, blocks, params.snapshotMessage);
+        if (params.sessionId && blocks.length > 0) void snapshotVersion(params.sessionId, blocks, params.snapshotMessage);
         return ensureBlockIds(parsed.blocks);
     }
     return null;
