@@ -67,6 +67,23 @@ export function findMetadataPatchCitationProblems(patch: unknown): string[] {
     return findPresentationCitationProblems(patch.presentation);
 }
 
+/** Feedback for a model that must resend blocks whose citation declarations are malformed. */
+export function buildCitationCorrectionNotice(problems: string[]): string {
+    return [
+        '[CORRECCIÓN AUTOMÁTICA: tu salida anterior declara citas inválidas en metadata.presentation.citations.]',
+        problems.slice(0, 5).join(' '),
+        CITATION_CONTRACT_HINT,
+        'Devuelve el JSON completo con los mismos bloques y corrige solo esas declaraciones.',
+    ].join('\n');
+}
+
+export class CitationContractError extends Error {
+    constructor(readonly stage: string, readonly problems: string[]) {
+        super(`${stage} declaró citas inválidas. ${problems.slice(0, 5).join(' ')} ${CITATION_CONTRACT_HINT}`);
+        this.name = 'CitationContractError';
+    }
+}
+
 function describeBlock(block: unknown, index: number): string {
     const record = isRecord(block) ? block : {};
     const id = typeof record.id === 'string' && record.id ? ` id=${record.id}` : '';
@@ -91,4 +108,10 @@ export function findChangedBlockCitationProblems(next: unknown[], previous: unkn
         if (declaredBefore.has(JSON.stringify(declared))) return [];
         return problems.map(problem => `${describeBlock(block, index)}: ${problem}`);
     });
+}
+
+/** Throws `CitationContractError` when `next` adds or edits a malformed citation declaration. */
+export function assertCitationContract(next: unknown[], previous: unknown[], stage: string): void {
+    const problems = findChangedBlockCitationProblems(next, previous);
+    if (problems.length > 0) throw new CitationContractError(stage, problems);
 }

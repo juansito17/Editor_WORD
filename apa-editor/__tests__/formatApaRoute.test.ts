@@ -848,3 +848,123 @@ describe('format-apa route', () => {
         ]);
     });
 });
+
+describe('format-apa route citation contract', () => {
+    const reference = { type: 'Reference', text: 'Anthropic. (2025). Claude Code.', metadata: { sourceId: 'a' } };
+    const declared = (citations: unknown[]) => ({
+        type: 'Paragraph',
+        text: 'Hallazgo relevante (Anthropic, 2025).',
+        metadata: { presentation: { citations } },
+    });
+    const invented = [{ literal: '(Anthropic, 2025)', sourceId: 'a' }];
+    const valid = [{ text: '(Anthropic, 2025)', sourceIds: ['a'] }];
+    const modelReply = (...blocks: unknown[]) => ({ text: JSON.stringify({ blocks }) });
+
+    async function runRoute(body: Record<string, unknown> = { text: 'Texto con referencia' }) {
+        const { POST } = await import('../src/app/api/format-apa/route');
+        const response = await POST(new Request('http://localhost/api/format-apa', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        }));
+        const payloads = extractSsePayloads(await response.text());
+        return { payloads, finalPayload: payloads.findLast(payload => Array.isArray(payload.blocks)) };
+    }
+
+    beforeEach(() => {
+        vi.resetModules();
+        generateContentMock.mockReset();
+        clientOptionsMock.length = 0;
+        enrichReferenceMock.mockReset();
+        getFromCacheMock.mockReset();
+        setToCacheMock.mockReset();
+        runReferenceCorrectionWithAiMock.mockReset();
+        runCitationCorrectionWithAiMock.mockReset();
+        getFromCacheMock.mockReturnValue(null);
+        enrichReferenceMock.mockImplementation(async (metadata: any) => metadata);
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('asks the actor once to correct malformed citations and uses the corrected output', async () => {
+        generateContentMock
+            .mockResolvedValueOnce(modelReply(declared(invented), reference))
+            .mockResolvedValueOnce(modelReply(declared(valid), reference))
+            .mockResolvedValueOnce(modelReply(declared(valid), reference));
+
+        const { payloads, finalPayload } = await runRoute();
+
+        expect(generateContentMock).toHaveBeenCalledTimes(3);
+        const retryPrompt = generateContentMock.mock.calls[1][1][0].content as string;
+        expect(retryPrompt).toContain('Claves no reconocidas: literal');
+        expect(retryPrompt).toContain('"sourceIds":["id-de-la-referencia"]');
+        expect(generateContentMock.mock.calls[0][1][0].content).not.toContain('Claves no reconocidas');
+        expect(payloads.some(payload => String(payload.status).startsWith('Corrigiendo citas declaradas inválidas'))).toBe(true);
+        expect(finalPayload.blocks[0].metadata.presentation.citations).toEqual(valid);
+        expect(finalPayload.issues.some((issue: any) => issue.severity === 'error')).toBe(false);
+    });
+
+    it('fails without applying a partial result when the actor keeps declaring invalid citations', async () => {
+        generateContentMock
+            .mockResolvedValueOnce(modelReply(declared(invented), reference))
+            .mockResolvedValueOnce(modelReply(declared(invented), reference));
+
+        const { payloads, finalPayload } = await runRoute();
+
+        expect(generateContentMock).toHaveBeenCalledTimes(2);
+        expect(finalPayload).toBeUndefined();
+        const failure = payloads.find(payload => typeof payload.error === 'string');
+        expect(failure.error).toContain('declaró citas inválidas');
+        expect(failure.error).toContain('No se aplicó ningún resultado parcial');
+    });
+
+    it('keeps the actor blocks when the evaluator introduces malformed citations', async () => {
+        generateContentMock
+            .mockResolvedValueOnce(modelReply(declared(valid), reference))
+            .mockResolvedValueOnce(modelReply(declared(invented), reference));
+
+        const { finalPayload } = await runRoute();
+
+        expect(finalPayload.blocks[0].metadata.presentation.citations).toEqual(valid);
+    });
+
+    it('keeps the evaluated blocks when a specialized AI review introduces malformed citations', async () => {
+        generateContentMock
+            .mockResolvedValueOnce(modelReply(declared(valid), reference))
+            .mockResolvedValueOnce(modelReply(declared(valid), reference));
+        runReferenceCorrectionWithAiMock.mockResolvedValue({ blocks: [declared(invented), reference] });
+        runCitationCorrectionWithAiMock.mockResolvedValue({ blocks: [declared(invented), reference] });
+
+        const { finalPayload } = await runRoute();
+
+        expect(finalPayload.blocks[0].metadata.presentation.citations).toEqual(valid);
+    });
+
+    it('regenerates a cached result that still has malformed citations', async () => {
+        getFromCacheMock.mockReturnValue([declared(invented), reference]);
+        generateContentMock
+            .mockResolvedValueOnce(modelReply(declared(valid), reference))
+            .mockResolvedValueOnce(modelReply(declared(valid), reference));
+
+        const { payloads, finalPayload } = await runRoute();
+
+        expect(generateContentMock).toHaveBeenCalled();
+        expect(payloads.some(payload => String(payload.status).includes('Caché hit') || String(payload.status).includes('CachÃ© hit'))).toBe(false);
+        expect(finalPayload.blocks[0].metadata.presentation.citations).toEqual(valid);
+    });
+
+    it('does not retry over a malformed declaration the structured document already had', async () => {
+        const legacy = declared(invented);
+        generateContentMock
+            .mockResolvedValueOnce(modelReply(legacy, reference))
+            .mockResolvedValueOnce(modelReply(legacy, reference));
+
+        const { finalPayload } = await runRoute({ blocks: [legacy, reference] });
+
+        expect(generateContentMock).toHaveBeenCalledTimes(2);
+        expect(finalPayload.blocks[0].metadata.presentation.citations).toEqual(invented);
+    });
+});

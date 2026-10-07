@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+    CitationContractError,
+    assertCitationContract,
+    buildCitationCorrectionNotice,
     describeCitationItemProblem,
     findBlockCitationProblems,
     findChangedBlockCitationProblems,
@@ -63,5 +66,30 @@ describe('citationContract', () => {
         expect(problems).toHaveLength(1);
         expect(problems[0]).toContain('[2] id=new Paragraph');
         expect(problems[0]).toContain('Claves no reconocidas: literal.');
+    });
+
+    it('asserts only on new or edited declarations and carries the problems in the error', () => {
+        const legacy = withCitations([{ literal: 'old', sourceId: 'a' }], { id: 'old' });
+        const rewritten = withCitations([{ literal: 'new', sourceId: 'b' }], { id: 'new' });
+
+        expect(() => assertCitationContract([legacy], [legacy], 'El actor')).not.toThrow();
+        try {
+            assertCitationContract([legacy, rewritten], [legacy], 'El actor');
+            throw new Error('should have thrown');
+        } catch (error) {
+            expect(error).toBeInstanceOf(CitationContractError);
+            const failure = error as CitationContractError;
+            expect(failure.stage).toBe('El actor');
+            expect(failure.problems).toHaveLength(1);
+            expect(failure.message).toContain('El actor declaró citas inválidas.');
+            expect(failure.message).toContain('Claves no reconocidas: literal.');
+        }
+    });
+
+    it('builds a correction notice with the problems and the exact contract', () => {
+        const notice = buildCitationCorrectionNotice(['[0] Paragraph: La cita declarada 1 requiere text y al menos un sourceId.']);
+        expect(notice).toContain('[0] Paragraph: La cita declarada 1 requiere text');
+        expect(notice).toContain('"sourceIds":["id-de-la-referencia"]');
+        expect(notice).toContain('corrige solo esas declaraciones');
     });
 });

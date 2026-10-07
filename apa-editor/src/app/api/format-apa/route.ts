@@ -18,6 +18,12 @@ import { isSrsFormat, resolveFormatSelection } from '@/lib/documentFormat';
 import { SRS_EVALUATOR_INSTRUCTIONS, SRS_STRUCTURER_INSTRUCTIONS, buildSrsStyleInstructions } from '@/lib/srsPrompts';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { automaticAccessConfig } from '@/lib/media/selectedAccess';
+import {
+    CitationContractError,
+    assertCitationContract,
+    buildCitationCorrectionNotice,
+    findChangedBlockCitationProblems,
+} from '@/lib/citationContract';
 
 // Estos bloques pueden representar contenido únicamente a través de metadata
 // (por ejemplo, una portada o una imagen de encabezado con `src`).
@@ -476,9 +482,12 @@ export async function POST(req: Request) {
                     const chunkHash = generateHash(currentTextChunk, cacheContract);
                     const cachedResult = getFromCache(chunkHash);
 
-                    if (Array.isArray(cachedResult)) {
+                    // A result cached before the citation contract was enforced may still carry
+                    // malformed declarations; it is regenerated instead of served.
+                    const cachedBlocks = Array.isArray(cachedResult) ? normalizeApaBlocks(cachedResult) : null;
+                    if (cachedBlocks && findChangedBlockCitationProblems(cachedBlocks, structuredInputBlocks ?? []).length === 0) {
                         sendEvent({ status: `CachÃ© hit en parte ${i + 1} de ${chunks.length}. Recuperando...` });
-                        allBlocks = allBlocks.concat(normalizeApaBlocks(cachedResult));
+                        allBlocks = allBlocks.concat(cachedBlocks);
                         continue;
                     }
 
@@ -504,9 +513,9 @@ export async function POST(req: Request) {
                             : `TEXTO A PROCESAR (PARTE ${i + 1} DE ${chunks.length}):\n${currentTextChunk}`,
                     ].join('\n\n');
 
-                    const rawActorResult = await invokeModel(
+                    const invokeActor = (promptText: string) => invokeModel(
                         `Eres un editor estructural experto en estilo ${citationStyleProfile.promptLabel}. ${activeStyleInstructions} Detecta la estructura académica real del documento, pero conserva índices, tablas de contenido y cualquier otro contenido sustantivo salvo que el usuario pida retirarlos. No devuelvas HTML residual ni encabezados duplicados; responde estrictamente y solamente con un objeto JSON. No reescribas, resumas, elimines ni reordenes el cuerpo del documento salvo limpieza mínima de ruido inequívoco o la corrección específica solicitada; tu trabajo es separar la estructura y preservar el contenido y sus metadatos. Si existe portada, conserva todos sus datos visibles dentro de un único TitlePage cuando ese bloque sea semánticamente adecuado; no inventes campos ni clasifiques al docente como autor. ${PRESENTATION_JSON_INSTRUCTIONS} ${citationStyle === 'apa7' ? REFERENCE_TYPE_INSTRUCTIONS : 'Cuando el modelo haya declarado referencias explícitas, usa citas numéricas y presentación numerada si corresponde. Una referencia puede conservar cualquier tipo visual con metadata.role/semanticRole:"reference"; no la reetiquetes por palabras, URL, posición o puntuación.'}`,
-                        prompt,
+                        promptText,
                         provider,
                         apiKey,
                         githubToken,
@@ -530,18 +539,37 @@ export async function POST(req: Request) {
                         deepseekModel,
                     );
 
-                    let actorBlocks = null;
-                    try {
-                        actorBlocks = parseBlocksJson(rawActorResult);
-                        if (structuredInputBlocks) {
-                            assertStructuredBlockPreservation(structuredInputBlocks, actorBlocks, 'El actor');
+                    const parseActorOutput = (raw: string): ApaBlock[] => {
+                        try {
+                            const blocks = parseBlocksJson(raw);
+                            if (structuredInputBlocks) {
+                                assertStructuredBlockPreservation(structuredInputBlocks, blocks, 'El actor');
+                            }
+                            return blocks;
+                        } catch (e) {
+                            console.error("Failed to parse Actor JSON at chunk " + i, {
+                                error: e instanceof Error ? e.message : String(e),
+                                preview: raw.slice(0, 400),
+                            });
+                            throw new Error(`El modelo no devolvió JSON válido para la parte ${i + 1}; no se aplicó ningún resultado parcial.`);
                         }
-                    } catch (e) {
-                        console.error("Failed to parse Actor JSON at chunk " + i, {
-                            error: e instanceof Error ? e.message : String(e),
-                            preview: rawActorResult.slice(0, 400),
-                        });
-                        throw new Error(`El modelo no devolvió JSON válido para la parte ${i + 1}; no se aplicó ningún resultado parcial.`);
+                    };
+
+                    let actorBlocks: ApaBlock[] | null = parseActorOutput(await invokeActor(prompt));
+
+                    // A malformed `presentation.citations` would only surface later, when Word export
+                    // is rejected. The model gets one chance to correct it with the exact contract.
+                    const citationBaseline = structuredInputBlocks ?? [];
+                    const actorCitationProblems = findChangedBlockCitationProblems(actorBlocks, citationBaseline);
+                    if (actorCitationProblems.length > 0) {
+                        sendEvent({ status: `Corrigiendo citas declaradas inválidas en la parte ${i + 1}...` });
+                        actorBlocks = parseActorOutput(await invokeActor(`${prompt}\n\n${buildCitationCorrectionNotice(actorCitationProblems)}`));
+                        try {
+                            assertCitationContract(actorBlocks, citationBaseline, 'El actor');
+                        } catch (e) {
+                            if (!(e instanceof CitationContractError)) throw e;
+                            throw new Error(`${e.message} No se aplicó ningún resultado parcial; vuelve a intentarlo.`);
+                        }
                     }
 
                     if (actorBlocks) {
@@ -590,6 +618,7 @@ export async function POST(req: Request) {
                                 );
                                 const evaluatedBlocks = parseBlocksJson(verificationResult);
                                 assertStructuredBlockPreservation(actorBlocks, evaluatedBlocks, 'El evaluador');
+                                assertCitationContract(evaluatedBlocks, actorBlocks, 'El evaluador');
                                 verifiedBlocksForChunk = evaluatedBlocks;
                             } catch (e) {
                                 // Fallback to actor blocks if verification fails
@@ -682,6 +711,7 @@ export async function POST(req: Request) {
                             );
                             const reviewedBlocks = getReviewedBlocks(referenceReview);
                             if (reviewedBlocks) {
+                                assertCitationContract(reviewedBlocks, finalBlocks, 'La revisión de referencias');
                                 finalBlocks = reviewedBlocks;
                             }
                         } catch (referenceError) {
@@ -725,6 +755,7 @@ export async function POST(req: Request) {
                             );
                             const reviewedBlocks = getReviewedBlocks(citationReview);
                             if (reviewedBlocks) {
+                                assertCitationContract(reviewedBlocks, finalBlocks, 'La revisión de citas');
                                 finalBlocks = reviewedBlocks;
                             }
                         } catch (citationError) {
@@ -800,6 +831,7 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                             if (Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
                                 const commentBlocks = normalizeApaBlocks(parsed.blocks);
                                 assertStructuredBlockPreservation(finalBlocks, commentBlocks, 'La corrección de comentarios');
+                                assertCitationContract(commentBlocks, finalBlocks, 'La corrección de comentarios');
                                 finalBlocks = commentBlocks;
                             }
                             if (Array.isArray(parsed.resolved_comment_ids)) {
