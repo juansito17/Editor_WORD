@@ -112,6 +112,12 @@ export class OfficialApiProvider implements LLMProvider {
                 calls.add([{ index, id: event.item.call_id, function: { name: event.item.name, arguments: event.item.arguments || '' } }]);
             }
             if (event.type === 'response.function_call_arguments.delta') calls.add([{ index: event.output_index ?? callIndexes.get(event.item_id), function: { arguments: event.delta } }]);
+            if (event.type === 'response.output_item.done' && event.item?.type === 'web_search_call') {
+                const action = event.item.action ?? {};
+                const query = action.query || (Array.isArray(action.queries) ? action.queries.join(' | ') : '');
+                if (action.type === 'open_page' && action.url) await options?.onEvent?.({ type: 'web_search_action', provider: this.provider, action: { type: 'open_page', url: action.url } });
+                else if (query) await options?.onEvent?.({ type: 'web_search_action', provider: this.provider, action: { type: 'search', query } });
+            }
             if (event.type === 'response.output_text.annotation.added' && event.annotation?.type === 'url_citation') await options?.onEvent?.({ type: 'sources', provider: this.provider, sources: [{ title: event.annotation.title || event.annotation.url, uri: event.annotation.url }] });
             if (event.type === 'response.completed') {
                 completed = true;
@@ -140,6 +146,15 @@ export class OfficialApiProvider implements LLMProvider {
                 if (event.delta.type === 'thinking_delta' && options?.includeThoughts !== false) yield `\x00THOUGHT\x00${event.delta.thinking}`;
                 if (event.delta.type === 'input_json_delta' && callNames.has(event.index)) calls.add([{ index: event.index, function: { arguments: event.delta.partial_json } }]);
                 if (event.delta.type === 'citations_delta' && event.delta.citation?.url) await options?.onEvent?.({ type: 'sources', provider: this.provider, sources: [{ title: event.delta.citation.title || event.delta.citation.url, uri: event.delta.citation.url }] });
+            }
+            if (event.type === 'content_block_stop') {
+                const block = anthropicBlocks.get(event.index);
+                if (block?.type === 'server_tool_use' && block.name === 'web_search') {
+                    try {
+                        const query = block.partialJson ? JSON.parse(block.partialJson).query : block.input?.query;
+                        if (typeof query === 'string' && query.trim()) await options?.onEvent?.({ type: 'web_search_action', provider: this.provider, action: { type: 'search', query } });
+                    } catch { /* incomplete input: nothing to record */ }
+                }
             }
             if (event.type === 'message_delta') {
                 if (['max_tokens', 'refusal', 'pause_turn'].includes(event.delta?.stop_reason)) throw new Error(`Anthropic: ${event.delta.stop_reason}. Conserva la solicitud y continúa manualmente.`);

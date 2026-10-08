@@ -15,6 +15,7 @@ import {
     type AgentExitReason,
     type AgentLoopResult,
 } from './agentLoop';
+import { createResearchLedger } from './researchLedger';
 
 /**
  * The agent loop for Claude through the user's subscription. Claude Code runs
@@ -85,6 +86,8 @@ export async function runClaudeAgentLoop(params: {
     };
 
     const toolCalls: ToolCall[] = [];
+    // Claude Code owns the turns, so the research memo travels with the tool result.
+    const researchLedger = createResearchLedger();
     let unresolvedEditWarnings: string[] = [];
     const server = createSdkMcpServer({
         name: MCP_SERVER_NAME,
@@ -98,8 +101,10 @@ export async function runClaudeAgentLoop(params: {
                 toolCalls.push(call);
                 const executed = await runTool(call, draftSteps.claim(call));
                 unresolvedEditWarnings = nextEditWarnings(unresolvedEditWarnings, executed);
+                researchLedger.recordToolCall(call.name, call.args, executed.result, executed.failed);
+                const memo = researchLedger.takeMemo();
                 const images = (params.takeToolImages?.() ?? []).map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }));
-                return { content: [{ type: 'text' as const, text: executed.result }, ...images], isError: executed.failed };
+                return { content: [{ type: 'text' as const, text: memo ? `${executed.result}\n\n${memo}` : executed.result }, ...images], isError: executed.failed };
             },
         )),
     });

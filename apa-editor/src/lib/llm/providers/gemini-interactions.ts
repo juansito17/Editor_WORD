@@ -103,6 +103,13 @@ export class GeminiInteractionsProvider implements LLMProvider {
             const type = event.event_type;
             if (type === 'error' || type === 'interaction.failed' || event.error) throw new Error(`Gemini Interactions: ${event.error?.message || 'Respuesta rechazada'}`);
             if (event.interaction?.id) id = event.interaction.id;
+            // Hosted Google searches: record their queries for the agent's research memory.
+            if (type === 'step.start' && /search/.test(String(event.step?.type ?? '')) && event.step?.type !== 'function_call') {
+                const args = event.step.arguments ?? {};
+                const queries = Array.isArray(args.queries) ? args.queries : typeof args.query === 'string' ? [args.query] : [];
+                const query = queries.filter((value: unknown) => typeof value === 'string' && value.trim()).join(' | ');
+                if (query) await options?.onEvent?.({ type: 'web_search_action', provider: 'gemini-api', action: { type: 'search', query } });
+            }
             if (type === 'step.start' && event.step?.type === 'function_call') calls.add([{ index: event.index, id: event.step.id, function: { name: event.step.name, arguments: event.step.arguments && Object.keys(event.step.arguments).length ? JSON.stringify(event.step.arguments) : '' } }]);
             if (type === 'step.delta') {
                 if (event.delta.type === 'text') yield event.delta.text;

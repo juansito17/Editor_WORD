@@ -10,6 +10,7 @@ import { guardToolResult } from '@/lib/chat-edit/toolResultGuards';
 import { formatToolDraftDetail, formatWebSearchAction, resultLooksLikeToolError, toolStepInfo } from '@/lib/chat-edit/toolStepPresentation';
 import { parseToolDraftChunk, TOOL_DRAFT_CHUNK_PREFIX, type ToolDraft } from '@/lib/llm/toolDrafts';
 import { promotePlainTextToolCalls } from '@/lib/chat-edit/plainTextToolCallCompat';
+import { createResearchLedger } from '@/lib/chat-edit/researchLedger';
 
 /**
  * Agentic loop: the model alternates between calling tools and answering.
@@ -17,8 +18,9 @@ import { promotePlainTextToolCalls } from '@/lib/chat-edit/plainTextToolCallComp
  * Each turn streams the model. If it requests tools they run (in parallel),
  * their results go back into the conversation and the model continues. A turn
  * without tool calls is the final answer, written in Markdown for the user.
- * The loop does not inject pressure messages or count "rounds" for the UI; the
- * only limit is a safety cap on the number of turns.
+ * The loop does not count "rounds" for the UI; the only limit is a safety cap
+ * on the number of turns. Between turns it may add a research memo (see
+ * researchLedger) so the model does not repeat searches it already made.
  */
 
 /** Safety cap on model turns. On reaching it the model answers without tools. */
@@ -362,6 +364,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
             if (!itemId || !detail) return;
             const step = nativeWebSearchStep(itemId);
             if (step.detail === detail) return;
+            researchLedger.recordNativeAction(event.action);
             step.detail = detail;
             step.searchAction = event.action.type;
             await sendNativeWebSearchStep(step);
@@ -381,6 +384,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         });
     };
 
+    const researchLedger = createResearchLedger();
     const runTool = createToolRunner({ send, executeTool, allocateStep });
     const draftSteps = createDraftSteps({ send, allocateStep });
 
@@ -409,6 +413,11 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         const streamOptions: LLMStreamOptions = {
             ...llmOptions,
             onCodexWebSearchEvent,
+            // Hosted searches of other providers (OpenAI/Anthropic API, Gemini) feed the research memory.
+            onEvent: async event => {
+                if (event.type === 'web_search_action') researchLedger.recordNativeAction(event.action);
+                await llmOptions.onEvent?.(event);
+            },
             emitReasoningItems: !isTextMode,
             emitToolDrafts: !isTextMode && !toolsDisabled,
             ...(isTextMode || toolsDisabled ? {} : { tools: tools as unknown[], toolChoice: { mode: 'AUTO' } }),
@@ -514,6 +523,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         const executed = await Promise.all(toolCalls.map((call, i) => runTool(call, draftedSteps[i])));
 
         for (const item of executed) unresolvedEditWarnings = nextEditWarnings(unresolvedEditWarnings, item);
+        for (const { call, result, failed } of executed) researchLedger.recordToolCall(call.name, call.args ?? {}, result, failed);
 
         if (isTextMode) {
             messages.push({
@@ -566,6 +576,8 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
                 attachments: toolImages.map((image, i) => ({ id: '', name: `imagen-documento-${i}`, kind: 'image' as const, mimeType: image.mimeType, data: image.data, size: 0 })),
             });
         }
+        const researchMemo = researchLedger.takeMemo();
+        if (researchMemo) messages.push({ role: 'user', content: researchMemo });
     }
 
     // Codex runs on the ChatGPT plan: tokens are reported with no per-token price.

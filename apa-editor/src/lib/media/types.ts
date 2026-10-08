@@ -48,6 +48,8 @@ export type LLMEvent =
     | { type: 'media'; media: MediaAttachment; provider: string; model: string }
     | { type: 'media-job'; job: MediaJob }
     | { type: 'usage'; usage: unknown }
+    /** A provider-hosted web search ran a query or opened a page; feeds the agent's research memory. */
+    | { type: 'web_search_action'; action: { type: 'search' | 'open_page'; query?: string; url?: string }; provider: string }
     | { type: 'finish'; reason: string };
 
 export const MEDIA_MODELS: Record<MediaProvider, Partial<Record<MediaOperation, readonly string[]>>> = {
