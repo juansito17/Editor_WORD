@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  normalizeBlocksSpacingForTest,
-  normalizeDocumentSpacingBlocksForTest,
-  normalizeDocumentSpacingTextForTest,
-  normalizeSpacingForTest,
-} from '../src/app/api/chat-edit/route';
+import { normalizeBlocksSpacingForTest, normalizeDocumentSpacingBlocksForTest, normalizeDocumentSpacingTextForTest, normalizeSpacingForTest } from '@/lib/document-ops/applyOps';
 
 describe('normalizeSpacing', () => {
   it('adds missing spaces between letters and numbers', () => {

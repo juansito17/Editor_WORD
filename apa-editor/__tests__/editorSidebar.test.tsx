@@ -11,6 +11,7 @@ import {
   type SidebarSession,
 } from '../src/app/editor/EditorSidebarHistory';
 import { SidebarNavButton } from '../src/app/editor/SidebarNavButton';
+import { SidebarReviewCard } from '../src/app/editor/SidebarReviewCard';
 
 describe('editor sidebar', () => {
   it('ordena las sesiones fijadas primero y luego por actividad reciente', () => {
@@ -146,5 +147,33 @@ describe('editor sidebar', () => {
     expect(html).toContain('aria-label="Alertas APA"');
     expect(html).toContain('99+');
     expect(html).toContain('cursor-not-allowed');
+  });
+
+  it('resume la revisión: estado limpio, filas con navegador y badge colapsado', () => {
+    const noop = () => {};
+    const base = {
+      styleLabel: 'APA',
+      warningCount: 0,
+      selectedWarningIndex: -1,
+      onPrevWarning: noop,
+      onNextWarning: noop,
+      pendingCount: 0,
+      selectedPendingIndex: -1,
+      onPrevPending: noop,
+      onNextPending: noop,
+    };
+
+    expect(renderToStaticMarkup(<SidebarReviewCard {...base} />)).toContain('Sin alertas ni pendientes');
+
+    const active = renderToStaticMarkup(
+      <SidebarReviewCard {...base} warningCount={5} selectedWarningIndex={1} pendingCount={2} />,
+    );
+    expect(active).toContain('Referencias APA incompletas');
+    expect(active).toContain('2/5');
+    expect(active).toContain('Comentarios pendientes');
+    expect(active).toContain('aria-label="Comentarios pendientes: ir a la primera"');
+
+    const collapsed = renderToStaticMarkup(<SidebarReviewCard {...base} warningCount={3} pendingCount={4} collapsed />);
+    expect(collapsed).toContain('Revisión: 7 por atender');
   });
 });

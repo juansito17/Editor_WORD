@@ -1,8 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import mammoth from 'mammoth';
-import { docxToMarkdown } from './docxMarkdown';
 import { eq, sql } from 'drizzle-orm';
 import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { mediaAttachments, mediaJobs } from '@/lib/db/schema';
@@ -171,13 +169,18 @@ export async function saveMedia(bytes: Buffer, name: string, mimeType: string, g
     if (kind === 'document') {
         // Markdown keeps headings, lists, tables and equations (as LaTeX); raw text is the fallback.
         // Embedded images are stored as their own attachments so the model can view and place them.
+        // Loaded here: jsdom and mammoth take seconds to load, and most importers of this module never read a DOCX.
         const images: DocumentAttachmentImage[] = [];
         try {
+            const { docxToMarkdown } = await import('./docxMarkdown');
             attachment.extractedText = await docxToMarkdown(bytes, { onImage: image => saveDocumentImage(image, attachment.name, images) });
             if (images.length) attachment.images = images;
         }
         catch {
-            try { attachment.extractedText = (await mammoth.extractRawText({ buffer: bytes })).value; }
+            try {
+                const { default: mammoth } = await import('mammoth');
+                attachment.extractedText = (await mammoth.extractRawText({ buffer: bytes })).value;
+            }
             catch { throw new MediaError('El archivo DOCX no contiene un documento válido.', 415); }
         }
     }

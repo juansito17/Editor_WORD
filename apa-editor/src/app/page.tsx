@@ -24,7 +24,7 @@ function generateId(): string {
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { flushSync } from 'react-dom';
 import 'katex/dist/katex.min.css';
-import { FileText, CheckCircle, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu, TriangleAlert } from 'lucide-react';
+import { FileText, CheckCircle, FolderPlus, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu } from 'lucide-react';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
 import { CanvasChangeBanner, CanvasHistoryPreviewBanner, CanvasProcessingOverlay, CanvasToolbar } from './editor/CanvasControls';
 import { DocumentPages } from './editor/DocumentPages';
@@ -35,8 +35,13 @@ import { MediaPanel } from './editor/MediaPanel';
 import { readOfficialConfig, readSearchConfig, uploadMediaFile } from '@/lib/media/clientConfig';
 import { normalizeSearchEngine, type SearchEngine } from '@/lib/media/searchEngine';
 import type { MediaAttachment, MediaJob } from '@/lib/media/types';
-import { resolveSessionLastMessageAt, SessionJobBadge, SidebarSessionCard, sortSidebarSessions } from './editor/EditorSidebarHistory';
+import { isSidebarMenuClick, resolveSessionLastMessageAt, SessionJobBadge, type SidebarFolder } from './editor/EditorSidebarHistory';
+import { SidebarHistoryTree } from './editor/EditorSidebarFolders';
 import { SidebarNavButton } from './editor/SidebarNavButton';
+import { SidebarReviewCard } from './editor/SidebarReviewCard';
+import { DocumentAnalysisPanel, type AnalysisStatus, type FindingState } from './editor/DocumentAnalysisPanel';
+import type { AnalysisFinding, DocumentAnalysis } from '@/lib/documentAnalysis';
+import { selectedProviderModel } from '@/lib/llm/modelSelection';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { checkpointContext, createSessionBaseline, diffSession, isEmptyDelta, SESSION_COLLECTIONS, type SessionBaseline } from './editor/sessionDelta';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
@@ -169,6 +174,8 @@ interface ChatSession {
   apaPaperType?: ApaPaperType;
   rawContent?: string;
   favorite?: boolean;
+  /** Sidebar folder of the chat; null or unknown ids mean it is not in a folder. */
+  folderId?: string | null;
   isRenamed?: boolean;
   claudeCodeSessionId?: string;
   codexSessionId?: string;
@@ -391,6 +398,7 @@ function upsertSessionEntry(sessions: ChatSession[], session: ChatSession): Chat
   const merged: ChatSession = {
     ...session,
     favorite: existing.favorite,
+    folderId: existing.folderId,
     title: existing.isRenamed ? existing.title : session.title,
     isRenamed: existing.isRenamed || session.isRenamed,
     totalCost: Math.max(existing.totalCost ?? 0, session.totalCost ?? 0),
@@ -493,6 +501,12 @@ export default function Home() {
   const [content, setContent] = useState('');
   const [comments, setComments] = useState<Comment[]>([]);
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
+  const [isAnalysisOpen, setIsAnalysisOpen] = useState(false);
+  const [analysisStatus, setAnalysisStatus] = useState<AnalysisStatus>('idle');
+  const [documentAnalysis, setDocumentAnalysis] = useState<DocumentAnalysis | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [findingStates, setFindingStates] = useState<Record<string, FindingState>>({});
+  const analysisAbortRef = useRef<AbortController | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressStatus, setProgressStatus] = useState('');
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
@@ -553,6 +567,9 @@ export default function Home() {
   const [pendingRestoreImages, setPendingRestoreImages] = useState<{ name: string; data: string; mimeType: string }[] | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
   const [historyMenuSessionId, setHistoryMenuSessionId] = useState<string | null>(null);
+  const [sessionFolders, setSessionFolders] = useState<SidebarFolder[]>([]);
+  /** Folder of a chat started from another one's document, until the chat is first saved. */
+  const newSessionFolderRef = useRef<Map<string, string>>(new Map());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatPdfRef = useRef<HTMLInputElement>(null);
   const chatImageRef = useRef<HTMLInputElement>(null);
@@ -1384,6 +1401,13 @@ export default function Home() {
       });
   }, []);
 
+  useEffect(() => {
+    fetch('/api/session-folders')
+      .then(r => r.json())
+      .then(data => { if (Array.isArray(data)) setSessionFolders(data); })
+      .catch(() => { });
+  }, []);
+
   // Cerrar menú de adjuntos al hacer clic fuera
   useEffect(() => {
     if (!attachMenuOpen) return;
@@ -1398,7 +1422,10 @@ export default function Home() {
 
   useEffect(() => {
     if (!historyMenuSessionId) return;
-    const handler = () => setHistoryMenuSessionId(null);
+    // React listens on `document` too, so stopPropagation inside the menu does not stop this listener.
+    const handler = (event: MouseEvent) => {
+      if (!isSidebarMenuClick(event)) setHistoryMenuSessionId(null);
+    };
     document.addEventListener('click', handler);
     return () => document.removeEventListener('click', handler);
   }, [historyMenuSessionId]);
@@ -1535,6 +1562,8 @@ export default function Home() {
 
   // Ref para acceder a la sesión actual desde el listener de teclado
   const pendingSessionRef = useRef<any>(null);
+  // Chats deleted in this tab: a job still finishing for one of them must not bring it back.
+  const deletedSessionIdsRef = useRef<Set<string>>(new Set());
 
   // Solo guardar checkpoints referenciados en el chatThread (evita acumular cientos de copias)
   const pruneCheckpoints = useCallback((cps: Checkpoint[], thread: typeof chatThread) => {
@@ -1585,6 +1614,7 @@ export default function Home() {
         apaPaperType,
         rawContent: content,
         favorite: existing?.favorite,
+        folderId: existing ? existing.folderId : newSessionFolderRef.current.get(currentSessionId),
         claudeCodeSessionId: claudeCodeSessionId,
         codexSessionId: codexSessionId,
         totalCost: Math.max(
@@ -1713,6 +1743,7 @@ export default function Home() {
       title: existing?.title ?? 'Nueva sesión',
       isRenamed: existing?.isRenamed,
       favorite: existing?.favorite,
+      folderId: existing ? existing.folderId : newSessionFolderRef.current.get(sessionId),
       docTitle: existing?.docTitle ?? 'Sin documento',
       createdAt: existing?.createdAt ?? Date.now(),
       lastMessageAt: existing?.lastMessageAt ?? Date.now(),
@@ -1760,8 +1791,11 @@ export default function Home() {
   };
 
   const createNewSession = (keepBlocks: boolean) => {
+    const folderId = keepBlocks ? sessions.find(s => s.id === currentSessionIdRef.current)?.folderId : null;
+    const sessionId = generateId();
+    if (folderId) newSessionFolderRef.current.set(sessionId, folderId);
     moveVisibleSessionToBackground();
-    switchVisibleSession(generateId());
+    switchVisibleSession(sessionId);
     setChatthread([]);
     setClaudeCodeSessionId(undefined);
     setCodexSessionId(undefined);
@@ -1924,6 +1958,7 @@ export default function Home() {
 
   const deleteSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    deletedSessionIdsRef.current.add(id);
     cancelSessionJob(id);
     backgroundSessionsRef.current.delete(id);
     pendingBackgroundOpsRef.current.delete(id);
@@ -1934,11 +1969,25 @@ export default function Home() {
     setSessions(prev => prev.filter(s => s.id !== id));
     sessionBaselinesRef.current.delete(id);
     latestSessionToSaveRef.current.delete(id);
-    fetch(`/api/sessions?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => { });
+    if (id === currentSessionIdRef.current) {
+      // The deleted chat must not stay on screen, nor be saved again by a pending auto-save.
+      if (pendingSessionRef.current?.id === id) {
+        if (saveSessionsTimerRef.current) clearTimeout(saveSessionsTimerRef.current);
+        saveSessionsTimerRef.current = null;
+        pendingSessionRef.current = null;
+      }
+      activeJobsRef.current.delete(id);
+      createNewSession(false);
+    }
+    // Behind any save already in flight, so that save cannot bring the chat back.
+    void enqueueSessionSave(id, async () => {
+      await fetch(`/api/sessions?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    });
   };
 
   const toggleFavorite = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    setHistoryMenuSessionId(null);
     const session = sessions.find(s => s.id === id);
     if (!session) return;
     const favorite = !session.favorite;
@@ -1948,6 +1997,7 @@ export default function Home() {
 
   const renameSession = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    setHistoryMenuSessionId(null);
     const session = sessions.find(s => s.id === id);
     if (!session) return;
     const currentTitle = repairVisibleText(session.title);
@@ -1957,6 +2007,58 @@ export default function Home() {
     setSessions(prev => prev.map(s => s.id === id ? { ...s, title: nextTitle, isRenamed: true } : s));
     void patchSessionFields(id, { title: nextTitle, isRenamed: true });
     setHistoryMenuSessionId(null);
+  };
+
+  const saveSessionFolders = (next: SidebarFolder[]) => {
+    setSessionFolders(next);
+    void fetch('/api/session-folders', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(next),
+    }).catch(() => { });
+  };
+
+  const promptFolderName = (currentName = '') => {
+    const name = window.prompt(currentName ? 'Nuevo nombre de la carpeta' : 'Nombre de la carpeta', currentName)?.trim().slice(0, 80);
+    return name && name !== currentName ? name : null;
+  };
+
+  /** Creates a folder from a prompt; answers its id, or null when cancelled. */
+  const createSessionFolder = (): string | null => {
+    const name = promptFolderName();
+    if (!name) return null;
+    const folder: SidebarFolder = { id: `folder_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`, name, createdAt: Date.now() };
+    saveSessionFolders([...sessionFolders, folder]);
+    return folder.id;
+  };
+
+  const renameSessionFolder = (folderId: string) => {
+    const folder = sessionFolders.find(f => f.id === folderId);
+    const name = folder && promptFolderName(folder.name);
+    if (!name) return;
+    saveSessionFolders(sessionFolders.map(f => f.id === folderId ? { ...f, name } : f));
+  };
+
+  const togglePinSessionFolder = (folderId: string) => {
+    saveSessionFolders(sessionFolders.map(f => f.id === folderId ? { ...f, pinned: !f.pinned } : f));
+  };
+
+  const moveSessionToFolder = (sessionId: string, folderId: string | null) => {
+    setHistoryMenuSessionId(null);
+    const session = sessions.find(s => s.id === sessionId);
+    if (!session || (session.folderId ?? null) === folderId) return;
+    setSessions(prev => prev.map(s => s.id === sessionId ? { ...s, folderId } : s));
+    updateBackgroundSession(sessionId, s => ({ ...s, folderId }));
+    void patchSessionFields(sessionId, { folderId });
+  };
+
+  const deleteSessionFolder = (folderId: string) => {
+    const folder = sessionFolders.find(f => f.id === folderId);
+    if (!folder || !window.confirm(`¿Borrar la carpeta "${folder.name}"? Sus chats no se borran: vuelven a la lista de chats.`)) return;
+    for (const session of sessions) {
+      if (session.folderId === folderId) moveSessionToFolder(session.id, null);
+    }
+    saveSessionFolders(sessionFolders.filter(f => f.id !== folderId));
   };
 
   const handleChatScroll = (event: React.UIEvent<HTMLDivElement>) => {
@@ -2022,11 +2124,11 @@ export default function Home() {
   const handleCompleteComment = (comment: Comment) => {
     setComments(prev => prev.map(c => c.id === comment.id ? { ...c, status: 'completed' } : c));
   };
-  const focusNextReferenceWarning = () => {
+  const cycleIndex = (current: number, length: number, dir: 1 | -1) =>
+    current >= 0 ? (current + dir + length) % length : (dir === 1 ? 0 : length - 1);
+  const focusReferenceWarning = (dir: 1 | -1) => {
     if (referenceWarningBlocks.length === 0) return;
-    const nextIndex = selectedReferenceWarningIndex >= 0
-      ? (selectedReferenceWarningIndex + 1) % referenceWarningBlocks.length
-      : 0;
+    const nextIndex = cycleIndex(selectedReferenceWarningIndex, referenceWarningBlocks.length, dir);
     const nextBlockIndex = referenceWarningBlocks[nextIndex].index;
     setFocusedReferenceWarningBlockIndex(nextBlockIndex);
     setSelectedCommentId(null);
@@ -2036,13 +2138,159 @@ export default function Home() {
       element?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
   };
-  const focusNextPendingComment = () => {
+  const focusPendingComment = (dir: 1 | -1) => {
     if (pendingComments.length === 0) return;
-    const nextIndex = selectedPendingCommentIndex >= 0
-      ? (selectedPendingCommentIndex + 1) % pendingComments.length
-      : 0;
-    handleSelectComment(pendingComments[nextIndex]);
+    handleSelectComment(pendingComments[cycleIndex(selectedPendingCommentIndex, pendingComments.length, dir)]);
   };
+
+  // • Análisis inteligente •
+  const buildSelectedModelFields = () => ({
+    provider: aiProvider,
+    ...readOfficialConfig(aiProvider),
+    zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
+    apiKey: getEffectiveApiKeyForRequest(),
+    githubToken: githubCopilotTokenInput.trim() || undefined,
+    copilotModel: aiProvider === 'github-copilot' ? githubCopilotModel : undefined,
+    copilotReasoningEffort: aiProvider === 'github-copilot'
+      ? normalizeGitHubCopilotReasoningEffort(githubCopilotModel, githubCopilotReasoningEffort)
+      : undefined,
+    fallbackModels: aiProvider === 'gemini-cli'
+      ? geminiCliFallbackModels
+      : aiProvider === 'gemini-api'
+        ? geminiApiFallbackModels
+        : undefined,
+    cliFallbackToApiEnabled: aiProvider === 'gemini-cli' ? cliFallbackToApiEnabled : undefined,
+    claudeCodePath: aiProvider === 'claude-code' ? claudeCodePath.trim() || undefined : undefined,
+    claudeCodeModel: aiProvider === 'claude-code' ? claudeCodeModel : undefined,
+    zaiModels: aiProvider === 'zai' ? [zaiModel] : undefined,
+    deepseekModel: aiProvider === 'deepseek' ? deepseekModel : undefined,
+    ollamaBaseUrl: aiProvider === 'ollama' ? ollamaBaseUrl.trim() : undefined,
+    ollamaModelId: aiProvider === 'ollama' ? ollamaModelInput.trim() : undefined,
+    codexToken: aiProvider === 'openai-codex' ? (codexTokenInput.trim() || undefined) : undefined,
+    codexModel: aiProvider === 'openai-codex' ? codexModelInput : undefined,
+    codexReasoningEffort: aiProvider === 'openai-codex' ? codexReasoningEffort : undefined,
+  });
+  const selectedModelLabel = selectedProviderModel(aiProvider, buildSelectedModelFields());
+
+  const getAnalysisBlocks = () => {
+    if (result?.blocks?.length) {
+      return result.blocks.map((block, index) => ({ index, type: String(block.type ?? 'Paragraph'), text: String(block.text ?? '') }));
+    }
+    return content.split(/\n\s*\n/).map((text, index) => ({ index, type: 'Paragraph', text }));
+  };
+
+  const runDocumentAnalysis = async () => {
+    analysisAbortRef.current?.abort();
+    const controller = new AbortController();
+    analysisAbortRef.current = controller;
+    setIsAnalysisOpen(true);
+    setAnalysisStatus('loading');
+    setAnalysisError(null);
+    try {
+      const response = await fetch('/api/analyze-document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          blocks: getAnalysisBlocks(),
+          citationStyle,
+          documentFormat,
+          ...buildSelectedModelFields(),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Error ${response.status}`);
+      setDocumentAnalysis(data as DocumentAnalysis);
+      setFindingStates({});
+      setAnalysisStatus('done');
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') return;
+      setAnalysisError((error as Error).message || 'Error desconocido.');
+      setAnalysisStatus('error');
+    } finally {
+      if (analysisAbortRef.current === controller) analysisAbortRef.current = null;
+    }
+  };
+
+  const cancelDocumentAnalysis = () => {
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setAnalysisStatus(documentAnalysis ? 'done' : 'idle');
+  };
+
+  const openDocumentAnalysis = () => {
+    if (analysisStatus === 'idle' || analysisStatus === 'error') {
+      void runDocumentAnalysis();
+      return;
+    }
+    setIsAnalysisOpen(true);
+  };
+
+  const scrollToBlock = (blockIndex: number) => {
+    requestAnimationFrame(() => {
+      document.getElementById(`block-${blockIndex}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
+  const locateFinding = (finding: AnalysisFinding) => {
+    if (finding.blockIndices.length === 0) return;
+    setIsAnalysisOpen(false);
+    setSelectedCommentId(null);
+    setCanvasSelection({ blockIndices: finding.blockIndices, selectedText: finding.excerpt });
+    scrollToBlock(finding.blockIndices[0]);
+  };
+
+  const describeFinding = (finding: AnalysisFinding) => [
+    `Problema: ${finding.title}`,
+    finding.detail && `Detalle: ${finding.detail}`,
+    finding.excerpt && `Fragmento: "${finding.excerpt}"`,
+    finding.blockIndices.length > 0 && `Bloques: ${finding.blockIndices.join(', ')}`,
+    finding.suggestion && `Cómo arreglarlo: ${finding.suggestion}`,
+  ].filter(Boolean).join('\n');
+
+  const sendFindingsToEditor = (findings: AnalysisFinding[]) => {
+    if (findings.length === 0 || isChatting) return;
+    const prompt = findings.length === 1
+      ? `Corrige este problema detectado por el análisis inteligente del documento. Aplica solo esta corrección, sin alterar el resto del documento.\n\n${describeFinding(findings[0])}`
+      : `Corrige estos ${findings.length} problemas detectados por el análisis inteligente del documento. Aplica solo estas correcciones, sin alterar el resto del documento.\n\n${findings.map((finding, i) => `${i + 1}.\n${describeFinding(finding)}`).join('\n\n')}`;
+    const single = findings.length === 1 && findings[0].blockIndices.length > 0 ? findings[0] : null;
+    setCanvasSelection(single ? { blockIndices: single.blockIndices, selectedText: single.excerpt } : null);
+    setFindingStates(prev => ({ ...prev, ...Object.fromEntries(findings.map(finding => [finding.id, 'sent' as const])) }));
+    setIsAnalysisOpen(false);
+    setIsChatOpen(true);
+    setChatView('chat');
+    setTimeout(() => { void handleChatSubmit(prompt, 'edit'); }, 100);
+  };
+
+  const commentFinding = (finding: AnalysisFinding) => {
+    setComments(prev => [...prev, {
+      id: generateId(),
+      text: finding.suggestion ? `${finding.title}. ${finding.suggestion}` : finding.title,
+      blockIndices: finding.blockIndices,
+      selection: finding.excerpt,
+      status: 'pending',
+      author: 'Análisis IA',
+      date: new Date().toISOString(),
+    }]);
+    setFindingStates(prev => ({ ...prev, [finding.id]: 'commented' }));
+  };
+
+  const dismissFinding = (finding: AnalysisFinding) => {
+    setFindingStates(prev => ({ ...prev, [finding.id]: 'dismissed' }));
+  };
+
+  // El análisis pertenece al documento abierto: al cambiar de sesión se descarta.
+  useEffect(() => {
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setIsAnalysisOpen(false);
+    setAnalysisStatus('idle');
+    setDocumentAnalysis(null);
+    setAnalysisError(null);
+    setFindingStates({});
+  }, [currentSessionId]);
+
+  const openAnalysisFindingCount = (documentAnalysis?.findings ?? []).filter(finding => !findingStates[finding.id]).length;
   // •
 
   const processDocxFile = async (file: File, mode: 'default' | 'embedded' | 'plain') => {
@@ -3131,6 +3379,11 @@ export default function Home() {
       body: JSON.stringify({ action: 'ack', id: jobId }),
     }).catch(() => { });
 
+    if (deletedSessionIdsRef.current.has(sessionId)) {
+      void acknowledge();
+      return;
+    }
+
     if (currentSessionIdRef.current === sessionId) {
       setJobStatus(sessionId, null);
       // Forzar re-render para que el efecto de sesión guarde el estado final
@@ -3941,39 +4194,54 @@ ${baseMsg}` : ''}`
                 <div className="text-[11px] font-medium text-slate-400">Asistente académico</div>
               </div>
             )}
+            {!isSidebarCollapsed && (
+              <button
+                onClick={() => setIsEditorOpen((prev) => !prev)}
+                className={`ml-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${isEditorOpen
+                  ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                title={isEditorOpen ? 'Ocultar texto original' : 'Mostrar texto original'}
+                aria-label={isEditorOpen ? 'Ocultar texto original' : 'Mostrar texto original'}
+                aria-pressed={isEditorOpen}
+              >
+                <FileText className="h-4 w-4" />
+              </button>
+            )}
           </div>
 
-          <nav className={`flex min-h-0 flex-1 flex-col ${isSidebarCollapsed ? 'items-center px-2 py-2.5' : 'p-2.5'}`}>
-            <div className="space-y-1.5">
+          <nav className={`flex min-h-0 flex-1 flex-col ${isSidebarCollapsed ? 'items-center gap-1.5 px-2 py-2.5' : 'p-2.5'}`}>
+            {isSidebarCollapsed && (
               <SidebarNavButton
                 icon={<FileText className="h-5 w-5" />}
-                label="Texto base"
+                label={isEditorOpen ? 'Ocultar texto original' : 'Mostrar texto original'}
                 active={isEditorOpen}
                 onClick={() => setIsEditorOpen((prev) => !prev)}
-                collapsed={isSidebarCollapsed}
+                collapsed
               />
-              <SidebarNavButton
-                icon={<TriangleAlert className="h-5 w-5" />}
-                label={`Alertas ${citationStyleProfile.shortLabel}`}
-                active={selectedReferenceWarningIndex >= 0}
-                onClick={focusNextReferenceWarning}
-                badge={referenceWarningCount}
-                disabled={referenceWarningCount === 0}
+            )}
+            {hasDocumentContext && (
+              <SidebarReviewCard
+                styleLabel={citationStyleProfile.shortLabel}
+                warningCount={referenceWarningCount}
+                selectedWarningIndex={selectedReferenceWarningIndex}
+                onPrevWarning={() => focusReferenceWarning(-1)}
+                onNextWarning={() => focusReferenceWarning(1)}
+                pendingCount={pendingCommentsCount}
+                selectedPendingIndex={selectedPendingCommentIndex}
+                onPrevPending={() => focusPendingComment(-1)}
+                onNextPending={() => focusPendingComment(1)}
                 collapsed={isSidebarCollapsed}
+                onExpand={() => setIsSidebarCollapsed(false)}
+                analysisStatus={analysisStatus}
+                analysisFindingCount={openAnalysisFindingCount}
+                analysisScore={documentAnalysis?.score}
+                onAnalyze={openDocumentAnalysis}
               />
-              <SidebarNavButton
-                icon={<MessageSquare className="h-5 w-5" />}
-                label="Pendientes"
-                active={selectedPendingCommentIndex >= 0}
-                onClick={focusNextPendingComment}
-                badge={pendingCommentsCount}
-                disabled={pendingCommentsCount === 0}
-                collapsed={isSidebarCollapsed}
-              />
-            </div>
+            )}
 
             {!isSidebarCollapsed && (
-              <div className="mt-4 flex min-h-0 flex-1 flex-col overflow-hidden border-t border-slate-200 pt-4">
+              <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${hasDocumentContext ? 'mt-3 border-t border-slate-200 pt-3' : ''}`}>
                 <button
                   onClick={() => createNewSession(false)}
                   className="mb-4 flex min-h-11 w-full items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-left text-slate-700 shadow-sm transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
@@ -3994,54 +4262,54 @@ ${baseMsg}` : ''}`
                       <SessionJobBadge status="running" />
                     </span>
                   )}
+                  <button
+                    onClick={() => createSessionFolder()}
+                    className={`${runningJobCount > 0 ? "" : "ml-auto "}mr-1.5 rounded-md p-1 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700`}
+                    title="Nueva carpeta"
+                    aria-label="Nueva carpeta"
+                  >
+                    <FolderPlus className="h-4 w-4" />
+                  </button>
                   <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200">
                     {sessions.length}
                   </span>
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pr-1">
-                  {sessions.length === 0 ? (
+                <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain pr-1">
+                  {sessions.length === 0 && sessionFolders.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-slate-200 bg-white px-3 py-4 text-xs leading-relaxed text-slate-400">
                       Aún no hay sesiones.
                     </div>
                   ) : (
-                    <>
-                    {sortSidebarSessions(sessions)
-                      .slice(0, visibleSessionCount)
-                      .map((session) => (
-                        <SidebarSessionCard
-                          key={session.id}
-                          session={session}
-                          active={session.id === currentSessionId}
-                          jobStatus={sessionJobStatus[session.id]}
-                          menuOpen={historyMenuSessionId === session.id}
-                          onRestore={() => {
-                            restoreSession(session);
-                            setIsChatOpen(true);
-                            setChatView('chat');
-                          }}
-                          onToggleMenu={(e) => {
-                            e.stopPropagation();
-                            setHistoryMenuSessionId(prev => prev === session.id ? null : session.id);
-                          }}
-                          onToggleFavorite={(e) => toggleFavorite(session.id, e)}
-                          onRename={(e) => renameSession(session.id, e)}
-                          onDelete={(e) => {
-                            deleteSession(session.id, e);
-                            setHistoryMenuSessionId(null);
-                          }}
-                        />
-                      ))}
-                    {sessions.length > visibleSessionCount && (
-                      <button
-                        type="button"
-                        onClick={() => setVisibleSessionCount(count => count + 50)}
-                        className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                      >
-                        Mostrar 50 sesiones más
-                      </button>
-                    )}
-                    </>
+                    <SidebarHistoryTree
+                      sessions={sessions}
+                      folders={sessionFolders}
+                      currentSessionId={currentSessionId}
+                      sessionJobStatus={sessionJobStatus}
+                      visibleSessionCount={visibleSessionCount}
+                      menuSessionId={historyMenuSessionId}
+                      onShowMoreSessions={() => setVisibleSessionCount(count => count + 50)}
+                      onToggleMenu={(id) => setHistoryMenuSessionId(prev => prev === id ? null : id)}
+                      onRestore={(session) => {
+                        restoreSession(session);
+                        setIsChatOpen(true);
+                        setChatView('chat');
+                      }}
+                      onToggleFavorite={toggleFavorite}
+                      onRename={renameSession}
+                      onDelete={(id, e) => {
+                        deleteSession(id, e);
+                        setHistoryMenuSessionId(null);
+                      }}
+                      onMoveToFolder={moveSessionToFolder}
+                      onMoveToNewFolder={(id) => {
+                        const folderId = createSessionFolder();
+                        if (folderId) moveSessionToFolder(id, folderId);
+                      }}
+                      onRenameFolder={renameSessionFolder}
+                      onTogglePinFolder={togglePinSessionFolder}
+                      onDeleteFolder={deleteSessionFolder}
+                    />
                   )}
                 </div>
               </div>
@@ -4295,6 +4563,24 @@ ${baseMsg}` : ''}`
           setGeminiCliPrimaryModel={setGeminiCliPrimaryModel}
         />
       </main>
+
+      <DocumentAnalysisPanel
+        open={isAnalysisOpen}
+        status={analysisStatus}
+        analysis={documentAnalysis}
+        error={analysisError}
+        modelLabel={selectedModelLabel}
+        findingStates={findingStates}
+        fixDisabled={isChatting}
+        onClose={() => setIsAnalysisOpen(false)}
+        onRun={() => { void runDocumentAnalysis(); }}
+        onCancel={cancelDocumentAnalysis}
+        onLocate={locateFinding}
+        onFix={finding => sendFindingsToEditor([finding])}
+        onFixMany={sendFindingsToEditor}
+        onComment={commentFinding}
+        onDismiss={dismissFinding}
+      />
 
       {/* Modal: elección de modo al subir un .docx con bloques embebidos */}
       {showUploadModeDialog && (

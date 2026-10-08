@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyTaskTypeLLM } from '@/app/api/chat-edit/route';
+import { classifyTaskTypeLLM } from '@/lib/chat-edit/taskIntentUtils';
 
 describe('classifyTaskTypeLLM', () => {
     it('uses the model decision to route document analysis as review-only', async () => {

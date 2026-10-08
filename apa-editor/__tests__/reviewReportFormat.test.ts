@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatReviewReportForChat } from '../src/app/api/chat-edit/route';
+import { formatReviewReportForChat } from '@/lib/chat-edit/responseFormatting';
 
 describe('formatReviewReportForChat', () => {
   it('normalizes newlines, trims the response, and collapses excessive blanks', () => {

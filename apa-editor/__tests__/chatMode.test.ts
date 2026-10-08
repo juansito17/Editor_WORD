@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveChatModeTaskState } from '@/app/api/chat-edit/route';
+import { resolveChatModeTaskState } from '@/lib/chat-edit/taskIntentUtils';
 
 describe('chat mode routing', () => {
     it('routes plan mode as planning-only edit preparation', () => {

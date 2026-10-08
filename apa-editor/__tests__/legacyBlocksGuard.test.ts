@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isDangerouslyPartialLegacyBlocks } from '../src/app/api/chat-edit/route';
+import { isDangerouslyPartialLegacyBlocks } from '@/lib/chat-edit/responseFormatting';
 
 const block = (text: string) => ({ type: 'Paragraph', text });
 

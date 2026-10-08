@@ -63,7 +63,7 @@ describe('applyOps - text patches', () => {
     });
 
     it('aplica patch_text_all solo sobre bloques del tipo indicado', async () => {
-        const { applyOps } = await import('../src/app/api/chat-edit/route');
+        const { applyOps } = await import('@/lib/document-ops/applyOps');
 
         const result = applyOps([
             { type: 'Paragraph', text: 'No tocar Recuperado de aqui.' },
@@ -82,7 +82,7 @@ describe('applyOps - text patches', () => {
             { type: 'Reference', text: 'Autor. (2024). Titulo. https://example.com/a' },
             { type: 'Reference', text: 'Otro. (2023). Titulo. https://example.com/b' },
         ]);
-    }, 10000);
+    });
 });
 
 // ── Tests: web_fetch ──────────────────────────────────────────────────────────
@@ -97,7 +97,7 @@ describe('executeTool — web_fetch', () => {
     });
 
     it('rechaza protocolo no http/https', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'web_fetch', args: { url: 'ftp://example.com/file.txt' } },
@@ -108,7 +108,7 @@ describe('executeTool — web_fetch', () => {
     });
 
     it('bloquea IPs de loopback (127.0.0.1)', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'web_fetch', args: { url: 'http://127.0.0.1/admin' } },
@@ -119,7 +119,7 @@ describe('executeTool — web_fetch', () => {
     });
 
     it('bloquea acceso a localhost', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'web_fetch', args: { url: 'http://localhost:3000/secret' } },
@@ -130,7 +130,7 @@ describe('executeTool — web_fetch', () => {
     });
 
     it('bloquea IPs de red privada (192.168.x.x)', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'web_fetch', args: { url: 'http://192.168.1.100/internal' } },
@@ -141,7 +141,7 @@ describe('executeTool — web_fetch', () => {
     });
 
     it('retorna error para URL malformada', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'web_fetch', args: { url: 'not-a-url-at-all' } },
@@ -152,7 +152,7 @@ describe('executeTool — web_fetch', () => {
     });
 
     it('retorna error cuando url está vacío', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'web_fetch', args: { url: '' } },
@@ -175,7 +175,7 @@ describe('executeTool — web_fetch', () => {
             },
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'web_fetch', args: { url: 'https://example.com/articulo' } },
@@ -207,7 +207,7 @@ describe('executeTool - link auditing', () => {
             { url: 'https://example.com/explicit', alive: true, status: 200 },
         ]);
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor. (2024). Titulo. https://example.com/document-url' },
         ];
@@ -231,7 +231,7 @@ describe('executeTool - link auditing', () => {
             { url: 'https://example.org/b', alive: false, status: 404 },
         ]);
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Paragraph', text: 'Texto con https://example.net/no-reference que no debe auditarse.' },
             { type: 'Reference', text: 'Autor, A. (2024). A. https://example.com/a' },
@@ -255,7 +255,7 @@ describe('executeTool - link auditing', () => {
             { url: 'https://doi.org/10.1234/example-doi', alive: true, status: 200 },
         ]);
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor, A. (2024). Articulo. Revista. DOI: 10.1234/example-doi.' },
         ];
@@ -288,7 +288,7 @@ describe('executeTool - reference content tools', () => {
             resolvedUrl: 'https://example.com/ref-10',
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = Array.from({ length: 12 }, (_, index) => ({
             type: 'Reference',
             text: `Autor ${index}. (2024). Titulo ${index}. https://example.com/ref-${index}`,
@@ -313,7 +313,7 @@ describe('executeTool - reference content tools', () => {
             resolvedUrl: 'https://example.com/ref-0',
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor 0. (2024). Cero. https://example.com/ref-0' },
             { type: 'Reference', text: 'Autor 1. (2024). Uno. https://example.com/ref-1' },
@@ -340,7 +340,7 @@ describe('executeTool - reference content tools', () => {
             metadata: { siteName: 'Example' },
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             {
@@ -370,7 +370,7 @@ describe('executeTool - reference content tools', () => {
             resolvedUrl: 'https://example.com/externa',
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor, A. (2024). A. https://example.com/a' },
             { type: 'Reference', text: 'Autor, B. (2024). B. https://example.com/b' },
@@ -395,7 +395,7 @@ describe('executeTool - reference content tools', () => {
 
     it('verify_reference_content_APA7 reporta explicitamente cuando el rango no tiene URLs ni DOIs', async () => {
         const referenceTools = await import('@/lib/referenceTools');
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor 0. (2024). Cero sin enlace.' },
         ];
@@ -419,7 +419,7 @@ describe('executeTool - reference content tools', () => {
             metadata: { siteName: 'GoDaddy' },
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'El Colombiano. (2024). Noticia sobre Puerto Antioquia. https://www.elcolombiano.com/negocios/puerto-antioquia' },
         ];
@@ -446,7 +446,7 @@ describe('executeTool - reference content tools', () => {
             metadata: { siteName: 'GoDaddy', title: 'GoDaddy Marketplace: Que es y como funciona' },
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             // Reference text describes a newspaper article but the URL goes to GoDaddy
             { type: 'Reference', text: 'El Colombiano. (2024). Puerto Antioquia abrira en 2025. https://www.godaddy.com/resources/latam/stories/marketplace-que-es-y-como-funciona' },
@@ -473,7 +473,7 @@ describe('executeTool - reference content tools', () => {
             metadata: { siteName: 'Ejemplo.com' },
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = Array.from({ length: 5 }, (_, index) => ({
             type: 'Reference',
             text: `Autor ${index}. (2024). Titulo ${index}. https://example.com/ref-${index}`,
@@ -500,7 +500,7 @@ describe('executeTool - reference content tools', () => {
             })
             .mockRejectedValueOnce(new Error('HTTP 404'));
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor 0. (2024). Titulo 0. https://example.com/ref-0' },
             { type: 'Reference', text: 'Autor 1. (2024). Titulo 1. https://example.com/ref-1' },
@@ -530,7 +530,7 @@ describe('executeTool - reference content tools', () => {
             },
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor 0. (2024). Titulo 0. https://example.com/ref-0' },
         ];
@@ -559,7 +559,7 @@ describe('executeTool — ask_clarification', () => {
     });
 
     it('incluye la pregunta en el resultado', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'ask_clarification', args: { question: '¿Quieres reemplazar todo el documento o solo esa sección?' } },
@@ -571,7 +571,7 @@ describe('executeTool — ask_clarification', () => {
     });
 
     it('incluye las opciones cuando se proveen', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             {
@@ -589,7 +589,7 @@ describe('executeTool — ask_clarification', () => {
     });
 
     it('instruye al editor a no editar el documento antes de la respuesta', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'ask_clarification', args: { question: '¿Confirmas?' } },
@@ -600,7 +600,7 @@ describe('executeTool — ask_clarification', () => {
     });
 
     it('devuelve cadena vacía si la pregunta está vacía', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'ask_clarification', args: { question: '' } },
@@ -623,7 +623,7 @@ describe('executeTool — get_document_stats', () => {
     });
 
     it('informa que el documento está vacío cuando no hay bloques', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const result = await executeToolForTest(
             { name: 'get_document_stats', args: {} },
@@ -634,7 +634,7 @@ describe('executeTool — get_document_stats', () => {
     });
 
     it('calcula el conteo de bloques correctamente', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const blocks = [
             { type: 'TitlePage', text: 'Mi documento' },
@@ -654,7 +654,7 @@ describe('executeTool — get_document_stats', () => {
     });
 
     it('incluye la distribución por tipo de bloque', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const blocks = [
             { type: 'Heading1', text: 'Introducción' },
@@ -673,7 +673,7 @@ describe('executeTool — get_document_stats', () => {
     });
 
     it('lista los headings detectados en el documento', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const blocks = [
             { type: 'Heading1', text: 'Introducción' },
@@ -691,7 +691,7 @@ describe('executeTool — get_document_stats', () => {
     });
 
     it('estima páginas de canvas, cuerpo y Word para metas de extensión', async () => {
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
 
         const text500palabras = Array(50).fill('palabra texto académico relevante importante').join(' ');
         const blocks = [{ type: 'Paragraph', text: text500palabras }];
@@ -729,7 +729,7 @@ describe('executeTool — version history tools', () => {
             },
         ] as any);
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const result = await executeToolForTest(
             { name: 'list_document_versions', args: {} },
             [],
@@ -773,7 +773,7 @@ describe('executeTool — version history tools', () => {
             },
         ]);
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const result = await executeToolForTest(
             { name: 'read_version_blocks', args: { type: 'Reference', query: 'laudon', limit: 5 } },
             [],
@@ -851,7 +851,7 @@ describe('extractRefUrls via verify_reference_content_APA7', () => {
             resolvedUrl: 'https://en.wikipedia.org/wiki/E-commerce_(book)',
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Wikipedia. (2024). E-commerce (book). https://en.wikipedia.org/wiki/E-commerce_(book)' },
         ];
@@ -874,7 +874,7 @@ describe('extractRefUrls via verify_reference_content_APA7', () => {
             resolvedUrl: 'https://doi.org/10.1234/example',
         });
 
-        const { executeToolForTest } = await import('../src/app/api/chat-edit/route');
+        const { executeTool: executeToolForTest } = await import('@/lib/chat-edit/toolExecutor');
         const blocks = [
             { type: 'Reference', text: 'Autor. (2024). Titulo. https://doi.org/10.1234/example.' },
         ];

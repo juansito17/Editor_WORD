@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findSeparatorSpan } from '@/app/api/chat-edit/route';
+import { findSeparatorSpan } from '@/lib/chat-edit/editLoopUtils';
 
 describe('review explanation separators', () => {
     it('finds explanation separators with decomposed unicode accents', () => {

@@ -1,5 +1,8 @@
 import React from 'react';
-import { CircleAlert, CircleCheck, Loader2, MoreVertical, Pencil, Pin, Trash2 } from 'lucide-react';
+import {
+  Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Folder, FolderInput, FolderMinus, FolderPlus,
+  Loader2, MoreVertical, Pencil, Pin, Trash2,
+} from 'lucide-react';
 
 import { repairVisibleText, type ChatMessage } from './chatSidebarShared';
 
@@ -91,33 +94,84 @@ export function SessionJobBadge({ status }: { status: SidebarSessionJobStatus })
   );
 }
 
+/** A sidebar folder that groups chats. Which chat is in it is the session's `folderId`. */
+export interface SidebarFolder {
+  id: string;
+  name: string;
+  createdAt: number;
+  /** Pinned folders are listed above the others. */
+  pinned?: boolean;
+}
+
+/** Pinned folders first; otherwise the folders keep their saved order. */
+export function sortSidebarFolders<T extends SidebarFolder>(folders: T[]): T[] {
+  return [...folders.filter(folder => folder.pinned), ...folders.filter(folder => !folder.pinned)];
+}
+
+/**
+ * Whether a document click started inside a sidebar menu (or its toggle). Uses the event path:
+ * by the time a document listener runs, React may already have removed the clicked node.
+ */
+export function isSidebarMenuClick(event: MouseEvent): boolean {
+  return event.composedPath().some(node => node instanceof Element && node.hasAttribute('data-sidebar-menu'));
+}
+
+/** dataTransfer type that carries a session id while it is dragged onto a folder. */
+export const SESSION_DRAG_TYPE = 'application/x-apa-session';
+
 interface SessionCardProps {
-  session: SidebarSession;
+  session: SidebarSession & { folderId?: string | null };
   active: boolean;
   jobStatus?: SidebarSessionJobStatus;
   menuOpen: boolean;
+  folders?: SidebarFolder[];
   onRestore: () => void;
   onToggleMenu: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onToggleFavorite: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onRename: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onDelete: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onMoveToFolder?: (folderId: string | null) => void;
+  onMoveToNewFolder?: () => void;
 }
+
+const MENU_ITEM_CLASS = 'flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100';
 
 export function SidebarSessionCard({
   session,
   active,
   jobStatus,
   menuOpen,
+  folders = [],
   onRestore,
   onToggleMenu,
   onToggleFavorite,
   onRename,
   onDelete,
+  onMoveToFolder,
+  onMoveToNewFolder,
 }: SessionCardProps) {
+  const [showFolderPicker, setShowFolderPicker] = React.useState(false);
   const cost = getSessionTotalCost(session);
+  const currentFolderId = folders.some(folder => folder.id === session.folderId) ? session.folderId : null;
+
+  React.useEffect(() => {
+    if (!menuOpen) setShowFolderPicker(false);
+  }, [menuOpen]);
+
+  const statusDot = jobStatus && jobStatus !== 'running' && (
+    <span
+      className={`h-2 w-2 shrink-0 rounded-full ${jobStatus === 'done' ? 'bg-emerald-500' : 'bg-red-500'}`}
+      aria-hidden="true"
+    />
+  );
 
   return (
     <div
+      draggable={Boolean(onMoveToFolder)}
+      onDragStart={(event) => {
+        event.dataTransfer.setData(SESSION_DRAG_TYPE, session.id);
+        event.dataTransfer.effectAllowed = 'move';
+      }}
       className={`group relative rounded-lg border transition-colors ${
         active
           ? 'border-indigo-200 bg-indigo-50/90 shadow-sm'
@@ -131,12 +185,7 @@ export function SidebarSessionCard({
         >
           <div className="flex min-w-0 items-center gap-1.5">
             {session.favorite && <Pin className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
-            {jobStatus && jobStatus !== 'running' && (
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${jobStatus === 'done' ? 'bg-emerald-500' : 'bg-red-500'}`}
-                aria-hidden="true"
-              />
-            )}
+            {statusDot}
             <div className={`truncate text-[13px] font-semibold ${active ? 'text-indigo-800' : 'text-slate-800'}`}>
               {repairVisibleText(session.title)}
             </div>
@@ -156,8 +205,9 @@ export function SidebarSessionCard({
         </button>
 
         <button
+          data-sidebar-menu
           onClick={onToggleMenu}
-          className="mr-1 mt-2 rounded-md p-1.5 text-slate-400 opacity-0 transition hover:bg-slate-100 hover:text-slate-700 focus:opacity-100 group-hover:opacity-100"
+          className={`mr-1 rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus:opacity-100 group-hover:opacity-100 mt-2 p-1.5 ${menuOpen ? 'opacity-100' : 'opacity-0'}`}
           title="Opciones"
           aria-label="Opciones"
         >
@@ -167,30 +217,68 @@ export function SidebarSessionCard({
 
       {menuOpen && (
         <div
-          className="absolute right-2 top-10 z-30 min-w-44 rounded-lg border border-slate-200 bg-white p-1 shadow-xl"
+          data-sidebar-menu
+          className={`absolute right-2 z-30 min-w-48 rounded-lg border border-slate-200 bg-white p-1 shadow-xl top-10`}
           onClick={(event) => event.stopPropagation()}
         >
-          <button
-            onClick={onToggleFavorite}
-            className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100"
-          >
-            <Pin className="h-4 w-4" />
-            <span>{session.favorite ? 'Quitar fijado' : 'Fijar'}</span>
-          </button>
-          <button
-            onClick={onRename}
-            className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-slate-700 transition hover:bg-slate-100"
-          >
-            <Pencil className="h-4 w-4" />
-            <span>Cambiar nombre</span>
-          </button>
-          <button
-            onClick={onDelete}
-            className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-red-600 transition hover:bg-red-50"
-          >
-            <Trash2 className="h-4 w-4" />
-            <span>Borrar</span>
-          </button>
+          {showFolderPicker ? (
+            <React.Fragment key="folders">
+              <button onClick={() => setShowFolderPicker(false)} className={`${MENU_ITEM_CLASS} text-slate-500`}>
+                <ChevronLeft className="h-4 w-4" />
+                <span>Mover a carpeta</span>
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              <div className="max-h-56 overflow-y-auto">
+                {folders.map(folder => (
+                  <button
+                    key={folder.id}
+                    onClick={() => onMoveToFolder?.(folder.id)}
+                    disabled={folder.id === currentFolderId}
+                    className={`${MENU_ITEM_CLASS} disabled:cursor-default disabled:bg-indigo-50 disabled:text-indigo-700`}
+                  >
+                    <Folder className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{folder.name}</span>
+                    {folder.id === currentFolderId && <Check className="ml-auto h-4 w-4 shrink-0" />}
+                  </button>
+                ))}
+              </div>
+              <button onClick={onMoveToNewFolder} className={MENU_ITEM_CLASS}>
+                <FolderPlus className="h-4 w-4" />
+                <span>Nueva carpeta…</span>
+              </button>
+              {currentFolderId && (
+                <button onClick={() => onMoveToFolder?.(null)} className={MENU_ITEM_CLASS}>
+                  <FolderMinus className="h-4 w-4" />
+                  <span>Sacar de la carpeta</span>
+                </button>
+              )}
+            </React.Fragment>
+          ) : (
+            <React.Fragment key="actions">
+              <button onClick={onToggleFavorite} className={MENU_ITEM_CLASS}>
+                <Pin className="h-4 w-4" />
+                <span>{session.favorite ? 'Quitar fijado' : 'Fijar'}</span>
+              </button>
+              <button onClick={onRename} className={MENU_ITEM_CLASS}>
+                <Pencil className="h-4 w-4" />
+                <span>Cambiar nombre</span>
+              </button>
+              {onMoveToFolder && (
+                <button onClick={() => setShowFolderPicker(true)} className={MENU_ITEM_CLASS}>
+                  <FolderInput className="h-4 w-4" />
+                  <span>Mover a carpeta</span>
+                  <ChevronRight className="ml-auto h-4 w-4 text-slate-400" />
+                </button>
+              )}
+              <button
+                onClick={onDelete}
+                className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-red-600 transition hover:bg-red-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Borrar</span>
+              </button>
+            </React.Fragment>
+          )}
         </div>
       )}
     </div>

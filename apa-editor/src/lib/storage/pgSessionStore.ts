@@ -74,6 +74,7 @@ function rowSummary(header: Record<string, unknown>, messageCount: number) {
         lastMessageAt: num(header.lastMessageAt),
         favorite: typeof header.favorite === 'boolean' ? header.favorite : undefined,
         isRenamed: typeof header.isRenamed === 'boolean' ? header.isRenamed : undefined,
+        folderId: typeof header.folderId === 'string' ? header.folderId : undefined,
         messageCount,
         totalCost: num(header.totalCost),
     };
@@ -86,6 +87,7 @@ function rowSummary(header: Record<string, unknown>, messageCount: number) {
         sortTime: Math.trunc(sessionSortTime(summary)),
         favorite: summary.favorite ?? null,
         isRenamed: summary.isRenamed ?? null,
+        folderId: summary.folderId ?? null,
         totalCost: summary.totalCost ?? null,
         messageCount,
     };
@@ -263,6 +265,7 @@ export const pgSessionStore = {
             lastMessageAt: sessions.lastMessageAt,
             favorite: sessions.favorite,
             isRenamed: sessions.isRenamed,
+            folderId: sessions.folderId,
             messageCount: sessions.messageCount,
             totalCost: sessions.totalCost,
         }).from(sessions).orderBy(desc(sessions.sortTime));
@@ -275,6 +278,7 @@ export const pgSessionStore = {
             lastMessageAt: optional(row.lastMessageAt),
             favorite: optional(row.favorite),
             isRenamed: optional(row.isRenamed),
+            folderId: optional(row.folderId),
             messageCount: row.messageCount,
             totalCost: optional(row.totalCost),
         }));

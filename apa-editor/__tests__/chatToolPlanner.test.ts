@@ -103,7 +103,7 @@ describe('chat tool planner', () => {
         });
         vi.stubGlobal('fetch', fetchMock);
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls('agrega referencias reales', 'Comercio electrónico en Colombia', {
             provider: 'gemini-api',
             apiKey: 'test-key',
@@ -122,7 +122,7 @@ describe('chat tool planner', () => {
     }, 30000);
 
     it('should sanitize Gemini planner tool schemas before sending function declarations', async () => {
-        const { normalizeGeminiPlannerTools } = await import('../src/app/api/chat-edit/route');
+        const { normalizeGeminiPlannerTools } = await import('@/lib/chat-edit/plannerRuntimeUtils');
 
         const normalized = normalizeGeminiPlannerTools([
             {
@@ -266,7 +266,7 @@ describe('chat tool planner', () => {
         });
         vi.stubGlobal('fetch', fetchMock);
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls('lee el rango relevante del documento', 'Documento de prueba', {
             provider: 'ollama',
             apiKey: 'test-key',
@@ -319,7 +319,7 @@ describe('chat tool planner', () => {
             };
         });
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls('verifica los links de las referencias', 'Documento de prueba', {
             provider: 'gemini-cli',
         });
@@ -342,7 +342,7 @@ describe('chat tool planner', () => {
             };
         });
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         await planToolCalls('busca referencias reales', 'Documento de prueba', {
             provider: 'gemini-cli',
         });
@@ -366,7 +366,7 @@ describe('chat tool planner', () => {
             };
         });
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls('busca referencias reales', 'Documento de prueba', {
             provider: 'gemini-cli',
             apiKey: 'test-key',
@@ -398,7 +398,7 @@ describe('chat tool planner', () => {
         });
         vi.stubGlobal('fetch', fetchMock);
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls('busca en internet como van las votaciones hoy', '', {
             provider: 'gemini-api',
             apiKey: 'test-key',
@@ -422,7 +422,7 @@ describe('chat tool planner', () => {
         });
         vi.stubGlobal('fetch', fetchMock);
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls('Le quitaste las url que tenía antes, colócalas de nuevo', '', {
             provider: 'gemini-api',
             apiKey: 'test-key',
@@ -441,7 +441,7 @@ describe('chat tool planner', () => {
             },
         ]);
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls('verifica los links de las referencias', 'Documento de prueba', {
             provider: 'github-copilot',
             githubToken: 'ghu_test',
@@ -465,7 +465,7 @@ describe('chat tool planner', () => {
     });
 
     it('should build complementary search queries from document context when adding references', async () => {
-        const { buildSearchQueries } = await import('../src/app/api/chat-edit/route');
+        const { buildSearchQueries } = await import('@/lib/searchService');
 
         const queries = buildSearchQueries('agrega referencias reales', [
             { type: 'Title', text: 'Comercio electrónico en Colombia' },
@@ -480,7 +480,7 @@ describe('chat tool planner', () => {
     });
 
     it('should reconcile missing verification tools through AI judgment', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
 
         const result = await reconcileToolPlanWithAi({
             message: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet',
@@ -514,7 +514,7 @@ describe('chat tool planner', () => {
     });
 
     it('should use AI judgment to prefer web search over concrete reference validation for new sourced content', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
         const message = 'Lee todo el documento para que tengas contexto y extiendelo con un plan de mercadeo. Recuerda busca en internet la info que necesites para citar y referenciar en APA 7.';
 
         const result = await reconcileToolPlanWithAi({
@@ -533,7 +533,7 @@ describe('chat tool planner', () => {
     });
 
     it('should use batch reference fetching instead of untargeted concrete reference validation', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
         const message = 'Verifica que toda la info citada sea correcta y que las fuentes existan';
 
         const result = await reconcileToolPlanWithAi({
@@ -555,7 +555,7 @@ describe('chat tool planner', () => {
     });
 
     it('should not add heavy reference tools when AI reconciliation fails', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
 
         const result = await reconcileToolPlanWithAi({
             message: 'Mensaje actual sin historial',
@@ -573,7 +573,7 @@ describe('chat tool planner', () => {
     });
 
     it('should drop heavy planned reference tools when AI reconciliation fails', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
 
         const result = await reconcileToolPlanWithAi({
             message: "Cambia todos los 'Recuperado de' de la bibliografia para que sea APA 7 real.",
@@ -597,7 +597,7 @@ describe('chat tool planner', () => {
     });
 
     it('should return no plan when only heavy reference tools remain after AI reconciliation fails', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
 
         const result = await reconcileToolPlanWithAi({
             message: "Cambia todos los 'Recuperado de' de la bibliografia para que sea APA 7 real.",
@@ -617,7 +617,7 @@ describe('chat tool planner', () => {
     });
 
     it('should treat a local edit_document round as terminal after applying ops', async () => {
-        const { isTerminalLocalEditRoundForTest } = await import('../src/app/api/chat-edit/route');
+        const { isTerminalLocalEditRound: isTerminalLocalEditRoundForTest } = await import('@/lib/chat-edit/plannerRuntimeUtils');
 
         expect(isTerminalLocalEditRoundForTest(
             [{ name: 'edit_document', args: { ops: [{ op: 'patch_text_all', search: 'A', replace: 'B', type: 'Reference' }] } }],
@@ -630,7 +630,7 @@ describe('chat tool planner', () => {
     });
 
     it('should summarize cumulative local patch ops without claiming external research', async () => {
-        const { buildCumulativePlannerOpsExplanationForTest } = await import('../src/app/api/chat-edit/route');
+        const { buildCumulativePlannerOpsExplanation: buildCumulativePlannerOpsExplanationForTest } = await import('@/lib/chat-edit/plannerRuntimeUtils');
 
         expect(buildCumulativePlannerOpsExplanationForTest([
             { op: 'patch_text_all', search: 'Recuperado de ', replace: '', type: 'Reference' },
@@ -638,7 +638,7 @@ describe('chat tool planner', () => {
     });
 
     it('should route model-approved local reference patches to edit_document only', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
         const callModel = vi.fn().mockResolvedValue(JSON.stringify({
             keepToolNames: [],
             needWebSearch: false,
@@ -701,7 +701,7 @@ describe('chat tool planner', () => {
         });
         vi.stubGlobal('fetch', fetchMock);
 
-        const { planToolCalls } = await import('../src/app/api/chat-edit/route');
+        const { planToolCalls } = await import('@/lib/chat-edit/toolPlanningOrchestrator');
         const result = await planToolCalls("Quita Recuperado de en las referencias APA 7", 'Documento', {
             provider: 'gemini-api',
             apiKey: 'test-key',
@@ -722,7 +722,7 @@ describe('chat tool planner', () => {
     });
 
     it('should keep verify_reference_content_APA7 even when range already covered by batch fetching', async () => {
-        const { trimCoveredReferenceRangeCallsForTest } = await import('../src/app/api/chat-edit/route');
+        const { trimCoveredReferenceRangeCallsForTest } = await import('@/lib/chat-edit/referenceToolCallFilters');
 
         // Fix #2: verify_reference_content_APA7 es validación semántica dirigida, no lectura masiva.
         // No debe descartarse aunque su rango se solape con fetch_batch_references ya ejecutado.
@@ -737,7 +737,7 @@ describe('chat tool planner', () => {
     });
 
     it('should trim partially overlapping reference batches to the unread range', async () => {
-        const { trimCoveredReferenceRangeCallsForTest } = await import('../src/app/api/chat-edit/route');
+        const { trimCoveredReferenceRangeCallsForTest } = await import('@/lib/chat-edit/referenceToolCallFilters');
 
         const result = trimCoveredReferenceRangeCallsForTest([
             { name: 'fetch_batch_references', args: { startIndex: 15, limit: 10 } },
@@ -749,7 +749,7 @@ describe('chat tool planner', () => {
     });
 
     it('should keep explicit reference verification targets even when batch range was fetched', async () => {
-        const { trimCoveredReferenceRangeCallsForTest } = await import('../src/app/api/chat-edit/route');
+        const { trimCoveredReferenceRangeCallsForTest } = await import('@/lib/chat-edit/referenceToolCallFilters');
 
         const result = trimCoveredReferenceRangeCallsForTest([
             { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5, urls: ['https://example.com/source'] } },
@@ -760,7 +760,7 @@ describe('chat tool planner', () => {
     });
 
     it('should dedupe identical same-round reference verification calls', async () => {
-        const { dedupeSameRoundToolCallsForTest } = await import('../src/app/api/chat-edit/route');
+        const { dedupeSameRoundToolCallsForTest } = await import('@/lib/chat-edit/referenceToolCallFilters');
 
         const result = dedupeSameRoundToolCallsForTest([
             { name: 'verify_reference_content_APA7', args: { start: 0, limit: 5 } },
@@ -775,7 +775,7 @@ describe('chat tool planner', () => {
     });
 
     it('should normalize Codex function_call item ids while preserving call ids for outputs', async () => {
-        const { buildCodexFunctionCallItemIdForTest } = await import('../src/app/api/chat-edit/route');
+        const { buildCodexFunctionCallItemIdForTest } = await import('@/lib/chat-edit/toolExecutionTracker');
 
         expect(buildCodexFunctionCallItemIdForTest('call_fpvuZlfSdTFvP2gYNWSj3QkJ')).toBe('fc_call_fpvuZlfSdTFvP2gYNWSj3QkJ');
         expect(buildCodexFunctionCallItemIdForTest('fc_existing')).toBe('fc_existing');
@@ -783,7 +783,7 @@ describe('chat tool planner', () => {
     });
 
     it('should add in-text citation tools from AI judgment', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
         const message = 'Revisa el documento con criterio académico completo';
 
         const result = await reconcileToolPlanWithAi({
@@ -804,7 +804,7 @@ describe('chat tool planner', () => {
     });
 
     it('should build no-tools retry hints through AI judgment', async () => {
-        const { buildNoToolsRetryHintWithAi } = await import('../src/app/api/chat-edit/route');
+        const { buildNoToolsRetryHintWithAi } = await import('@/lib/chat-edit/plannerRetryHint');
 
         const hint = await buildNoToolsRetryHintWithAi({
             message: 'Checa que todas las url de las referencias existan y apunten a donde deberian. busca en internet',
@@ -819,7 +819,7 @@ describe('chat tool planner', () => {
     });
 
     it('should sanitize invalid search queries while preserving type-only document scans', async () => {
-        const { reconcileToolPlanWithAi } = await import('../src/app/api/chat-edit/route');
+        const { reconcileToolPlanWithAi } = await import('@/lib/chat-edit/toolPlanReconciliation');
 
         const result = await reconcileToolPlanWithAi({
             message: 'Revisa las referencias',
@@ -840,7 +840,7 @@ describe('chat tool planner', () => {
     });
 
     it('should not change edit scope from tool names alone', async () => {
-        const { shouldPromoteEditScopeToReferences } = await import('../src/app/api/chat-edit/route');
+        const { shouldPromoteEditScopeToReferences } = await import('@/lib/chat-edit/editScopeUtils');
 
         expect(shouldPromoteEditScopeToReferences(
             'full',
@@ -850,7 +850,7 @@ describe('chat tool planner', () => {
     });
 
     it('should not narrow body section edits to references just because sources are requested', async () => {
-        const { shouldPromoteEditScopeToReferences } = await import('../src/app/api/chat-edit/route');
+        const { shouldPromoteEditScopeToReferences } = await import('@/lib/chat-edit/editScopeUtils');
 
         expect(shouldPromoteEditScopeToReferences(
             'full',
@@ -881,10 +881,7 @@ describe('chat tool planner', () => {
     });
 
     it('should flag suspicious reference URL domain swaps when the original active URL is replaced', async () => {
-        const {
-            analyzeReferenceUrlDomainChanges,
-            shouldBlockPersistentSuspiciousReferenceUrlChangesForTest,
-        } = await import('../src/app/api/chat-edit/route');
+        const { analyzeReferenceUrlDomainChanges, shouldBlockPersistentSuspiciousReferenceUrlChangesForTest } = await import('@/lib/chat-edit/referenceUrlUtils');
 
         const result = analyzeReferenceUrlDomainChanges({
             originalBlocks: [
@@ -920,7 +917,7 @@ describe('chat tool planner', () => {
                 ],
             });
 
-        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const { performWebSearch } = await import('@/lib/searchService');
         const result = await performWebSearch([
             'consulta uno',
             'consulta dos',
@@ -944,7 +941,7 @@ describe('chat tool planner', () => {
             sources: [],
         });
 
-        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const { performWebSearch } = await import('@/lib/searchService');
         await performWebSearch('consulta puntual', 'test-key', 'gemini-2.5-flash-lite');
 
         expect(referenceTools.webSearch).toHaveBeenCalledWith('consulta puntual', 'test-key', 'gemini-2.5-flash-lite');
@@ -967,7 +964,7 @@ describe('chat tool planner', () => {
             })
             .mockRejectedValueOnce(new Error('timeout'));
 
-        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const { performWebSearch } = await import('@/lib/searchService');
         const result = await performWebSearch('fuente A datos verificables', 'test-key');
 
         expect(referenceTools.fetchUrlText).toHaveBeenCalledTimes(2);
@@ -1000,7 +997,7 @@ describe('chat tool planner', () => {
             },
         });
 
-        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const { performWebSearch } = await import('@/lib/searchService');
         const first = await performWebSearch('consulta 1', 'test-key');
         const second = await performWebSearch('consulta 2', 'test-key');
 
@@ -1026,7 +1023,7 @@ describe('chat tool planner', () => {
             resolvedUrl: 'https://example.com/public',
         });
 
-        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const { performWebSearch } = await import('@/lib/searchService');
         await performWebSearch('consulta pública', undefined, undefined, undefined, 'crossref');
 
         expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('performWebSearch: mode=public'));
@@ -1035,7 +1032,7 @@ describe('chat tool planner', () => {
     it('requires manual service selection when Gemini search quota is exhausted', async () => {
         const referenceTools = await import('@/lib/referenceTools');
         vi.mocked(referenceTools.webSearch).mockRejectedValue(Object.assign(new Error('quota exceeded'), { status: 429 }));
-        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const { performWebSearch } = await import('@/lib/searchService');
         await expect(performWebSearch('consulta con cuota agotada', 'test-key')).rejects.toThrow('manualmente');
         expect(referenceTools.publicReferenceSearch).not.toHaveBeenCalled();
     });
@@ -1047,7 +1044,7 @@ describe('chat tool planner', () => {
             sources: [{ title: 'Crossref', uri: 'https://doi.org/10.1000/disabled' }],
         });
 
-        const { performWebSearch } = await import('../src/app/api/chat-edit/route');
+        const { performWebSearch } = await import('@/lib/searchService');
         await expect(performWebSearch('consulta sin crossref', undefined, undefined, undefined, 'auto', false)).rejects.toThrow('manualmente');
 
         expect(referenceTools.publicReferenceSearch).not.toHaveBeenCalled();
@@ -1136,7 +1133,7 @@ describe('chat tool planner', () => {
     });
 
     it('should normalize an AI-created long-form subagent plan', async () => {
-        const { normalizeLongFormSubagentPlan } = await import('../src/app/api/chat-edit/route');
+        const { normalizeLongFormSubagentPlan } = await import('@/lib/chat-edit/longFormSubagentUtils');
 
         const plan = normalizeLongFormSubagentPlan({
             enabled: true,
@@ -1171,7 +1168,7 @@ describe('chat tool planner', () => {
     });
 
     it('should reject invalid AI plans without executable subagents', async () => {
-        const { normalizeLongFormSubagentPlan } = await import('../src/app/api/chat-edit/route');
+        const { normalizeLongFormSubagentPlan } = await import('@/lib/chat-edit/longFormSubagentUtils');
 
         const plan = normalizeLongFormSubagentPlan({
             enabled: true,
@@ -1185,7 +1182,7 @@ describe('chat tool planner', () => {
     });
 
     it('should rotate fallback models between retries for subagents', async () => {
-        const { rotateFallbackModels } = await import('../src/app/api/chat-edit/route');
+        const { rotateFallbackModels } = await import('@/lib/chat-edit/longFormSubagentUtils');
 
         const models = ['gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'] as const;
         const rotated = rotateFallbackModels([...models], 1);
@@ -1198,7 +1195,7 @@ describe('chat tool planner', () => {
     });
 
     it('should retry planner rest timeouts and dedupe fallback models', async () => {
-        const { buildPlannerModelSequence, isRetryablePlannerRestError } = await import('../src/app/api/chat-edit/route');
+        const { buildPlannerModelSequence, isRetryablePlannerRestError } = await import('@/lib/chat-edit/plannerRuntimeUtils');
 
         const timeoutError = Object.assign(new Error('request aborted by timeout'), { status: 408 });
         const authError = Object.assign(new Error('invalid api key'), { status: 401 });
@@ -1212,7 +1209,7 @@ describe('chat tool planner', () => {
     });
 
     it('should classify timeout and overload as retryable subagent errors', async () => {
-        const { isRetryableSubagentError } = await import('../src/app/api/chat-edit/route');
+        const { isRetryableSubagentError } = await import('@/lib/chat-edit/longFormSubagentUtils');
 
         const timeoutError = Object.assign(new Error('request timeout from provider'), { status: 408 });
         const overloadError = Object.assign(new Error('resource_exhausted'), { status: 429 });
@@ -1224,7 +1221,7 @@ describe('chat tool planner', () => {
     });
 
     it('should keep long-form subagents running when progress sends fail', async () => {
-        const { runLongFormSubagents } = await import('../src/app/api/chat-edit/route');
+        const { runLongFormSubagents } = await import('@/lib/chat-edit/longFormRunner');
         createProviderMock.mockReturnValue({
             complete: vi.fn(async () => 'Contenido generado por subagente.'),
         });

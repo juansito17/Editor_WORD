@@ -41,6 +41,7 @@ export type SessionSummary = {
   lastMessageAt?: number;
   favorite?: boolean;
   isRenamed?: boolean;
+  folderId?: string | null;
   messageCount: number;
   totalCost?: number;
   [key: string]: unknown;
@@ -61,6 +62,7 @@ export function sessionSummary(session: StoredSession): SessionSummary {
     lastMessageAt: session.lastMessageAt,
     favorite: session.favorite,
     isRenamed: session.isRenamed,
+    folderId: typeof session.folderId === 'string' ? session.folderId : undefined,
     messageCount: Array.isArray(session.chatThread) ? session.chatThread.length : 0,
     totalCost: (session as any).totalCost,
   };
@@ -138,6 +140,7 @@ function readSessionMeta(filePath: string): SessionSummary | null {
       lastMessageAt: extractNum('lastMessageAt') ?? stat.mtimeMs,
       favorite: extractBool('favorite'),
       isRenamed: extractBool('isRenamed'),
+      folderId: extractStr('folderId'),
       messageCount: 0,
       totalCost: extractFloat('totalCost'),
     };

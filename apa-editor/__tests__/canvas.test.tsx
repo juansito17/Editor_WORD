@@ -164,6 +164,11 @@ describe('canvas workspace', () => {
         onUndo={() => {}}
         onRedo={() => {}}
         onDownload={() => {}}
+        historyEntries={[]}
+        historyIndex={-1}
+        previewReturnIndex={null}
+        onPreviewRevision={() => {}}
+        onGoToLatest={() => {}}
       />,
     );
 
@@ -188,6 +193,11 @@ describe('canvas workspace', () => {
         onUndo={() => {}}
         onRedo={() => {}}
         onDownload={() => {}}
+        historyEntries={[]}
+        historyIndex={-1}
+        previewReturnIndex={null}
+        onPreviewRevision={() => {}}
+        onGoToLatest={() => {}}
       />,
     );
 
