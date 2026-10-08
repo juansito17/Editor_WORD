@@ -1,4 +1,4 @@
-import { APA_REFERENCE_RULES, JSON_RESPONSE_FRAME } from './promptFragments';
+import { APA_REFERENCE_RULES, JSON_RESPONSE_FRAME, READABLE_BLOCKS_RULE } from './promptFragments';
 import { computeSrsStructure } from './srsNumbering';
 import {
     SRS_BIBLIOGRAPHY_SECTION_ID,
@@ -63,7 +63,7 @@ EDICIÓN SIN DESORDENAR LA ESTRUCTURA:
 TIPOS SEMÁNTICOS:
 - Heading1–Heading5: títulos numerados automáticamente. Paragraph: texto continuo sin sangría de primera línea. BlockQuote: solo si se cita textualmente.
 - ListItem: solo el texto del ítem, sin viñeta.
-- REDACCIÓN LEGIBLE: un Paragraph desarrolla una sola idea. Cuando el contenido enumera elementos paralelos con etiqueta (plazos, fases, etapas, roles, ventajas, restricciones…), escribe un ListItem por elemento con la etiqueta en negrita al inicio («**Corto plazo:** prototipo…»), precedidos si hace falta por un Paragraph introductorio; no encadenes varias etiquetas en negrita dentro del mismo Paragraph. Los saltos de línea ("\\n") dentro de "text" no se muestran: para separar ideas usa bloques distintos. Lo que no sea parte de la enumeración (aclaraciones, pendientes) va en su propio Paragraph después de la lista.
+${READABLE_BLOCKS_RULE}
 - Table: Markdown en "text" y metadata.presentation.table = {"header":"row"|"column"|"none","widths":[porcentajes],"align":["left"|"center"|"right"],"rowHeightsPt":[alto mínimo por fila]}. header:"row" sombrea la primera fila; header:"column" sombrea la primera columna (formularios clave-valor: personal involucrado, características de los usuarios, requisito); "none" es una rejilla simple. Escribe las celdas vacías como celdas vacías (| |), sin eliminar columnas. Solo una tabla que declara metadata.presentation.caption ({"label":"Tabla","number":"auto","title","position":"above"}) lleva leyenda y número; las tablas de formulario de la plantilla (ficha, personal, usuarios, requisito) no llevan leyenda.
 - Requisito: una Table header:"column" con las filas Número de requisito | Nombre de requisito | Tipo (☒ Requisito ☐ Restricción) | Fuente del requisito | Prioridad del requisito (☒ Alta/Esencial ☐ Media/Deseado ☐ Baja/Opcional), seguida de Paragraph(s) con la descripción. Declara metadata.srsRequirement = {"id":"RF-01","type":"requirement"|"constraint","priority":"high"|"medium"|"low"} coherente con la tabla. Identificadores estables sin corchetes (RF-01, RNF-02): los corchetes se confunden con citas. Una sola obligación por requisito, redacción inequívoca, valores medibles y criterio de aceptación verificable. Un Heading3 por requisito funcional (3.2.x).
 - Figure / chart-request: diagramas (UML, mockups) con leyenda en metadata.presentation.caption ({"label":"Figura","number":"auto","title","position":"below"}); conserva el contrato de imágenes del editor (__ATTACHED_IMAGE_N__).
