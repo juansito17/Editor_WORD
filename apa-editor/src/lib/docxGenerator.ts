@@ -1,5 +1,5 @@
 import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header, PageNumber, SimpleField, Table, TableRow, TableCell, BorderStyle, WidthType, HeightRule, ShadingType, TableLayoutType, ImageRun, HeadingLevel, VerticalAlign, TabStopType, CommentRangeStart, CommentRangeEnd, CommentReference, ExternalHyperlink, UnderlineType, Footer, LevelFormat } from 'docx';
-import { parseInlineMarks } from '@/lib/inlineMarks';
+import { parseInlineMarks, type InlineSegment } from '@/lib/inlineMarks';
 import { LIST_BULLETS, MAX_LIST_LEVEL, isCustomListItem, resolveListMarkers, type ListMarker, type ListStyle } from '@/lib/listMarkers';
 import { getHeaderRowCount, resolveTableLayout, type CellAlign } from '@/lib/tableModel';
 import { DEFAULT_PAGE_MARGIN_TWIPS, LETTER_DOCX_PAGE_SIZE, resolvePageLayoutOverride, toDocxPageProperties } from '@/lib/pageLayout';
@@ -513,10 +513,24 @@ export function parseReferenceText(text: string): ReferenceMetadata {
 /** A run, a Word field (citation) or a hyperlink: everything a paragraph can hold inline. */
 type InlineRun = TextRun | SimpleField | ExternalHyperlink;
 
+type InlineRunProps = { font: string; size: number; bold?: boolean; italics?: boolean; color?: string };
+
+/**
+ * A CITATION field whose cached result is made of formatted runs, so the
+ * citation keeps the font size, bold and italic of the text around it
+ * (`SimpleField` only accepts an unformatted string).
+ */
+class CitationField extends SimpleField {
+    constructor(instruction: string, runs: TextRun[]) {
+        super(instruction);
+        runs.forEach(run => this.root.push(run));
+    }
+}
+
+/** Offsets in the visible text, i.e. after the inline marks are interpreted. */
 type ExplicitCitationMatch = {
     start: number;
     end: number;
-    text: string;
     tags: string[];
 };
 
@@ -531,9 +545,15 @@ function buildWordCitationInstruction(tags: string[], citationLcid = ''): string
  * Matches only citations the model explicitly declared.  The literal is
  * preserved verbatim; the source ID is a technical link to the Word source,
  * not a linguistic classification of that literal.
+ *
+ * Matching happens on the visible text, so a citation keeps its field when
+ * the model wraps it in marks (`**(García, 2023)**`) or puts marks inside it
+ * (`Smith *et al.* (2019)`).
  */
 function resolveExplicitCitationMatches(
     text: string,
+    visibleText: string,
+    toVisible: (raw: string) => string,
     citationPresentation: CitationPresentationResolution,
     sourceTagMap: Map<string, string>,
 ): ExplicitCitationMatch[] {
@@ -547,76 +567,78 @@ function resolveExplicitCitationMatches(
             .filter((tag): tag is string => Boolean(tag));
         const uniqueTags = Array.from(new Set(tags));
         if (uniqueTags.length === 0) continue;
+        const literal = toVisible(citation.text);
+        if (!literal) continue;
 
         // `start` is a disambiguator for repeated literals in the original
         // block.  Some render targets (an inline heading, a table cell, or a
         // figure note) pass only a semantic fragment of that block.  Retain a
         // valid explicit offset, but fall back to the literal in that fragment
         // rather than dropping a model-declared Word citation field.
-        const declaredStart = citation.start;
+        const declaredStart = citation.start !== undefined && text.slice(citation.start, citation.start + citation.text.length) === citation.text
+            ? toVisible(text.slice(0, citation.start)).length
+            : undefined;
         const start = declaredStart !== undefined
             && declaredStart >= searchFrom
-            && text.slice(declaredStart, declaredStart + citation.text.length) === citation.text
+            && visibleText.slice(declaredStart, declaredStart + literal.length) === literal
             ? declaredStart
-            : text.indexOf(citation.text, searchFrom);
-        const end = start + citation.text.length;
-        if (start < searchFrom || start < 0 || text.slice(start, end) !== citation.text) continue;
+            : visibleText.indexOf(literal, searchFrom);
+        const end = start + literal.length;
+        if (start < searchFrom || start < 0) continue;
 
-        matches.push({ start, end, text: citation.text, tags: uniqueTags });
+        matches.push({ start, end, tags: uniqueTags });
         searchFrom = end;
     }
 
     return matches;
 }
 
+/** The part of `segments` between two offsets of their joined text. */
+function sliceInlineSegments(segments: InlineSegment[], from: number, to: number): InlineSegment[] {
+    const sliced: InlineSegment[] = [];
+    let offset = 0;
+    for (const segment of segments) {
+        const segmentEnd = offset + segment.text.length;
+        const start = Math.max(from, offset);
+        const end = Math.min(to, segmentEnd);
+        if (start < end) sliced.push({ ...segment, text: segment.text.slice(start - offset, end - offset) });
+        offset = segmentEnd;
+    }
+    return sliced;
+}
+
+/**
+ * Renders `text` with the shared inline grammar and its declared citations as
+ * Word CITATION fields that carry the surrounding run format.
+ */
 function renderExplicitCitationRuns(
     text: string,
     citationPresentation: CitationPresentationResolution,
     sourceTagMap: Map<string, string>,
     citationLcid: string,
-    renderLiteral: (literal: string) => InlineRun[],
+    baseRunProps: InlineRunProps,
 ): InlineRun[] {
-    const matches = resolveExplicitCitationMatches(text, citationPresentation, sourceTagMap);
-    if (matches.length === 0) return renderLiteral(text);
+    const segments = parseInlineMarks(text);
+    const toVisible = (raw: string) => parseInlineMarks(raw).map(segment => segment.text).join('');
+    const visibleText = segments.map(segment => segment.text).join('');
+    const matches = resolveExplicitCitationMatches(text, visibleText, toVisible, citationPresentation, sourceTagMap);
+    const renderLiteral = (from: number, to: number) => sliceInlineSegments(segments, from, to).map(segment => inlineSegmentToRun(segment, baseRunProps));
+    if (matches.length === 0) return parseMarkdownLiteralRuns(text, baseRunProps);
 
     const runs: InlineRun[] = [];
     let last = 0;
     for (const match of matches) {
-        if (match.start > last) runs.push(...renderLiteral(text.slice(last, match.start)));
-        runs.push(new SimpleField(buildWordCitationInstruction(match.tags, citationLcid), match.text));
+        if (match.start > last) runs.push(...renderLiteral(last, match.start));
+        // A link inside a citation keeps its text; the field result cannot hold a hyperlink.
+        const citationRuns = sliceInlineSegments(segments, match.start, match.end)
+            .map(segment => new TextRun({ text: segment.text, ...inlineSegmentRunProps(segment, baseRunProps) }));
+        runs.push(new CitationField(buildWordCitationInstruction(match.tags, citationLcid), citationRuns));
         last = match.end;
     }
-    if (last < text.length) runs.push(...renderLiteral(text.slice(last)));
-    return runs.length > 0 ? runs : renderLiteral(text);
+    if (last < visibleText.length) runs.push(...renderLiteral(last, visibleText.length));
+    return runs;
 }
 
-function parseCitationRuns(
-    text: string,
-    tagMap: Map<string, string>,  // "García_2023" → "Ref1"
-    runProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string },
-    citationLcid = '',
-    citationPresentation?: CitationPresentationResolution,
-    sourceTagMap: Map<string, string> = new Map(),
-): InlineRun[] {
-    // A Word citation field is a semantic transformation.  It is therefore
-    // created only from the model-authored citation contract.  Visible text
-    // that merely resembles an APA/IEEE citation remains literal.
-    if (!citationPresentation?.declared) return [new TextRun({ text, ...runProps })];
-    const explicitRuns = renderExplicitCitationRuns(
-        text,
-        citationPresentation,
-        sourceTagMap,
-        citationLcid,
-        literal => [new TextRun({ text: literal, ...runProps })],
-    );
-    return explicitRuns;
-}
-
-/**
- * Splits text on **bold** and *italic* markdown markers, then calls parseCitationRuns
- * on each segment with the appropriate runProps. Handles inline variable formatting
- * that the AI generates for paragraph text (e.g. *N*, **v**).
- */
 const LINK_COLOR = '0563C1';
 
 /** Lets Word break a long visible URL at its separators without altering the link target. */
@@ -630,60 +652,62 @@ const DEFAULT_HIGHLIGHT_FILL = 'FFFF00';
  * Renders a text fragment with the shared inline grammar (see inlineMarks.ts),
  * so Word shows exactly the marks the Canvas shows.
  */
+function inlineSegmentRunProps(segment: InlineSegment, baseRunProps: InlineRunProps) {
+    return {
+        ...baseRunProps,
+        ...(segment.bold ? { bold: true } : {}),
+        ...(segment.italic ? { italics: true } : {}),
+        ...(segment.underline ? { underline: { type: UnderlineType.SINGLE } } : {}),
+        ...(segment.strike ? { strike: true } : {}),
+        ...(segment.superscript ? { superScript: true } : {}),
+        ...(segment.subscript ? { subScript: true } : {}),
+        ...(segment.color ? { color: segment.color } : {}),
+        ...(segment.highlight
+            ? { shading: { type: ShadingType.CLEAR, fill: segment.highlight === true ? DEFAULT_HIGHLIGHT_FILL : segment.highlight, color: 'auto' } }
+            : {}),
+    };
+}
+
+function inlineSegmentToRun(segment: InlineSegment, baseRunProps: InlineRunProps): InlineRun {
+    const runProps = inlineSegmentRunProps(segment, baseRunProps);
+    if (!segment.href) return new TextRun({ text: segment.text, ...runProps });
+    return new ExternalHyperlink({
+        // Reference URLs carry zero-width break opportunities in the visible text, never in the target.
+        link: segment.href.replace(/​/g, ''),
+        children: [new TextRun({
+            text: segment.text === segment.href ? withUrlBreakOpportunities(segment.text) : segment.text,
+            ...runProps,
+            color: segment.color ?? LINK_COLOR,
+            underline: { type: UnderlineType.SINGLE },
+        })],
+    });
+}
+
+/**
+ * Renders a text fragment with the shared inline grammar (see inlineMarks.ts),
+ * so Word shows exactly the marks the Canvas shows.
+ */
 function parseMarkdownLiteralRuns(
     text: string,
-    baseRunProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string },
+    baseRunProps: InlineRunProps,
 ): InlineRun[] {
-    const result: InlineRun[] = [];
-    for (const segment of parseInlineMarks(text)) {
-        const runProps = {
-            ...baseRunProps,
-            ...(segment.bold ? { bold: true } : {}),
-            ...(segment.italic ? { italics: true } : {}),
-            ...(segment.underline ? { underline: { type: UnderlineType.SINGLE } } : {}),
-            ...(segment.strike ? { strike: true } : {}),
-            ...(segment.superscript ? { superScript: true } : {}),
-            ...(segment.subscript ? { subScript: true } : {}),
-            ...(segment.color ? { color: segment.color } : {}),
-            ...(segment.highlight
-                ? { shading: { type: ShadingType.CLEAR, fill: segment.highlight === true ? DEFAULT_HIGHLIGHT_FILL : segment.highlight, color: 'auto' } }
-                : {}),
-        };
-        if (segment.href) {
-            result.push(new ExternalHyperlink({
-                // Reference URLs carry zero-width break opportunities in the visible text, never in the target.
-                link: segment.href.replace(/​/g, ''),
-                children: [new TextRun({
-                    text: segment.text === segment.href ? withUrlBreakOpportunities(segment.text) : segment.text,
-                    ...runProps,
-                    color: segment.color ?? LINK_COLOR,
-                    underline: { type: UnderlineType.SINGLE },
-                })],
-            }));
-        } else {
-            result.push(new TextRun({ text: segment.text, ...runProps }));
-        }
-    }
+    const result = parseInlineMarks(text).map(segment => inlineSegmentToRun(segment, baseRunProps));
     return result.length > 0 ? result : [new TextRun({ text, ...baseRunProps })];
 }
 
 function parseMarkdownAndCitationRuns(
     text: string,
     tagMap: Map<string, string>,
-    baseRunProps: { font: string; size: number; bold?: boolean; italics?: boolean; color?: string },
+    baseRunProps: InlineRunProps,
     citationLcid = '',
     citationPresentation?: CitationPresentationResolution,
     sourceTagMap: Map<string, string> = new Map(),
 ): InlineRun[] {
+    // A Word citation field is a semantic transformation.  It is therefore
+    // created only from the model-authored citation contract.  Visible text
+    // that merely resembles an APA/IEEE citation remains literal.
     if (!citationPresentation?.declared) return parseMarkdownLiteralRuns(text, baseRunProps);
-    const explicitRuns = renderExplicitCitationRuns(
-        text,
-        citationPresentation,
-        sourceTagMap,
-        citationLcid,
-        literal => parseMarkdownLiteralRuns(literal, baseRunProps),
-    );
-    return explicitRuns;
+    return renderExplicitCitationRuns(text, citationPresentation, sourceTagMap, citationLcid, baseRunProps);
 }
 
 const LIST_LEVEL_FORMATS: Record<ListStyle, (typeof LevelFormat)[keyof typeof LevelFormat]> = {
@@ -881,7 +905,7 @@ function buildTableBlock(
     if (note.text) {
         const noteRuns = [
             ...(note.label ? [new TextRun({ text: `${note.label} `, font: profile.font, size: runSize, italics: !isIeee })] : []),
-            ...parseCitationRuns(note.text, tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
+            ...parseMarkdownAndCitationRuns(note.text, tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
@@ -891,7 +915,7 @@ function buildTableBlock(
             const snRuns = [
                 new TextRun({ text: sn.sup, font: profile.font, size: runSize, superScript: true, italics: !isIeee }),
                 new TextRun({ text: ' ', font: profile.font, size: runSize }),
-                ...parseCitationRuns(String(sn.text ?? ''), tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
+                ...parseMarkdownAndCitationRuns(String(sn.text ?? ''), tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
             ];
             docxContent.push(new Paragraph({ children: snRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
         }
@@ -1016,7 +1040,7 @@ function buildSrsTableBlock(
             spacing: { before: 0, after: 120, line: 240, lineRule: 'auto' },
             children: [
                 ...(note.label ? [new TextRun({ text: `${note.label} `, font, size: profile.figure.runSize, bold: true })] : []),
-                ...parseCitationRuns(note.text, tagMap, { font, size: profile.figure.runSize }, citationLcid, citationPresentation, sourceTagMap),
+                ...parseMarkdownAndCitationRuns(note.text, tagMap, { font, size: profile.figure.runSize }, citationLcid, citationPresentation, sourceTagMap),
             ],
         })]
         : [];
@@ -1177,7 +1201,7 @@ async function buildFigureBlock(
     if (note.text) {
         const noteRuns = [
             ...(note.label ? [new TextRun({ text: `${note.label} `, font: profile.font, size: runSize, italics: profile.figure.italicCaptionTitle })] : []),
-            ...parseCitationRuns(note.text, tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
+            ...parseMarkdownAndCitationRuns(note.text, tagMap, { font: profile.font, size: runSize }, citationLcid, citationPresentation, sourceTagMap),
         ];
         docxContent.push(new Paragraph({ children: noteRuns, spacing: paragraphSpacing, alignment: AlignmentType.LEFT }));
     }
@@ -2246,7 +2270,11 @@ export async function generateDocxBuffer(
                         paragraphOptions.alignment = AlignmentType.LEFT;
                         paragraphOptions.keepNext = true;
                         paragraphOptions.spacing = { before: 240, after: 60, line: 240, lineRule: 'auto' };
-                        paragraphOptions.children = [new TextRun({ text, font: baseFont, size: layout.fontSizePt * 2, bold: true, color: '000000' })];
+                        const headingRunProps = { font: baseFont, size: layout.fontSizePt * 2, bold: true, color: '000000' };
+                        // Run-in headings (levels 4-5) may carry declared citations, as in APA and IEEE.
+                        paragraphOptions.children = hasCitations
+                            ? parseMarkdownAndCitationRuns(text, tagMap, headingRunProps, wordCitationLcid, citationPresentation, sourceTagMap)
+                            : [new TextRun({ text, ...headingRunProps })];
                         if (isSrsHeadingNumbered(effectiveBlock)) {
                             paragraphOptions.numbering = { reference: SRS_HEADINGS_NUMBERING_REFERENCE, level: headingLevel - 1 };
                         } else {
@@ -2708,8 +2736,8 @@ export async function generateDocxBuffer(
         docXml = docXml.replace(FLD_RE, (match, instr, innerRuns) => {
             const unescapedInstr = instr.replace(/&quot;/g, '"');
             if (unescapedInstr.includes('CITATION')) {
-                const tMatch = innerRuns.match(/<w:t[^>]*>([^<]*)<\/w:t>/);
-                const cachedText = tMatch ? tMatch[1] : '';
+                // The cached result keeps every formatted run of the citation (e.g. italic "et al.").
+                const resultRuns = innerRuns.match(/<w:r(?: [^>]*)?>[\s\S]*?<\/w:r>/g)?.join('') ?? '';
                 const rPrMatch = innerRuns.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/);
                 const rPr = rPrMatch ? `<w:rPr>${rPrMatch[1]}</w:rPr>` : '';
                 return [
@@ -2720,7 +2748,7 @@ export async function generateDocxBuffer(
                     `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>`,
                     `<w:r>${rPr}<w:instrText xml:space="preserve">${unescapedInstr}</w:instrText></w:r>`,
                     `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>`,
-                    `<w:r>${rPr}<w:t xml:space="preserve">${cachedText}</w:t></w:r>`,
+                    resultRuns || `<w:r>${rPr}<w:t xml:space="preserve"></w:t></w:r>`,
                     `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`,
                     `</w:sdtContent>`,
                     `</w:sdt>`,

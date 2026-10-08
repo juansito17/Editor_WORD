@@ -18,17 +18,11 @@ export interface MemoryEntry {
 }
 
 
-/**
- * Infiere la categoría de una entrada de memoria a partir de su clave/valor.
- * Usado cuando el AI devuelve memory_set sin campo category (retrocompatibilidad).
- */
-export function inferCategory(key: string, value: string): MemoryCategory {
-    const k = key.toLowerCase();
-    const v = value.toLowerCase();
-    if (/institución|universidad|facultad|carrera|curso|docente|instructor|sede/.test(k + v)) return 'project_fact';
-    if (/cita|referencia|apa|bibliograf|formato/.test(k + v)) return 'reference_style';
-    if (/no|evita|evit|siempre|nunca|prefiero|prefer/.test(k + v)) return 'feedback';
-    return 'preference';
+export const MEMORY_CATEGORIES: readonly MemoryCategory[] = ['preference', 'project_fact', 'feedback', 'reference_style'];
+
+/** Normaliza la categoría que declaró el modelo; entradas antiguas o inválidas → 'preference'. */
+export function normalizeMemoryCategory(value: unknown): MemoryCategory {
+    return MEMORY_CATEGORIES.includes(value as MemoryCategory) ? value as MemoryCategory : 'preference';
 }
 
 /**
@@ -54,7 +48,7 @@ export function formatMemoryForPrompt(entries: MemoryEntry[]): string {
     };
 
     for (const e of sorted) {
-        const cat: MemoryCategory = e.category ?? inferCategory(e.key, e.value);
+        const cat = normalizeMemoryCategory(e.category);
         byCategory[cat].push(e);
     }
 

@@ -4,9 +4,35 @@ import { applyPageLayoutOverride, resolvePageLayoutOverride } from './pageLayout
 import { isReferenceSemanticBlock } from './semanticBlockType';
 export const APA_WORDS_PER_BODY_PAGE = LETTER_PAGE_GEOMETRY.wordsPerBodyPage;
 
-function countWords(value: unknown): number {
+/** Scripts written without spaces between words: each token may hold many words. */
+const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+let wordSegmenter: Intl.Segmenter | null | undefined;
+
+function countUnspacedWords(token: string): number {
+    if (wordSegmenter === undefined) {
+        wordSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+            ? new Intl.Segmenter(undefined, { granularity: 'word' })
+            : null;
+    }
+    if (!wordSegmenter) return Array.from(token).length;
+    let count = 0;
+    for (const segment of wordSegmenter.segment(token)) if (segment.isWordLike) count++;
+    return Math.max(1, count);
+}
+
+/**
+ * Whitespace-separated words; tokens in scripts without spaces (CJK, Thai…)
+ * are segmented with Intl.Segmenter so they are not counted as one word.
+ */
+export function countWords(value: unknown): number {
     if (typeof value !== 'string') return 0;
-    return value.split(/\s+/).filter(Boolean).length;
+    let count = 0;
+    for (const token of value.split(/\s+/)) {
+        if (!token) continue;
+        count += UNSPACED_SCRIPT_RE.test(token) ? countUnspacedWords(token) : 1;
+    }
+    return count;
 }
 
 function parsePipeTableRowCount(text: string): number {

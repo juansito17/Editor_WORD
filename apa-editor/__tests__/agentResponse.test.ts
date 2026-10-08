@@ -93,11 +93,11 @@ describe('sendAgentFinalResponse', () => {
         const outputs = createAgentSessionOutputs();
         runAgentSessionTool({ name: 'add_comments', args: { comments: [{ text: 'Falta cita', blockIndices: [0] }] } }, outputs);
         runAgentSessionTool({ name: 'mark_comments_resolved', args: { ids: ['c1'] } }, outputs);
-        runAgentSessionTool({ name: 'remember_preference', args: { key: 'institución', value: 'Universidad X' } }, outputs);
+        runAgentSessionTool({ name: 'remember_preference', args: { key: 'institución', value: 'Universidad X', category: 'project_fact' } }, outputs);
 
         const { payloads, final } = await finalize({ result: result({ text: 'Dejé un comentario.' }), sessionOutputs: outputs });
 
-        expect(payloads.find(p => p.memory_set)?.memory_set).toEqual([{ key: 'institución', value: 'Universidad X' }]);
+        expect(payloads.find(p => p.memory_set)?.memory_set).toEqual([{ key: 'institución', value: 'Universidad X', category: 'project_fact' }]);
         expect(final.newComments).toEqual([{ text: 'Falta cita', blockIndices: [0], selection: '' }]);
         expect(final.resolvedCommentIds).toEqual(['c1']);
     });

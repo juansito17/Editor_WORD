@@ -80,7 +80,7 @@ export const JSON_RESPONSE_FRAME = `FORMATO DE RESPUESTA OBLIGATORIO — JSON PR
    - "pending_work" es true únicamente si la tarea quedó incompleta, faltó evidencia o quedan cambios que requieren intervención del usuario.
    - "no_changes_needed" es true únicamente si se pidió editar o revisar y el documento ya cumple.
    - "selected_skill" contiene el nombre exacto de la skill aplicada o "Editor_Principal".
-   - "memory_set" conserva solo preferencias explícitas del usuario: [{"key":"nombre corto","value":"descripción concisa"}].
+   - "memory_set" conserva solo preferencias explícitas del usuario: [{"key":"nombre corto","value":"descripción concisa","category":"preference|project_fact|feedback|reference_style"}]; tú eliges la categoría.
    - "resolved_comment_ids" contiene solo comentarios completamente resueltos por los cambios.
    - "edited_comments" puede editar comentarios existentes: [{"id":"ID","text":"Nuevo texto completo"}].
    - "new_comments" se usa solo si se solicitaron comentarios o se llamó add_comments: [{"text":"Texto","blockIndices":[0],"selection":"fragmento"}].

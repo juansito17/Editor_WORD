@@ -1,4 +1,5 @@
 import type { ToolCall, ToolDeclaration } from './plannerToolDeclarations';
+import { normalizeMemoryCategory } from '@/lib/userMemory';
 
 /**
  * Tools whose effect is not on the blocks but on the chat session: review
@@ -79,14 +80,19 @@ const AGENT_SESSION_TOOLS: ToolDeclaration[] = [
     },
     {
         name: 'remember_preference',
-        description: 'Guarda una preferencia duradera que el usuario declaró explícitamente (por ejemplo, "prefiero citas narrativas" o "mi institución es X") para recordarla en próximas conversaciones.',
+        description: 'Guarda un dato duradero que el usuario declaró explícitamente, en cualquier idioma, para recordarlo en próximas conversaciones. Clasifícalo tú con category; el sistema no lo infiere.',
         parameters: {
             type: 'object',
             properties: {
-                key: { type: 'string', description: 'Nombre corto de la preferencia.' },
-                value: { type: 'string', description: 'Descripción concisa de la preferencia.' },
+                key: { type: 'string', description: 'Nombre corto del dato, en el idioma del usuario.' },
+                value: { type: 'string', description: 'Descripción concisa del dato, en el idioma del usuario.' },
+                category: {
+                    type: 'string',
+                    enum: ['preference', 'project_fact', 'feedback', 'reference_style'],
+                    description: 'preference: gusto o preferencia general (informativa). project_fact: dato fijo del usuario o su trabajo (institución, curso, docente, autoría). feedback: corrección o instrucción recurrente que debe aplicarse en adelante ("siempre/nunca haz X"). reference_style: preferencia sobre citas, referencias o formato.',
+                },
             },
-            required: ['key', 'value'],
+            required: ['key', 'value', 'category'],
         },
     },
 ];
@@ -149,7 +155,8 @@ export function runAgentSessionTool(call: ToolCall, outputs: AgentSessionOutputs
         const key = asText(args.key);
         const value = asText(args.value);
         if (!key || !value) return 'Error: remember_preference requiere key y value.';
-        outputs.memory = [...outputs.memory.filter(entry => entry.key !== key), { key, value }];
+        const category = normalizeMemoryCategory(args.category);
+        outputs.memory = [...outputs.memory.filter(entry => entry.key !== key), { key, value, category }];
         return `Preferencia "${key}" guardada.`;
     }
 

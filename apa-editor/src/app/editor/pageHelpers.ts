@@ -136,17 +136,6 @@ export interface CanvasRevision {
   createdAt: number;
 }
 
-export function inferMemoryCategory(key: string, value: string): string {
-  const k = key.toLowerCase();
-  const v = value.toLowerCase();
-  if (/institución|universidad|facultad|carrera|curso|docente|instructor|sede/.test(k + v)) {
-    return 'project_fact';
-  }
-  if (/cita|referencia|apa|bibliograf|formato/.test(k + v)) return 'reference_style';
-  if (/no |evita|siempre|nunca|prefiero|prefer/.test(k + v)) return 'feedback';
-  return 'preference';
-}
-
 export function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();

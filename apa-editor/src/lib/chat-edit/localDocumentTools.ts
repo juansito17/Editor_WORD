@@ -1,5 +1,6 @@
 import { extractBlockTextForSearch } from '@/lib/document-ops/applyOps';
-import { describeDocumentPageMetrics, estimateDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
+import { countWords, describeDocumentPageMetrics, estimateDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
+import { resolveDocumentPresentation } from '@/lib/modelPresentation';
 import { getDocumentFormatProfile } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { formatBlockHandle } from '@/lib/blockIds';
@@ -164,7 +165,7 @@ export function runGetDocumentStatsTool(blocks: any[], documentFormat?: unknown)
         const type = String(b.type ?? 'unknown');
         typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
         const text = String(b.text ?? b?.metadata?.title ?? '');
-        if (text) estimatedWords += text.split(/\s+/).filter(Boolean).length;
+        if (text) estimatedWords += countWords(text);
         if (['Heading1', 'Heading2', 'Heading3'].includes(type) && text) {
             headings.push(`${type}: ${text.slice(0, 80)}`);
         }
@@ -174,6 +175,8 @@ export function runGetDocumentStatsTool(blocks: any[], documentFormat?: unknown)
     const paragraphCount = typeCounts.get('Paragraph') ?? 0;
     const pageMetrics = estimateDocumentPageMetrics(blocks, resolveDocumentPageGeometry(blocks, documentFormat));
     const calibrationLabel = getDocumentFormatProfile(documentFormat).shortLabel;
+    const presentation = resolveDocumentPresentation(blocks);
+    const declaredLabels = Object.entries(presentation.labels).map(([key, value]) => `${key}="${value}"`).join(', ');
     const typeBreakdown = [...typeCounts.entries()]
         .sort((a, b) => b[1] - a[1])
         .map(([type, count]) => `  ${type}: ${count}`)
@@ -182,6 +185,10 @@ export function runGetDocumentStatsTool(blocks: any[], documentFormat?: unknown)
     return [
         'ESTADÍSTICAS DEL DOCUMENTO:',
         `Total de bloques: ${blocks.length}`,
+        presentation.locale
+            ? `Idioma declarado (documentPresentation.locale): ${presentation.locale}`
+            : 'Idioma declarado: ninguno. Escribe en el idioma del contenido existente (o del usuario si el documento está vacío) y declara metadata.documentPresentation.locale (BCP-47) en el TitlePage o el primer bloque.',
+        declaredLabels ? `Etiquetas declaradas: ${declaredLabels}` : '',
         `Palabras estimadas: ~${estimatedWords}`,
         `Páginas estimadas en canvas: ~${pageMetrics.estimatedTotalPages}`,
         `Páginas estimadas de cuerpo: ~${pageMetrics.estimatedBodyPages}`,
