@@ -1,6 +1,5 @@
 import type { LLMMessage, LLMProvider, LLMStreamOptions, ZaiEndpointId, ZaiModelId } from '../types';
 import { collectStream, DEFAULT_ZAI_MODELS } from '../types';
-import { log, warn } from '../../logger';
 import { readSseData } from '../streaming';
 import { buildCompatibleMessages, normalizeFunctionTools, FunctionCallAccumulator } from '../toolPayloads';
 
@@ -12,14 +11,6 @@ type ZaiModelInfo = {
     maxTokens: number;
     cost?: { input: number; output: number };
 };
-
-interface ZaiEndpointTestResult {
-    endpoint: ZaiEndpointId;
-    url: string;
-    success: boolean;
-    status?: number;
-    error?: string;
-}
 
 export type ZaiTranslationStrategy =
     | 'general'
@@ -228,40 +219,6 @@ const ZAI_MODEL_CATALOG: Record<ZaiModelId, ZaiModelInfo> = {
     },
 };
 
-const ZAI_TEXT_FALLBACK_ORDER: ZaiModelId[] = [
-    'glm-5.3',
-    'glm-5.3-flash',
-    'glm-5.2',
-    'glm-5.1',
-    'glm-5',
-    'glm-5-turbo',
-    'glm-4.7',
-    'glm-4.7-flash',
-    'glm-4.7-flashx',
-    'glm-4.6',
-    'glm-4.5',
-    'glm-4.5-air',
-    'glm-4.5-x',
-    'glm-4.5-airx',
-    'glm-4.5-flash',
-    'glm-4',
-    'glm-4-flash',
-    'glm-4-32b-0414-128k',
-];
-
-const ZAI_VISION_FALLBACK_ORDER: ZaiModelId[] = [
-    'glm-5.3-flash',
-    'glm-5v-turbo',
-    'glm-4.6v',
-    'glm-4.5v',
-    'glm-4v',
-];
-
-const ZAI_ENDPOINT_PRIORITY: ZaiEndpointId[] = [
-    'zai-global',
-    'zai-cn',
-];
-
 function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
 }
@@ -308,96 +265,9 @@ export class ZaiProvider implements LLMProvider {
         this.availableModels = models.length > 0 ? models : [...DEFAULT_ZAI_MODELS];
     }
 
-    private async detectEndpoint(
-        apiKey: string,
-        timeoutMs: number = 5000,
-    ): Promise<ZaiEndpointId | null> {
-        if (this.detectedEndpoint) return this.detectedEndpoint;
-
-        let sawOnlyUnauthorized = true;
-
-        for (const endpointId of ZAI_ENDPOINT_PRIORITY) {
-            const result = await this.testEndpoint(endpointId, apiKey, timeoutMs);
-            if (result.success) {
-                this.detectedEndpoint = endpointId;
-                log(`ZAI: endpoint detectado ${endpointId} (${result.url})`);
-                return endpointId;
-            }
-            if (result.status !== 401) {
-                sawOnlyUnauthorized = false;
-            }
-        }
-
-        if (sawOnlyUnauthorized) {
-            warn('ZAI: no se pudo distinguir el endpoint por respuestas 401; usando zai-global para devolver un error claro de autenticaciÃ³n.');
-            this.detectedEndpoint = DEFAULT_ZAI_ENDPOINT;
-            return this.detectedEndpoint;
-        }
-
-        return null;
-    }
-
-    private async testEndpoint(
-        endpointId: ZaiEndpointId,
-        apiKey: string,
-        timeoutMs: number,
-    ): Promise<ZaiEndpointTestResult> {
-        const url = ZAI_ENDPOINTS[endpointId];
-
-        try {
-            const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-            const res = await fetch(url, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${apiKey}`,
-                    'Content-Type': 'application/json',
-                    'Accept-Language': 'en-US,en',
-                },
-                body: JSON.stringify({
-                    model: 'glm-4.7-flash',
-                    messages: [{ role: 'user', content: 'ping' }],
-                    max_tokens: 1,
-                    stream: false,
-                }),
-                signal: controller.signal,
-            });
-
-            clearTimeout(timeout);
-
-            if (res.ok || res.status === 400 || res.status === 403 || res.status === 429) {
-                return { endpoint: endpointId, url, success: true, status: res.status };
-            }
-
-            const detail = await res.text().catch(() => '');
-            return {
-                endpoint: endpointId,
-                url,
-                success: false,
-                status: res.status,
-                error: detail,
-            };
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Unknown error';
-            warn(`ZAI: error probando endpoint ${endpointId}: ${message}`);
-            return {
-                endpoint: endpointId,
-                url,
-                success: false,
-                error: message,
-            };
-        }
-    }
-
     private resolveModel(requestedModel: ZaiModelId, hasImages: boolean): ZaiModelId {
         if (hasImages && !supportsImageInput(requestedModel)) throw new Error('El modelo Z.AI no admite imágenes. Cambia el modelo manualmente.');
         return requestedModel;
-    }
-
-    private buildModelsToTry(primaryModel: ZaiModelId, hasImages: boolean): ZaiModelId[] {
-        void hasImages;
-        return [primaryModel];
     }
 
     private getEndpointUrl(endpointId: ZaiEndpointId): string {

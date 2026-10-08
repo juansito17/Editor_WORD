@@ -297,7 +297,6 @@ export async function runResolveDoiTool(
 ): Promise<string> {
     const { chain, addStep, send } = deps;
     const citationStyle = normalizeCitationStyle(deps.citationStyle);
-    const styleProfile = getCitationStyleProfile(citationStyle);
     if (disableEnrichment) {
         return `No se puede resolver el DOI ${call.args.doi} porque el enriquecimiento bibliográfico externo está deshabilitado por el usuario. El agente debe usar exclusivamente la información presente en el documento o proporcionada en el chat.`;
     }

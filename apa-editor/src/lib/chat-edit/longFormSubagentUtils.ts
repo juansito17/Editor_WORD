@@ -21,10 +21,6 @@ export type LongFormSubagentPlan = {
     sections: LongFormSubagentSection[];
 };
 
-export const DEFAULT_SUBAGENT_SECTION_TIMEOUT_MS = 90_000;
-export const DEFAULT_SUBAGENT_SECTION_MAX_RETRIES = 2;
-export const DEFAULT_SUBAGENT_MAX_CONCURRENCY = 2;
-
 export function parsePositiveIntEnv(name: string, fallback: number): number {
     const raw = process.env[name];
     const numeric = Number(raw);

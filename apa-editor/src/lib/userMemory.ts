@@ -17,26 +17,6 @@ export interface MemoryEntry {
     category?: MemoryCategory;
 }
 
-const STORAGE_KEY = 'apa-user-memory';
-const MAX_ENTRIES = 50;
-
-export function loadMemory(): MemoryEntry[] {
-    if (typeof window === 'undefined') return [];
-    try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        return raw ? JSON.parse(raw) : [];
-    } catch { return []; }
-}
-
-export function saveMemory(entries: MemoryEntry[]): void {
-    if (typeof window === 'undefined') return;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.slice(-MAX_ENTRIES)));
-}
-
-export function upsertMemory(entries: MemoryEntry[], key: string, value: string, category?: MemoryCategory): MemoryEntry[] {
-    const cleaned = entries.filter(e => e.key !== key);
-    return [...cleaned, { key, value, updatedAt: Date.now(), category: category ?? 'preference' }];
-}
 
 /**
  * Infiere la categoría de una entrada de memoria a partir de su clave/valor.

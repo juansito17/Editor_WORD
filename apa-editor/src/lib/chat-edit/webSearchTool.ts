@@ -89,7 +89,6 @@ export async function runWebSearchTool(params: RunWebSearchToolParams): Promise<
         ? runtimeOptions?.zaiApiKey?.trim()
         : ['serper', 'brave'].includes(webSearchBackend) ? runtimeOptions?.alternativeSearchApiKey : apiKey;
     const isZaiProvider = runtimeOptions?.provider === 'zai';
-    const disableEnrichmentForZai = isZaiProvider ? true : (disableEnrichment ?? false);
     const disableWebSearchForZai = isZaiProvider ? true : (disableEnrichment ?? false);
     await send({ status: 'searching', disableWebSearch: disableWebSearchForZai });
 

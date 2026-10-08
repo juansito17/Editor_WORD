@@ -18,15 +18,6 @@ import { fetchPublicResource, isPrivateOrReservedIp } from './networkSecurity';
 
 const require = createRequire(import.meta.url);
 
-function parsePositiveIntEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  const numeric = Number(raw);
-  if (!Number.isFinite(numeric) || numeric <= 0) return fallback;
-  return Math.floor(numeric);
-}
-
-const _WEB_SEARCH_TIMEOUT_MS = parsePositiveIntEnv('WEB_SEARCH_TIMEOUT_MS', 25_000);
-
 // ── SSRF guard ──────────────────────────────────────────────────────────────
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -516,7 +507,6 @@ export async function publicReferenceSearch(query: string): Promise<WebSearchRes
 
   return { text, sources };
 }
-
 
 export function isGeminiQuotaExceededError(error: any): boolean {
   return error?.status === 429 && /quota|exceeded|billing|plan/i.test(error?.message || '');

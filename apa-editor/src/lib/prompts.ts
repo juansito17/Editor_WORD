@@ -558,39 +558,6 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
     );
 }
 
-export function buildSectionPrompt(
-    section: { agentName: string; role: string; heading: string; task: string; targetWords: number },
-    topic: string,
-    userMessage: string,
-    toolContextStr?: string,
-    citationStyle: CitationStyle = 'apa7',
-): string {
-    const styleProfile = getCitationStyleProfile(citationStyle);
-    const promptLines = [
-        `TAREA DE SUBAGENTE ${section.agentName} (${section.role})`,
-        `Tema: ${topic}`,
-        `Pedido del usuario: ${userMessage}`,
-        `Sección: ${section.heading}`,
-        `Objetivo de la sección: ${section.task}`,
-        `Extensión objetivo: ${section.targetWords} palabras (aprox).`,
-        'Requisitos:',
-        '- Redacta en el idioma y script del usuario o documento.',
-        `- DEBES incluir citas intratextuales en formato ${styleProfile.label} si mencionas datos externos.`,
-        `- AL FINAL de tu texto plano, incluye una sección bibliográfica ${styleProfile.label} para las fuentes realmente usadas. Elige su etiqueta literal según el documento; al estructurarla, el editor debe declarar type:"ReferenceHeading" o metadata.role:"reference-heading" en lugar de depender de una palabra fija.`,
-        '- No inventes fuentes ni datos verificables no confirmados. Limítate a usar la evidencia real.',
-        '- REGLA CRÍTICA: NO agregues ni uses referencias que no tengan una URL válida. Si una fuente externa no tiene URL verificable en tu contexto, no la uses para redactar ni la agregues a la bibliografía.',
-        '- Incluye subtítulos internos solo si aportan claridad.',
-        '- Devuelve texto plano, sin JSON ni markdown fences.',
-    ];
-
-    if (toolContextStr) {
-        promptLines.push(`\nRESULTADOS DE BÚSQUEDA Y LECTURA DEL PLANIFICADOR (Evidencia a utilizar):`);
-        promptLines.push(toolContextStr);
-    }
-
-    return promptLines.join('\n');
-}
-
 /** JSON answer frame of the APA contract (used by one-shot generators). */
 const APA_JSON_RESPONSE_FRAME = `FORMATO DE RESPUESTA OBLIGATORIO — JSON PRIMERO:
 
@@ -811,12 +778,6 @@ export function buildMainEditorPrompt(params: {
     const isSrsFormatActive = isSrsFormat(documentFormat);
     const documentFormatProfile = getDocumentFormatProfile(documentFormat);
     const styleProfile = getCitationStyleProfile(citationStyle);
-    const activeCitationToolDescription = citationStyle === 'ieee'
-        ? 'corregir SOLO citas intratextuales existentes al formato IEEE [n]. No añade ni elimina referencias.'
-        : 'corregir SOLO el FORMATO APA 7 de citas intratextuales existentes. No añade ni elimina referencias.';
-    const activeReferenceToolDescription = citationStyle === 'ieee'
-        ? 'corregir SOLO referencias existentes al formato IEEE numerado. No añade ni elimina referencias.'
-        : 'corregir SOLO el FORMATO APA 7 de referencias existentes. No añade ni elimina referencias.';
     const activeVisualScope = isSrsFormatActive
         ? SRS_ACTIVE_VISUAL_SCOPE
         : citationStyle === 'ieee'

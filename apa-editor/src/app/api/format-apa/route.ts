@@ -10,7 +10,7 @@ import type { ZaiModelId, GeminiRestModelId, ZaiEndpointId } from '@/lib/llm/typ
 import { normalizeGeminiRestFallbackModels, DEFAULT_GEMINI_REST_FALLBACK_MODELS } from '@/lib/llm';
 import type { AiProviderId } from '@/lib/llm';
 import { buildGeminiCliOptions } from '@/lib/llm/providers/gemini-cli';
-import { getCitationStyleProfile, normalizeApaPaperType, normalizeCitationStyle, type ApaPaperType, type CitationStyle } from '@/lib/citationStyle';
+import { getCitationStyleProfile, normalizeApaPaperType, type ApaPaperType, type CitationStyle } from '@/lib/citationStyle';
 import { applyIeeeReferenceNumbering } from '@/lib/ieeeReferences';
 import { applyApaReferenceYearSuffixes, normalizeApaLayoutBlocks, validateFormatting } from '@/lib/formatValidation';
 import { normalizeSemanticBlockType } from '@/lib/semanticBlockType';
@@ -374,19 +374,6 @@ function assertStructuredBlockPreservation(original: ApaBlock[], candidate: ApaB
     }
 }
 
-function _actorOutputPassesQuickCheck(blocks: ApaBlock[]): boolean {
-    if (blocks.length < 2) return false;
-    const htmlTagRe = /<\/?(?:div|span|p|br|h[1-6]|ul|ol|li|table|td|tr|th|strong|em|b|i|a)\b[^>]*>/i;
-    if (blocks.some((b) => htmlTagRe.test(b.text))) return false;
-    if (blocks.some((b) => b.type === 'Paragraph' && /(?:^|\s)[Ã¢â‚¬Â¢â€¢]\s+\S.*(?:\s[Ã¢â‚¬Â¢â€¢]\s+\S)/.test(b.text))) return false;
-    if (blocks.some((b) => b.type === 'Paragraph' && /^\s*\|.+\|\s*\n\s*\|[-:\s|]+\|/m.test(b.text))) return false;
-    if (blocks.some((b) => isReferenceSemanticBlock(b) && /^\s*\d+\.\s+/.test(b.text))) return false;
-    const refTexts = blocks
-        .filter(isReferenceSemanticBlock)
-        .map((b) => b.text.trim().toLowerCase().slice(0, 80));
-    if (new Set(refTexts).size < refTexts.length) return false;
-    return true;
-}
 
 export async function POST(req: Request) {
     const requestBody = automaticAccessConfig(await req.json()) as FormatApaRequest;

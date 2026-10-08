@@ -165,23 +165,3 @@ export function calculateGeminiCost(
         currency: 'USD',
     };
 }
-
-/**
- * Formatea un costo en USD de forma legible.
- * Ej: 0.001234 → "$0.001234 USD"
- * Ej: 1.5 → "$1.50 USD"
- * Ej: 0.000000 → "Gratis"
- */
-export function formatCost(cost: number): string {
-    if (cost === 0) return 'Gratis';
-    if (cost < 0.0001) return `$${cost.toFixed(6)} USD`;
-    if (cost < 0.01) return `$${cost.toFixed(4)} USD`;
-    return `$${cost.toFixed(4)} USD`;
-}
-
-/**
- * Formatea una cantidad de tokens con separador de miles.
- */
-export function formatTokens(tokens: number): string {
-    return tokens.toLocaleString('en-US');
-}

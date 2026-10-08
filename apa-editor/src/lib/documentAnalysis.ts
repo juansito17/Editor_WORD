@@ -41,8 +41,6 @@ export interface AnalysisBlockInput {
     type: string;
     text: string;
 }
-
-export const ANALYSIS_SEVERITIES: AnalysisSeverity[] = ['critical', 'warning', 'suggestion'];
 export const ANALYSIS_CATEGORIES: AnalysisCategory[] = ['citas', 'referencias', 'estructura', 'redaccion', 'formato', 'contenido'];
 
 const MAX_BLOCK_CHARS = 1200;

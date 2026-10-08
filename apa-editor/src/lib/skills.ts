@@ -28,11 +28,6 @@ export interface Skill {
 /** Cache de módulo para evitar lecturas repetidas de disco en cada ronda del planner */
 let skillsCache: Skill[] | null = null;
 
-/** Invalida el cache de skills (útil si los archivos .md cambian en desarrollo) */
-export function invalidateSkillsCache(): void {
-    skillsCache = null;
-}
-
 /**
  * Carga de forma síncrona las skills desde src/skills.
  * Usa un cache de módulo para evitar I/O repetido en requests multi-ronda.

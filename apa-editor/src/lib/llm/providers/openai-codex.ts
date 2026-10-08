@@ -732,14 +732,6 @@ export function hasCodexToken(tokenOverride?: string): boolean {
     return Boolean(resolveCodexToken(tokenOverride));
 }
 
-/**
- * Describe el estado del proveedor Codex para logging/debug.
- */
-export function describeCodexProvider(model: OpenAICodexModelId, hasToken: boolean): string {
-    const tokenStatus = hasToken ? 'token disponible' : 'sin token OAuth';
-    return `openai-codex (${model}) @ ${OPENAI_CODEX_BASE_URL} — ${tokenStatus}`;
-}
-
 export const openaiCodexDefinition = {
     id: 'openai-codex' as const,
     label: 'GPT Codex',

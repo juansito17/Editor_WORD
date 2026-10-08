@@ -1,17 +1,4 @@
-export function shouldRetryPlainTextNoEdit(params: {
-    reviewOnly: boolean;
-    hasBlocks: boolean;
-    blocksModifiedByTools: boolean;
-    text: string;
-    loopCount: number;
-    loopLimit: number;
-}): boolean {
-    return !params.reviewOnly
-        && params.hasBlocks
-        && params.text.trim().length > 0
-        && !params.text.includes('---JSON---')
-        && params.loopCount < params.loopLimit - 1;
-}
+
 
 export function foldSeparatorText(text: string): { folded: string; indexMap: number[] } {
     let folded = '';

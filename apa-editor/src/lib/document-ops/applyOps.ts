@@ -1,4 +1,4 @@
-import { info, warn } from '@/lib/logger';
+import { warn } from '@/lib/logger';
 import { isReferenceSemanticBlock as isExplicitReferenceSemanticBlock, isSemanticBlockType } from '@/lib/semanticBlockType';
 import { findBlockIndexById, isBlockId, withFreshBlockId } from '@/lib/blockIds';
 import {
@@ -201,21 +201,6 @@ export function reindexOps(ops: any[]): any[] {
 
 export const isReferenceSemanticBlock = isExplicitReferenceSemanticBlock;
 
-export function findBibliographyStartIndex(blocks: any[]): number {
-    const firstReferenceIndex = blocks.findIndex(isReferenceSemanticBlock);
-    if (firstReferenceIndex === -1) return -1;
-
-    for (let i = firstReferenceIndex - 1; i >= 0; i--) {
-        const block = blocks[i];
-        const text = String(block?.text ?? '').trim();
-        if (block?.type === 'Paragraph' && text.length === 0) continue;
-        if (['Heading1', 'Heading2', 'Heading3'].includes(String(block?.type ?? ''))) return i;
-        break;
-    }
-
-    return firstReferenceIndex;
-}
-
 export function referenceBlockHasLocator(block: any): boolean {
     if (!isReferenceSemanticBlock(block)) return true;
     const text = extractBlockTextForSearch(block);
@@ -374,19 +359,6 @@ export function formatApplyOpResults(results?: ApplyOpResult[], max = 8): string
     });
     const remaining = results.length > max ? `\n... ${results.length - max} resultado(s) mas.` : '';
     return `\n\nRESULTADO ESTRUCTURADO DE OPS:\n${visible.join('\n')}${remaining}`;
-}
-
-export function summarizeApplyOpResults(results?: ApplyOpResult[]): string {
-    if (!Array.isArray(results) || results.length === 0) return '';
-    const counts = results.reduce<Record<ApplyOpStatus, number>>((acc, result) => {
-        acc[result.status] = (acc[result.status] ?? 0) + 1;
-        return acc;
-    }, { applied: 0, skipped: 0, failed: 0 });
-    return [
-        counts.applied ? `${counts.applied} aplicadas` : '',
-        counts.skipped ? `${counts.skipped} omitidas` : '',
-        counts.failed ? `${counts.failed} fallidas` : '',
-    ].filter(Boolean).join(', ');
 }
 
 const ID_ADDRESSED_INDEX_OPS = new Set(['modify', 'delete', 'patch_text', 'update_metadata']);

@@ -226,31 +226,7 @@ function getSupplementalCitationText(block: any): Array<{ path: string; text: st
     });
 }
 
-const PARENTHETICAL_CITATION_RE_LOCAL = /\(([^()]*?(?:s\.f\.|n\.d\.|\d{4}\s*[a-z]?)[^()]*)\)/gi;
 
-export function requiresCitationReview(blocks: any[]): boolean {
-    const { textBlocks, references } = buildCitationContext(blocks);
-    if (textBlocks.length === 0 || references.length === 0) return false;
-    const allText = textBlocks.map(getCitationSearchText).filter(Boolean).join('\n');
-    const matches = [...allText.matchAll(PARENTHETICAL_CITATION_RE_LOCAL)];
-    if (matches.length === 0) return false;
-    const badPatternRe = /\(\s*\d{4}\s*[a-z]?\s*\)|\(\s*,|\s{2,}/;
-    return matches.some(m => badPatternRe.test(m[0]));
-}
-
-export function requiresCitationAudit(blocks: any[]): boolean {
-    const { textBlocks, references } = buildCitationContext(blocks);
-    if (textBlocks.length === 0 || references.length === 0) return false;
-    const allText = textBlocks.map(getCitationSearchText).filter(Boolean).join('\n');
-    return [...allText.matchAll(PARENTHETICAL_CITATION_RE_LOCAL)].length > 0;
-}
-
-function getCitationSearchText(block: CitationTextBlock): string {
-    if (!block.citationPresentation.declared) {
-        return [block.text, ...(block.supplementalText ?? []).map(item => item.text)].filter(Boolean).join('\n');
-    }
-    return block.citationPresentation.citations.map(citation => citation.text).join('\n');
-}
 
 function buildCitationContext(blocks: any[]): { textBlocks: CitationTextBlock[]; references: CitationReferenceBlock[] } {
     const textBlocks = blocks

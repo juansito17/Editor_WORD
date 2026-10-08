@@ -140,7 +140,7 @@ export function getAvailableToolDeclarations(options: {
     sessionId?: string;
     citationStyle?: CitationStyle;
     documentFormat?: DocumentFormat;
-    /** Only the single loop applies document mutations by itself; the legacy loop cannot run this tool. */
+    /** Only the single loop applies document mutations by itself. */
     includeSrsTemplateTool?: boolean;
 }): ToolDeclaration[] {
     const style = normalizeCitationStyle(options.citationStyle);

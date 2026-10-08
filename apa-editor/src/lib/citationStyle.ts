@@ -65,10 +65,3 @@ export function normalizeApaPaperType(value: unknown): ApaPaperType {
 export function getCitationStyleProfile(value: unknown): CitationStyleProfile {
     return CITATION_STYLE_PROFILES[normalizeCitationStyle(value)];
 }
-
-export function getCitationStyleOptions(): Array<{ value: CitationStyle; label: string }> {
-    return Object.values(CITATION_STYLE_PROFILES).map(profile => ({
-        value: profile.value,
-        label: profile.label,
-    }));
-}

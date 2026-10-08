@@ -2,8 +2,6 @@ import { LETTER_PAGE_GEOMETRY, getDocumentFormatProfile, type PageGeometry } fro
 import { resolveDocumentPresentation } from './modelPresentation';
 import { applyPageLayoutOverride, resolvePageLayoutOverride } from './pageLayout';
 import { isReferenceSemanticBlock } from './semanticBlockType';
-
-export const APA_PAGE_CONTENT_HEIGHT = LETTER_PAGE_GEOMETRY.contentHeightPx;
 export const APA_WORDS_PER_BODY_PAGE = LETTER_PAGE_GEOMETRY.wordsPerBodyPage;
 
 function countWords(value: unknown): number {
@@ -135,8 +133,4 @@ export function resolveDocumentPageGeometry(blocks: any[] | null | undefined, do
     if (profile.family === 'srs' || !Array.isArray(blocks) || blocks.length === 0) return profile.page;
     const context = resolveDocumentPresentation(blocks);
     return applyPageLayoutOverride(profile.page, resolvePageLayoutOverride(context.layout, context.word));
-}
-
-export function getDocumentPageGeometry(documentFormat?: unknown): PageGeometry {
-    return getDocumentFormatProfile(documentFormat).page;
 }

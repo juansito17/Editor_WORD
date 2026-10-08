@@ -23,8 +23,6 @@ export const SRS_PALETTE = {
 export function srsWordColor(color: string): string {
     return color.replace(/^#/, '').toUpperCase();
 }
-
-export const SRS_FONT_FAMILY = 'Arial';
 /** Font that carries the ☐/☒ glyphs, which Arial lacks. */
 export const SRS_SYMBOL_FONT_FAMILY = 'Segoe UI Symbol';
 

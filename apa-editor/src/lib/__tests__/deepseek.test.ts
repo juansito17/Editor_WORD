@@ -5,7 +5,6 @@ import {
     DEEPSEEK_MODEL_CATALOG,
     DeepSeekProvider,
 } from '../llm/providers/deepseek';
-import { getDeepSeekAiSdkMigrationPlan } from '../llm/providers/deepseek-ai-sdk';
 
 function sseResponse(events: string[]) {
     const body = new ReadableStream({
@@ -191,13 +190,5 @@ describe('DeepSeekProvider', () => {
         const payload = JSON.parse(fetchMock.mock.calls[0][1].body as string);
         expect(JSON.stringify(payload)).not.toContain('reasoning_content');
         expect(payload.thinking).toEqual({ type: 'disabled' });
-    });
-
-    it('expone un plan de migración AI SDK basado en el mismo catálogo', () => {
-        expect(getDeepSeekAiSdkMigrationPlan()).toMatchObject({
-            packageName: '@ai-sdk/openai-compatible',
-            defaultModel: 'deepseek-flash',
-            reasoningField: 'reasoning_content',
-        });
     });
 });

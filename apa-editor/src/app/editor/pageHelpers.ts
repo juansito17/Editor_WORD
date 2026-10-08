@@ -1,4 +1,4 @@
-import { APA_PAGE_CONTENT_HEIGHT, estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
+import { estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
 import { LETTER_PAGE_GEOMETRY, getDocumentFormatProfile, type PageGeometry } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import {
@@ -16,11 +16,6 @@ import {
   normalizeDeepSeekModelId,
   normalizeGeminiRestFallbackModels,
   normalizeZaiModelId,
-  type CodexModelId,
-  type DeepSeekModelId,
-  type GeminiRestModelId,
-  type WebSearchModelId,
-  type ZaiModelId,
 } from '@/lib/llm/modelCatalog';
 
 export type { CodexModelId, DeepSeekModelId, GeminiRestModelId, WebSearchModelId, ZaiModelId } from '@/lib/llm/modelCatalog';
@@ -140,9 +135,6 @@ export interface CanvasRevision {
   summary: string;
   createdAt: number;
 }
-
-export const PAGE_CONTENT_HEIGHT = APA_PAGE_CONTENT_HEIGHT;
-export const PAGE_CONTENT_WIDTH = 624;
 
 export function inferMemoryCategory(key: string, value: string): string {
   const k = key.toLowerCase();

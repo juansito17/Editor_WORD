@@ -1,4 +1,3 @@
-import { calculateGeminiCost, type GeminiUsageMetadata } from '@/lib/geminiCostCalculator';
 
 export type ChatEditErrorKind =
     | 'rate_limit'
@@ -20,29 +19,6 @@ export function isStreamAbortError(error: unknown): boolean {
         || message.includes('invalid state: writablestream is closed');
 }
 
-export function createSseStreamSender(writer: WritableStreamDefaultWriter<Uint8Array>) {
-    const encoder = new TextEncoder();
-    let streamAborted = false;
-
-    const send = async (data: object) => {
-        if (streamAborted) return;
-        try {
-            await writer.write(encoder.encode(sse(data)));
-        } catch (error) {
-            if (isStreamAbortError(error)) {
-                streamAborted = true;
-                throw error;
-            }
-            throw error;
-        }
-    };
-
-    return {
-        send,
-        isAborted: () => streamAborted,
-    };
-}
-
 export function attachElapsedTimeToCostInfo(data: object, startedAtMs: number, nowMs = Date.now()): object {
     if (!data || typeof data !== 'object' || !('cost_info' in data)) return data;
     const costInfo = (data as { cost_info?: unknown }).cost_info;
@@ -55,52 +31,6 @@ export function attachElapsedTimeToCostInfo(data: object, startedAtMs: number, n
             durationMs: Math.max(0, nowMs - startedAtMs),
         },
     };
-}
-
-export async function sendGeminiCostInfo(params: {
-    capturedUsageInfo: { model: string; usage: GeminiUsageMetadata } | null;
-    send: (data: object) => Promise<void>;
-    info: (message: string) => void;
-}): Promise<void> {
-    if (!params.capturedUsageInfo) return;
-
-    const costBreakdown = calculateGeminiCost(params.capturedUsageInfo.model, params.capturedUsageInfo.usage);
-    if (!costBreakdown) return;
-
-    params.info(`[cost] ${costBreakdown.model}: ${costBreakdown.inputTokens} in + ${costBreakdown.outputTokens} out = ${costBreakdown.totalCost} ${costBreakdown.currency}`);
-    await params.send({
-        cost_info: {
-            model: costBreakdown.model,
-            inputTokens: costBreakdown.inputTokens,
-            outputTokens: costBreakdown.outputTokens,
-            cacheHitTokens: costBreakdown.cacheHitTokens,
-            billableInputTokens: costBreakdown.billableInputTokens,
-            inputCost: costBreakdown.inputCost,
-            outputCost: costBreakdown.outputCost,
-            totalCost: costBreakdown.totalCost,
-            currency: costBreakdown.currency,
-        },
-    });
-}
-
-export function buildCommentResolutionContext(
-    solving: { id: string; text: string; blockIndices: number[]; selection: string } | undefined,
-    related: { id: string; text: string; blockIndices: number[] }[],
-): string {
-    if (!solving) return '';
-    const lines: string[] = [
-        '\n\nCONTEXTO DE RESOLUCION DE COMENTARIOS:',
-        `Comentario principal (id: "${solving.id}"): "${solving.text}"`,
-        `Fragmento: "${String(solving.selection).slice(0, 200)}"`,
-    ];
-    if (related?.length > 0) {
-        lines.push('\nComentarios relacionados pendientes (evalua si tu cambio los resuelve tambien):');
-        for (const comment of related.slice(0, 5)) {
-            lines.push(`  - id:"${comment.id}" | "${comment.text}" | bloques:[${comment.blockIndices.join(',')}]`);
-        }
-    }
-    lines.push('\nSi resuelves algun comentario relacionado, incluye sus IDs en resolved_comment_ids del JSON.');
-    return lines.join('\n');
 }
 
 export function classifyError(err: any): ChatEditErrorKind {

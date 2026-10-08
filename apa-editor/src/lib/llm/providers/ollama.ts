@@ -11,17 +11,13 @@
 
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
-import { log, warn } from '../../logger';
+import { log } from '../../logger';
 import { buildCompatibleMessages, normalizeFunctionTools } from '../toolPayloads';
 
 // ── Constantes ────────────────────────────────────────────────────────────────
 
 export const OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434';
 export const OLLAMA_DEFAULT_MODEL = 'llama3.3';
-// Fallback num_ctx sólo para modelos locales que no declaran su propia ventana.
-// Los modelos cloud o con ventana propia no deben usar este valor.
-export const OLLAMA_LOCAL_CONTEXT_WINDOW = 256000;
-export const OLLAMA_DEFAULT_MAX_TOKENS = 8192;
 
 // ── Tipos internos de Ollama ───────────────────────────────────────────────────
 

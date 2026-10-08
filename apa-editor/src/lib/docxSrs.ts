@@ -49,7 +49,6 @@ const RULE = srsWordColor(SRS_PALETTE.rule);
 const COVER_GRAY = srsWordColor(SRS_PALETTE.coverGray);
 
 const NO_BORDER = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' } as const;
-const NO_BORDERS = { top: NO_BORDER, bottom: NO_BORDER, left: NO_BORDER, right: NO_BORDER } as const;
 
 export function buildSrsStyles(profile: DocxFormatProfile): IStylesOptions {
     const { font, bodyRunSize, bodySpacing } = profile;

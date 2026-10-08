@@ -503,30 +503,6 @@ export function parseReferenceText(text: string): ReferenceMetadata {
 }
 
 /**
- * Parsea texto con marcadores markdown inline (*italic*, **bold**) y devuelve TextRuns.
- * Usado para ecuaciones donde las variables deben ir en cursiva y vectores en negrita.
- */
-function _parseMarkdownRuns(
-    text: string,
-    baseProps: { font: string; size: number; color?: string }
-): TextRun[] {
-    const runs: TextRun[] = [];
-    // Regex: captura **bold**, *italic*, o texto literal
-    const regex = /\*\*([^*]+)\*\*|\*([^*]+)\*|([^*]+)/g;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
-        if (match[1] !== undefined) {
-            runs.push(new TextRun({ text: match[1], ...baseProps, bold: true }));
-        } else if (match[2] !== undefined) {
-            runs.push(new TextRun({ text: match[2], ...baseProps, italics: true }));
-        } else if (match[3] !== undefined) {
-            runs.push(new TextRun({ text: match[3], ...baseProps }));
-        }
-    }
-    return runs;
-}
-
-/**
  * Convierte el texto de un bloque en un array de TextRun / SimpleField.
  * Detecta citas APA en paréntesis — ej. (García, 2023) — y las convierte en
  * campos CITATION de Word que el gestor de fuentes puede reconocer.
@@ -630,205 +606,7 @@ function parseCitationRuns(
         citationLcid,
         literal => [new TextRun({ text: literal, ...runProps })],
     );
-    // Arrays cannot have a negative length.  Keeping this as a runtime guard
-    // lets TypeScript continue checking the quarantined legacy code below.
-    if (explicitRuns.length >= 0) return explicitRuns;
-
-    /* istanbul ignore next -- legacy parser retained temporarily below this
-       hard boundary for source-history readability; it is unreachable. */
-
-    // APA 7 une el sufijo de año a la fecha (2026a). Normalizar aquí también
-    // protege exportaciones directas que no pasaron por normalizeBlocksSpacing.
-    text = text.replace(/\b(\d{4})\s+([a-z])\b/gi, '$1$2');
-
-    interface CiteMatch { start: number; end: number; fullText: string; instr: string; isNarrative?: boolean; authorText?: string; yearText?: string; }
-
-    function getAuthorCueCandidates(authorCue: string): string[] {
-        const normalized = normalizeCitationKey(authorCue);
-        const candidates = new Set<string>();
-        const words = normalized.split(' ').filter(Boolean);
-
-        if (normalized) candidates.add(normalized);
-
-        // Fallback: primary author surname (first word)
-        if (words.length > 0) {
-            candidates.add(words[0]);
-            candidates.add(`${words[0]} et al`);
-        }
-
-        for (let start = 1; start < words.length; start++) {
-            candidates.add(words.slice(start).join(' '));
-        }
-
-        // Fallback: if the cue ends with "et al", also try the bare surname without it.
-        // This handles cases where the reference metadata has fewer authors than expected
-        // (e.g. only 2 authors stored) so the "et al." alias was never added to tagMap.
-        if (/\bet\s+al\b/.test(normalized)) {
-            const withoutEtAl = normalized.replace(/\s+et\s+al\s*$/, '').trim();
-            if (withoutEtAl) candidates.add(withoutEtAl);
-        }
-
-        return [...candidates].filter(Boolean);
-    }
-
-    function resolveCitationTags(authorCue: string, years: string[]): string[] {
-        const resolvedTags: string[] = [];
-        const authorCandidates = getAuthorCueCandidates(authorCue);
-
-        for (const year of years) {
-            // Normalize year to match tagMap keys (e.g. 's.f.-a' → 'sfa', 'n.d.-b' → 'ndb', '2023' → '2023')
-            const normYear = year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
-            let found = false;
-
-            for (const candidate of authorCandidates) {
-                const withYear = tagMap.get(`${candidate}_${normYear}`) ?? tagMap.get(`${candidate}_${year}`);
-                if (withYear) {
-                    if (!resolvedTags.includes(withYear)) resolvedTags.push(withYear);
-                    found = true;
-                    break;
-                }
-
-                const withoutYear = tagMap.get(candidate);
-                if (withoutYear) {
-                    if (!resolvedTags.includes(withoutYear)) resolvedTags.push(withoutYear);
-                    found = true;
-                    break;
-                }
-            }
-
-            if (!found) {
-                // Prefix-match fallback for corporate/institutional names and compound surnames:
-                // "Bedoya et al." → tries "bedoya" against "bedoya giraldo_2024" (compound surname)
-                // "Cámara de Comercio" → tries against "camara de comercio de bogota_2024"
-                const normalizedCue = normalizeCitationKey(authorCue);
-                if (normalizedCue.length >= 4) {
-                    const cueVariants = [normalizedCue];
-                    if (/\bet\s+al\b/.test(normalizedCue)) {
-                        const bare = normalizedCue.replace(/\s+et\s+al\s*$/, '').trim();
-                        if (bare.length >= 3) cueVariants.push(bare);
-                    }
-                    const yearSuffix = normYear ? `_${normYear}` : '';
-                    for (const cueVar of cueVariants) {
-                        for (const [key, tag] of tagMap.entries()) {
-                            if (yearSuffix && !key.endsWith(yearSuffix)) continue;
-                            const keyName = yearSuffix ? key.slice(0, -yearSuffix.length) : key;
-                            if (keyName.startsWith(cueVar + ' ') || cueVar.startsWith(keyName + ' ')) {
-                                if (!resolvedTags.includes(tag)) resolvedTags.push(tag);
-                                found = true;
-                                break;
-                            }
-                        }
-                        if (found) break;
-                    }
-                }
-            }
-        }
-
-        return resolvedTags;
-    }
-
-
-    // Construye la instrucción CITATION para uno o varios autores separados por ";"
-    function buildInstr(inner: string): string | null {
-        const parts = inner.split(';').map(s => s.trim());
-        const tags: string[] = [];
-        for (const part of parts) {
-            const yearM = part.match(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?=[\s,);:\.\]>]|$)/i);
-            const year = yearM?.[1] ?? '';
-            const authorCue = (year ? part.slice(0, part.lastIndexOf(year)) : part).replace(/,?\s*$/, '').trim();
-            const rTags = resolveCitationTags(authorCue, year ? [year] : []);
-            for (const t of rTags) {
-                if (!tags.includes(t)) tags.push(t);
-            }
-        }
-        if (tags.length === 0) return null;
-        const lcidSwitch = citationLcid ? ` \\l ${citationLcid}` : '';
-        return ` CITATION ${tags[0]}${lcidSwitch} ${tags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ';
-    }
-
-    const allMatches: CiteMatch[] = [];
-
-    // Patrón 1 — Cita parentética: (García, 2023) / (García & López, 2023) / (García, 2023; López, 2021)
-    // Permite siglas entre paréntesis dentro del nombre: (American Society of Hematology (ASH), 2018)
-    const PAREN_RE = /\((["“”]?[A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?:[,;][^)]+)?)\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = PAREN_RE.exec(text)) !== null) {
-        const instr = buildInstr(m[1]);
-        if (instr) allMatches.push({ start: m.index, end: m.index + m[0].length, fullText: m[0], instr });
-    }
-
-    // Patrón 2 — cita narrativa.  El runtime no excluye términos por idioma;
-    // las decisiones semánticas de cita pertenecen al JSON/modelo.
-    // Word pattern: uppercase-start OR camelCase (eCommerce, iPhone) OR connector words. Added / for institutional names.
-    const NARR_RE = /(["“”]?(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.)+(?:(?:\s+|\s+-\s+)(?:[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|[a-záúñ][A-Za-zÁ-ÚÑá-úñ’’./-]*[A-ZÁ-ÚÑ][A-Za-zÁ-ÚÑá-úñ’’./-]*|de|del|de la|de las|de los|van|von|da|do|dos|la|las|los|y|&|et al\.))*["“”]?)\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)[^)]*\))/g;
-    while ((m = NARR_RE.exec(text)) !== null) {
-        if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
-
-        // Extraer todos los años posibles de los paréntesis para soporte multi-referencia narrativo
-        const yearsMatches = m[2].matchAll(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?=[\s,);:\.\]>]|$)/gi);
-        const years = Array.from(yearsMatches).map(ym => ym[1]);
-        if (years.length === 0) continue;
-
-        const resolvedTags = resolveCitationTags(m[1], years);
-        if (resolvedTags.length > 0) {
-            allMatches.push({
-                start: m.index,
-                end: m.index + m[0].length,
-                fullText: m[0],
-                // Generar instrucción multi-fuente si hay varios tags
-                instr: ` CITATION ${resolvedTags[0]}${citationLcid ? ` \\l ${citationLcid}` : ''} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
-                isNarrative: true,
-                authorText: m[1],
-                yearText: m[2],
-            });
-        }
-    }
-
-    // Patrón 3 — Cita narrativa con sigla entre corchetes: "Nombre Largo [SIGLA] (año)"
-    // Cubre casos como "Comisión Económica para América Latina y el Caribe [CEPAL] (s.f.)"
-    const BRACKET_NARR_RE = /([A-ZÁ-ÚÑa-zá-úñ][^[\]().]{2,120}\[[A-ZÁÉÍÓÜÑA-Z]{1,15}\])\s+(\((?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)[^)]*\))/g;
-    while ((m = BRACKET_NARR_RE.exec(text)) !== null) {
-        if (allMatches.some(mx => m!.index < mx.end && m!.index + m![0].length > mx.start)) continue;
-        
-        const yearsMatches = m[2].matchAll(/(?<=^|[\s([<,;])([sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?=[\s,);:\.\]>]|$)/gi);
-        const years = Array.from(yearsMatches).map(ym => ym[1]);
-        if (years.length === 0) continue;
-
-        const resolvedTags = resolveCitationTags(m[1], years);
-        if (resolvedTags.length > 0) {
-            allMatches.push({
-                start: m.index,
-                end: m.index + m[0].length,
-                fullText: m[0],
-                instr: ` CITATION ${resolvedTags[0]}${citationLcid ? ` \\l ${citationLcid}` : ''} \\n ${resolvedTags.slice(1).map(t => `\\m ${t} `).join('')}`.trimEnd() + ' ',
-                isNarrative: true,
-                authorText: m[1],
-                yearText: m[2],
-            });
-        }
-    }
-
-    allMatches.sort((a, b) => a.start - b.start);
-
-    const runs: (TextRun | SimpleField)[] = [];
-    let last = 0;
-    for (const cm of allMatches) {
-        if (cm.start < last) continue; // solapamiento, saltar
-        if (cm.start > last) runs.push(new TextRun({ text: text.slice(last, cm.start), ...runProps }));
-        if (cm.isNarrative) {
-            // Extraer el autor en un TextRun normal y delegar solo el año al campo interactivo
-            // gracias al switch \n añadido en cm.instr que suprime el autor
-            runs.push(new TextRun({ text: cm.authorText + ' ', ...runProps }));
-            runs.push(new SimpleField(cm.instr, cm.yearText!));
-            runs.push(new TextRun({ text: cm.fullText, ...runProps, vanish: true }));
-        } else {
-            runs.push(new SimpleField(cm.instr, cm.fullText));
-        }
-        last = cm.end;
-    }
-    if (last < text.length) runs.push(new TextRun({ text: text.slice(last), ...runProps }));
-
-    return runs.length > 0 ? runs : [new TextRun({ text, ...runProps })];
+    return explicitRuns;
 }
 
 /**
@@ -902,35 +680,7 @@ function parseMarkdownAndCitationRuns(
         citationLcid,
         literal => parseMarkdownLiteralRuns(literal, baseRunProps),
     );
-    if (explicitRuns.length >= 0) return explicitRuns;
-
-    /* istanbul ignore next -- unreachable legacy inference; see the explicit
-       contract boundary above. */
-
-    const result: (TextRun | SimpleField)[] = [];
-    const regex = /\*\*([^*]+)\*\*|\*([^*\n]+)\*|\^([^^]+)\^/g;
-    let last = 0;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
-        if (match.index > last) {
-            result.push(...parseCitationRuns(text.slice(last, match.index), tagMap, baseRunProps, citationLcid));
-        }
-        if (match[1] !== undefined) {
-            // **bold**
-            result.push(...parseCitationRuns(match[1], tagMap, { ...baseRunProps, bold: true }, citationLcid));
-        } else if (match[2] !== undefined) {
-            // *italic*
-            result.push(...parseCitationRuns(match[2], tagMap, { ...baseRunProps, italics: true }, citationLcid));
-        } else if (match[3] !== undefined) {
-            // ^superscript^
-            result.push(new TextRun({ text: match[3], ...baseRunProps, superScript: true }));
-        }
-        last = match.index + match[0].length;
-    }
-    if (last < text.length) {
-        result.push(...parseCitationRuns(text.slice(last), tagMap, baseRunProps, citationLcid));
-    }
-    return result.length > 0 ? result : [new TextRun({ text, ...baseRunProps })];
+    return explicitRuns;
 }
 
 const LIST_LEVEL_FORMATS: Record<ListStyle, (typeof LevelFormat)[keyof typeof LevelFormat]> = {
@@ -2406,9 +2156,6 @@ export async function generateDocxBuffer(
 
                 const isReference = isReferenceSemanticBlock(effectiveBlock);
                 const isModelDefinedBlock = !BUILT_IN_DOCX_BLOCK_TYPES.has(effectiveBlock.type) && !isReference;
-                const referenceMeta: ReferenceMetadata | null = isReference
-                    ? resolveReferenceMetadata(effectiveBlock)
-                    : null;
                 const originalReferenceText = isReference
                     ? resolveReferencePresentationText(effectiveBlock)
                     : '';

@@ -22,7 +22,6 @@ function generateId(): string {
   });
 }
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
-import { flushSync } from 'react-dom';
 import 'katex/dist/katex.min.css';
 import { FileText, CheckCircle, FolderPlus, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu } from 'lucide-react';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
@@ -34,7 +33,7 @@ import { AssistantSidebar } from './editor/AssistantSidebar';
 import { MediaPanel } from './editor/MediaPanel';
 import { readOfficialConfig, readSearchConfig, uploadMediaFile } from '@/lib/media/clientConfig';
 import { normalizeSearchEngine, type SearchEngine } from '@/lib/media/searchEngine';
-import type { MediaAttachment, MediaJob } from '@/lib/media/types';
+import type { MediaAttachment } from '@/lib/media/types';
 import { isSidebarMenuClick, resolveSessionLastMessageAt, SessionJobBadge, type SidebarFolder } from './editor/EditorSidebarHistory';
 import { SidebarHistoryTree } from './editor/EditorSidebarFolders';
 import { SidebarNavButton } from './editor/SidebarNavButton';
@@ -53,7 +52,6 @@ import {
   DEFAULT_APA_PAPER_TYPE,
   getCitationStyleProfile,
   normalizeApaPaperType,
-  normalizeCitationStyle,
   type ApaPaperType,
   type CitationStyle,
 } from '@/lib/citationStyle';
@@ -85,7 +83,6 @@ import {
   DEFAULT_GEMINI_REST_FALLBACK_MODELS,
   DEFAULT_WEB_SEARCH_PRIMARY_MODEL,
   GEMINI_CLI_MODEL_OPTIONS,
-  GEMINI_REST_MODEL_OPTIONS,
   WEB_SEARCH_MODEL_OPTIONS,
   isWebSearchCompatibleModel,
   normalizeDeepSeekModelId,
@@ -713,11 +710,11 @@ export default function Home() {
       ? stored
       : DEFAULT_CODEX_TEXT_VERBOSITY;
   });
-  const [codexNativeWebSearchEnabled, setCodexNativeWebSearchEnabled] = useState<boolean>(() => {
+  const [codexNativeWebSearchEnabled] = useState<boolean>(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-native-web-search') === 'true';
     return false;
   });
-  const [codexManagedWebSearchEnabled, setCodexManagedWebSearchEnabled] = useState<boolean>(() => {
+  const [codexManagedWebSearchEnabled] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       const native = localStorage.getItem('apa-codex-native-web-search') === 'true';
       if (native) return false;
@@ -725,16 +722,16 @@ export default function Home() {
     }
     return true;
   });
-  const [codexNativeWebSearchMode, setCodexNativeWebSearchMode] = useState<CodexNativeWebSearchMode>(() => {
+  const [codexNativeWebSearchMode] = useState<CodexNativeWebSearchMode>(() => {
     if (typeof window === 'undefined') return 'cached';
     return localStorage.getItem('apa-codex-native-web-search-mode') === 'live' ? 'live' : 'cached';
   });
-  const [codexNativeWebSearchContextSize, setCodexNativeWebSearchContextSize] = useState<CodexNativeWebSearchContextSize>(() => {
+  const [codexNativeWebSearchContextSize] = useState<CodexNativeWebSearchContextSize>(() => {
     if (typeof window === 'undefined') return 'medium';
     const stored = localStorage.getItem('apa-codex-native-web-search-context-size');
     return stored === 'low' || stored === 'medium' || stored === 'high' ? stored : 'medium';
   });
-  const [codexNativeWebSearchAllowedDomainsInput, setCodexNativeWebSearchAllowedDomainsInput] = useState(() => {
+  const [codexNativeWebSearchAllowedDomainsInput] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-codex-native-web-search-domains') ?? '';
     return '';
   });
@@ -750,11 +747,11 @@ export default function Home() {
       setGithubCopilotReasoningEffort(normalized);
     }
   }, [githubCopilotModel, githubCopilotReasoningEffort]);
-  const [cliUseApiForWebTools, setCliUseApiForWebTools] = useState(() => {
+  const [cliUseApiForWebTools] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-use-api-tools') === 'true';
     return false;
   });
-  const [cliFallbackToApiEnabled, setCliFallbackToApiEnabled] = useState(() => {
+  const [cliFallbackToApiEnabled] = useState(() => {
     if (typeof window !== 'undefined') return localStorage.getItem('apa-cli-fallback-to-api') === 'true';
     return false;
   });
@@ -826,14 +823,14 @@ export default function Home() {
     if (typeof window === 'undefined') return 'auto';
     return normalizeSearchEngine(localStorage.getItem('apa-web-search-backend'));
   });
-  const [webSearchPrimaryModel, setWebSearchPrimaryModel] = useState<WebSearchModelId>(() => {
+  const [webSearchPrimaryModel] = useState<WebSearchModelId>(() => {
     if (typeof window === 'undefined') return DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
     const stored = localStorage.getItem('apa-web-search-primary-model');
     return WEB_SEARCH_MODEL_OPTIONS.includes(stored as WebSearchModelId)
       ? stored as WebSearchModelId
       : DEFAULT_WEB_SEARCH_PRIMARY_MODEL;
   });
-  const [zaiWebSearchBackend, setZaiWebSearchBackend] = useState<ZaiWebSearchBackend>(() => {
+  const [zaiWebSearchBackend] = useState<ZaiWebSearchBackend>(() => {
     if (typeof window === 'undefined') return DEFAULT_ZAI_WEB_SEARCH_BACKEND;
     return localStorage.getItem('apa-zai-web-search-backend') === 'gemini' ? 'gemini' : DEFAULT_ZAI_WEB_SEARCH_BACKEND;
   });
@@ -1073,16 +1070,6 @@ export default function Home() {
     setTimeout(() => { setApiKeySaved(false); setIsSettingsOpen(false); }, 800);
   };
 
-  const toggleGeminiCliFallbackModel = (model: GeminiRestModelId) => {
-    setGeminiCliFallbackModels(prev => {
-      const hasModel = prev.includes(model);
-      if (hasModel) {
-        if (prev.length === 1) return prev;
-        return prev.filter(item => item !== model);
-      }
-      return [...prev, model];
-    });
-  };
 
   const setGeminiCliPrimaryModel = (model: GeminiRestModelId) => {
     setGeminiCliFallbackModels(prev => {
@@ -4087,16 +4074,10 @@ ${baseMsg}` : ''}`
         setClaudeCodeModel={setClaudeCodeModel}
         claudeEffortLevel={claudeEffortLevel}
         setClaudeEffortLevel={setClaudeEffortLevel}
-        cliUseApiForWebTools={cliUseApiForWebTools}
-        setCliUseApiForWebTools={setCliUseApiForWebTools}
-        cliFallbackToApiEnabled={cliFallbackToApiEnabled}
-        setCliFallbackToApiEnabled={setCliFallbackToApiEnabled}
         zaiModel={zaiModel}
         setZaiModel={setZaiModel}
         zaiApiKeyInput={zaiApiKeyInput}
         setZaiApiKeyInput={setZaiApiKeyInput}
-        zaiWebSearchBackend={zaiWebSearchBackend}
-        setZaiWebSearchBackend={setZaiWebSearchBackend}
         deepseekModel={deepseekModel}
         setDeepseekModel={setDeepseekModel}
         deepseekApiKeyInput={deepseekApiKeyInput}
@@ -4113,28 +4094,14 @@ ${baseMsg}` : ''}`
         setCodexTextVerbosity={setCodexTextVerbosity}
         codexTokenInput={codexTokenInput}
         setCodexTokenInput={setCodexTokenInput}
-        codexManagedWebSearchEnabled={codexManagedWebSearchEnabled}
-        setCodexManagedWebSearchEnabled={setCodexManagedWebSearchEnabled}
-        codexNativeWebSearchEnabled={codexNativeWebSearchEnabled}
-        setCodexNativeWebSearchEnabled={setCodexNativeWebSearchEnabled}
-        codexNativeWebSearchMode={codexNativeWebSearchMode}
-        setCodexNativeWebSearchMode={setCodexNativeWebSearchMode}
-        codexNativeWebSearchContextSize={codexNativeWebSearchContextSize}
-        setCodexNativeWebSearchContextSize={setCodexNativeWebSearchContextSize}
-        codexNativeWebSearchAllowedDomainsInput={codexNativeWebSearchAllowedDomainsInput}
-        setCodexNativeWebSearchAllowedDomainsInput={setCodexNativeWebSearchAllowedDomainsInput}
         apiKeyInput={apiKeyInput}
         setApiKeyInput={setApiKeyInput}
         webSearchBackend={webSearchBackend}
         setWebSearchBackend={setWebSearchBackend}
-        webSearchPrimaryModel={webSearchPrimaryModel}
-        setWebSearchPrimaryModel={setWebSearchPrimaryModel}
         getGeminiApiPrimaryModel={getGeminiApiPrimaryModel}
         setGeminiApiPrimaryModel={setGeminiApiPrimaryModel}
         getGeminiCliPrimaryModel={getGeminiCliPrimaryModel}
         setGeminiCliPrimaryModel={setGeminiCliPrimaryModel}
-        geminiCliFallbackModels={geminiCliFallbackModels}
-        toggleGeminiCliFallbackModel={toggleGeminiCliFallbackModel}
         streamingEnabled={streamingEnabled}
         setStreamingEnabled={setStreamingEnabled}
         autoStructureApplyComments={autoStructureApplyComments}

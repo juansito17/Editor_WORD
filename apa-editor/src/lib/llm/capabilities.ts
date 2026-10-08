@@ -133,7 +133,3 @@ export function getModelCapabilities(provider: string, model = '', endpoint = ''
 export function getProviderCapabilities(provider: string | undefined): ProviderCapabilities {
     return provider ? PROVIDER_CAPABILITIES[provider] ?? DEFAULT_CAPABILITIES : DEFAULT_CAPABILITIES;
 }
-
-export function getProviderToolMode(provider: string | undefined): ProviderToolMode {
-    return getProviderCapabilities(provider).toolMode;
-}

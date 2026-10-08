@@ -151,7 +151,3 @@ export function buildDecimalCommaFlexibleRegex(search: string, flags = 'gi'): Re
         return null;
     }
 }
-
-export function normalizeAllSpacing(text: string): string {
-    return normalizeDecimalCommaSpacing(normalizeSpacing(text));
-}

@@ -10,21 +10,15 @@ import { OLLAMA_DEFAULT_BASE_URL, OLLAMA_DEFAULT_MODEL, OLLAMA_SUGGESTED_MODELS 
 import {
   buildOllamaModelOptions,
   CODEX_MODEL_OPTIONS,
-  DEFAULT_ZAI_WEB_SEARCH_BACKEND,
   DEEPSEEK_MODEL_OPTIONS,
   GEMINI_CLI_MODEL_OPTIONS,
   GEMINI_REST_MODEL_OPTIONS,
-  WEB_SEARCH_MODEL_OPTIONS,
   ZAI_MODEL_OPTIONS,
-  type CodexNativeWebSearchContextSize,
-  type CodexNativeWebSearchMode,
   type CodexReasoningEffort,
   type CodexTextVerbosity,
   type DeepSeekModelId,
   type GeminiRestModelId,
-  type WebSearchModelId,
   type ZaiModelId,
-  type ZaiWebSearchBackend,
 } from './pageHelpers';
 import {
   CLAUDE_CODE_MODEL_OPTIONS,
@@ -89,18 +83,12 @@ interface SettingsModalProps {
   setClaudeCodeModel: React.Dispatch<React.SetStateAction<ClaudeCodeModelId>>;
   claudeEffortLevel: 'low' | 'normal' | 'high';
   setClaudeEffortLevel: React.Dispatch<React.SetStateAction<'low' | 'normal' | 'high'>>;
-  cliUseApiForWebTools: boolean;
-  setCliUseApiForWebTools: BoolSetter;
-  cliFallbackToApiEnabled: boolean;
-  setCliFallbackToApiEnabled: BoolSetter;
   zaiModel: ZaiModelId;
   setZaiModel: React.Dispatch<React.SetStateAction<ZaiModelId>>;
   zaiApiKeyInput: string;
   setZaiApiKeyInput: StringSetter;
-  zaiWebSearchBackend: ZaiWebSearchBackend;
   webSearchBackend: SearchEngine;
   setWebSearchBackend: React.Dispatch<React.SetStateAction<SearchEngine>>;
-  setZaiWebSearchBackend: React.Dispatch<React.SetStateAction<ZaiWebSearchBackend>>;
   deepseekModel: DeepSeekModelId;
   setDeepseekModel: React.Dispatch<React.SetStateAction<DeepSeekModelId>>;
   deepseekApiKeyInput: string;
@@ -117,26 +105,12 @@ interface SettingsModalProps {
   setCodexTextVerbosity: React.Dispatch<React.SetStateAction<CodexTextVerbosity>>;
   codexTokenInput: string;
   setCodexTokenInput: StringSetter;
-  codexManagedWebSearchEnabled: boolean;
-  setCodexManagedWebSearchEnabled: BoolSetter;
-  codexNativeWebSearchEnabled: boolean;
-  setCodexNativeWebSearchEnabled: BoolSetter;
-  codexNativeWebSearchMode: CodexNativeWebSearchMode;
-  setCodexNativeWebSearchMode: React.Dispatch<React.SetStateAction<CodexNativeWebSearchMode>>;
-  codexNativeWebSearchContextSize: CodexNativeWebSearchContextSize;
-  setCodexNativeWebSearchContextSize: React.Dispatch<React.SetStateAction<CodexNativeWebSearchContextSize>>;
-  codexNativeWebSearchAllowedDomainsInput: string;
-  setCodexNativeWebSearchAllowedDomainsInput: StringSetter;
   apiKeyInput: string;
   setApiKeyInput: StringSetter;
-  webSearchPrimaryModel: WebSearchModelId;
-  setWebSearchPrimaryModel: React.Dispatch<React.SetStateAction<WebSearchModelId>>;
   getGeminiApiPrimaryModel: () => GeminiRestModelId;
   setGeminiApiPrimaryModel: (model: GeminiRestModelId) => void;
   getGeminiCliPrimaryModel: () => GeminiRestModelId;
   setGeminiCliPrimaryModel: (model: GeminiRestModelId) => void;
-  geminiCliFallbackModels: GeminiRestModelId[];
-  toggleGeminiCliFallbackModel: (model: GeminiRestModelId) => void;
   streamingEnabled: boolean;
   setStreamingEnabled: BoolSetter;
   autoStructureApplyComments: boolean;
@@ -222,16 +196,10 @@ export function SettingsModal(props: SettingsModalProps) {
     setClaudeCodeModel,
     claudeEffortLevel,
     setClaudeEffortLevel,
-    cliUseApiForWebTools,
-    setCliUseApiForWebTools,
-    cliFallbackToApiEnabled,
-    setCliFallbackToApiEnabled,
     zaiModel,
     setZaiModel,
     zaiApiKeyInput,
     setZaiApiKeyInput,
-    zaiWebSearchBackend,
-    setZaiWebSearchBackend,
     webSearchBackend,
     setWebSearchBackend,
     deepseekModel,
@@ -250,26 +218,12 @@ export function SettingsModal(props: SettingsModalProps) {
     setCodexTextVerbosity,
     codexTokenInput,
     setCodexTokenInput,
-    codexManagedWebSearchEnabled,
-    setCodexManagedWebSearchEnabled,
-    codexNativeWebSearchEnabled,
-    setCodexNativeWebSearchEnabled,
-    codexNativeWebSearchMode,
-    setCodexNativeWebSearchMode,
-    codexNativeWebSearchContextSize,
-    setCodexNativeWebSearchContextSize,
-    codexNativeWebSearchAllowedDomainsInput,
-    setCodexNativeWebSearchAllowedDomainsInput,
     apiKeyInput,
     setApiKeyInput,
-    webSearchPrimaryModel,
-    setWebSearchPrimaryModel,
     getGeminiApiPrimaryModel,
     setGeminiApiPrimaryModel,
     getGeminiCliPrimaryModel,
     setGeminiCliPrimaryModel,
-    geminiCliFallbackModels,
-    toggleGeminiCliFallbackModel,
     streamingEnabled,
     setStreamingEnabled,
     autoStructureApplyComments,

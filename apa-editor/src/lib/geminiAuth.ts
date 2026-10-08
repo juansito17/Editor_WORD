@@ -43,13 +43,6 @@ export function collectGeminiApiKeys(
     return ordered;
 }
 
-export function resolveGeminiApiKey(
-    explicitApiKey?: string,
-    env: NodeJS.ProcessEnv = process.env,
-): string | undefined {
-    return collectGeminiApiKeys(explicitApiKey, env)[0];
-}
-
 export function hasGeminiApiKey(
     explicitApiKey?: string,
     env: NodeJS.ProcessEnv = process.env,

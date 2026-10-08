@@ -68,35 +68,3 @@ export function addStep(
     chain.currentPhase = step.phase;
     return newStep;
 }
-
-/** Actualiza el outcome de un paso ya existente (in-place) */
-export function finalizeStep(
-    chain: ThinkingChain,
-    stepIndex: number,
-    outcome: StepOutcome
-): ReasoningStep | undefined {
-    const step = chain.steps.find(s => s.stepIndex === stepIndex);
-    if (step) step.outcome = outcome;
-    return step;
-}
-
-/** Construye el payload task_plan para emitir antes del bucle */
-export function buildTaskPlanPayload(
-    taskType: string,
-    steps: string[],
-    estimatedLoops: number,
-    selectedSkills: string[]
-): TaskPlan {
-    return { taskType, steps, estimatedLoops, selectedSkills };
-}
-
-/** Icono de fase para logging/UI */
-export const PHASE_ICONS: Record<ReasoningPhase, string> = {
-    plan: '⚙',
-    skill_route: '⚡',
-    execute: '▶',
-    verify: '✓',
-    reflect: '💭',
-    thought: 'thinking',
-    message: '…',
-};

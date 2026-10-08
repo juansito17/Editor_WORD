@@ -138,8 +138,3 @@ export async function discoverCodexModels(options?: {
     }
 }
 
-export function isKnownCodexModel(model: string, models: CodexModelInfo[] = STATIC_CODEX_MODELS): boolean {
-    const normalized = normalizeCodexModelId(model);
-    return models.some(item => item.id === normalized);
-}
-

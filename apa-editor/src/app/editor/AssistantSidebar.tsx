@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import Image from 'next/image';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -42,7 +42,6 @@ import { ChatInputArea, type ChatInputAreaHandle } from './ChatInputArea';
 import { AgentActivityCard, hasAgentActivity } from './AgentActivityCard';
 import { useCodexAccountModels } from './useCodexAccountModels';
 import {
-  repairVisibleText,
   type ChatImageAttachment,
   type ChatMessage,
 } from './chatSidebarShared';

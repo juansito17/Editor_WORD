@@ -153,7 +153,3 @@ export function parseInlineMarks(text: string): InlineSegment[] {
 export function stripInlineMarks(text: string): string {
     return parseInlineMarks(text).map(segment => segment.text).join('');
 }
-
-export function hasInlineFormatting(segments: InlineSegment[]): boolean {
-    return segments.some(segment => Object.keys(segment).length > 1);
-}

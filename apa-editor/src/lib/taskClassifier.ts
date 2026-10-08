@@ -19,37 +19,6 @@ export type TaskType =
     | 'translation'
     | 'general_query';
 
-/**
- * Mapa de skill → nivel de complejidad de thinking.
- * Permite que el thinking budget se ajuste al tipo de tarea sin regex frágil.
- * Inspirado en el sistema de thinking modes de Claude Code.
- */
-const SKILL_COMPLEXITY_MAP: Record<string, TaskComplexity> = {
-    // Skills de citación y referencias — requieren razonamiento moderado
-    citation_fixer: 'moderate',
-    citation_auditor: 'moderate',
-    reference_manager: 'moderate',
-    // Redacción extensa — máximo razonamiento
-    longform_planner: 'complex',
-    academic_writer: 'complex',
-    // Análisis y revisión completa
-    analyzer: 'moderate',
-    researcher: 'moderate',
-    // Formato puro — razonamiento simple (reglas deterministas)
-    formatter: 'simple',
-    chart_generator: 'simple',
-    // Editor principal — depende del mensaje, no del skill
-    main_editor: 'simple',
-};
-
-/**
- * Retorna la complejidad sugerida para un skill específico.
- * Si el skill no está en el mapa, retorna undefined (usa la clasificación por mensaje).
- */
-export function getSkillComplexity(skillRole?: string): TaskComplexity | undefined {
-    if (!skillRole) return undefined;
-    return SKILL_COMPLEXITY_MAP[skillRole];
-}
 
 /** El AI decide qué tipo de tarea es mediante prompts; el clasificador no interpreta el texto. */
 export function classifyTaskType(
