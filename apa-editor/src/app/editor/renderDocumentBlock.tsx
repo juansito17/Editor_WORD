@@ -9,6 +9,7 @@ import { lookupListMarker } from '@/lib/listMarkers';
 import { applyPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLayout';
 import { getHeaderRowCount, resolveTableLayout, type TableCell } from '@/lib/tableModel';
 import { isApaLayoutSuppressed } from '@/lib/formatValidation';
+import { getDataUrlImageDimensions } from '@/lib/imageDimensions';
 import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock, stringifySemanticMetadata } from '@/lib/semanticBlockType';
 import {
   resolveAppendixPresentation,
@@ -143,18 +144,55 @@ function renderInline(text: string): React.ReactNode {
   return segments.map((segment, i) => renderInlineSegment(segment, i));
 }
 
+const DIFF_MARK_STYLE: React.CSSProperties = {
+  background: 'rgba(79,70,229,0.2)',
+  color: 'inherit',
+  borderRadius: '2px',
+  padding: '0 1px',
+  textDecoration: 'none',
+  fontStyle: 'inherit',
+  fontWeight: 'inherit',
+};
+
+type VisibleText = { text: string; charSig: string[]; segments: InlineSegment[] };
+
+/** Visible text plus, per character, a signature of the marks applied to it. */
+function toVisibleText(source: string): VisibleText {
+  const segments = parseInlineMarks(source);
+  let text = '';
+  const charSig: string[] = [];
+  for (const segment of segments) {
+    const { text: segmentText, ...marks } = segment;
+    const sig = JSON.stringify(marks);
+    text += segmentText;
+    for (let i = 0; i < segmentText.length; i += 1) charSig.push(sig);
+  }
+  return { text, charSig, segments };
+}
+
+function visibleWords(visible: VisibleText): { key: string; start: number; end: number }[] {
+  const words: { key: string; start: number; end: number }[] = [];
+  const wordRegex = /\S+/g;
+  let match: RegExpExecArray | null;
+  while ((match = wordRegex.exec(visible.text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const sigs = [...new Set(visible.charSig.slice(start, end))].join('|');
+    words.push({ key: `${match[0]}\u0000${sigs}`, start, end });
+  }
+  return words;
+}
+
+/**
+ * Highlights the words that changed. The diff runs on the visible text (marks already parsed),
+ * so a change inside `**bold**` never splits the markers and leaves stray asterisks on screen.
+ */
 function renderInlineWithDiff(newText: string, oldText: string): React.ReactNode {
   if (!oldText) return renderInline(newText);
 
-  const wordRegex = /\S+/g;
-  const newWordMatches: { word: string; start: number; end: number }[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = wordRegex.exec(newText)) !== null) {
-    newWordMatches.push({ word: match[0], start: match.index, end: match.index + match[0].length });
-  }
-
-  const oldWords = oldText.match(/\S+/g) || [];
-  const newWords = newWordMatches.map(word => word.word);
+  const next = toVisibleText(newText);
+  const newWords = visibleWords(next);
+  const oldWords = visibleWords(toVisibleText(oldText));
   const m = oldWords.length;
   const n = newWords.length;
   if (m * n > 250_000) {
@@ -169,17 +207,18 @@ function renderInlineWithDiff(newText: string, oldText: string): React.ReactNode
   for (let ii = 1; ii <= m; ii += 1) {
     for (let jj = 1; jj <= n; jj += 1) {
       dp[ii][jj] =
-        oldWords[ii - 1] === newWords[jj - 1]
+        oldWords[ii - 1].key === newWords[jj - 1].key
           ? dp[ii - 1][jj - 1] + 1
           : Math.max(dp[ii - 1][jj], dp[ii][jj - 1]);
     }
   }
 
+  const isNewChar = new Array<boolean>(next.text.length).fill(false);
   const commonWordIdx = new Set<number>();
   let ci = m;
   let cj = n;
   while (ci > 0 && cj > 0) {
-    if (oldWords[ci - 1] === newWords[cj - 1]) {
+    if (oldWords[ci - 1].key === newWords[cj - 1].key) {
       commonWordIdx.add(cj - 1);
       ci -= 1;
       cj -= 1;
@@ -189,44 +228,40 @@ function renderInlineWithDiff(newText: string, oldText: string): React.ReactNode
       cj -= 1;
     }
   }
-
-  const segments: { text: string; isNew: boolean }[] = [];
-  let cursor = 0;
-  const push = (text: string, isNew: boolean) => {
-    if (!text) return;
-    const last = segments[segments.length - 1];
-    if (last && last.isNew === isNew) last.text += text;
-    else segments.push({ text, isNew });
-  };
-
-  for (let wi = 0; wi < newWordMatches.length; wi += 1) {
-    const { start, end } = newWordMatches[wi];
-    if (start > cursor) push(newText.slice(cursor, start), false);
-    push(newText.slice(start, end), !commonWordIdx.has(wi));
-    cursor = end;
+  newWords.forEach((word, wi) => {
+    if (commonWordIdx.has(wi)) return;
+    for (let k = word.start; k < word.end; k += 1) isNewChar[k] = true;
+  });
+  // Spaces between two new words belong to the same highlighted run.
+  for (let k = 1; k < isNewChar.length - 1; k += 1) {
+    if (!isNewChar[k] && /\s/.test(next.text[k])) {
+      let r = k;
+      while (r < isNewChar.length && /\s/.test(next.text[r])) r += 1;
+      if (isNewChar[k - 1] && isNewChar[r]) for (let s = k; s < r; s += 1) isNewChar[s] = true;
+      k = r - 1;
+    }
   }
-  if (cursor < newText.length) push(newText.slice(cursor), false);
 
-  return segments.map((segment, index) =>
-    segment.isNew ? (
-      <mark
-        key={index}
-        style={{
-          background: 'rgba(79,70,229,0.2)',
-          color: 'inherit',
-          borderRadius: '2px',
-          padding: '0 1px',
-          textDecoration: 'none',
-          fontStyle: 'inherit',
-          fontWeight: 'inherit',
-        }}
-      >
-        {renderInline(segment.text)}
-      </mark>
-    ) : (
-      <React.Fragment key={index}>{renderInline(segment.text)}</React.Fragment>
-    ),
-  );
+  const nodes: React.ReactNode[] = [];
+  let offset = 0;
+  next.segments.forEach((segment, segIndex) => {
+    let pieceStart = 0;
+    while (pieceStart < segment.text.length) {
+      const isNew = isNewChar[offset + pieceStart];
+      let pieceEnd = pieceStart + 1;
+      while (pieceEnd < segment.text.length && isNewChar[offset + pieceEnd] === isNew) pieceEnd += 1;
+      const piece = renderInlineSegment({ ...segment, text: segment.text.slice(pieceStart, pieceEnd) }, 0);
+      const key = `${segIndex}-${pieceStart}`;
+      nodes.push(
+        isNew
+          ? <mark key={key} style={DIFF_MARK_STYLE}>{piece}</mark>
+          : <React.Fragment key={key}>{piece}</React.Fragment>,
+      );
+      pieceStart = pieceEnd;
+    }
+    offset += segment.text.length;
+  });
+  return nodes;
 }
 
 export function renderDocumentBlock({
@@ -1140,6 +1175,9 @@ export function renderDocumentBlock({
       const errorText = String(metadata.error ?? metadata.presentation?.errorText ?? '').trim();
       const isErrorFigure = metadata.src == null && Boolean(errorText);
       const captionPosition = caption.position === 'below' ? 'below' : 'above';
+      // Con las dimensiones reales, next/image recibe la proporción correcta y el
+      // ancho fijo por CSS escala ambas medidas sin avisos de aspect ratio.
+      const intrinsicSize = getDataUrlImageDimensions(metadata.src);
       const centeredCaptions = isIeee || isSrs;
       const captionNode = (position: 'above' | 'below') => captionPosition === position && (caption.text || caption.title) ? (
         <>
@@ -1161,10 +1199,11 @@ export function renderDocumentBlock({
             <Image
               src={metadata.src}
               alt={alternativeText.description || alternativeText.title || caption.title || ''}
-              width={pageGeometry.contentWidthPx}
-              height={351}
+              width={intrinsicSize?.width ?? pageGeometry.contentWidthPx}
+              height={intrinsicSize?.height ?? 351}
               unoptimized
               style={{
+                width: `${pageGeometry.contentWidthPx}px`,
                 maxWidth: '100%',
                 height: 'auto',
                 display: 'block',
