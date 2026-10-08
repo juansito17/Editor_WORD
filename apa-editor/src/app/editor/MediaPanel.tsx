@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { selectedAccess } from '@/lib/media/selectedAccess';
 import Image from 'next/image';
+import { FileText } from 'lucide-react';
 import { type MediaAttachment, type MediaJob, type MediaOperation } from '@/lib/media/types';
 import { readGenerationKey, uploadMediaFile } from '@/lib/media/clientConfig';
 
@@ -9,14 +10,21 @@ const labels: Record<MediaOperation, string> = { 'generate-image': 'Generar imag
 const statuses = { pending: 'Pendiente', running: 'Ejecutando', completed: 'Completada', failed: 'Fallida', cancelled: 'Cancelada' };
 export function MediaPreview({ attachment, onInsert, onAttach }: { attachment: MediaAttachment; onInsert?: (file: MediaAttachment) => void | Promise<void>; onAttach?: (file: MediaAttachment) => void }) {
     const url = `/api/media?id=${attachment.id}`;
-    return <div className="mt-2 rounded border border-slate-200 bg-white p-2 text-xs">
+    const isFile = ['pdf', 'text', 'document'].includes(attachment.kind);
+    return <div className="mt-2 rounded-lg border border-slate-200 bg-white p-2 text-left text-xs text-slate-800">
         {attachment.kind === 'image' && <a href={url} target="_blank" rel="noreferrer"><Image src={url} alt={attachment.name} width={320} height={240} unoptimized className="max-h-52 w-auto rounded object-contain" /></a>}
         {attachment.kind === 'audio' && <audio controls preload="metadata" src={url} className="w-full" />}
         {attachment.kind === 'video' && <video controls preload="metadata" src={url} className="max-h-56 w-full rounded" />}
-        <p className="mt-1 break-all">{attachment.name} · {(attachment.size / 1024).toFixed(1)} KB</p>
-        <div className="mt-1 flex flex-wrap gap-3 text-blue-700">
+        <div className={`flex items-center gap-2 ${isFile ? '' : 'mt-1'}`}>
+            {isFile && <FileText aria-hidden className="h-8 w-8 shrink-0 rounded bg-blue-50 p-1.5 text-blue-700" />}
+            <div className="min-w-0">
+                <p className="truncate font-medium text-slate-900" title={attachment.name}>{attachment.name}</p>
+                <p className="text-slate-500">{(attachment.size / 1024).toFixed(1)} KB</p>
+            </div>
+        </div>
+        <div className="mt-1.5 flex flex-wrap gap-3 text-blue-700">
             <a href={`${url}&download=1`} download>Descargar</a>
-            {['pdf', 'text', 'document'].includes(attachment.kind) && <a href={url} target="_blank" rel="noreferrer">Abrir archivo</a>}
+            {isFile && <a href={url} target="_blank" rel="noreferrer">Abrir archivo</a>}
             {attachment.kind === 'image' && onInsert && <button type="button" onClick={() => void onInsert(attachment)}>Insertar en documento</button>}
             {onAttach && <button type="button" onClick={() => onAttach(attachment)}>Adjuntar al mensaje</button>}
         </div>

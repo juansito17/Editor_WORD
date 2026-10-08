@@ -75,8 +75,8 @@ Emite este bloque en el JSON de tu respuesta para que el sistema genere la gráf
 Campos opcionales más usados:
 - `series_labels` (leyenda en multi-series)
 - `x` (valores reales del eje X)
-- `colors` (array hex, default grises APA)
-- `figsize` ([ancho, alto] en pulgadas, default [6.5, 4.0])
+- `colors` (array hex; por defecto depende del estilo: grises en APA/IEEE, color en SRS/plain)
+- `figsize` ([ancho, alto] en pulgadas; por defecto depende del estilo)
 - `dpi` (resolución, 120–600, default 300)
 - `bins` (solo histogram)
 - `legend` (true/false) y `legend_loc` (ubicación de leyenda)
@@ -208,7 +208,35 @@ Campos opcionales más usados:
 - **forest_plot**: Específico para meta-análisis. Muestra estimados de efecto e IC por estudio y el efecto combinado.
 - **subplots**: Cuando el usuario pide "varias gráficas en una figura", "panel de gráficas" o comparar múltiples variables en el mismo espacio. Ajusta `figsize` al layout: `[6.5, 3.5]` para `[1,2]`, `[6.5, 7.0]` para `[2,2]`.
 
+## Estilo visual: formato activo + lo que pida el usuario
+
+El sistema aplica automáticamente el estilo del formato del documento; **no declares `style` salvo que el usuario pida otro aspecto**.
+
+| Formato activo | Preset aplicado | Aspecto |
+|---|---|---|
+| APA 7 | `apa` | Serif, sin marco superior/derecho, grises con tramas, título fuera de la imagen |
+| IEEE | `ieee` | Serif compacto, marco completo, grises con tramas, título en el caption |
+| IEEE 830 (SRS) | `srs` | Sans-serif (Arial), marco completo, color, título en el caption |
+| — | `plain` | Estilo matplotlib/Excel: sans-serif, color sólido sin contorno, título dentro de la imagen |
+
+Cuando el usuario pida algo concreto, ajusta solo lo pedido con estos campos del `spec` (tienen prioridad sobre el preset):
+- `style`: `"apa"` | `"ieee"` | `"srs"` | `"plain"` — cambia el preset completo (ej.: "como en Excel", "estilo simple/moderno" → `plain`).
+- `show_title`: `true` para dibujar `title` dentro de la imagen ("título arriba de la gráfica"). Si lo activas, usa un `caption.title` distinto o déjalo fuera para no repetir el mismo texto.
+- `colors`: colores por barra/serie ("barra verde, roja y azul"). Con colores personalizados las tramas se quitan solas; usa `"hatch": true` solo si el usuario pide rayado.
+- `palette`: `"grayscale"` | `"color"` — paleta por defecto cuando no hay `colors`.
+- `font_family`: `"serif"` | `"sans-serif"`; `font_size`: tamaño base en pt (5–24).
+- `frame`: `"box"` (marco completo) | `"open"` (solo ejes izquierdo e inferior).
+- `bar_edge`: `false` para quitar el contorno negro de barras.
+- `show_values` + `value_format` (ej.: `"{:.0f}"`, `"{:.1f}%"`); sin formato se muestran hasta 2 decimales sin ceros sobrantes.
+
+Ejemplo — el usuario pide "barras de colores con el título arriba y los valores encima":
+```json
+{"chart_type":"bar","title":"Ventas por región (miles)","show_title":true,"data":[42,17,88],"labels":["Norte","Sur","Este"],"colors":["#2e7d32","#c62828","#1565c0"],"show_values":true,"ylim":[0,100],"frame":"box","font_family":"sans-serif","bar_edge":false}
+```
+
 ## Normas APA 7 para figuras (§7.22–7.36)
+
+Aplícalas cuando el formato activo sea APA 7 y el usuario no haya pedido otro aspecto.
 
 1. **Título**: En cursiva, sentence case. Descriptivo y específico.
    - Correcto: "Puntajes medios de ansiedad por condición experimental"
@@ -217,7 +245,7 @@ Campos opcionales más usados:
 3. **Ejes**: Etiquetas descriptivas con unidades entre paréntesis: `"Tiempo de reacción (ms)"`.
 4. **Nota de figura**: Cuando corresponda, declara `metadata.presentation.note.label` y `metadata.presentation.note.text` literalmente en el idioma/script elegido. Puede citar la fuente de datos, explicar abreviaturas o indicar significancia estadística (*, p < .05); no presupongas una etiqueta concreta.
 5. **Colores**: Escala de grises por defecto. Solo usa color si el usuario lo pide explícitamente.
-6. **Sin título dentro de la imagen**: El título va en el bloque Figure, no en la gráfica. No lo incluyas en el spec.
+6. **Sin título dentro de la imagen**: El título va en el caption del bloque Figure; no actives `show_title` salvo que el usuario lo pida.
 7. **Simplicidad**: Sin gridlines decorativas, sin fondos de color, sin bordes 3D.
 
 ## Cómo obtener datos del documento

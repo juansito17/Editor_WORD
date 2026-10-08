@@ -1231,6 +1231,7 @@ export default function Home() {
       .filter(({ block }) => block.type === 'chart-request');
     if (chartRequests.length === 0) return;
 
+    const chartStyle = getDocumentFormatProfile(documentFormat).chartStyle;
     setIsGeneratingChart(true);
     setChartGenerationError(null);
     setChatthread(prev => [...prev, { role: 'assistant', content: '__generating_chart__' }]);
@@ -1250,7 +1251,8 @@ export default function Home() {
           const res = await fetch('/api/generate-chart', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(block.spec ?? {}),
+            // El estilo visual sigue el formato activo salvo que el spec pida otro.
+            body: JSON.stringify({ style: chartStyle, ...(block.spec ?? {}) }),
           });
           const json = await res.json();
           if (!res.ok || json.error) {
@@ -1314,7 +1316,7 @@ export default function Home() {
     };
 
     resolve();
-  }, [replaceCurrentRevision, result?.blocks]);
+  }, [documentFormat, replaceCurrentRevision, result?.blocks]);
 
   // Cargar sesiones guardadas al iniciar
   useEffect(() => {

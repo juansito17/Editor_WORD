@@ -6,6 +6,11 @@ Salida: base64 PNG por stdout.
 
 Las cadenas visibles se toman únicamente del JSON del modelo/usuario.
 
+Estilo: `style` elige un preset ('apa', 'ieee', 'srs', 'plain'); el frontend lo
+inyecta según el formato del documento. Campos sueltos del spec (`show_title`,
+`font_family`, `frame`, `hatch`, `bar_edge`, `font_size`, `palette`) lo ajustan
+a lo que pida el usuario.
+
 Tipos soportados: bar, horizontal_bar, grouped_bar, stacked_bar, line, step,
 scatter, pie, histogram, boxplot, heatmap, area, stacked_area,
 violin, lollipop, bubble, dual_axis, forest_plot, subplots
@@ -26,32 +31,113 @@ APA_GRAYSCALE = ['#000000', '#3a3a3a', '#6d6d6d', '#9e9e9e', '#c4c4c4', '#e0e0e0
 APA_HATCHES = ['', '///', '...', 'xxx', '+++', '---']
 DEFAULT_MARKERS = ['o', 's', '^', 'D', 'v', 'P']
 DEFAULT_LINE_STYLES = ['-', '--', '-.', ':']
+COLOR_PALETTE = ['#1565c0', '#c62828', '#2e7d32', '#ef6c00', '#6a1b9a', '#00838f']
+SERIF_FONTS = ['Times New Roman', 'Times', 'Liberation Serif', 'DejaVu Serif']
+SANS_FONTS = ['Arial', 'Helvetica', 'Liberation Sans', 'DejaVu Sans']
+
+# Presets visuales por formato de documento.
+# - apa:   APA 7 §7.22-7.36 — serif, sin marco superior/derecho, grises con tramas, título fuera de la imagen.
+# - ieee:  serif compacto, marco completo, grises legibles en impresión, título en el caption ("Fig. N.").
+# - srs:   documento técnico (IEEE 830, Arial) — sans-serif, marco completo, color.
+# - plain: estilo matplotlib/Excel — sans-serif, color sólido sin contorno, título dentro de la imagen.
+STYLE_PRESETS = {
+    'apa': {'font': 'serif', 'frame': 'open', 'hatch': True, 'bar_edge': True,
+            'show_title': False, 'palette': 'grayscale', 'font_size': 10.0, 'figsize': [6.5, 4.0]},
+    'ieee': {'font': 'serif', 'frame': 'box', 'hatch': True, 'bar_edge': True,
+             'show_title': False, 'palette': 'grayscale', 'font_size': 9.0, 'figsize': [6.5, 3.8]},
+    'srs': {'font': 'sans-serif', 'frame': 'box', 'hatch': False, 'bar_edge': True,
+            'show_title': False, 'palette': 'color', 'font_size': 9.0, 'figsize': [6.0, 3.6]},
+    'plain': {'font': 'sans-serif', 'frame': 'box', 'hatch': False, 'bar_edge': False,
+              'show_title': True, 'palette': 'color', 'font_size': 10.0, 'figsize': [6.5, 4.0]},
+}
+DEFAULT_STYLE = 'apa'
+
+# Estilo activo de la figura en curso (lo fija resolve_style en main).
+STYLE = dict(STYLE_PRESETS[DEFAULT_STYLE], hatch_forced=False)
 
 
-def apply_apa_style(ax, fig):
-    """Aplica estilo APA 7 §7.22-7.36 a los ejes."""
+def resolve_style(spec):
+    """Preset del formato + ajustes explícitos del usuario/modelo."""
+    preset_name = spec.get('style')
+    if not isinstance(preset_name, str) or preset_name not in STYLE_PRESETS:
+        preset_name = DEFAULT_STYLE
+    style = dict(STYLE_PRESETS[preset_name], hatch_forced=False)
+    font = spec.get('font_family')
+    if font in ('serif', 'sans-serif'):
+        style['font'] = font
+    if spec.get('frame') in ('open', 'box'):
+        style['frame'] = spec['frame']
+    for key in ('show_title', 'bar_edge'):
+        if isinstance(spec.get(key), bool):
+            style[key] = spec[key]
+    if isinstance(spec.get('hatch'), bool):
+        style['hatch'] = spec['hatch']
+        style['hatch_forced'] = spec['hatch']
+    if spec.get('palette') in ('grayscale', 'color'):
+        style['palette'] = spec['palette']
+    font_size = spec.get('font_size')
+    if isinstance(font_size, (int, float)) and not isinstance(font_size, bool) and 5 <= font_size <= 24:
+        style['font_size'] = float(font_size)
+    return style
+
+
+def fs(delta=0):
+    """Tamaño de fuente relativo al tamaño base del estilo activo."""
+    return STYLE['font_size'] + delta
+
+
+def hatch_for(spec, i):
+    """Trama para la serie i: solo con la paleta por defecto, salvo que se pida explícitamente."""
+    if not STYLE['hatch']:
+        return ''
+    if spec.get('colors') and not STYLE['hatch_forced']:
+        return ''
+    return APA_HATCHES[i % len(APA_HATCHES)]
+
+
+def edge_color():
+    return 'black' if STYLE['bar_edge'] else 'none'
+
+
+def format_value(fmt, value):
+    if fmt:
+        return str(fmt).format(value)
+    return f'{value:.2f}'.rstrip('0').rstrip('.')
+
+
+def boxplot_label_kwargs(labels):
+    """`labels` se renombró a `tick_labels` en Matplotlib 3.9."""
+    major, minor = (int(part) for part in matplotlib.__version__.split('.')[:2])
+    key = 'tick_labels' if (major, minor) >= (3, 9) else 'labels'
+    return {key: labels or None}
+
+
+def apply_chart_style(ax, fig):
+    """Aplica el estilo activo (marco, fuentes y leyenda) a los ejes."""
     fig.patch.set_facecolor('white')
     ax.set_facecolor('white')
-    # Solo spines izquierdo e inferior
-    ax.spines['top'].set_visible(False)
-    ax.spines['right'].set_visible(False)
+    open_frame = STYLE['frame'] == 'open'
+    for side in ('top', 'right'):
+        if open_frame:
+            ax.spines[side].set_visible(False)
+        else:
+            ax.spines[side].set_linewidth(0.8)
     ax.spines['left'].set_linewidth(0.8)
     ax.spines['bottom'].set_linewidth(0.8)
-    # Fuente serif (Times New Roman o equivalente del sistema)
     for item in [ax.xaxis.label, ax.yaxis.label]:
-        item.set_fontfamily('serif')
-        item.set_fontsize(11)
+        item.set_fontfamily(STYLE['font'])
+        item.set_fontsize(fs(1))
     for tick in ax.get_xticklabels() + ax.get_yticklabels():
-        tick.set_fontfamily('serif')
-        tick.set_fontsize(10)
+        tick.set_fontfamily(STYLE['font'])
+        tick.set_fontsize(fs(0))
     # Leyenda sin borde decorativo
     legend = ax.get_legend()
     if legend:
         legend.get_frame().set_linewidth(0.5)
         legend.get_frame().set_edgecolor('#aaaaaa')
         for text in legend.get_texts():
-            text.set_fontfamily('serif')
-            text.set_fontsize(10)
+            text.set_fontfamily(STYLE['font'])
+            text.set_fontsize(fs(0))
 
 
 def repeat_or_slice(values, n):
@@ -79,7 +165,8 @@ def get_colors(spec, n):
     custom = spec.get('colors')
     if custom and isinstance(custom, list):
         return (custom * ((n // len(custom)) + 1))[:n]
-    return (APA_GRAYSCALE * ((n // len(APA_GRAYSCALE)) + 1))[:n]
+    palette = COLOR_PALETTE if STYLE['palette'] == 'color' else APA_GRAYSCALE
+    return (palette * ((n // len(palette)) + 1))[:n]
 
 
 def get_series_labels(spec, count):
@@ -159,11 +246,11 @@ def apply_value_labels_to_bars(ax, bars, fmt):
         ax.text(
             bar.get_x() + bar.get_width() / 2,
             h + margin,
-            fmt.format(h),
+            format_value(fmt, h),
             ha='center',
             va='bottom',
-            fontsize=8,
-            fontfamily='serif'
+            fontsize=fs(-1),
+            fontfamily=STYLE['font']
         )
 
 
@@ -171,7 +258,7 @@ def apply_line_point_labels(ax, xs, ys, fmt):
     ymin, ymax = ax.get_ylim()
     margin = (ymax - ymin) * 0.01 if ymax != ymin else 0.05
     for x, y in zip(xs, ys):
-        ax.text(x, y + margin, fmt.format(y), ha='center', va='bottom', fontsize=8, fontfamily='serif')
+        ax.text(x, y + margin, format_value(fmt, y), ha='center', va='bottom', fontsize=fs(-2), fontfamily=STYLE['font'])
 
 
 def parse_line_input(spec):
@@ -318,8 +405,8 @@ def apply_axis_options(spec, ax):
         if x_ann is None or y_ann is None or not text:
             continue
         kwargs = dict(
-            fontsize=int(ann.get('fontsize', 9)),
-            fontfamily='serif',
+            fontsize=float(ann.get('fontsize', fs(-1))),
+            fontfamily=STYLE['font'],
             ha=ann.get('ha', 'center'),
             va=ann.get('va', 'bottom'),
         )
@@ -337,11 +424,11 @@ def render_bar(spec, ax):
     labels = get_declared_category_labels(spec, 'labels', len(data), 'bar')
     positions = np.arange(len(data))
     colors = get_colors(spec, len(data))
-    hatches = [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]
+    hatches = [hatch_for(spec, i) for i in range(len(data))]
     error = spec.get('error')
     bars = ax.bar(
         positions, data,
-        color=colors, edgecolor='black', linewidth=0.6,
+        color=colors, edgecolor=edge_color(), linewidth=0.6,
         yerr=error if error else None,
         capsize=4 if error else 0,
         error_kw={'ecolor': 'black', 'elinewidth': 0.8} if error else {}
@@ -350,7 +437,7 @@ def render_bar(spec, ax):
         bar.set_hatch(hatch)
     apply_category_ticks(ax, positions, labels)
     if spec.get('show_values'):
-        apply_value_labels_to_bars(ax, bars, str(spec.get('value_format', '{:.2g}')))
+        apply_value_labels_to_bars(ax, bars, spec.get('value_format'))
 
 
 def render_horizontal_bar(spec, ax):
@@ -361,12 +448,12 @@ def render_horizontal_bar(spec, ax):
     error = spec.get('error')
     bars = ax.barh(
         y, data,
-        color=colors, edgecolor='black', linewidth=0.6,
+        color=colors, edgecolor=edge_color(), linewidth=0.6,
         xerr=error if error else None,
         capsize=4 if error else 0,
         error_kw={'ecolor': 'black', 'elinewidth': 0.8} if error else {}
     )
-    for bar, hatch in zip(bars, [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]):
+    for bar, hatch in zip(bars, [hatch_for(spec, i) for i in range(len(data))]):
         bar.set_hatch(hatch)
     apply_category_ticks(ax, y, labels, axis='y')
 
@@ -388,8 +475,8 @@ def render_grouped_bar(spec, ax):
         ax.bar(
             x + offset, series, width,
             label=series_labels[i],
-            color=color, edgecolor='black', linewidth=0.6,
-            hatch=APA_HATCHES[i % len(APA_HATCHES)],
+            color=color, edgecolor=edge_color(), linewidth=0.6,
+            hatch=hatch_for(spec, i),
             yerr=yerr_i,
             capsize=3 if yerr_i else 0,
             error_kw={'ecolor': 'black', 'elinewidth': 0.8} if yerr_i else {}
@@ -413,13 +500,13 @@ def render_stacked_bar(spec, ax):
             bottom=cumulative,
             label=series_labels[i],
             color=colors[i],
-            edgecolor='black',
+            edgecolor=edge_color(),
             linewidth=0.6,
-            hatch=APA_HATCHES[i % len(APA_HATCHES)]
+            hatch=hatch_for(spec, i)
         )
         cumulative = cumulative + np.array(series)
         if spec.get('show_values'):
-            apply_value_labels_to_bars(ax, bars, str(spec.get('value_format', '{:.2g}')))
+            apply_value_labels_to_bars(ax, bars, spec.get('value_format'))
     apply_category_ticks(ax, x, labels)
     if should_render_legend(spec, series_labels):
         ax.legend(loc=spec.get('legend_loc', 'best'))
@@ -434,7 +521,7 @@ def render_line(spec, ax):
     marker_size = float(spec.get('marker_size', 5))
     show_markers = spec.get('show_markers', True)
     show_values = spec.get('show_values', False)
-    value_fmt = str(spec.get('value_format', '{:.2g}'))
+    value_fmt = spec.get('value_format')
     error = spec.get('error')  # number[] o number[][] — errores por serie
 
     has_multiple = len(series_items) > 1
@@ -578,17 +665,17 @@ def render_pie(spec, ax):
     data = normalize_number_list(spec['data'], 'pie')
     labels = get_declared_category_labels(spec, 'labels', len(data), 'pie')
     colors = get_colors(spec, len(data))
-    hatches = [APA_HATCHES[i % len(APA_HATCHES)] for i in range(len(data))]
+    hatches = [hatch_for(spec, i) for i in range(len(data))]
     wedges, texts, autotexts = ax.pie(
         data, labels=labels or None, colors=colors,
         autopct='%1.1f%%', startangle=90,
-        wedgeprops={'edgecolor': 'black', 'linewidth': 0.6}
+        wedgeprops={'edgecolor': 'black' if STYLE['bar_edge'] else 'white', 'linewidth': 0.6}
     )
     for wedge, hatch in zip(wedges, hatches):
         wedge.set_hatch(hatch)
     for text in texts + autotexts:
-        text.set_fontfamily('serif')
-        text.set_fontsize(10)
+        text.set_fontfamily(STYLE['font'])
+        text.set_fontsize(fs(0))
     ax.axis('equal')
 
 
@@ -596,8 +683,9 @@ def render_histogram(spec, ax):
     data = normalize_number_list(spec['data'], 'histogram')  # valores crudos
     bins = spec.get('bins', 'auto')
     color = get_colors(spec, 1)[0]
-    ax.hist(data, bins=bins, color=color, edgecolor='black', linewidth=0.6,
-            hatch=APA_HATCHES[1])
+    ax.hist(data, bins=bins, color=color,
+            edgecolor='black' if STYLE['bar_edge'] else 'white', linewidth=0.6,
+            hatch=hatch_for(spec, 1))
 
 
 def render_boxplot(spec, ax):
@@ -606,7 +694,7 @@ def render_boxplot(spec, ax):
         data = [data]
     data = normalize_matrix(data, 'boxplot')
     labels = get_declared_category_labels(spec, 'labels', len(data), 'boxplot')
-    bp = ax.boxplot(data, labels=labels or None, patch_artist=True,
+    bp = ax.boxplot(data, **boxplot_label_kwargs(labels), patch_artist=True,
                     medianprops={'color': 'black', 'linewidth': 1.2},
                     boxprops={'linewidth': 0.8},
                     whiskerprops={'linewidth': 0.8},
@@ -614,9 +702,9 @@ def render_boxplot(spec, ax):
                     flierprops={'marker': 'o', 'markersize': 4,
                                 'markerfacecolor': 'black', 'linewidth': 0.5})
     colors = get_colors(spec, len(data))
-    for patch, color, hatch in zip(bp['boxes'], colors, APA_HATCHES):
+    for i, (patch, color) in enumerate(zip(bp['boxes'], colors)):
         patch.set_facecolor(color)
-        patch.set_hatch(hatch)
+        patch.set_hatch(hatch_for(spec, i))
     if not labels:
         ax.set_xticks([])
 
@@ -626,7 +714,8 @@ def render_heatmap(spec, ax):
     matrix = np.array(data)
     xlabels = get_declared_category_labels(spec, 'labels', matrix.shape[1], 'heatmap')
     ylabels = get_declared_category_labels(spec, 'series_labels', matrix.shape[0], 'heatmap')
-    im = ax.imshow(matrix, cmap='Greys', aspect='auto')
+    default_cmap = 'Blues' if STYLE['palette'] == 'color' else 'Greys'
+    im = ax.imshow(matrix, cmap=spec.get('cmap') or default_cmap, aspect='auto')
     apply_category_ticks(ax, range(matrix.shape[1]), xlabels)
     apply_category_ticks(ax, range(matrix.shape[0]), ylabels, axis='y')
     if spec.get('show_colorbar', True):
@@ -638,7 +727,7 @@ def render_heatmap(spec, ax):
                 val = matrix[i, j]
                 text_color = 'white' if val > (matrix.max() * 0.6) else 'black'
                 ax.text(j, i, f'{val:.2g}', ha='center', va='center',
-                        fontsize=8, color=text_color, fontfamily='serif')
+                        fontsize=fs(-2), color=text_color, fontfamily=STYLE['font'])
 
 
 def render_area(spec, ax):
@@ -696,29 +785,41 @@ def render_violin(spec, ax):
     show_points = spec.get('show_points', False)
 
     positions = list(range(1, len(data) + 1))
+    # Con boxplot interior, la caja ya marca mediana y extremos.
     parts = ax.violinplot(
         data,
         positions=positions,
-        showmedians=True,
-        showboxes=show_box,
-        showextrema=True
+        showmedians=not show_box,
+        showextrema=not show_box
     )
 
     colors = get_colors(spec, len(data))
     for i, body in enumerate(parts['bodies']):
         body.set_facecolor(colors[i])
-        body.set_edgecolor('black')
+        body.set_edgecolor(edge_color())
         body.set_linewidth(0.8)
         body.set_alpha(0.75)
+        body.set_hatch(hatch_for(spec, i))
 
     for key in ('cbars', 'cmins', 'cmaxes', 'cmedians'):
         if key in parts:
             parts[key].set_color('black')
             parts[key].set_linewidth(0.8)
 
-    if 'cboxes' in parts:
-        parts['cboxes'].set_color('black')
-        parts['cboxes'].set_linewidth(1.2)
+    if show_box:
+        ax.boxplot(
+            data,
+            positions=positions,
+            widths=0.12,
+            patch_artist=True,
+            showfliers=False,
+            manage_ticks=False,
+            boxprops={'facecolor': 'white', 'edgecolor': 'black', 'linewidth': 0.8},
+            medianprops={'color': 'black', 'linewidth': 1.2},
+            whiskerprops={'color': 'black', 'linewidth': 0.8},
+            capprops={'color': 'black', 'linewidth': 0.8},
+            zorder=2,
+        )
 
     if show_points:
         rng = np.random.default_rng(42)
@@ -760,17 +861,17 @@ def render_lollipop(spec, ax):
         apply_category_ticks(ax, positions, labels)
 
     if spec.get('show_values'):
-        fmt = str(spec.get('value_format', '{:.2g}'))
+        fmt = spec.get('value_format')
         if horizontal:
             for pos, val in zip(positions, data):
-                ax.text(val, pos, f' {fmt.format(val)}', va='center',
-                        fontsize=8, fontfamily='serif')
+                ax.text(val, pos, f' {format_value(fmt, val)}', va='center',
+                        fontsize=fs(-2), fontfamily=STYLE['font'])
         else:
             ymin, ymax = ax.get_ylim()
             margin = (ymax - ymin) * 0.02 if ymax != ymin else 0.05
             for pos, val in zip(positions, data):
-                ax.text(pos, val + margin, fmt.format(val), ha='center',
-                        va='bottom', fontsize=8, fontfamily='serif')
+                ax.text(pos, val + margin, format_value(fmt, val), ha='center',
+                        va='bottom', fontsize=fs(-2), fontfamily=STYLE['font'])
 
 
 def render_bubble(spec, ax):
@@ -808,7 +909,7 @@ def render_bubble(spec, ax):
     if point_labels:
         for xi, yi, lbl in zip(x_vals, y_vals, point_labels):
             ax.annotate(str(lbl), (xi, yi), textcoords='offset points',
-                        xytext=(0, 6), ha='center', fontsize=8, fontfamily='serif')
+                        xytext=(0, 6), ha='center', fontsize=fs(-2), fontfamily=STYLE['font'])
 
 
 def render_dual_axis(spec, ax):
@@ -844,28 +945,28 @@ def render_dual_axis(spec, ax):
     right_renderer(right_spec, ax2)
     apply_axis_options(right_spec, ax2)
 
-    # APA 7 style completo al eje derecho (twinx no hereda apply_apa_style del ax principal)
+    # Estilo completo al eje derecho (twinx no hereda apply_chart_style del ax principal)
     ax2.set_facecolor('white')
     ax2.spines['top'].set_visible(False)
-    # El spine derecho es el eje Y secundario — se mantiene visible pero con grosor APA
+    # El spine derecho es el eje Y secundario — se mantiene visible con el grosor del marco
     ax2.spines['right'].set_visible(True)
     ax2.spines['right'].set_linewidth(0.8)
     # El spine izquierdo en ax2 es redundante con ax (misma posición) — ocultarlo
     ax2.spines['left'].set_visible(False)
     ax2.spines['bottom'].set_linewidth(0.8)
     for item in [ax2.yaxis.label]:
-        item.set_fontfamily('serif')
-        item.set_fontsize(11)
+        item.set_fontfamily(STYLE['font'])
+        item.set_fontsize(fs(1))
     for tick in ax2.get_yticklabels():
-        tick.set_fontfamily('serif')
-        tick.set_fontsize(10)
+        tick.set_fontfamily(STYLE['font'])
+        tick.set_fontsize(fs(0))
     legend2 = ax2.get_legend()
     if legend2:
         legend2.get_frame().set_linewidth(0.5)
         legend2.get_frame().set_edgecolor('#aaaaaa')
         for text in legend2.get_texts():
-            text.set_fontfamily('serif')
-            text.set_fontsize(10)
+            text.set_fontfamily(STYLE['font'])
+            text.set_fontsize(fs(0))
 
 
 def render_forest_plot(spec, ax):
@@ -899,7 +1000,7 @@ def render_forest_plot(spec, ax):
     # Etiquetas de estudios a la izquierda usando coordenadas de eje
     for i, (pos, study) in enumerate(zip(positions, studies)):
         ax.text(-0.02, pos, study, ha='right', va='center',
-                fontsize=9, fontfamily='serif',
+                fontsize=fs(-1), fontfamily=STYLE['font'],
                 transform=ax.get_yaxis_transform())
 
     if spec.get('zero_line', True):
@@ -922,7 +1023,7 @@ def render_forest_plot(spec, ax):
         ax.add_patch(diamond)
         if isinstance(s_label, str) and s_label.strip():
             ax.text(-0.02, diamond_y, s_label, ha='right', va='center',
-                    fontsize=9, fontfamily='serif', fontstyle='italic',
+                    fontsize=fs(-1), fontfamily=STYLE['font'], fontstyle='italic',
                     transform=ax.get_yaxis_transform())
         positions.append(diamond_y)
 
@@ -994,7 +1095,7 @@ def render_subplots(spec, fig):
             error_text = panel.get('error_text')
             if isinstance(error_text, str) and error_text.strip():
                 ax.text(0.5, 0.5, error_text,
-                        ha='center', va='center', transform=ax.transAxes, fontsize=9)
+                        ha='center', va='center', transform=ax.transAxes, fontsize=fs(-1))
             continue
 
         try:
@@ -1003,9 +1104,9 @@ def render_subplots(spec, fig):
             error_text = panel.get('error_text')
             if isinstance(error_text, str) and error_text.strip():
                 ax.text(0.5, 0.5, error_text,
-                        ha='center', va='center', transform=ax.transAxes, fontsize=8)
+                        ha='center', va='center', transform=ax.transAxes, fontsize=fs(-2))
 
-        apply_apa_style(ax, fig)
+        apply_chart_style(ax, fig)
         apply_axis_options(panel, ax)
 
         # Panel labels are literal presentation data, never generated A/B/C.
@@ -1013,7 +1114,7 @@ def render_subplots(spec, fig):
         if isinstance(panel_label, str) and panel_label.strip():
             ax.text(0.02, 0.97, panel_label,
                     transform=ax.transAxes,
-                    fontsize=10, fontfamily='serif', fontstyle='italic',
+                    fontsize=fs(0), fontfamily=STYLE['font'], fontstyle='italic',
                     va='top', ha='left')
 
     # Ocultar ejes sobrantes si panels < nrows*ncols
@@ -1031,7 +1132,16 @@ def main():
 
     chart_type = spec.get('chart_type', 'bar')
 
-    figsize_raw = spec.get('figsize', [6.5, 4.0])
+    STYLE.clear()
+    STYLE.update(resolve_style(spec))
+    plt.rcParams['font.family'] = STYLE['font']
+    plt.rcParams['font.serif'] = SERIF_FONTS
+    plt.rcParams['font.sans-serif'] = SANS_FONTS
+    plt.rcParams['font.size'] = STYLE['font_size']
+    title = spec.get('title')
+    title = title.strip() if isinstance(title, str) and STYLE['show_title'] else ''
+
+    figsize_raw = spec.get('figsize', STYLE['figsize'])
     if not isinstance(figsize_raw, list) or len(figsize_raw) != 2:
         print('figsize debe ser [ancho, alto] en pulgadas', file=sys.stderr)
         sys.exit(1)
@@ -1044,6 +1154,8 @@ def main():
         fig = plt.figure(figsize=figsize, facecolor='white', dpi=dpi)
         try:
             render_subplots(spec, fig)
+            if title:
+                fig.suptitle(title, fontsize=fs(2), fontfamily=STYLE['font'])
         except Exception as e:
             print(f'Error al renderizar subplots: {e}', file=sys.stderr)
             plt.close(fig)
@@ -1070,9 +1182,11 @@ def main():
             plt.close(fig)
             sys.exit(1)
 
-        # Nota: el título NO va dentro de la imagen en APA 7 — va en el bloque Figure
-        apply_apa_style(ax, fig)
+        # El título solo se dibuja si el estilo lo pide (APA/IEEE lo llevan en el caption).
+        apply_chart_style(ax, fig)
         apply_axis_options(spec, ax)
+        if title:
+            ax.set_title(title, fontsize=fs(2), fontfamily=STYLE['font'], pad=8)
 
         try:
             plt.tight_layout(pad=0.5)

@@ -57,7 +57,11 @@ export type DocumentFormatProfile = {
     typography: DocumentFormatTypography;
     /** APA exposes a student/professional paper type; other formats do not. */
     supportsPaperType: boolean;
+    /** Default visual preset for generated charts (`style` in chart_generator.py). */
+    chartStyle: ChartStylePreset;
 };
+
+export type ChartStylePreset = 'apa' | 'ieee' | 'srs' | 'plain';
 
 const SERIF_STACK = "'Times New Roman', 'Times', serif";
 const SANS_STACK = "Arial, 'Helvetica Neue', Helvetica, 'Segoe UI Symbol', sans-serif";
@@ -131,6 +135,7 @@ export const DOCUMENT_FORMAT_PROFILES: Record<DocumentFormat, DocumentFormatProf
         page: LETTER_PAGE_GEOMETRY,
         typography: { fontFamily: SERIF_STACK, fontSizePt: 12, lineHeight: 2 },
         supportsPaperType: true,
+        chartStyle: 'apa',
     },
     ieee: {
         id: 'ieee',
@@ -143,6 +148,7 @@ export const DOCUMENT_FORMAT_PROFILES: Record<DocumentFormat, DocumentFormatProf
         page: IEEE_PAGE_GEOMETRY,
         typography: { fontFamily: SERIF_STACK, fontSizePt: 10, lineHeight: 1.2 },
         supportsPaperType: false,
+        chartStyle: 'ieee',
     },
     ieee830: {
         id: 'ieee830',
@@ -155,6 +161,7 @@ export const DOCUMENT_FORMAT_PROFILES: Record<DocumentFormat, DocumentFormatProf
         page: A4_SRS_PAGE_GEOMETRY,
         typography: { fontFamily: SANS_STACK, fontSizePt: 10, lineHeight: 1.15 },
         supportsPaperType: false,
+        chartStyle: 'srs',
     },
 };
 
