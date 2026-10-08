@@ -21,12 +21,12 @@ function generateId(): string {
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
 }
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { flushSync } from 'react-dom';
 import 'katex/dist/katex.min.css';
 import { FileText, CheckCircle, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu, TriangleAlert } from 'lucide-react';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
-import { CanvasChangeBanner, CanvasProcessingOverlay, CanvasToolbar } from './editor/CanvasControls';
+import { CanvasChangeBanner, CanvasHistoryPreviewBanner, CanvasProcessingOverlay, CanvasToolbar } from './editor/CanvasControls';
 import { DocumentPages } from './editor/DocumentPages';
 import { RestoreCheckpointDialog } from './editor/RestoreCheckpointDialog';
 import { SettingsModal } from './editor/SettingsModal';
@@ -530,6 +530,10 @@ export default function Home() {
   const [canvasHistoryIndex, setCanvasHistoryIndex] = useState(-1);
   const canvasHistoryRef = useRef<CanvasRevision[]>([]);
   const canvasHistoryIndexRef = useRef(-1);
+  // Índice al que volver al salir de la vista previa de una revisión (null = sin vista previa).
+  const [historyPreviewReturnIndex, setHistoryPreviewReturnIndex] = useState<number | null>(null);
+  const historyPreviewActiveRef = useRef(false);
+  historyPreviewActiveRef.current = historyPreviewReturnIndex !== null;
   const commentsRef = useRef<Comment[]>([]);
   const restoringSessionActivityRef = useRef<{ id: string; lastMessageAt?: number; messageCount: number } | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -878,6 +882,12 @@ export default function Home() {
     const normalizedBlocks = citationStyle === 'apa7' ? normalizeApaLayoutBlocks(blocks, citationStyle) : blocks;
     const currentRevisions = canvasHistoryRef.current;
     const currentIndex = canvasHistoryIndexRef.current;
+    // Si el cambio se hace sobre una vista previa, se agrega al final sin descartar revisiones posteriores.
+    if (historyPreviewActiveRef.current && currentIndex >= 0) {
+      const appended = [...currentRevisions, createCanvasRevision(normalizedBlocks, commentsOverride || commentsRef.current, 'chat', summary)];
+      syncCanvasHistoryState(appended, appended.length - 1);
+      return;
+    }
     const truncated = currentIndex >= 0 ? currentRevisions.slice(0, currentIndex + 1) : [];
     const currentRevision = truncated[truncated.length - 1];
     const commentsToStore = commentsOverride || commentsRef.current;
@@ -912,7 +922,41 @@ export default function Home() {
     const delta = direction === 'undo' ? -1 : 1;
     const nextIndex = canvasHistoryIndexRef.current + delta;
     if (nextIndex < 0 || nextIndex >= canvasHistoryRef.current.length) return;
+    setHistoryPreviewReturnIndex(null);
     syncCanvasHistoryState(canvasHistoryRef.current, nextIndex);
+  };
+
+  const previewCanvasRevision = (index: number) => {
+    const revisions = canvasHistoryRef.current;
+    if (index < 0 || index >= revisions.length) return;
+    const returnIndex = historyPreviewReturnIndex ?? canvasHistoryIndexRef.current;
+    setHistoryPreviewReturnIndex(index === returnIndex ? null : returnIndex);
+    syncCanvasHistoryState(revisions, index);
+  };
+
+  const exitCanvasRevisionPreview = () => {
+    if (historyPreviewReturnIndex === null) return;
+    const returnIndex = historyPreviewReturnIndex;
+    setHistoryPreviewReturnIndex(null);
+    syncCanvasHistoryState(canvasHistoryRef.current, returnIndex);
+  };
+
+  const goToLatestCanvasRevision = () => {
+    const revisions = canvasHistoryRef.current;
+    if (revisions.length === 0) return;
+    setHistoryPreviewReturnIndex(null);
+    syncCanvasHistoryState(revisions, revisions.length - 1);
+  };
+
+  // Restaurar añade una copia de la revisión al final del historial, sin descartar las posteriores.
+  const restoreCanvasRevision = () => {
+    const revisions = canvasHistoryRef.current;
+    const revision = revisions[canvasHistoryIndexRef.current];
+    if (!revision) return;
+    const restored = createCanvasRevision(revision.blocks, revision.comments ?? [], revision.source, `Restaurado: ${revision.summary || `versión ${canvasHistoryIndexRef.current + 1}`}`);
+    const nextRevisions = [...revisions, restored];
+    setHistoryPreviewReturnIndex(null);
+    syncCanvasHistoryState(nextRevisions, nextRevisions.length - 1);
   };
 
   const saveCheckpoint = () => {
@@ -1196,7 +1240,17 @@ export default function Home() {
 
   useEffect(() => {
     canvasHistoryRef.current = canvasHistory;
+    // Cualquier cambio real del historial (nueva revisión, otra sesión) cierra la vista previa.
+    setHistoryPreviewReturnIndex(null);
   }, [canvasHistory]);
+
+  const canvasHistoryEntries = useMemo(() => canvasHistory.map(revision => ({
+    source: revision.source,
+    summary: revision.summary,
+    createdAt: revision.createdAt,
+    blockCount: revision.blocks?.length ?? 0,
+  })), [canvasHistory]);
+  const isPreviewingRevision = historyPreviewReturnIndex !== null;
 
   useEffect(() => {
     commentsRef.current = comments;
@@ -4050,6 +4104,18 @@ ${baseMsg}` : ''}`
             onUndo={() => moveCanvasHistory('undo')}
             onRedo={() => moveCanvasHistory('redo')}
             onDownload={handleDownloadDocx}
+            historyEntries={canvasHistoryEntries}
+            historyIndex={canvasHistoryIndex}
+            previewReturnIndex={historyPreviewReturnIndex}
+            onPreviewRevision={previewCanvasRevision}
+            onGoToLatest={goToLatestCanvasRevision}
+          />
+
+          <CanvasHistoryPreviewBanner
+            entry={isPreviewingRevision ? canvasHistoryEntries[canvasHistoryIndex] ?? null : null}
+            revisionNumber={canvasHistoryIndex + 1}
+            onRestore={restoreCanvasRevision}
+            onExit={exitCanvasRevisionPreview}
           />
 
           {formatIssues.length > 0 && (
@@ -4117,6 +4183,7 @@ ${baseMsg}` : ''}`
             </div>
           )}
 
+          <div className={isPreviewingRevision ? 'pointer-events-none contents select-none' : 'contents'} aria-readonly={isPreviewingRevision || undefined}>
           <DocumentPages
             result={result}
             blockHeights={blockHeights}
@@ -4136,6 +4203,7 @@ ${baseMsg}` : ''}`
             onSolveComment={handleSolveComment}
             onCompleteComment={handleCompleteComment}
           />
+          </div>
         </section>
 
         {/* Sidebar: Comentarios (Eliminado del sidebar fijo para pasarlo al layout de página) */}

@@ -1196,12 +1196,12 @@ function ChatTable({ rows }: { rows: string[][] }) {
 
   return (
     <div className="my-2 w-full overflow-x-auto rounded-md border border-neutral-300 bg-white">
-      <table className="w-full min-w-[360px] table-fixed border-collapse text-[11px]">
+      <table className="min-w-full border-collapse text-[11px] leading-snug">
         <thead className="bg-neutral-100">
           <tr>
             {header.map((cell, index) => (
-              <th key={index} className="border-b border-neutral-300 px-2 py-1.5 text-left font-semibold text-neutral-700">
-                {renderCell(cell)}
+              <th key={index} className="border-b border-neutral-300 px-2 py-1.5 text-left align-bottom font-semibold text-neutral-700">
+                <div className="min-w-[7rem] max-w-[16rem] whitespace-normal break-words">{renderCell(cell)}</div>
               </th>
             ))}
           </tr>
@@ -1210,8 +1210,8 @@ function ChatTable({ rows }: { rows: string[][] }) {
           {bodyRows.map((row, rowIndex) => (
             <tr key={rowIndex} className="border-t border-neutral-200">
               {header.map((_, cellIndex) => (
-                <td key={cellIndex} className="border-t border-neutral-200 px-2 py-1 align-top text-neutral-700 break-words [overflow-wrap:anywhere]">
-                  {renderCell(row[cellIndex] ?? '')}
+                <td key={cellIndex} className="border-t border-neutral-200 px-2 py-1.5 align-top text-neutral-700">
+                  <div className="min-w-[7rem] max-w-[16rem] break-words [&_code]:whitespace-pre-wrap [&_code]:break-words">{renderCell(row[cellIndex] ?? '')}</div>
                 </td>
               ))}
             </tr>
