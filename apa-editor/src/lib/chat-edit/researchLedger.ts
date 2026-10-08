@@ -60,6 +60,7 @@ function normalizeUrl(url: string): string {
 export function createResearchLedger() {
     const topics: Topic[] = [];
     const sources = new Map<string, Source>();
+    const unreadable = new Set<string>();
     let researchActions = 0;
     let researchSinceEdit = 0;
     let changedSinceMemo = false;
@@ -104,6 +105,12 @@ export function createResearchLedger() {
         /** Feeds a function tool call and its result into the ledger. */
         recordToolCall(name: string, args: Record<string, unknown>, result: string, failed: boolean) {
             if (name === 'web_search' && typeof args.query === 'string') recordSearch(args.query);
+            if (name === 'web_fetch' && typeof args.url === 'string' && failed) {
+                unreadable.add(normalizeUrl(args.url));
+                researchActions++;
+                researchSinceEdit++;
+                changedSinceMemo = true;
+            }
             if (name === 'web_fetch' && typeof args.url === 'string' && !failed) {
                 const total = result.match(/\(parte \d+ de (\d+)/);
                 recordRead(args.url, Math.max(1, Number(args.part) || 1), total ? Number(total[1]) : undefined);
@@ -143,6 +150,9 @@ export function createResearchLedger() {
                     const pending = source.totalParts && source.parts.size < source.totalParts ? ` de ${source.totalParts}; puedes leer las que falten si las necesitas` : '';
                     return `- ${source.url} (partes ${read}${pending})`;
                 }),
+                unreadable.size
+                    ? `URLs que no se pudieron leer (no las reintentes): ${[...unreadable].slice(-MEMO_MAX_SOURCES).join(', ')}.`
+                    : '',
                 exhausted.length
                     ? `TEMAS AGOTADOS: ${exhausted.map(topic => `"${topic.label}"`).join(', ')}. No los busques otra vez con variantes: usa lo que ya encontraste o leíste; si el dato no apareció, déjalo como pendiente y sigue con las demás fuentes.`
                     : '',

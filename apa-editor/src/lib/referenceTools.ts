@@ -229,6 +229,16 @@ export interface UrlContentMetadata {
   siteName?: string;
 }
 
+/** File name of a PDF URL, skipping generic endpoints such as /content or /download. */
+function pdfTitleFromUrl(url: string): string {
+  try {
+    const segments = decodeURIComponent(new URL(url).pathname).split('/').filter(Boolean);
+    return segments.filter(segment => !/^(content|download|pdf|file|view)$/i.test(segment)).pop() || url;
+  } catch {
+    return url;
+  }
+}
+
 /** Ceilings for `full` reads, which callers page through instead of truncating. */
 const FULL_PDF_MAX_PAGES = 300;
 const FULL_TEXT_MAX_CHARS = 600_000;
@@ -254,7 +264,8 @@ export async function fetchUrlText(url: string, options: { full?: boolean } = {}
     return fetchPublicResource(url, {
       headers: { 'User-Agent': userAgent },
       timeoutMs: 20_000,
-      maxBytes: headers => (headers.get('content-type') ?? '').toLowerCase().includes('application/pdf')
+      // Repositories (Zenodo…) serve PDFs as a generic binary download.
+      maxBytes: headers => /application\/(pdf|octet-stream)/.test((headers.get('content-type') ?? '').toLowerCase())
         ? 20 * 1024 * 1024
         : 1_250_000,
     });
@@ -262,11 +273,11 @@ export async function fetchUrlText(url: string, options: { full?: boolean } = {}
 
   let res = await doFetch('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/122.0.0.0');
 
-  // Cloudflare bypass: si el site devuelve 403 con cf-mitigated, reintentar con
-  // un User-Agent mas simple que no active el challenge JS (patron opencode).
-  if (res.status === 403 && res.headers.get('cf-mitigated') === 'challenge') {
-    info(`fetchUrlText: Cloudflare challenge detected for ${url}, retrying with simple UA`);
-    try { res = await doFetch('opencode'); } catch { /* usar respuesta original */ }
+  // Some sites refuse a browser User-Agent that lacks a browser's other headers
+  // (Cloudflare challenges, Zenodo) but accept an honest client name.
+  if (res.status === 403) {
+    info(`fetchUrlText: HTTP 403 for ${url}, retrying with an honest User-Agent`);
+    try { res = await doFetch('APA-Editor/1.0 (reference reader)'); } catch { /* usar respuesta original */ }
   }
 
   if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
@@ -280,12 +291,14 @@ export async function fetchUrlText(url: string, options: { full?: boolean } = {}
     warn(`fetchUrlText: resolvedUrl sigue siendo proxy de Google para ${url}`);
   }
   const contentType = res.headers.get('content-type') || '';
-  if (contentType.toLowerCase().includes('application/pdf')) {
+  const isPdf = contentType.toLowerCase().includes('application/pdf')
+    || new TextDecoder().decode(res.bytes.subarray(0, 5)) === '%PDF-';
+  if (isPdf) {
     const buffer = Buffer.from(res.bytes);
     const pdf = options.full
       ? await extractPdfPages(buffer, { maxPages: FULL_PDF_MAX_PAGES, maxChars: FULL_TEXT_MAX_CHARS, pageMarkers: true })
       : await extractPdfPages(buffer);
-    return { text: pdf.text, title: url.split('/').pop() || url, resolvedUrl, pdfPageCount: pdf.pageCount };
+    return { text: pdf.text, title: pdfTitleFromUrl(resolvedUrl || url), resolvedUrl, pdfPageCount: pdf.pageCount };
   }
   const html = new TextDecoder().decode(res.bytes);
 
@@ -360,9 +373,10 @@ function resolvePdfJsStandardFontDataPath(): string {
       // In Next.js/Turbopack, require.resolve("pdfjs-dist/package.json") can return 
       // virtual paths containing decorators like "[externals]". 
       // Using process.cwd() is more reliable for finding node_modules on disk.
-      const fontsDir = path.resolve(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts");
-      const url = require('node:url').pathToFileURL(fontsDir).toString();
-      pdfJsStandardFontDataPath = url.endsWith('/') ? url : `${url}/`;
+      // pdfjs reads fonts in Node with fs.readFile, so this must be a plain
+      // filesystem path (a file:// string fails); pdfjs requires it to end in "/".
+      const fontsDir = path.resolve(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts").split(path.sep).join('/');
+      pdfJsStandardFontDataPath = fontsDir.endsWith('/') ? fontsDir : `${fontsDir}/`;
     } catch {
       pdfJsStandardFontDataPath = "./node_modules/pdfjs-dist/standard_fonts/";
     }
@@ -385,6 +399,8 @@ export async function extractPdfPages(
       data: new Uint8Array(buffer),
       disableWorker: true,
       standardFontDataUrl: resolvePdfJsStandardFontDataPath(),
+      // Font-program warnings ("TT: undefined function") do not affect text extraction.
+      verbosity: pdfjs.VerbosityLevel?.ERRORS ?? 0,
     }).promise;
 
     const parts: string[] = [];

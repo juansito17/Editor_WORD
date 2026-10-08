@@ -41,3 +41,13 @@ describe('researchLedger', () => {
         expect(ledger.takeMemo()).not.toContain('aplica ya');
     });
 });
+
+describe('researchLedger: unreadable URLs', () => {
+    it('lists URLs that failed so the model does not retry them', () => {
+        const ledger = createResearchLedger();
+        ledger.recordSearch('uno');
+        ledger.recordSearch('dos distinto');
+        ledger.recordToolCall('web_fetch', { url: 'https://onlinelibrary.wiley.com/doi/full/10.1049/x' }, 'Error: no se pudo leer', true);
+        expect(ledger.takeMemo()).toContain('no las reintentes): https://onlinelibrary.wiley.com/doi/full/10.1049/x');
+    });
+});
