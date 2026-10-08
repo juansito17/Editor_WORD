@@ -26,6 +26,74 @@ export function hasSrsPlaceholder(text: unknown): boolean {
     return typeof text === 'string' && SRS_PLACEHOLDER_RE.test(text);
 }
 
+const SRS_PLACEHOLDER_GLOBAL_RE = /\[Completar(?::([^\]]*))?\]/g;
+
+export type SrsTextPart = { text: string } | { placeholder: string };
+
+/**
+ * Splits `text` into prose and `[Completar: …]` markers. The Canvas shows the
+ * markers as review alerts instead of prose; `placeholder` is the hint without
+ * the brackets ('' for a bare `[Completar]`).
+ */
+export function splitSrsPlaceholders(text: string): SrsTextPart[] {
+    const parts: SrsTextPart[] = [];
+    let position = 0;
+    for (const match of text.matchAll(SRS_PLACEHOLDER_GLOBAL_RE)) {
+        const index = match.index ?? 0;
+        if (index > position) parts.push({ text: text.slice(position, index) });
+        parts.push({ placeholder: (match[1] ?? '').trim() });
+        position = index + match[0].length;
+    }
+    if (position < text.length) parts.push({ text: text.slice(position) });
+    return parts;
+}
+
+/** `text` without its `[Completar: …]` markers (and the space before each one). */
+export function stripSrsPlaceholders(text: string): string {
+    if (!SRS_PLACEHOLDER_RE.test(text)) return text;
+    return text.replace(/[ \t]*\[Completar(?::[^\]]*)?\]/g, '').trim();
+}
+
+const PLACEHOLDER_KEEP_EMPTY_TYPES = new Set(['Table', 'TitlePage', 'TableOfContents', 'TableOfFigures', 'TableOfTables', 'PageBreak', 'HeaderImage', 'Figure', 'Equation']);
+
+/**
+ * Export view of a document: markers are review alerts, so Word receives the
+ * text without them, and a block that held only markers is left out. Comment
+ * block indices are remapped to the remaining blocks.
+ */
+export function stripSrsPlaceholdersForExport<C extends { blockIndices: number[] }>(
+    blocks: any[],
+    comments?: C[],
+): { blocks: any[]; comments?: C[] } {
+    if (!blocks.some(block => hasSrsPlaceholder(block?.text))) return { blocks, comments };
+    const newIndex = new Map<number, number>();
+    const kept: any[] = [];
+    blocks.forEach((block, index) => {
+        if (!hasSrsPlaceholder(block?.text)) {
+            newIndex.set(index, kept.length);
+            kept.push(block);
+            return;
+        }
+        const text = stripSrsPlaceholders(block.text);
+        if (!text && !PLACEHOLDER_KEEP_EMPTY_TYPES.has(String(block.type))) return;
+        newIndex.set(index, kept.length);
+        kept.push({ ...block, text });
+    });
+    const remapped = comments
+        ?.map(comment => ({
+            ...comment,
+            blockIndices: comment.blockIndices.flatMap(index => (newIndex.has(index) ? [newIndex.get(index)!] : [])),
+        }))
+        .filter(comment => comment.blockIndices.length > 0);
+    return { blocks: kept, comments: remapped };
+}
+
+/** Hints of every `[Completar: …]` marker in `text`, in order. */
+export function extractSrsPlaceholders(text: unknown): string[] {
+    if (typeof text !== 'string' || !SRS_PLACEHOLDER_RE.test(text)) return [];
+    return splitSrsPlaceholders(text).flatMap(part => ('placeholder' in part ? [part.placeholder] : []));
+}
+
 const hint = (text: string) => `[Completar: ${text}]`;
 
 export const SRS_SECTIONS: readonly SrsSectionSpec[] = [

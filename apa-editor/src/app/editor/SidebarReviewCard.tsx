@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, Loader2, MessageSquare, Sparkles, TriangleAlert } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, Loader2, MessageSquare, PencilLine, Sparkles, TriangleAlert } from 'lucide-react';
 
 interface ReviewRowProps {
   icon: React.ReactNode;
@@ -9,6 +9,8 @@ interface ReviewRowProps {
   onPrev: () => void;
   onNext: () => void;
   tone: 'amber' | 'indigo';
+  /** Shown under the row while one of its items is selected. */
+  detail?: string;
 }
 
 const toneClasses = {
@@ -16,51 +18,58 @@ const toneClasses = {
   indigo: 'bg-indigo-50 text-indigo-600',
 };
 
-function ReviewRow({ icon, label, count, selectedIndex, onPrev, onNext, tone }: ReviewRowProps) {
+function ReviewRow({ icon, label, count, selectedIndex, onPrev, onNext, tone, detail }: ReviewRowProps) {
   const hasSelection = selectedIndex >= 0;
   const countLabel = count > 99 ? '99+' : String(count);
 
   return (
-    <div className="flex min-h-10 items-center gap-2.5 rounded-lg px-2 py-1.5">
-      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${toneClasses[tone]}`}>
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-slate-700" title={label}>
-        {label}
-      </span>
-      {hasSelection ? (
-        <div className="flex shrink-0 items-center rounded-md ring-1 ring-slate-200">
-          <button
-            onClick={onPrev}
-            className="rounded-l-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-            title="Anterior"
-            aria-label={`${label}: anterior`}
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-          <span className="min-w-9 px-1 text-center text-[11px] font-semibold tabular-nums text-slate-600">
-            {selectedIndex + 1}/{countLabel}
-          </span>
+    <div className="rounded-lg px-2 py-1.5">
+      <div className="flex min-h-7 items-center gap-2.5">
+        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ${toneClasses[tone]}`}>
+          {icon}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-slate-700" title={label}>
+          {label}
+        </span>
+        {hasSelection ? (
+          <div className="flex shrink-0 items-center rounded-md ring-1 ring-slate-200">
+            <button
+              onClick={onPrev}
+              className="rounded-l-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+              title="Anterior"
+              aria-label={`${label}: anterior`}
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span className="min-w-9 px-1 text-center text-[11px] font-semibold tabular-nums text-slate-600">
+              {selectedIndex + 1}/{countLabel}
+            </span>
+            <button
+              onClick={onNext}
+              className="rounded-r-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+              title="Siguiente"
+              aria-label={`${label}: siguiente`}
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
           <button
             onClick={onNext}
-            className="rounded-r-md p-1 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-            title="Siguiente"
-            aria-label={`${label}: siguiente`}
+            className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-100 hover:text-slate-900"
+            title={`Ir a ${label.toLowerCase()}`}
+            aria-label={`${label}: ir a la primera`}
           >
+            <span className="tabular-nums">{countLabel}</span>
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
-        </div>
-      ) : (
-        <button
-          onClick={onNext}
-          className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-100 hover:text-slate-900"
-          title={`Ir a ${label.toLowerCase()}`}
-          aria-label={`${label}: ir a la primera`}
-        >
-          <span className="tabular-nums">{countLabel}</span>
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-      )}
+        )}
+      </div>
+      {hasSelection && detail ? (
+        <p className="mt-1 line-clamp-3 pl-9.5 text-[11.5px] leading-snug text-slate-500" title={detail}>
+          {detail}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -116,6 +125,12 @@ export interface SidebarReviewCardProps {
   selectedPendingIndex: number;
   onPrevPending: () => void;
   onNextPending: () => void;
+  /** `[Completar: …]` markers the Canvas shows as alerts instead of text. */
+  placeholderCount?: number;
+  selectedPlaceholderIndex?: number;
+  placeholderDetail?: string;
+  onPrevPlaceholder?: () => void;
+  onNextPlaceholder?: () => void;
   collapsed?: boolean;
   onExpand?: () => void;
   analysisStatus?: SidebarAnalysisStatus;
@@ -134,6 +149,11 @@ export function SidebarReviewCard({
   selectedPendingIndex,
   onPrevPending,
   onNextPending,
+  placeholderCount = 0,
+  selectedPlaceholderIndex = -1,
+  placeholderDetail,
+  onPrevPlaceholder = () => {},
+  onNextPlaceholder = () => {},
   collapsed,
   onExpand,
   analysisStatus = 'idle',
@@ -141,7 +161,7 @@ export function SidebarReviewCard({
   analysisScore,
   onAnalyze,
 }: SidebarReviewCardProps) {
-  const total = warningCount + pendingCount;
+  const total = warningCount + pendingCount + placeholderCount;
 
   if (collapsed) {
     const label = total > 0 ? `Revisión: ${total} por atender` : 'Revisión: todo en orden';
@@ -212,6 +232,18 @@ export function SidebarReviewCard({
             onPrev={onPrevWarning}
             onNext={onNextWarning}
             tone="amber"
+          />
+        )}
+        {placeholderCount > 0 && (
+          <ReviewRow
+            icon={<PencilLine className="h-4 w-4" />}
+            label="Datos por completar"
+            count={placeholderCount}
+            selectedIndex={selectedPlaceholderIndex}
+            onPrev={onPrevPlaceholder}
+            onNext={onNextPlaceholder}
+            tone="amber"
+            detail={placeholderDetail}
           />
         )}
         {pendingCount > 0 && (

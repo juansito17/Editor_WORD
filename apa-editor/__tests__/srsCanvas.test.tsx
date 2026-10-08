@@ -249,3 +249,21 @@ describe('IEEE 830 pagination', () => {
     expect(pages[3][0]).toMatchObject({ type: 'Heading1', text: 'Introducción' });
   });
 });
+
+describe('SRS placeholders in the Canvas', () => {
+  it('shows [Completar] markers as badges instead of prose', () => {
+    const block = { type: 'Paragraph', text: 'Alcance definido. [Completar: audiencia destinataria] Fin.' };
+    const html = renderToStaticMarkup(<>{renderDocumentBlock({
+      block,
+      index: 0,
+      allBlocks: [block],
+      blockHeights: [0],
+      citationStyle: 'apa7',
+      documentFormat: 'ieee830',
+    })}</>);
+    expect(html).not.toContain('[Completar');
+    expect(html).toContain('data-srs-placeholder="true"');
+    expect(html).toContain('title="Por completar: audiencia destinataria"');
+    expect(html).toContain('Alcance definido.');
+  });
+});

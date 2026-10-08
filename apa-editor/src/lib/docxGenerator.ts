@@ -26,6 +26,7 @@ import {
     isSrsHeadingNumbered,
 } from './srsNumbering';
 import { SRS_PALETTE, SRS_SYMBOL_FONT_FAMILY, hasDeclaredCaption, resolveSrsTablePresentation, srsWordColor } from './srsStyle';
+import { stripSrsPlaceholdersForExport } from './srsTemplate';
 import sharp from 'sharp';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
@@ -1449,6 +1450,11 @@ export async function generateDocxBuffer(
     const isSrs = isSrsFormat(documentFormat);
     const citationStyle = isSrs ? 'apa7' : normalizeCitationStyle(options.citationStyle);
     blocks = Array.isArray(blocks) ? blocks : [];
+    // `[Completar: …]` markers are editor alerts: Word receives the text without
+    // them, while the embedded state keeps them so a re-import restores the alerts.
+    const sourceBlocks = blocks;
+    const sourceComments = docComments;
+    ({ blocks, comments: docComments } = stripSrsPlaceholdersForExport(blocks, docComments));
     const titlePageBlock = blocks.find((b: any) => b.type === 'TitlePage');
     const declaredPaperType = titlePageBlock?.metadata?.paperType;
     const apaPaperType = declaredPaperType === 'student' || declaredPaperType === 'professional'
@@ -2485,7 +2491,7 @@ export async function generateDocxBuffer(
     const hasFigures = blocks.some((b: any) => b.type === 'Figure');
     // The SRS always embeds its state so that re-importing restores the format.
     const needsLosslessCustomState = hasModelDefinedBlocks(blocks) || isSrs;
-    const embeddedState = { blocks, comments: docComments || [], ...(isSrs ? { documentFormat } : {}) };
+    const embeddedState = { blocks: sourceBlocks, comments: sourceComments || [], ...(isSrs ? { documentFormat } : {}) };
     // IEEE previously skipped bibliography embedding because its legacy exporter
     // did not create native Word citation fields.  Keep that fast path only
     // when no model-declared source IDs need to be linked by Word.

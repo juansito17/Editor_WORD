@@ -27,6 +27,8 @@ interface DocumentPagesProps {
   selectedCommentId: string | null;
   highlightedBlocks: Set<number>;
   focusedReferenceWarningBlockIndex: number | null;
+  /** Bloque del dato por completar seleccionado en «Revisión». */
+  focusedPlaceholderBlockIndex?: number | null;
   /** Bloques señalados desde el panel de análisis inteligente ("Ver"). */
   focusedFindingBlockIndices?: number[];
   changedBlockTexts: Map<number, string>;
@@ -47,6 +49,7 @@ interface DocumentPagesProps {
   onSelectComment: (comment: Comment) => void;
   onSolveComment: (comment: Comment) => void;
   onCompleteComment: (comment: Comment) => void;
+  onDeleteComment?: (comment: Comment) => void;
 }
 
 export function getCommentsForBlock(block: any, globalIndex: number, comments: Comment[]): Comment[] {
@@ -77,6 +80,7 @@ export function DocumentPages({
   selectedCommentId,
   highlightedBlocks,
   focusedReferenceWarningBlockIndex,
+  focusedPlaceholderBlockIndex,
   focusedFindingBlockIndices,
   changedBlockTexts,
   autoResolvedIds,
@@ -88,6 +92,7 @@ export function DocumentPages({
   onSelectComment,
   onSolveComment,
   onCompleteComment,
+  onDeleteComment,
 }: DocumentPagesProps) {
   const formatProfile = getDocumentFormatProfile(
     normalizeDocumentFormat(format, citationStyleLabel.toLowerCase() === 'ieee' ? 'ieee' : 'apa7'),
@@ -367,6 +372,7 @@ export function DocumentPages({
                   const globalIdx = resolveRenderedBlockIndex(block, pageBlocks, result.blocks);
                   const isHighlighted = highlightedBlocks.has(globalIdx);
                   const isReferenceWarningFocused = focusedReferenceWarningBlockIndex === globalIdx;
+                  const isPlaceholderFocused = focusedPlaceholderBlockIndex === globalIdx;
                   const commentsInBlock = getCommentsForBlock(block, globalIdx, comments);
                   const isCommentSelected = commentsInBlock.some(comment => comment.id === selectedCommentId);
                   const isFindingFocused = focusedFindingBlockIndices?.includes(globalIdx) ?? false;
@@ -401,6 +407,16 @@ export function DocumentPages({
                             'linear-gradient(to right, rgba(239,68,68,0.10) 0%, rgba(239,68,68,0.03) 60%, transparent 100%)',
                           borderRadius: '0 4px 4px 0',
                         }
+                      : isPlaceholderFocused
+                        ? {
+                            position: 'relative',
+                            borderLeft: '3px solid rgb(245,158,11)',
+                            paddingLeft: '10px',
+                            marginLeft: '-13px',
+                            background:
+                              'linear-gradient(to right, rgba(245,158,11,0.10) 0%, rgba(245,158,11,0.03) 60%, transparent 100%)',
+                            borderRadius: '0 4px 4px 0',
+                          }
                       : isHighlighted
                         ? {
                             position: 'relative',
@@ -501,6 +517,7 @@ export function DocumentPages({
                         onSelect={onSelectComment}
                         onSolve={onSolveComment}
                         onComplete={onCompleteComment}
+                        onDelete={onDeleteComment}
                         isAutoResolved={autoResolvedIds.has(comment.id)}
                       />
                     ))}

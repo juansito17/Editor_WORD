@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, MoreHorizontal, User, Sparkles } from 'lucide-react';
+import { CheckCircle2, MoreHorizontal, User, Sparkles, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export interface Comment {
@@ -18,10 +18,23 @@ interface CardProps {
   onSelect: (comment: Comment) => void;
   onSolve: (comment: Comment) => void;
   onComplete: (comment: Comment) => void;
+  onDelete?: (comment: Comment) => void;
   isAutoResolved?: boolean;
 }
 
-export const CommentCard: React.FC<CardProps> = ({ comment, isSelected, onSelect, onSolve, onComplete, isAutoResolved }) => {
+export const CommentCard: React.FC<CardProps> = ({ comment, isSelected, onSelect, onSolve, onComplete, onDelete, isAutoResolved }) => {
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [menuOpen]);
+
   const formattedDate = comment.date
     ? (() => {
         try {
@@ -66,9 +79,33 @@ export const CommentCard: React.FC<CardProps> = ({ comment, isSelected, onSelect
             </div>
             <div className="flex items-center gap-1">
               {comment.status === 'completed' && <CheckCircle2 className="w-3.5 h-3.5 text-green-500" />}
-              <button className="p-1 hover:bg-neutral-100 rounded transition-colors text-neutral-400">
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
+              {onDelete && (
+                <div ref={menuRef} className="relative">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setMenuOpen(open => !open); }}
+                    className="p-1 hover:bg-neutral-100 rounded transition-colors text-neutral-400"
+                    title="Opciones"
+                    aria-label="Opciones del comentario"
+                    aria-expanded={menuOpen}
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5" />
+                  </button>
+                  {menuOpen && (
+                    <div
+                      className="absolute right-0 top-7 z-30 min-w-36 rounded-lg border border-slate-200 bg-white p-1 shadow-xl"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        onClick={() => { setMenuOpen(false); onDelete(comment); }}
+                        className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-red-600 transition hover:bg-red-50"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>Borrar</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

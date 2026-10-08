@@ -4,7 +4,10 @@ import {
     SRS_REQUIRED_SECTION_IDS,
     SRS_SECTIONS,
     buildSrsSkeleton,
+    extractSrsPlaceholders,
     hasSrsPlaceholder,
+    splitSrsPlaceholders,
+    stripSrsPlaceholdersForExport,
     insertMissingSrsSections,
 } from '../src/lib/srsTemplate';
 import { computeHeadingNumbers } from '../src/lib/srsNumbering';
@@ -165,5 +168,37 @@ describe('insertMissingSrsSections', () => {
         const result = insertMissingSrsSections(complete);
         expect(result.insertedIds).toEqual([]);
         expect(result.blocks).toEqual(complete);
+    });
+});
+
+describe('splitSrsPlaceholders', () => {
+    it('separates prose from [Completar] markers and keeps their hints', () => {
+        expect(splitSrsPlaceholders('Sigue pendiente. [Completar: modalidad de salida] La traducción continúa.')).toEqual([
+            { text: 'Sigue pendiente. ' },
+            { placeholder: 'modalidad de salida' },
+            { text: ' La traducción continúa.' },
+        ]);
+        expect(extractSrsPlaceholders('| Nombre | [Completar] |')).toEqual(['']);
+        expect(extractSrsPlaceholders('Texto sin marcadores')).toEqual([]);
+    });
+});
+
+describe('stripSrsPlaceholdersForExport', () => {
+    it('removes markers, drops marker-only blocks and remaps comments', () => {
+        const blocks = [
+            { type: 'Heading2', text: 'Alcance' },
+            { type: 'Paragraph', text: '[Completar: audiencia.]' },
+            { type: 'Paragraph', text: 'Sigue pendiente. [Completar: modalidad] La traducción continúa.' },
+            { type: 'Table', text: ['| Nombre | [Completar] |', '| --- | --- |'].join('\n') },
+        ];
+        const comments = [{ text: 'a', blockIndices: [1], selection: '' }, { text: 'b', blockIndices: [2, 3], selection: '' }];
+        const result = stripSrsPlaceholdersForExport(blocks, comments);
+        expect(result.blocks.map(block => block.text)).toEqual([
+            'Alcance',
+            'Sigue pendiente. La traducción continúa.',
+            ['| Nombre | |', '| --- | --- |'].join('\n'),
+        ]);
+        expect(result.comments).toEqual([{ text: 'b', blockIndices: [1, 2], selection: '' }]);
+        expect(blocks[1].text).toBe('[Completar: audiencia.]');
     });
 });

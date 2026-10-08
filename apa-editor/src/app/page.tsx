@@ -66,7 +66,7 @@ import {
 } from '@/lib/documentFormat';
 import { normalizeApaLayoutBlocks, validateFormatting, type FormatIssue } from '@/lib/formatValidation';
 import { describeDocxExportFailure } from '@/lib/docxExportError';
-import { buildSrsSkeleton } from '@/lib/srsTemplate';
+import { buildSrsSkeleton, extractSrsPlaceholders } from '@/lib/srsTemplate';
 import {
   DEFAULT_GITHUB_COPILOT_MODEL,
   DEFAULT_GITHUB_COPILOT_REASONING_EFFORT,
@@ -565,7 +565,6 @@ export default function Home() {
   // Updated together with setCurrentSessionId so running jobs know at once where to write.
   const currentSessionIdRef = useRef(currentSessionId);
   const isChatting = preparingSessionId === currentSessionId || sessionJobStatus[currentSessionId] === 'running';
-  const runningJobCount = Object.values(sessionJobStatus).filter(status => status === 'running').length;
   // Aviso de un chat que terminó mientras se veía otro.
   const [finishedJobNotice, setFinishedJobNotice] = useState<{ sessionId: string; title: string; failed: boolean } | null>(null);
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
@@ -594,6 +593,7 @@ export default function Home() {
   const [highlightedBlocks, setHighlightedBlocks] = useState<Set<number>>(new Set());
   const [changedBlockTexts, setChangedBlockTexts] = useState<Map<number, string>>(new Map());
   const [focusedReferenceWarningBlockIndex, setFocusedReferenceWarningBlockIndex] = useState<number | null>(null);
+  const [focusedPlaceholderIndex, setFocusedPlaceholderIndex] = useState<number | null>(null);
   const [isGeneratingChart, setIsGeneratingChart] = useState(false);
   const [chartGenerationError, setChartGenerationError] = useState<string | null>(null);
 
@@ -1796,6 +1796,8 @@ export default function Home() {
     const folderId = keepBlocks ? sessions.find(s => s.id === currentSessionIdRef.current)?.folderId : null;
     const sessionId = generateId();
     if (folderId) newSessionFolderRef.current.set(sessionId, folderId);
+    // «Mismo doc» continúa sobre el mismo documento: su análisis inteligente sigue siendo válido.
+    if (keepBlocks && savedDocumentAnalysis) analysisToRestoreRef.current = { sessionId, saved: savedDocumentAnalysis };
     moveVisibleSessionToBackground();
     switchVisibleSession(sessionId);
     setChatthread([]);
@@ -2127,6 +2129,13 @@ export default function Home() {
   const handleCompleteComment = (comment: Comment) => {
     setComments(prev => prev.map(c => c.id === comment.id ? { ...c, status: 'completed' } : c));
   };
+  const handleDeleteComment = (comment: Comment) => {
+    setComments(prev => prev.filter(c => c.id !== comment.id));
+    if (selectedCommentId === comment.id) {
+      setSelectedCommentId(null);
+      setCanvasSelection(null);
+    }
+  };
   const cycleIndex = (current: number, length: number, dir: 1 | -1) =>
     current >= 0 ? (current + dir + length) % length : (dir === 1 ? 0 : length - 1);
   const focusReferenceWarning = (dir: 1 | -1) => {
@@ -2134,6 +2143,18 @@ export default function Home() {
     const nextIndex = cycleIndex(selectedReferenceWarningIndex, referenceWarningBlocks.length, dir);
     const nextBlockIndex = referenceWarningBlocks[nextIndex].index;
     setFocusedReferenceWarningBlockIndex(nextBlockIndex);
+    setSelectedCommentId(null);
+    setCanvasSelection(null);
+    requestAnimationFrame(() => {
+      const element = document.getElementById(`block-${nextBlockIndex}`);
+      element?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+  const focusPlaceholder = (dir: 1 | -1) => {
+    if (placeholderItems.length === 0) return;
+    const nextIndex = cycleIndex(selectedPlaceholderIndex, placeholderItems.length, dir);
+    const nextBlockIndex = placeholderItems[nextIndex].blockIndex;
+    setFocusedPlaceholderIndex(nextIndex);
     setSelectedCommentId(null);
     setCanvasSelection(null);
     requestAnimationFrame(() => {
@@ -2292,7 +2313,8 @@ export default function Home() {
     analysisAbortRef.current?.abort();
     analysisAbortRef.current = null;
     const pending = analysisToRestoreRef.current;
-    const saved = pending?.sessionId === currentSessionId ? pending.saved : undefined;    analysisToRestoreRef.current = null;
+    const saved = pending?.sessionId === currentSessionId ? pending.saved : undefined;
+    analysisToRestoreRef.current = null;
     analysisSessionIdRef.current = currentSessionId;
     setIsAnalysisOpen(false);
     setAnalysisStatus(saved?.analysis ? 'done' : 'idle');
@@ -3888,6 +3910,22 @@ ${baseMsg}` : ''}`
   });
   const referenceWarningCount = referenceWarningBlocks.length;
   const selectedReferenceWarningIndex = referenceWarningBlocks.findIndex(item => item.index === focusedReferenceWarningBlockIndex);
+  // `[Completar: …]` markers: the Canvas shows them as badges and lists them here instead of as prose.
+  const placeholderItems: { blockIndex: number; detail: string }[] = [];
+  {
+    let section = '';
+    (result?.blocks ?? []).forEach((block, blockIndex) => {
+      if (/^Heading[1-5]$/.test(String(block?.type ?? ''))) section = String(block.text ?? '').trim();
+      for (const hint of extractSrsPlaceholders(block?.text)) {
+        const what = hint || 'dato por completar';
+        placeholderItems.push({ blockIndex, detail: section ? `${section}: ${what}` : what });
+      }
+    });
+  }
+  const selectedPlaceholderIndex = focusedPlaceholderIndex !== null && focusedPlaceholderIndex < placeholderItems.length
+    ? focusedPlaceholderIndex
+    : -1;
+  const focusedPlaceholderBlockIndex = selectedPlaceholderIndex >= 0 ? placeholderItems[selectedPlaceholderIndex].blockIndex : null;
   const pendingComments = comments.filter(comment => comment.status === 'pending');
   const pendingCommentsCount = pendingComments.length;
   const selectedPendingCommentIndex = pendingComments.findIndex(comment => comment.id === selectedCommentId);
@@ -4249,6 +4287,11 @@ ${baseMsg}` : ''}`
                 selectedPendingIndex={selectedPendingCommentIndex}
                 onPrevPending={() => focusPendingComment(-1)}
                 onNextPending={() => focusPendingComment(1)}
+                placeholderCount={placeholderItems.length}
+                selectedPlaceholderIndex={selectedPlaceholderIndex}
+                placeholderDetail={selectedPlaceholderIndex >= 0 ? placeholderItems[selectedPlaceholderIndex].detail : undefined}
+                onPrevPlaceholder={() => focusPlaceholder(-1)}
+                onNextPlaceholder={() => focusPlaceholder(1)}
                 collapsed={isSidebarCollapsed}
                 onExpand={() => setIsSidebarCollapsed(false)}
                 analysisStatus={analysisStatus}
@@ -4275,14 +4318,9 @@ ${baseMsg}` : ''}`
                   <span className="text-[11px] font-bold uppercase text-slate-500">
                     Historial
                   </span>
-                  {runningJobCount > 0 && (
-                    <span className="ml-auto mr-1.5">
-                      <SessionJobBadge status="running" />
-                    </span>
-                  )}
                   <button
                     onClick={() => createSessionFolder()}
-                    className={`${runningJobCount > 0 ? "" : "ml-auto "}mr-1.5 rounded-md p-1 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700`}
+                    className={`ml-auto mr-1.5 rounded-md p-1 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700`}
                     title="Nueva carpeta"
                     aria-label="Nueva carpeta"
                   >
@@ -4373,6 +4411,7 @@ ${baseMsg}` : ''}`
               setChangedBlockTexts(new Map());
             }
             if (focusedReferenceWarningBlockIndex !== null) setFocusedReferenceWarningBlockIndex(null);
+            if (focusedPlaceholderIndex !== null) setFocusedPlaceholderIndex(null);
             if (focusedFinding) setFocusedFinding(null);
           }}
         >
@@ -4479,6 +4518,7 @@ ${baseMsg}` : ''}`
             selectedCommentId={selectedCommentId}
             highlightedBlocks={highlightedBlocks}
             focusedReferenceWarningBlockIndex={focusedReferenceWarningBlockIndex}
+            focusedPlaceholderBlockIndex={focusedPlaceholderBlockIndex}
             focusedFindingBlockIndices={focusedFinding?.blockIndices}
             changedBlockTexts={changedBlockTexts}
             autoResolvedIds={autoResolvedIds}
@@ -4490,6 +4530,7 @@ ${baseMsg}` : ''}`
             onSelectComment={handleSelectComment}
             onSolveComment={handleSolveComment}
             onCompleteComment={handleCompleteComment}
+            onDeleteComment={handleDeleteComment}
           />
           </div>
         </section>

@@ -1,11 +1,13 @@
 import React from 'react';
 import Image from 'next/image';
 import katex from 'katex';
+import { TriangleAlert } from 'lucide-react';
 import type { ApaPaperType, CitationStyle } from '@/lib/citationStyle';
 import { getDocumentFormatProfile, type DocumentFormat } from '@/lib/documentFormat';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { parseInlineMarks, type InlineSegment } from '@/lib/inlineMarks';
 import { lookupListMarker } from '@/lib/listMarkers';
+import { hasSrsPlaceholder, splitSrsPlaceholders } from '@/lib/srsTemplate';
 import { applyPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLayout';
 import { getHeaderRowCount, resolveTableLayout, type TableCell } from '@/lib/tableModel';
 import { isApaLayoutSuppressed } from '@/lib/formatValidation';
@@ -137,11 +139,74 @@ function renderInlineSegment(segment: InlineSegment, key: number): React.ReactNo
 }
 
 /** Same grammar as the Word exporter (see inlineMarks.ts): what the Canvas shows is what Word receives. */
-function renderInline(text: string): React.ReactNode {
+function renderMarkedText(text: string): React.ReactNode {
   if (!text) return text;
   const segments = parseInlineMarks(text);
   if (segments.length === 1 && Object.keys(segments[0]).length === 1) return text;
   return segments.map((segment, i) => renderInlineSegment(segment, i));
+}
+
+/**
+ * `[Completar: …]` markers are review alerts, not prose: the Canvas shows a
+ * small badge (the hint is in its tooltip and in the sidebar «Revisión» list)
+ * so the surrounding text reads clean.
+ */
+function PlaceholderBadge({ hint, standalone }: { hint: string; standalone: boolean }) {
+  const title = hint ? `Por completar: ${hint}` : 'Dato por completar';
+  return (
+    <span
+      data-srs-placeholder="true"
+      title={title}
+      aria-label={title}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '3px',
+        verticalAlign: 'middle',
+        margin: '0 2px',
+        padding: standalone ? '0 6px' : '0 3px',
+        borderRadius: '9999px',
+        border: '1px solid rgb(252,211,77)',
+        background: 'rgb(255,251,235)',
+        color: 'rgb(180,83,9)',
+        fontFamily: 'ui-sans-serif, system-ui, sans-serif',
+        fontSize: '8pt',
+        fontWeight: 600,
+        fontStyle: 'normal',
+        lineHeight: 1.5,
+        textIndent: 0,
+        whiteSpace: 'nowrap',
+        cursor: 'help',
+        userSelect: 'none',
+      }}
+    >
+      <TriangleAlert style={{ width: '10px', height: '10px' }} aria-hidden="true" />
+      {standalone ? 'Por completar' : null}
+    </span>
+  );
+}
+
+/**
+ * `allowLabel` lets a block whose whole text is a marker show the «Por completar»
+ * label; table cells, captions and notes are narrow, so they keep the icon only.
+ */
+function renderWithPlaceholders(
+  text: string,
+  renderText: (part: string) => React.ReactNode,
+  allowLabel = false,
+): React.ReactNode {
+  if (!text || !hasSrsPlaceholder(text)) return renderText(text);
+  const parts = splitSrsPlaceholders(text);
+  const standalone = allowLabel && parts.every(part => 'placeholder' in part || !part.text.trim());
+  return parts.map((part, i) => (
+    'placeholder' in part
+      ? <PlaceholderBadge key={i} hint={part.placeholder} standalone={standalone} />
+      : <React.Fragment key={i}>{renderText(part.text)}</React.Fragment>
+  ));
+}
+
+function renderInline(text: string): React.ReactNode {
+  return renderWithPlaceholders(text, renderMarkedText);
 }
 
 const DIFF_MARK_STYLE: React.CSSProperties = {
@@ -299,7 +364,9 @@ export function renderDocumentBlock({
     ? declaredLineHeight
     : formatProfile.typography.lineHeight;
   const ri = (text: string) =>
-    diffPrevText !== undefined ? renderInlineWithDiff(text, diffPrevText) : renderInline(text);
+    diffPrevText !== undefined
+      ? renderWithPlaceholders(text, part => renderInlineWithDiff(part, diffPrevText), true)
+      : renderWithPlaceholders(text, renderMarkedText, true);
 
   const base: React.CSSProperties = {
     fontFamily,
