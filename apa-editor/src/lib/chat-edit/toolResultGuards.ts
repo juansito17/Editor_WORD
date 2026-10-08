@@ -11,6 +11,7 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
     check_link_connectivity: 6_000,
     verify_reference_content_APA7: 30_000,
     fetch_batch_references: 30_000,
+    web_fetch: 10_000,
     edit_document: 8_000,
 };
 

@@ -34,7 +34,8 @@ La lista exacta de ids está en `SRS_SECTIONS`; los títulos no llevan números 
 | Portada | Sin cabecera ni pie; título 15 pt gris, «Proyecto:» 11 pt gris, «Revisión» 11 pt azul marino `241A61` |
 | Cabecera (desde la página 2) | Tabla de tres celdas con borde inferior: logo, título del documento y «Rev. x  Pág. N» |
 | Pie | Texto a la derecha, 8 pt, azul marino, con borde superior |
-| Tablas | Bordes finos, encabezado `E6E6E6`, columna de etiquetas `EAEAEA`, casillas ☐/☒ |
+| Tablas | Bordes finos, encabezado `E6E6E6` en negrita, columna de etiquetas `EAEAEA` sin negrita, casillas ☐/☒; dentro de un apartado numerado se sangran como su texto (703 twips bajo un Título 2) con el borde derecho en el margen |
+| Logo | El «Logo» de ejemplo de la plantilla aparece en la cabecera y bajo una línea al pie de la portada mientras el documento no tenga su propio bloque `HeaderImage`, que lo sustituye en ambos sitios |
 
 ## Lo que no se reproduce
 

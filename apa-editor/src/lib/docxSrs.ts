@@ -22,7 +22,7 @@ import {
 } from 'docx';
 import { getImageDimensions } from './imageDimensions';
 import { SRS_BODY_INDENT_TWIPS, SRS_HEADING_LAYOUT, SRS_MAX_HEADING_LEVEL } from './srsNumbering';
-import { SRS_PALETTE, srsWordColor } from './srsStyle';
+import { SRS_COVER_LOGO, SRS_PALETTE, srsWordColor } from './srsStyle';
 import type { DocxFormatProfile } from './docxFormatProfile';
 
 /**
@@ -285,10 +285,52 @@ export type SrsCoverInput = {
     revisionLabel: string;
     revision: string;
     extraLines: string[];
+    /** Logo shown under a rule at the bottom of the cover, as in the template. */
+    logo?: { data: Buffer; type: 'png' | 'jpg' | 'gif' | 'bmp' };
 };
 
-/** Cover block of the template: rule, title, project and revision, indented 5 cm. */
-export function buildSrsTitlePageParagraphs(input: SrsCoverInput): Paragraph[] {
+function buildSrsCoverLogo(logo: NonNullable<SrsCoverInput['logo']>): (Paragraph | Table)[] {
+    const dims = getImageDimensions(logo.data);
+    const height = SRS_COVER_LOGO.heightPx;
+    const width = dims ? Math.round(height * (dims.width / dims.height)) : height * 2;
+    const columns = [...SRS_COVER_LOGO.columnsTwips];
+    const cell = (width: number, children: Paragraph[]) => new TableCell({
+        width: { size: width, type: WidthType.DXA },
+        verticalAlign: VerticalAlign.CENTER,
+        children,
+    });
+    return [
+        new Paragraph({ spacing: { before: SRS_COVER_LOGO.spaceBeforeTwips, after: 0, line: 240, lineRule: 'auto' }, children: [] }),
+        new Table({
+            width: { size: columns.reduce((sum, value) => sum + value, 0), type: WidthType.DXA },
+            indent: { size: SRS_COVER_LOGO.indentTwips, type: WidthType.DXA },
+            columnWidths: columns,
+            layout: TableLayoutType.FIXED,
+            borders: {
+                top: { style: BorderStyle.SINGLE, size: 4, color: RULE },
+                left: NO_BORDER,
+                right: NO_BORDER,
+                bottom: NO_BORDER,
+                insideHorizontal: NO_BORDER,
+                insideVertical: NO_BORDER,
+            },
+            rows: [new TableRow({
+                children: [
+                    cell(columns[0], [new Paragraph({
+                        alignment: AlignmentType.CENTER,
+                        spacing: { before: 120, after: 0 },
+                        children: [new ImageRun({ data: logo.data, type: logo.type, transformation: { width, height } } as any)],
+                    })]),
+                    cell(columns[1], [new Paragraph({ children: [] })]),
+                    cell(columns[2], [new Paragraph({ children: [] })]),
+                ],
+            })],
+        }),
+    ];
+}
+
+/** Cover block of the template: rule, title, project and revision, indented 5 cm, and the logo band. */
+export function buildSrsTitlePageParagraphs(input: SrsCoverInput): (Paragraph | Table)[] {
     const { profile } = input;
     const indent = { left: 2880 };
     const gray = (text: string, size: number, bold = false) => new TextRun({ text, font: profile.font, size, bold, color: COVER_GRAY });
@@ -314,6 +356,7 @@ export function buildSrsTitlePageParagraphs(input: SrsCoverInput): Paragraph[] {
             spacing: { before: 0, after: 0, line: 240, lineRule: 'auto' },
             children: [gray(line, 20)],
         })),
+        ...(input.logo ? buildSrsCoverLogo(input.logo) : []),
         new Paragraph({ children: [new PageBreak()] }),
     ];
 }

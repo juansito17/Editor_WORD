@@ -140,7 +140,10 @@ export async function fetchPublicResource(rawUrl: string, options: FetchPublicRe
         const safe = await resolvePublicHttpUrl(current);
         const dispatcher = new Agent({
             connect: {
-                lookup: (_hostname, _options, callback) => callback(null, safe.address, safe.family),
+                // Node's happy-eyeballs connect asks with `all: true` and expects a list.
+                lookup: (_hostname, options, callback) => (options as { all?: boolean })?.all
+                    ? (callback as (error: null, addresses: { address: string; family: number }[]) => void)(null, [{ address: safe.address, family: safe.family }])
+                    : callback(null, safe.address, safe.family),
             },
         });
         try {

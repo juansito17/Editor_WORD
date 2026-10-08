@@ -14,9 +14,11 @@ import {
   getSrsHeadingLayout,
   getSrsHeadingLevel,
   getSrsStructureCached,
+  getSrsTableIndentTwips,
   twipsToPx,
 } from '@/lib/srsNumbering';
-import { SRS_PALETTE, hasDeclaredCaption, resolveSrsTablePresentation } from '@/lib/srsStyle';
+import { resolveSrsLogoSrc } from '@/lib/srsLogoPlaceholder';
+import { SRS_COVER_LOGO, SRS_PALETTE, hasDeclaredCaption, resolveSrsTablePresentation } from '@/lib/srsStyle';
 import { isCustomListItem, lookupListMarker } from '@/lib/listMarkers';
 import { resolveTableLayout, type TableCell } from '@/lib/tableModel';
 import { paginateBlocksWithHeights, parsePipeTableRows, renderTitlePageValue, type PaginationOptions } from './pageHelpers';
@@ -107,6 +109,7 @@ export function renderSrsBlock({
       const extraLines = [metadata.organization, metadata.author ?? metadata.authors, metadata.date ?? metadata.fecha]
         .map(renderTitlePageValue)
         .filter(Boolean);
+      const logoSrc = resolveSrsLogoSrc(allBlocks);
       return (
         <div key={index} data-srs-cover style={{ ...base, paddingTop: '260px', paddingLeft: `${twipsToPx(2880)}px`, minHeight: `${geometry.contentHeightPx - 20}px` }}>
           <div style={{ width: `${twipsToPx(5764)}px`, borderTop: `1px solid ${SRS_PALETTE.rule}`, paddingTop: '8px' }}>
@@ -123,6 +126,23 @@ export function renderSrsBlock({
               <p key={lineIndex} style={{ ...base, fontSize: '10pt', color: SRS_PALETTE.coverGray, whiteSpace: 'pre-line' }}>{line}</p>
             ))}
           </div>
+          {logoSrc ? (
+            <div
+              data-srs-cover-logo
+              style={{
+                marginTop: `${twipsToPx(SRS_COVER_LOGO.spaceBeforeTwips)}px`,
+                marginLeft: `${twipsToPx(SRS_COVER_LOGO.indentTwips - 2880)}px`,
+                width: `${twipsToPx(SRS_COVER_LOGO.columnsTwips.reduce((sum, value) => sum + value, 0))}px`,
+                borderTop: `1px solid ${SRS_PALETTE.rule}`,
+                paddingTop: '8px',
+              }}
+            >
+              <div style={{ width: `${twipsToPx(SRS_COVER_LOGO.columnsTwips[0])}px`, textAlign: 'center' }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={logoSrc} alt="Logo" style={{ height: `${SRS_COVER_LOGO.heightPx}px`, width: 'auto', maxWidth: '100%', display: 'inline-block' }} />
+              </div>
+            </div>
+          ) : null}
         </div>
       );
     }
@@ -154,7 +174,7 @@ export function renderSrsBlock({
       );
     }
     case 'Table':
-      return renderSrsTable({ block, index, allBlocks, tableNum, base, renderInline, presentationContext });
+      return renderSrsTable({ block, index, allBlocks, tableNum, base, renderInline, presentationContext, indentPx: twipsToPx(getSrsTableIndentTwips(structure.depths[globalIdx] ?? 0)) });
     case 'TableOfContents':
       return renderSrsToc({ block, index, allBlocks, blockHeights, base, presentationContext, pagination });
     default:
@@ -170,7 +190,8 @@ function renderSrsTable({
   base,
   renderInline,
   presentationContext,
-}: Pick<SrsRenderArgs, 'block' | 'index' | 'allBlocks' | 'tableNum' | 'base' | 'renderInline' | 'presentationContext'>): React.ReactNode {
+  indentPx,
+}: Pick<SrsRenderArgs, 'block' | 'index' | 'allBlocks' | 'tableNum' | 'base' | 'renderInline' | 'presentationContext'> & { indentPx: number }): React.ReactNode {
   const rows = parsePipeTableRows(String(block.text ?? ''));
   if (!rows || rows.length === 0) {
     return <p key={index} style={{ ...base, marginBottom: '6pt' }}>{renderInline(String(block.text ?? ''))}</p>;
@@ -208,14 +229,15 @@ function renderSrsTable({
       whiteSpace: 'pre-wrap',
       overflowWrap: 'anywhere',
       background: cell.fill ? `#${cell.fill}` : isHeaderRow ? SRS_PALETTE.headerShade : isLabelCell ? SRS_PALETTE.labelShade : undefined,
-      fontWeight: cell.bold ?? (isHeaderRow || isLabelCell) ? 'bold' : undefined,
+      // As in the template, the shaded label column is regular weight; only the header row is bold.
+      fontWeight: cell.bold ?? isHeaderRow ? 'bold' : undefined,
       ...(cell.italic ? { fontStyle: 'italic' } : {}),
       ...(cell.color ? { color: `#${cell.color}` } : {}),
     };
   };
 
   return (
-    <div key={index} data-srs-table={options.header} style={{ ...base, marginTop: '6pt', marginBottom: '8pt' }}>
+    <div key={index} data-srs-table={options.header} style={{ ...base, marginTop: '6pt', marginBottom: '8pt', marginLeft: `${indentPx}px` }}>
       {captionNode('above')}
       <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
         {options.widths.length === columnCount ? (

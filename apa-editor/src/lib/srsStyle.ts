@@ -23,6 +23,15 @@ export const SRS_PALETTE = {
 export function srsWordColor(color: string): string {
     return color.replace(/^#/, '').toUpperCase();
 }
+/** Cover logo band of the template: a table with a top rule and the logo centered in its first cell. */
+export const SRS_COVER_LOGO = {
+  indentTwips: 2630,
+  columnsTwips: [2125, 825, 2994],
+  /** Logo height (px) and space between the cover text and the band (twips). */
+  heightPx: 54,
+  spaceBeforeTwips: 4320,
+} as const;
+
 /** Font that carries the ☐/☒ glyphs, which Arial lacks. */
 export const SRS_SYMBOL_FONT_FAMILY = 'Segoe UI Symbol';
 

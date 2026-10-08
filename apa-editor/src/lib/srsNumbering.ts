@@ -47,6 +47,16 @@ export function getSrsBodyIndentTwips(depth: number): number {
     return SRS_BODY_INDENT_TWIPS[index];
 }
 
+/**
+ * Left indent of a table under a section of the given depth. The template
+ * indents the tables of a numbered subsection like its text (703 twips under
+ * a Heading 2); the front-matter tables (document control, signatures) span
+ * the whole text width.
+ */
+export function getSrsTableIndentTwips(depth: number): number {
+    return depth <= 1 ? 0 : getSrsBodyIndentTwips(depth) + 103;
+}
+
 /** Returns 1-5 for Heading1-Heading5 (and 1 for ReferenceHeading), otherwise 0. */
 export function getSrsHeadingLevel(block: any): number {
     const type = typeof block?.type === 'string' ? block.type : '';

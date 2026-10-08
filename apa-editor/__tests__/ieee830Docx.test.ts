@@ -137,8 +137,12 @@ describe('IEEE 830 Word export', () => {
 
   it('exports form tables with shaded labels, header rows, fixed widths and blank cells', async () => {
     const { document } = await exportSrs(skeleton);
-    const tables = document.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g)!;
+    const [coverLogo, ...tables] = document.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g)!;
     expect(tables).toHaveLength(6);
+
+    // Without a HeaderImage the cover carries the template's "Logo" placeholder under a rule.
+    expect(coverLogo).toContain('<w:drawing>');
+    expect(coverLogo).toContain('w:w="2630"');
 
     const control = tables[0];
     expect(control).toContain('<w:tblHeader/>');
@@ -155,6 +159,10 @@ describe('IEEE 830 Word export', () => {
     const personnel = tables[2];
     expect(personnel).toContain('w:fill="EAEAEA"');
     expect(personnel).not.toContain('<w:tblHeader/>');
+    // Tables of a subsection are indented like its text, with the right edge at the margin.
+    expect(personnel).toMatch(/<w:tblInd [^>]*w:w="703"/);
+    expect([...personnel.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].reduce((sum, match) => sum + Number(match[1]), 0)).toBe(8504 - 703);
+    expect(control).not.toContain('<w:tblInd');
 
     const requirement = tables[5];
     expect(requirement).toContain('Segoe UI Symbol');

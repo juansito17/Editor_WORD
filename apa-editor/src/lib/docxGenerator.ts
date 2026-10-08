@@ -23,10 +23,12 @@ import {
     getSrsBodyIndentTwips,
     getSrsHeadingLayout,
     getSrsHeadingLevel,
+    getSrsTableIndentTwips,
     isSrsHeadingNumbered,
 } from './srsNumbering';
 import { SRS_PALETTE, SRS_SYMBOL_FONT_FAMILY, hasDeclaredCaption, resolveSrsTablePresentation, srsWordColor } from './srsStyle';
 import { stripSrsPlaceholdersForExport } from './srsTemplate';
+import { SRS_TEMPLATE_LOGO_DATA_URI } from './srsLogoPlaceholder';
 import sharp from 'sharp';
 import { log } from './logger';
 import { buildEquationXml, eqPlaceholderText, OMML_NAMESPACE } from './ommlGenerator';
@@ -911,6 +913,7 @@ function buildSrsTableBlock(
     sourceTagMap: Map<string, string>,
     presentationContext: ReturnType<typeof resolveDocumentPresentation>,
     profile: DocxFormatProfile,
+    indentTwips = 0,
 ): any[] {
     const text = block.text || '';
     const citationLcid = resolveWordCitationLcid(presentationContext);
@@ -935,8 +938,10 @@ function buildSrsTableBlock(
         ? options.widths
         : Array.from({ length: columnCount }, () => 1);
     const widthSum = rawWidths.reduce((sum, width) => sum + width, 0);
-    const columnWidths = rawWidths.map(width => Math.round((SRS_TEXT_WIDTH_TWIPS * width) / widthSum));
-    columnWidths[columnWidths.length - 1] += SRS_TEXT_WIDTH_TWIPS - columnWidths.reduce((sum, width) => sum + width, 0);
+    // An indented table keeps its right edge at the margin, as in the template.
+    const tableWidth = SRS_TEXT_WIDTH_TWIPS - indentTwips;
+    const columnWidths = rawWidths.map(width => Math.round((tableWidth * width) / widthSum));
+    columnWidths[columnWidths.length - 1] += tableWidth - columnWidths.reduce((sum, width) => sum + width, 0);
 
     const gridBorder = { style: BorderStyle.SINGLE, size: 4, color: srsWordColor(SRS_PALETTE.gridBorder) };
     const alignments = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT } as const;
@@ -970,7 +975,7 @@ function buildSrsTableBlock(
                     ...(cell.rowSpan > 1 ? { rowSpan: cell.rowSpan } : {}),
                     ...(fill ? { shading: { type: ShadingType.CLEAR, fill, color: 'auto' } } : {}),
                     children: [new Paragraph({
-                        children: runsFor(cell.text, cell.bold ?? (inHeader || isLabelCell), cell),
+                        children: runsFor(cell.text, cell.bold ?? inHeader, cell),
                         alignment: alignments[cell.align ?? options.align[cell.col] ?? 'left'],
                         spacing: profile.table.spacing,
                     })],
@@ -980,7 +985,8 @@ function buildSrsTableBlock(
     });
 
     const table = new Table({
-        width: { size: SRS_TEXT_WIDTH_TWIPS, type: WidthType.DXA },
+        width: { size: tableWidth, type: WidthType.DXA },
+        ...(indentTwips > 0 ? { indent: { size: indentTwips, type: WidthType.DXA } } : {}),
         columnWidths,
         layout: TableLayoutType.FIXED,
         borders: { top: gridBorder, bottom: gridBorder, left: gridBorder, right: gridBorder, insideHorizontal: gridBorder, insideVertical: gridBorder },
@@ -1657,16 +1663,19 @@ export async function generateDocxBuffer(
     figureCount = 0; // reset for the flatMap pass below
 
     // IEEE 830 (SRS): page, styles, heading numbering and header/footer bands of the template.
+    // The SRS shows the template's "Logo" placeholder until the document declares its own.
+    const srsLogo = isSrs
+        ? decodeHeaderLogo(headerImageBlock ?? { metadata: { src: SRS_TEMPLATE_LOGO_DATA_URI } })
+        : undefined;
     const srsDocxConfig = isSrs ? (() => {
         const headerPresentation = presentationContext.header;
         const footerPresentation = presentationContext.footer;
         const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : undefined);
-        const logo = decodeHeaderLogo(headerImageBlock);
         const headerFooter = buildSrsHeadersFooters({
             profile: docxProfile,
             hasCover: Boolean(titlePageBlock),
-            logo: logo ? {
-                ...logo,
+            logo: srsLogo ? {
+                ...srsLogo,
                 ...(headerImageAlternativeText.name || headerImageAlternativeText.description || headerImageAlternativeText.title
                     ? { altText: {
                         name: headerImageAlternativeText.name,
@@ -2008,6 +2017,7 @@ export async function generateDocxBuffer(
                             revisionLabel: typeof m.revisionLabel === 'string' ? m.revisionLabel.trim() : '',
                             revision: renderTitlePageValue(m.revision),
                             extraLines: [m.organization, m.author ?? m.authors, m.date ?? m.fecha].map(renderTitlePageValue).filter(Boolean),
+                            logo: srsLogo,
                         });
                     }
                     if (isIeee) {
@@ -2058,7 +2068,7 @@ export async function generateDocxBuffer(
                     tableCount++;
                     if (isSrs && hasDeclaredCaption(effectiveBlock)) srsCaptionedTableCount++;
                     return isSrs
-                        ? buildSrsTableBlock(effectiveBlock, srsCaptionedTableCount, tagMap, sourceTagMap, presentationContext, docxProfile)
+                        ? buildSrsTableBlock(effectiveBlock, srsCaptionedTableCount, tagMap, sourceTagMap, presentationContext, docxProfile, getSrsTableIndentTwips(srsStructure?.depths[effectiveBlock.__originalIndex] ?? 0))
                         : buildTableBlock(effectiveBlock, tableCount, tagMap, sourceTagMap, presentationContext, docxProfile);
                 }
 

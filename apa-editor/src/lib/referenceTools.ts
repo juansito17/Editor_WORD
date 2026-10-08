@@ -229,7 +229,25 @@ export interface UrlContentMetadata {
   siteName?: string;
 }
 
-export async function fetchUrlText(url: string): Promise<{ text: string; title: string; resolvedUrl: string; metadata?: UrlContentMetadata }> {
+/** Ceilings for `full` reads, which callers page through instead of truncating. */
+const FULL_PDF_MAX_PAGES = 300;
+const FULL_TEXT_MAX_CHARS = 600_000;
+
+export interface FetchedUrlText {
+  text: string;
+  title: string;
+  resolvedUrl: string;
+  metadata?: UrlContentMetadata;
+  /** Set for PDFs; with `full`, the text carries `[Página n]` markers. */
+  pdfPageCount?: number;
+}
+
+/**
+ * Fetches a public URL as text. By default the text is truncated for one-shot
+ * use; `full` keeps the whole PDF (with page markers) or article for paging.
+ */
+export async function fetchUrlText(url: string, options: { full?: boolean } = {}): Promise<FetchedUrlText> {
+  const cap = (text: string, defaultMax: number) => text.slice(0, options.full ? FULL_TEXT_MAX_CHARS : defaultMax);
   if (isSsrfBlocked(url)) throw new Error('URL bloqueada por politica de seguridad.');
 
   const doFetch = async (userAgent: string) => {
@@ -264,8 +282,10 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   const contentType = res.headers.get('content-type') || '';
   if (contentType.toLowerCase().includes('application/pdf')) {
     const buffer = Buffer.from(res.bytes);
-    const text = await extractPdfText(buffer, 20);
-    return { text, title: url.split('/').pop() || url, resolvedUrl };
+    const pdf = options.full
+      ? await extractPdfPages(buffer, { maxPages: FULL_PDF_MAX_PAGES, maxChars: FULL_TEXT_MAX_CHARS, pageMarkers: true })
+      : await extractPdfPages(buffer);
+    return { text: pdf.text, title: url.split('/').pop() || url, resolvedUrl, pdfPageCount: pdf.pageCount };
   }
   const html = new TextDecoder().decode(res.bytes);
 
@@ -283,7 +303,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     warn(`fetchUrlText: HTML still too large after sanitize (${sanitizedHtml.length} chars), using regex markdown fallback for ${url}`);
     const md = htmlToMarkdown(sanitizedHtml);
     const text = stripInvisibleUnicode(md.text);
-    return { text: text.slice(0, 12000), title: md.title || url, resolvedUrl, metadata };
+    return { text: cap(text, 12000), title: md.title || url, resolvedUrl, metadata };
   }
 
   // Try Readability for clean extraction
@@ -306,7 +326,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
     const article = reader.parse();
     if (article?.textContent) {
       const text = stripInvisibleUnicode(normalizeWhitespace(article.textContent));
-      return { text: text.slice(0, 12000), title: article.title || metadata.title || url, resolvedUrl, metadata };
+      return { text: cap(text, 12000), title: article.title || metadata.title || url, resolvedUrl, metadata };
     }
   } catch (e) {
     warn(`fetchUrlText: JSDOM/Readability failed for ${url}:`, e);
@@ -315,7 +335,7 @@ export async function fetchUrlText(url: string): Promise<{ text: string; title: 
   // Last resort: regex markdown extraction from sanitized HTML
   const md = htmlToMarkdown(sanitizedHtml);
   const text = stripInvisibleUnicode(md.text);
-  return { text: text.slice(0, 8000), title: md.title || metadata.title || url, resolvedUrl, metadata };
+  return { text: cap(text, 8000), title: md.title || metadata.title || url, resolvedUrl, metadata };
 }
 
 let pdfJsModulePromise: Promise<any> | null = null;
@@ -351,6 +371,14 @@ function resolvePdfJsStandardFontDataPath(): string {
 }
 
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
+  return (await extractPdfPages(buffer, { maxPages })).text;
+}
+
+/** PDF text plus the document's total page count; markers let readers cite pages. */
+export async function extractPdfPages(
+  buffer: Buffer,
+  { maxPages = 20, maxChars = 15000, pageMarkers = false }: { maxPages?: number; maxChars?: number; pageMarkers?: boolean } = {},
+): Promise<{ text: string; pageCount: number }> {
   try {
     const pdfjs = await loadPdfJsModule();
     const pdf = await pdfjs.getDocument({
@@ -371,11 +399,11 @@ export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<str
         .join(" ");
       
       if (pageText) {
-        parts.push(pageText);
+        parts.push(pageMarkers ? `[Página ${i}]\n${pageText}` : pageText);
       }
     }
 
-    return parts.join("\n\n").slice(0, 15000);
+    return { text: parts.join("\n\n").slice(0, maxChars), pageCount: pdf.numPages };
   } catch (error) {
     warn(`extractPdfText: error al procesar el PDF:`, error);
     throw new Error("Error interno al extraer el texto del PDF");

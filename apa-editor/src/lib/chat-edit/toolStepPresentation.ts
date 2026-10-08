@@ -109,7 +109,8 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
         const url = typeof arg.url === 'string' ? arg.url : '';
         let host = '';
         try { host = url ? new URL(url).hostname : ''; } catch { host = url.slice(0, 50); }
-        return { label: 'Leer página web', detail: host };
+        const part = Number(arg.part);
+        return { label: 'Leer página web', detail: part > 1 ? `${host} · parte ${part}` : host };
     }
     if (name === 'read_blocks') {
         const range = formatReadBlocksRange(arg);

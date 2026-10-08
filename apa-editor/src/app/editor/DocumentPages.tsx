@@ -13,6 +13,7 @@ import { getDocumentFormatProfile, normalizeDocumentFormat, type DocumentFormat 
 import { resolveDocumentPresentation, resolveImageAlternativeText } from '@/lib/modelPresentation';
 import { applyPageLayoutOverride, hasPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLayout';
 import { SrsPageFooter, SrsPageHeader } from './SrsPageChrome';
+import { resolveSrsLogoSrc } from '@/lib/srsLogoPlaceholder';
 
 /** The SRS header band (logo + title) is taller than the top margin; Word pushes the body down by the same amount. */
 const SRS_HEADER_ALLOWANCE_PX = 14;
@@ -273,8 +274,8 @@ export function DocumentPages({
                 top={SRS_HEADER_FOOTER_DISTANCE_PX}
                 left={geometry.marginPx.left}
                 width={geometry.contentWidthPx}
-                logoSrc={headerSrc && !(pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) ? headerSrc : undefined}
-                logoAlt={headerAlternativeText.description}
+                logoSrc={!(pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) ? resolveSrsLogoSrc(result.blocks) : undefined}
+                logoAlt={headerBlock ? headerAlternativeText.description : 'Logo'}
                 title={typeof documentPresentation.header.title === 'string' ? documentPresentation.header.title : undefined}
                 revisionLabel={typeof documentPresentation.header.revisionLabel === 'string' ? documentPresentation.header.revisionLabel : undefined}
                 revision={typeof titlePageMetadata.revision === 'string' ? titlePageMetadata.revision : undefined}
