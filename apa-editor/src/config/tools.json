@@ -109,7 +109,7 @@
     },
     {
         "name": "web_fetch",
-        "description": "Recupera el contenido textual de una URL específica para extraer información de una fuente concreta. Úsala cuando el usuario proporcione una URL específica que quiera consultar, cuando necesites el contenido real de un sitio mencionado en el documento, o cuando quieras verificar o extraer texto de una fuente específica ya conocida. Los metadatos devueltos son sugeridos: úsalos en APA 7 solo si coinciden con el contenido. CUÁNDO NO USAR: No la uses si no tienes una URL exacta disponible; en ese caso usa web_search primero para encontrarla. No la uses para búsquedas generales (usa web_search). PREFIERE SOBRE: web_search cuando ya tienes la URL exacta de la fuente que necesitas verificar.",
+        "description": "Descarga en vivo el contenido textual de una URL específica para extraer información de una fuente concreta. Es la forma fiable de leer una página: úsala también con las URL que encuentre la búsqueda web o cuando abrir una página con la búsqueda nativa falle. Úsala cuando el usuario proporcione una URL específica que quiera consultar, cuando necesites el contenido real de un sitio mencionado en el documento, o cuando quieras verificar o extraer texto de una fuente específica ya conocida. Los metadatos devueltos son sugeridos: úsalos en APA 7 solo si coinciden con el contenido. CUÁNDO NO USAR: No la uses si no tienes una URL exacta disponible; en ese caso usa web_search primero para encontrarla. No la uses para búsquedas generales (usa web_search). PREFIERE SOBRE: web_search cuando ya tienes la URL exacta de la fuente que necesitas verificar.",
         "parameters": {
             "type": "object",
             "properties": {
