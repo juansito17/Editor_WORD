@@ -28,6 +28,14 @@ export interface DocumentAnalysis {
     analyzedAt?: number;
 }
 
+export type FindingState = 'dismissed' | 'sent' | 'commented';
+
+/** Lo que se guarda con la sesión: el último análisis y qué se hizo con cada hallazgo. */
+export interface SavedDocumentAnalysis {
+    analysis: DocumentAnalysis;
+    findingStates: Record<string, FindingState>;
+}
+
 export interface AnalysisBlockInput {
     index: number;
     type: string;
@@ -133,7 +141,7 @@ export function normalizeDocumentAnalysis(raw: unknown, validBlockIndices: Set<n
             category: normalizeCategory(item.category),
             title: asString(item.title, 140) || 'Hallazgo',
             detail: asString(item.detail),
-            excerpt: asString(item.excerpt, 200),
+            excerpt: asString(item.excerpt, 200).replace(/^[\s"“”'‘’«»]+|[\s"“”'‘’«»]+$/g, ''),
             suggestion: asString(item.suggestion),
             blockIndices: (Array.isArray(item.blockIndices) ? item.blockIndices : [item.blockIndices])
                 .map(Number)

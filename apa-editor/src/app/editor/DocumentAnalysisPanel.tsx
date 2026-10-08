@@ -18,10 +18,10 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { AnalysisCategory, AnalysisFinding, AnalysisSeverity, DocumentAnalysis } from '@/lib/documentAnalysis';
+import type { AnalysisCategory, AnalysisFinding, AnalysisSeverity, DocumentAnalysis, FindingState } from '@/lib/documentAnalysis';
 
 export type AnalysisStatus = 'idle' | 'loading' | 'done' | 'error';
-export type FindingState = 'dismissed' | 'sent' | 'commented';
+export type { FindingState };
 
 const SEVERITY_META: Record<AnalysisSeverity, { label: string; bar: string; chip: string; icon: React.ReactNode }> = {
   critical: {
@@ -60,6 +60,16 @@ const LOADING_STEPS = [
   'Revisando redacción y estilo',
   'Priorizando hallazgos',
 ];
+
+function formatAnalyzedAt(timestamp?: number): string | null {
+  if (!timestamp) return null;
+  const minutes = Math.round((Date.now() - timestamp) / 60000);
+  if (minutes < 1) return 'justo ahora';
+  if (minutes < 60) return `hace ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `hace ${hours} h`;
+  return new Date(timestamp).toLocaleDateString('es', { day: 'numeric', month: 'short' });
+}
 
 function scoreTone(score: number) {
   if (score >= 85) return { stroke: '#10b981', text: 'text-emerald-600', label: 'Excelente' };
@@ -326,7 +336,10 @@ export function DocumentAnalysisPanel({
             </span>
             <div className="min-w-0 flex-1">
               <h2 className="text-[15px] font-bold leading-tight">Análisis inteligente</h2>
-              <p className="truncate text-[11px] text-white/70">Con {analysis?.model || modelLabel}</p>
+              <p className="truncate text-[11px] text-white/70">
+                Con {analysis?.model || modelLabel}
+                {status === 'done' && formatAnalyzedAt(analysis?.analyzedAt) && ` · ${formatAnalyzedAt(analysis?.analyzedAt)}`}
+              </p>
             </div>
             {status === 'done' && (
               <button onClick={onRun} className="rounded-lg p-1.5 text-white/80 transition hover:bg-white/15 hover:text-white" title="Volver a analizar" aria-label="Volver a analizar">

@@ -27,6 +27,8 @@ interface DocumentPagesProps {
   selectedCommentId: string | null;
   highlightedBlocks: Set<number>;
   focusedReferenceWarningBlockIndex: number | null;
+  /** Bloques señalados desde el panel de análisis inteligente ("Ver"). */
+  focusedFindingBlockIndices?: number[];
   changedBlockTexts: Map<number, string>;
   autoResolvedIds: Set<string>;
   citationStyleLabel?: string;
@@ -75,6 +77,7 @@ export function DocumentPages({
   selectedCommentId,
   highlightedBlocks,
   focusedReferenceWarningBlockIndex,
+  focusedFindingBlockIndices,
   changedBlockTexts,
   autoResolvedIds,
   citationStyleLabel = 'APA 7',
@@ -366,8 +369,19 @@ export function DocumentPages({
                   const isReferenceWarningFocused = focusedReferenceWarningBlockIndex === globalIdx;
                   const commentsInBlock = getCommentsForBlock(block, globalIdx, comments);
                   const isCommentSelected = commentsInBlock.some(comment => comment.id === selectedCommentId);
+                  const isFindingFocused = focusedFindingBlockIndices?.includes(globalIdx) ?? false;
 
-                  const blockStyle: React.CSSProperties | undefined = isCommentSelected
+                  const blockStyle: React.CSSProperties | undefined = isFindingFocused
+                    ? {
+                        position: 'relative',
+                        borderLeft: '3px solid rgb(139,92,246)',
+                        paddingLeft: '10px',
+                        marginLeft: '-13px',
+                        background:
+                          'linear-gradient(to right, rgba(139,92,246,0.10) 0%, rgba(139,92,246,0.03) 60%, transparent 100%)',
+                        borderRadius: '0 4px 4px 0',
+                      }
+                    : isCommentSelected
                     ? {
                         position: 'relative',
                         borderLeft: '3px solid rgb(245,158,11)',

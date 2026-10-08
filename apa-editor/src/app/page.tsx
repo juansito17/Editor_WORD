@@ -40,8 +40,9 @@ import { SidebarHistoryTree } from './editor/EditorSidebarFolders';
 import { SidebarNavButton } from './editor/SidebarNavButton';
 import { SidebarReviewCard } from './editor/SidebarReviewCard';
 import { DocumentAnalysisPanel, type AnalysisStatus, type FindingState } from './editor/DocumentAnalysisPanel';
-import type { AnalysisFinding, DocumentAnalysis } from '@/lib/documentAnalysis';
+import type { AnalysisFinding, DocumentAnalysis, SavedDocumentAnalysis } from '@/lib/documentAnalysis';
 import { selectedProviderModel } from '@/lib/llm/modelSelection';
+import { clearAnalysisHighlight, highlightExcerptInBlocks } from './editor/textHighlight';
 import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { checkpointContext, createSessionBaseline, diffSession, isEmptyDelta, SESSION_COLLECTIONS, type SessionBaseline } from './editor/sessionDelta';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
@@ -180,6 +181,8 @@ interface ChatSession {
   claudeCodeSessionId?: string;
   codexSessionId?: string;
   totalCost?: number;
+  /** Último análisis inteligente del documento y el estado de sus hallazgos. */
+  documentAnalysis?: SavedDocumentAnalysis;
 }
 
 interface CanvasRevision {
@@ -507,6 +510,15 @@ export default function Home() {
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [findingStates, setFindingStates] = useState<Record<string, FindingState>>({});
   const analysisAbortRef = useRef<AbortController | null>(null);
+  const [focusedFinding, setFocusedFinding] = useState<AnalysisFinding | null>(null);
+  // Análisis guardado de la sesión que se está abriendo; se aplica cuando cambia currentSessionId.
+  const analysisToRestoreRef = useRef<{ sessionId: string; saved?: SavedDocumentAnalysis } | null>(null);
+  // Sesión a la que pertenece el análisis en pantalla (evita guardarlo en otra durante un cambio).
+  const analysisSessionIdRef = useRef<string | null>(null);
+  const savedDocumentAnalysis = useMemo<SavedDocumentAnalysis | undefined>(
+    () => (documentAnalysis ? { analysis: documentAnalysis, findingStates } : undefined),
+    [documentAnalysis, findingStates],
+  );
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressStatus, setProgressStatus] = useState('');
   const [result, setResult] = useState<{ blocks: any[]; docxUrl?: string } | null>(null);
@@ -1617,6 +1629,7 @@ export default function Home() {
         folderId: existing ? existing.folderId : newSessionFolderRef.current.get(currentSessionId),
         claudeCodeSessionId: claudeCodeSessionId,
         codexSessionId: codexSessionId,
+        documentAnalysis: analysisSessionIdRef.current === currentSessionId ? savedDocumentAnalysis : existing?.documentAnalysis,
         totalCost: Math.max(
           existing?.totalCost ?? 0,
           chatThread.reduce((sum, msg) => sum + (msg.costInfo?.totalCost ?? 0), 0)
@@ -1634,7 +1647,7 @@ export default function Home() {
       }
       return updated;
     });
-  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, citationStyle, documentFormat, apaPaperType, claudeCodeSessionId, codexSessionId, persistSession, pruneCheckpoints]);
+  }, [chatThread, result, currentSessionId, canvasHistory, canvasHistoryIndex, comments, content, checkpoints, citationStyle, documentFormat, apaPaperType, claudeCodeSessionId, codexSessionId, savedDocumentAnalysis, persistSession, pruneCheckpoints]);
 
   // Ctrl+S / Cmd+S • guardar inmediatamente sin esperar el debounce
   useEffect(() => {
@@ -1731,6 +1744,7 @@ export default function Home() {
     content: string;
     claudeCodeSessionId?: string;
     codexSessionId?: string;
+    documentAnalysis?: SavedDocumentAnalysis;
   } | null>(null);
 
   const captureVisibleSession = (sessionId: string, chatThreadValue: ChatMessage[]): ChatSession => {
@@ -1759,6 +1773,7 @@ export default function Home() {
       rawContent: live?.content,
       claudeCodeSessionId: live?.claudeCodeSessionId,
       codexSessionId: live?.codexSessionId,
+      documentAnalysis: live?.documentAnalysis,
       totalCost: existing?.totalCost,
     };
   };
@@ -1897,6 +1912,7 @@ export default function Home() {
       full.isRenamed = true;
     }
 
+    analysisToRestoreRef.current = { sessionId: full.id, saved: full.documentAnalysis };
     switchVisibleSession(full.id);
     setSessions(prev => prev.map(s => s.id === full.id ? { ...s, isRenamed: full.isRenamed } : s));
     setChatthread(full.chatThread ?? []);
@@ -2184,6 +2200,7 @@ export default function Home() {
     const controller = new AbortController();
     analysisAbortRef.current = controller;
     setIsAnalysisOpen(true);
+    setFocusedFinding(null);
     setAnalysisStatus('loading');
     setAnalysisError(null);
     try {
@@ -2200,6 +2217,7 @@ export default function Home() {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `Error ${response.status}`);
+      analysisSessionIdRef.current = currentSessionIdRef.current;
       setDocumentAnalysis(data as DocumentAnalysis);
       setFindingStates({});
       setAnalysisStatus('done');
@@ -2236,6 +2254,8 @@ export default function Home() {
     if (finding.blockIndices.length === 0) return;
     setIsAnalysisOpen(false);
     setSelectedCommentId(null);
+    setFocusedReferenceWarningBlockIndex(null);
+    setFocusedFinding(finding);
     setCanvasSelection({ blockIndices: finding.blockIndices, selectedText: finding.excerpt });
     scrollToBlock(finding.blockIndices[0]);
   };
@@ -2256,6 +2276,7 @@ export default function Home() {
     const single = findings.length === 1 && findings[0].blockIndices.length > 0 ? findings[0] : null;
     setCanvasSelection(single ? { blockIndices: single.blockIndices, selectedText: single.excerpt } : null);
     setFindingStates(prev => ({ ...prev, ...Object.fromEntries(findings.map(finding => [finding.id, 'sent' as const])) }));
+    setFocusedFinding(null);
     setIsAnalysisOpen(false);
     setIsChatOpen(true);
     setChatView('chat');
@@ -2279,16 +2300,45 @@ export default function Home() {
     setFindingStates(prev => ({ ...prev, [finding.id]: 'dismissed' }));
   };
 
-  // El análisis pertenece al documento abierto: al cambiar de sesión se descarta.
+  // El análisis pertenece a la sesión: al cambiar de sesión se carga el que tenga guardado.
   useEffect(() => {
     analysisAbortRef.current?.abort();
     analysisAbortRef.current = null;
+    const pending = analysisToRestoreRef.current;
+    const saved = pending?.sessionId === currentSessionId ? pending.saved : undefined;    analysisToRestoreRef.current = null;
+    analysisSessionIdRef.current = currentSessionId;
     setIsAnalysisOpen(false);
-    setAnalysisStatus('idle');
-    setDocumentAnalysis(null);
+    setAnalysisStatus(saved?.analysis ? 'done' : 'idle');
+    setDocumentAnalysis(saved?.analysis ?? null);
     setAnalysisError(null);
-    setFindingStates({});
+    setFindingStates(saved?.findingStates ?? {});
+    setFocusedFinding(null);
   }, [currentSessionId]);
+
+  // Resalta el fragmento del hallazgo enfocado. Se reaplica si el lienzo se vuelve a renderizar,
+  // y reintenta mientras el bloque aún no esté en el DOM (scroll en curso o paginación).
+  useEffect(() => {
+    if (!focusedFinding?.excerpt) {
+      clearAnalysisHighlight();
+      return;
+    }
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const apply = () => {
+      const ready = focusedFinding.blockIndices.some(index => document.getElementById(`block-${index}`));
+      if (ready) {
+        highlightExcerptInBlocks(focusedFinding.blockIndices, focusedFinding.excerpt);
+      } else if (attempts++ < 10) {
+        timer = setTimeout(apply, 120);
+      }
+    };
+    apply();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [focusedFinding, result]);
+
+  useEffect(() => clearAnalysisHighlight, []);
 
   const openAnalysisFindingCount = (documentAnalysis?.findings ?? []).filter(finding => !findingStates[finding.id]).length;
   // •
@@ -3667,6 +3717,7 @@ ${baseMsg}` : ''}`
     content,
     claudeCodeSessionId,
     codexSessionId,
+    documentAnalysis: savedDocumentAnalysis,
   };
 
   const switchChatMode = useCallback((nextMode: 'plan' | 'edit') => {
@@ -4355,6 +4406,7 @@ ${baseMsg}` : ''}`
               setChangedBlockTexts(new Map());
             }
             if (focusedReferenceWarningBlockIndex !== null) setFocusedReferenceWarningBlockIndex(null);
+            if (focusedFinding) setFocusedFinding(null);
           }}
         >
 
@@ -4460,6 +4512,7 @@ ${baseMsg}` : ''}`
             selectedCommentId={selectedCommentId}
             highlightedBlocks={highlightedBlocks}
             focusedReferenceWarningBlockIndex={focusedReferenceWarningBlockIndex}
+            focusedFindingBlockIndices={focusedFinding?.blockIndices}
             changedBlockTexts={changedBlockTexts}
             autoResolvedIds={autoResolvedIds}
             citationStyleLabel={documentFormatProfile.label}
