@@ -210,6 +210,47 @@ export function diffBlocks(previous: any[], next: any[]): { changed: Set<number>
   });
   return { changed, prevTexts };
 }
+
+/** What a chat answer changed in the document, kept on its message so the Canvas can mark it again. */
+export interface DocumentChanges {
+  /** Block id, or `#index` for a block without one. */
+  keys: string[];
+  previousTexts: Record<string, string>;
+}
+
+const documentChangeKey = (block: any, index: number): string =>
+  typeof block?.id === 'string' && block.id ? block.id : `#${index}`;
+
+export function recordDocumentChanges(blocks: any[], changed: Set<number>, prevTexts: Map<number, string>): DocumentChanges {
+  const keys: string[] = [];
+  const previousTexts: Record<string, string> = {};
+  [...changed].sort((a, b) => a - b).forEach(index => {
+    const key = documentChangeKey(blocks[index], index);
+    keys.push(key);
+    previousTexts[key] = prevTexts.get(index) ?? '';
+  });
+  return { keys, previousTexts };
+}
+
+/**
+ * Positions in the current document of the blocks a message changed. Ids follow a block when later
+ * edits move it; a block that was deleted since is left out.
+ */
+export function resolveDocumentChanges(blocks: any[], changes: DocumentChanges): { changed: Set<number>; prevTexts: Map<number, string> } {
+  const changed = new Set<number>();
+  const prevTexts = new Map<number, string>();
+  const indexById = new Map<string, number>();
+  blocks.forEach((block, index) => {
+    if (typeof block?.id === 'string' && block.id) indexById.set(block.id, index);
+  });
+  for (const key of changes.keys) {
+    const index = key.startsWith('#') ? Number(key.slice(1)) : indexById.get(key);
+    if (index === undefined || !Number.isInteger(index) || index < 0 || index >= blocks.length) continue;
+    changed.add(index);
+    prevTexts.set(index, changes.previousTexts[key] ?? '');
+  }
+  return { changed, prevTexts };
+}
 import { splitTablePresentation } from '@/lib/tableModel';
 
 export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
@@ -432,6 +473,15 @@ export function paginateBlocksWithHeights(
     let splitPos = charLimit;
     while (splitPos > 0 && text[splitPos] !== ' ' && text[splitPos] !== '\n') {
       splitPos -= 1;
+    }
+    // A `[Completar: …]` marker cut in two no longer matches its pattern and both halves show as
+    // prose: the cut moves before the marker, or after it when that leaves too little on this page.
+    for (const marker of text.matchAll(/\[Completar(?::[^\]]*)?\]/g)) {
+      const start = marker.index ?? 0;
+      const end = start + marker[0].length;
+      if (splitPos <= start || splitPos >= end) continue;
+      splitPos = start >= Math.floor(cpl / 2) ? start : end;
+      break;
     }
     if (splitPos < Math.floor(cpl / 2)) return null;
 

@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import {
   Bot,
   FilePlus,
+  Highlighter,
   ImagePlus,
   Loader2,
   MessageSquare,
@@ -98,6 +99,8 @@ interface AssistantSidebarProps {
   handleChatSubmit: (message: string) => void | Promise<void>;
   onApprovePlan: (messageIndex: number) => void | Promise<void>;
   onRejectPlan: (messageIndex: number) => void;
+  /** Marks again in the document the blocks a message changed; returns how many are still there. */
+  onShowDocumentChanges: (changes: NonNullable<ChatMessage['documentChanges']>) => number;
   isChatting: boolean;
   chatThread: ChatMessage[];
   setRestoreDialog: React.Dispatch<React.SetStateAction<RestoreDialogState | null>>;
@@ -170,6 +173,7 @@ export function AssistantSidebar({
   handleChatSubmit,
   onApprovePlan,
   onRejectPlan,
+  onShowDocumentChanges,
   isChatting,
   chatThread,
   setRestoreDialog,
@@ -231,6 +235,8 @@ export function AssistantSidebar({
     setCodexModelInput(codexAccountModels[0]);
     try { localStorage.setItem('apa-codex-model', codexAccountModels[0]); } catch { /* storage unavailable */ }
   }, [codexAccountModels, codexModelInput, setCodexModelInput]);
+  // Message whose changed blocks are no longer in the document (deleted since).
+  const [missingChangesIndex, setMissingChangesIndex] = React.useState<number | null>(null);
 
   if (!isOpen) return null;
 
@@ -479,6 +485,25 @@ export function AssistantSidebar({
                     {msg.role === 'assistant' && msg.planApproval?.status === 'rejected' && (
                       <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-500">
                         Plan rechazado. No se modificó el documento.
+                      </div>
+                    )}
+                    {msg.role === 'assistant' && msg.documentChanges && msg.documentChanges.keys.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const found = onShowDocumentChanges(msg.documentChanges!);
+                            setMissingChangesIndex(found === 0 ? i : null);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100"
+                          title="Resalta en el documento los bloques que cambió esta respuesta"
+                        >
+                          <Highlighter className="h-3.5 w-3.5" />
+                          Ver cambios ({msg.documentChanges.keys.length})
+                        </button>
+                        {missingChangesIndex === i && (
+                          <span className="text-[11px] text-neutral-500">Esos bloques ya no están en el documento.</span>
+                        )}
                       </div>
                     )}
                     {msg.role === 'assistant' && msg.costInfo && (

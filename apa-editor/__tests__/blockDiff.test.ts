@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { areBlockListsEqual, blockContentKey, diffBlocks, paginateBlocksWithHeights } from '../src/app/editor/pageHelpers';
+import { areBlockListsEqual, blockContentKey, diffBlocks, paginateBlocksWithHeights, recordDocumentChanges, resolveDocumentChanges } from '../src/app/editor/pageHelpers';
 import { LETTER_PAGE_GEOMETRY } from '@/lib/documentFormat';
 import { getHeaderRowCount, resolveTableLayout } from '@/lib/tableModel';
 import { ensureBlockIds } from '@/lib/blockIds';
@@ -99,5 +99,26 @@ describe('partir una tabla larga entre páginas', () => {
     it('con un solo encabezado sigue repitiendo solo esa fila', () => {
         const [, second] = paginate(buildTable());
         expect(second.text.split('\n').slice(0, 3)[2]).toMatch(/^\| fila \d+ \|/);
+    });
+});
+
+describe('recordDocumentChanges / resolveDocumentChanges', () => {
+    it('vuelve a encontrar los bloques cambiados por su id aunque se hayan movido', () => {
+        const before = ensureBlockIds(doc());
+        const after = before.map((block: any, i: number) => (i === 2 ? { ...block, text: 'Segundo editado.' } : block));
+        const { changed, prevTexts } = diffBlocks(before, after);
+        const changes = recordDocumentChanges(after, changed, prevTexts);
+        expect(changes.keys).toEqual([after[2].id]);
+
+        const later = [{ id: 'nuevo', type: 'Paragraph', text: 'Insertado.' }, ...after];
+        const resolved = resolveDocumentChanges(later, changes);
+        expect([...resolved.changed]).toEqual([3]);
+        expect(resolved.prevTexts.get(3)).toBe('Segundo.');
+    });
+
+    it('omite los bloques que ya no están en el documento', () => {
+        const blocks = ensureBlockIds(doc());
+        const changes = recordDocumentChanges(blocks, new Set([1]), new Map([[1, 'antes']]));
+        expect(resolveDocumentChanges([blocks[0], blocks[2]], changes).changed.size).toBe(0);
     });
 });

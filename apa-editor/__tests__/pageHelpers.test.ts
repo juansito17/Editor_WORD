@@ -70,6 +70,20 @@ describe('paginateBlocksWithHeights', () => {
     expect(pages).toHaveLength(1);
     expect(pages[0].map(block => block.type)).toEqual(['Paragraph', 'Reference']);
   });
+
+  it('no parte un marcador [Completar: …] al dividir un párrafo entre páginas', () => {
+    const marker = '[Completar: métricas seleccionadas, umbrales aprobados y procedimiento temporal]';
+    // Shifting the text by a few characters moves the page cut across every position of a marker.
+    for (let shift = 0; shift < 90; shift += 1) {
+      const text = `${'a'.repeat(shift)} ${Array(400).fill(`texto del requisito ${marker}`).join(' ')}`;
+      const pages = paginateBlocksWithHeights([{ type: 'Heading2', text: 'Rendimiento' }, { type: 'Paragraph', text }], [32, 20000]);
+      const fragments = pages.flat().filter(block => block.type === 'Paragraph').map(block => String(block.text));
+      expect(fragments.length).toBeGreaterThan(1);
+      for (const fragment of fragments) {
+        expect(fragment.split('[').length).toBe(fragment.split(']').length);
+      }
+    }
+  });
 });
 
 describe('estimateDocumentPageMetrics', () => {

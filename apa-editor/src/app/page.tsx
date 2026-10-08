@@ -91,6 +91,9 @@ import {
   DEFAULT_CODEX_MODEL_ID,
   areBlockListsEqual,
   diffBlocks,
+  recordDocumentChanges,
+  resolveDocumentChanges,
+  type DocumentChanges,
   type DeepSeekModelId,
   type GeminiRestModelId,
   type WebSearchModelId,
@@ -2108,6 +2111,23 @@ export default function Home() {
     tryScroll();
   };
 
+  /** «Ver cambios» de un mensaje: vuelve a resaltar en el documento los bloques que esa respuesta cambió. */
+  const showDocumentChanges = (changes: DocumentChanges): number => {
+    const { changed, prevTexts } = resolveDocumentChanges(result?.blocks ?? [], changes);
+    setHighlightedBlocks(changed);
+    setChangedBlockTexts(prevTexts);
+    if (changed.size > 0) {
+      const first = Math.min(...changed);
+      const tryScroll = (attempts = 0) => {
+        const element = document.getElementById(`block-${first}`);
+        if (element) element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        else if (attempts < 5) setTimeout(() => tryScroll(attempts + 1), 100);
+      };
+      tryScroll();
+    }
+    return changed.size;
+  };
+
   const handleSolveComment = (comment: Comment) => {
     solvingCommentRef.current = comment;
     relatedCommentsCacheRef.current = findRelatedComments(comment, comments) as Comment[];
@@ -3190,11 +3210,20 @@ export default function Home() {
         // Resolver tokens de imagen que el servidor no haya podido resolver
         const newBlocks = resolveBlockImageTokens(payload.blocks, previousBlocks, live ? lastSentImagesRef.current : null);
         const summary = payload.explanation || finalExplanation || ctx.baseMsg || 'Cambio aplicado por el chat';
+        // El id es identidad, no contenido: la primera edición le da id a todos los bloques y eso
+        // no debe marcar el documento entero como modificado.
+        const { changed, prevTexts } = diffBlocks(previousBlocks, newBlocks);
+        if (changed.size > 0) {
+          const documentChanges = recordDocumentChanges(newBlocks, changed, prevTexts);
+          updateThread(prev => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (last?.role === 'assistant') next[next.length - 1] = { ...last, documentChanges };
+            return next;
+          });
+        }
 
         if (isVisible()) {
-          // El id es identidad, no contenido: la primera edición le da id a todos los bloques y eso
-          // no debe marcar el documento entero como modificado.
-          const { changed, prevTexts } = diffBlocks(previousBlocks, newBlocks);
           if (changed.size > 0) {
             setHighlightedBlocks(changed);
             setChangedBlockTexts(prevTexts);
@@ -4566,6 +4595,7 @@ ${baseMsg}` : ''}`
           emptyChatSuggestions={emptyChatSuggestions}
           handleChatSubmit={handleChatSubmit}
           onApprovePlan={handleApprovePlan}
+          onShowDocumentChanges={showDocumentChanges}
           onRejectPlan={handleRejectPlan}
           isChatting={isChatting}
           chatThread={chatThread}

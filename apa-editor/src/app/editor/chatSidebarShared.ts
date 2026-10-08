@@ -72,6 +72,8 @@ export interface ChatMessage {
   /** Server job that writes this answer; lets a reloaded page pick the turn back up. */
   jobId?: string;
   costInfo?: CostInfo;
+  /** Blocks this answer changed in the document; «Ver cambios» marks them again. */
+  documentChanges?: import('./pageHelpers').DocumentChanges;
   planApproval?: {
     status: 'pending' | 'approved' | 'rejected';
     originalUserRequest?: string;
