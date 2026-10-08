@@ -2,10 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import mammoth from 'mammoth';
+import { docxToMarkdown } from './docxMarkdown';
 import { eq, sql } from 'drizzle-orm';
 import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { mediaAttachments, mediaJobs } from '@/lib/db/schema';
-import type { MediaAttachment, MediaKind, MediaJob } from './types';
+import type { DocumentAttachmentImage, MediaAttachment, MediaKind, MediaJob } from './types';
+import type { DocxImage } from './docxMarkdown';
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_GENERATED_BYTES = 100 * 1024 * 1024;
@@ -135,6 +137,25 @@ async function readAttachment(id: string): Promise<MediaAttachment> {
     if (!row) throw new MediaError('Archivo no encontrado.', 404);
     return row.attachment as MediaAttachment;
 }
+/** Stores one image embedded in a DOCX and returns the label that marks its place in the Markdown. */
+async function saveDocumentImage(image: DocxImage, documentName: string, images: DocumentAttachmentImage[]): Promise<string> {
+    const alt = image.alt.replace(/[\[\]]/g, '').slice(0, 300);
+    const mimeType = image.contentType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : image.contentType.toLowerCase();
+    if (MEDIA_MIME_TYPES[mimeType] !== 'image') return `[Imagen en formato ${mimeType || 'desconocido'}, no disponible${alt ? `: ${alt}` : ''}]`;
+    // The same picture used twice keeps one number (ids are content hashes, as in saveMedia).
+    const id = createHash('sha256').update(mimeType).update(image.bytes).digest('hex');
+    const existing = images.find(item => item.id === id);
+    if (existing) return `[Imagen ${existing.number}${alt ? `: ${alt}` : ''}]`;
+    try {
+        const extension = mimeType.split('/')[1].replace('jpeg', 'jpg');
+        const number = images.length + 1;
+        const stored = await saveMedia(image.bytes, `${path.parse(documentName).name}-imagen-${number}.${extension}`, mimeType);
+        images.push({ number, id: stored.id, mimeType, ...(alt ? { alt } : {}) });
+        return `[Imagen ${number}${alt ? `: ${alt}` : ''}]`;
+    } catch {
+        return `[Imagen no disponible${alt ? `: ${alt}` : ''}]`;
+    }
+}
 export async function saveMedia(bytes: Buffer, name: string, mimeType: string, generated = false): Promise<MediaAttachment> {
     mimeType = mimeType.split(';')[0].toLowerCase();
     const kind = MEDIA_MIME_TYPES[mimeType];
@@ -148,8 +169,17 @@ export async function saveMedia(bytes: Buffer, name: string, mimeType: string, g
         catch { throw new MediaError('El archivo de texto debe estar codificado en UTF-8.'); }
     }
     if (kind === 'document') {
-        try { attachment.extractedText = (await mammoth.extractRawText({ buffer: bytes })).value; }
-        catch { throw new MediaError('El archivo DOCX no contiene un documento válido.', 415); }
+        // Markdown keeps headings, lists, tables and equations (as LaTeX); raw text is the fallback.
+        // Embedded images are stored as their own attachments so the model can view and place them.
+        const images: DocumentAttachmentImage[] = [];
+        try {
+            attachment.extractedText = await docxToMarkdown(bytes, { onImage: image => saveDocumentImage(image, attachment.name, images) });
+            if (images.length) attachment.images = images;
+        }
+        catch {
+            try { attachment.extractedText = (await mammoth.extractRawText({ buffer: bytes })).value; }
+            catch { throw new MediaError('El archivo DOCX no contiene un documento válido.', 415); }
+        }
     }
     return serialized(async () => {
         await fs.mkdir(root(), { recursive: true });

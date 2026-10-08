@@ -9,6 +9,15 @@ export interface MediaAttachment {
     data?: string;
     extractedText?: string;
     durationSeconds?: number;
+    /** Images extracted from a DOCX, in document order; each is its own stored image attachment. */
+    images?: DocumentAttachmentImage[];
+}
+export interface DocumentAttachmentImage {
+    /** 1-based number used in the Markdown ("[Imagen N]") and in the __DOC_IMAGE_…__ token. */
+    number: number;
+    id: string;
+    mimeType: string;
+    alt?: string;
 }
 export type MediaOperation = 'generate-image' | 'edit-image' | 'transcribe' | 'speech' | 'generate-video' | 'edit-video';
 export type MediaProvider = 'openai-api' | 'gemini-api' | 'zai';

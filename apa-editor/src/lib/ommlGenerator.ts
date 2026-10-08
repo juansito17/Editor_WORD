@@ -421,13 +421,12 @@ export const OMML_NAMESPACE = 'http://schemas.openxmlformats.org/officeDocument/
  *
  * Assumes xmlns:m is already declared on <w:document> root (injected by docxGenerator).
  */
-export function buildEquationXml(latex: string, equationNumber?: number | null): string {
-    const ommlContent = latexToOmmlInner(latex);
-
-    const oMathPara = [
+export function buildEquationXml(latex: string, equationNumber?: number | null, originalOmml?: string): string {
+    // originalOmml: the <m:oMath>/<m:oMathPara> an imported Word equation came with.
+    const oMathPara = originalOmml?.startsWith('<m:oMathPara') ? originalOmml : [
         `<m:oMathPara>`,
         `<m:oMathParaPr><m:jc m:val="centerGroup"/></m:oMathParaPr>`,
-        `<m:oMath>${ommlContent}</m:oMath>`,
+        originalOmml?.startsWith('<m:oMath') ? originalOmml : `<m:oMath>${latexToOmmlInner(latex)}</m:oMath>`,
         `</m:oMathPara>`,
     ].join('');
 

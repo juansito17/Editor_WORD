@@ -18,6 +18,7 @@ import {
 import { estimateDocumentPageMetrics, formatDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { formatBlockHandle } from '@/lib/blockIds';
+import { hideImportedOmml } from '@/lib/chat-edit/blockImageTokens';
 import { AGENT_RESPONSE_FRAME, APA_REFERENCE_RULES, DOCUMENT_MODEL_RULES, IEEE_PAPER_STRUCTURE_RULES, JSON_RESPONSE_FRAME } from '@/lib/promptFragments';
 
 // ── Constantes de compresión de contexto ─────────────────────────────────────
@@ -128,7 +129,7 @@ function handleOf(block: unknown): string {
 
 function stripBase64SrcsForPrompt(blocks: any[]): any[] {
     let imgCount = 0;
-    return blocks.map(block => {
+    return blocks.map(hideImportedOmml).map(block => {
         if ((block?.type === 'Figure' || block?.type === 'HeaderImage') &&
             typeof block.metadata?.src === 'string' &&
             block.metadata.src.startsWith('data:')) {

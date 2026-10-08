@@ -1740,7 +1740,7 @@ export async function generateDocxBuffer(
     let figureCount = 0;
     let appendixCount = 0;
     // Equation blocks: collected during block rendering for OMML post-processing
-    const equationBlocks: Array<{ index: number; latex: string; number?: number | null }> = [];
+    const equationBlocks: Array<{ index: number; latex: string; number?: number | null; omml?: string }> = [];
 
     // Reference semantics may be expressed through an explicit model-selected
     // role, not only through the legacy literal block type.
@@ -2681,6 +2681,8 @@ export async function generateDocxBuffer(
                             index: eqIdx,
                             latex: text,
                             number: effectiveBlock.metadata?.number ?? null,
+                            // An equation imported from Word and not edited since keeps its original OMML.
+                            ...(typeof effectiveBlock.metadata?.omml === 'string' && effectiveBlock.metadata?.ommlLatex === text ? { omml: effectiveBlock.metadata.omml } : {}),
                         });
                         paragraphOptions.alignment = AlignmentType.CENTER;
                         paragraphOptions.children = [new TextRun({ text: eqPlaceholderText(eqIdx), font: baseFont, size: bodyRunSize })];
@@ -3090,7 +3092,7 @@ export async function generateDocxBuffer(
             }
             for (const eq of equationBlocks) {
                 const placeholder = eqPlaceholderText(eq.index);
-                const ommlXml = buildEquationXml(eq.latex, eq.number);
+                const ommlXml = buildEquationXml(eq.latex, eq.number, eq.omml);
                 docXml = replacePlaceholderParagraph(docXml, placeholder, ommlXml);
             }
         }

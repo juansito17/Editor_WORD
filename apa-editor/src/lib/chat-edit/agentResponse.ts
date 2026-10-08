@@ -134,6 +134,8 @@ export async function sendAgentFinalResponse(params: {
     snapshotMessage: string;
     sessionOutputs: AgentSessionOutputs;
     furSummary?: { deletedCount: number; total: number; details: string[] } | null;
+    /** Replaces image tokens with the image data before the blocks leave the server. */
+    resolveImages?: (blocks: any[]) => Promise<any[]>;
     send: (data: object) => Promise<void>;
 }): Promise<void> {
     const notes: string[] = [];
@@ -182,6 +184,7 @@ export async function sendAgentFinalResponse(params: {
     if (outputs.memory.length > 0) await params.send({ memory_set: outputs.memory });
     if (noChangesNeeded) await params.send({ plan_no_changes: true });
 
+    if (blocks && params.resolveImages) blocks = await params.resolveImages(blocks);
     await params.send({
         blocks: blocks ? normalizeBlocksSpacing(blocks, params.provider) : null,
         explanation,

@@ -2,9 +2,17 @@
  * Reemplaza srcs base64 de Figure/HeaderImage con tokens __EXISTING_IMG_N__
  * para reducir tamaño en resultados de herramientas antes de enviarlos al AI.
  */
+/** The original OMML of an imported Word equation is export data; the model works with the LaTeX. */
+export function hideImportedOmml(block: any): any {
+    if (block?.type !== 'Equation' || !block.metadata || !('omml' in block.metadata)) return block;
+    const { omml: _omml, ommlLatex: _ommlLatex, ...metadata } = block.metadata;
+    const { metadata: _metadata, ...rest } = block;
+    return Object.keys(metadata).length ? { ...rest, metadata } : rest;
+}
+
 export function sanitizeBlockSrcsForAI(blocks: any[]): any[] {
     let count = 0;
-    return blocks.map(block => {
+    return blocks.map(hideImportedOmml).map(block => {
         if ((block?.type === 'Figure' || block?.type === 'HeaderImage') &&
             typeof block.metadata?.src === 'string' && block.metadata.src.startsWith('data:')) {
             const tokenIdx = block._index ?? count++;

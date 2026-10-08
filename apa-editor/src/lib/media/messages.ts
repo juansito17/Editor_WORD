@@ -4,6 +4,18 @@ import type { MediaAttachment } from './types';
 import { readMedia, MediaError } from './store';
 
 export { messageImages, attachLegacyImages } from './messageImages';
+/** Token a Figure/HeaderImage src uses to place an image extracted from a DOCX attachment. */
+export function docImageToken(documentId: string, number: number): string {
+    return `__DOC_IMAGE_${documentId.slice(0, 8)}_${number}__`;
+}
+
+function documentImagesNote(attachment: MediaAttachment): string {
+    const images = attachment.images ?? [];
+    const first = docImageToken(attachment.id, images[0].number);
+    return `[Este DOCX contiene ${images.length} imagen(es), marcadas en el texto como [Imagen N]. Para ver su contenido usa view_attachment_images(id, números). Para colocar una en el documento crea un bloque Figure (o HeaderImage para el encabezado) con metadata.src igual a su token, que el sistema reemplaza por la imagen real: ${images.map(image => `Imagen ${image.number} → ${docImageToken(attachment.id, image.number)}`).join('; ')}. Ejemplo: {"type":"Figure","metadata":{"src":"${first}"}}. Declara leyenda y nota en metadata.presentation solo si corresponden.]
+`;
+}
+
 export async function prepareMediaMessages(messages: LLMMessage[], provider: string, model: string, endpoint?: string): Promise<LLMMessage[]> {
     const capabilities = getModelCapabilities(provider, model, endpoint);
     let nativeBytes = 0;
@@ -24,7 +36,8 @@ export async function prepareMediaMessages(messages: LLMMessage[], provider: str
                 // Explicit sections retain coverage and are addressable by the model.
                 const text = attachment.extractedText ?? '';
                 const segments = text.match(/[\s\S]{1,12000}/g) ?? [];
-                content += `\n[Archivo ${attachment.name}; id=${attachment.id}; ${text.length} caracteres; ${segments.length} fragmentos de hasta 12000 caracteres]\n`;
+                content += `\n[Archivo ${attachment.name}; id=${attachment.id}; ${text.length} caracteres; ${segments.length} fragmentos de hasta 12000 caracteres${attachment.kind === 'document' ? '; convertido a Markdown, ecuaciones en LaTeX ($…$ en línea, $$…$$ en bloque)' : ''}]\n`;
+                if (attachment.images?.length) content += documentImagesNote(attachment);
                 if (text.length <= 24000) content += segments.map((segment, index) => `[fragmento ${index + 1}/${segments.length}]\n${segment}`).join('\n');
                 else content += 'El contenido completo está disponible mediante read_attachment(id, fragment). Consulta los fragmentos necesarios y declara qué cobertura leíste. No afirmes haber leído los fragmentos restantes.';
             } else {

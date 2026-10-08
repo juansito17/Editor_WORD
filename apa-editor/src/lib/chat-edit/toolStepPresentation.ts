@@ -123,6 +123,10 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
         const indices = Array.isArray(arg.indices) ? arg.indices.filter(index => Number.isInteger(index)) : [];
         return { label: 'Ver imágenes del doc', detail: indices.length ? `bloque${indices.length === 1 ? '' : 's'} ${indices.join(', ')}` : '' };
     }
+    if (name === 'view_attachment_images') {
+        const numbers = Array.isArray(arg.images) ? arg.images.filter(number => Number.isInteger(number)) : [];
+        return { label: 'Ver imágenes del adjunto', detail: numbers.length ? `imagen${numbers.length === 1 ? '' : 'es'} ${numbers.join(', ')}` : '' };
+    }
     if (name === 'add_comments' || name === 'edit_comments') {
         const count = Array.isArray(arg.comments) ? arg.comments.length : 0;
         return { label: name === 'add_comments' ? 'Agregar comentarios' : 'Editar comentarios', detail: count ? `${count} comentario${count === 1 ? '' : 's'}` : '' };

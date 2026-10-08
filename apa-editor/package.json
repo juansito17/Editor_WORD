@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/ensure-db.mjs",
     "dev": "next dev --hostname 127.0.0.1",
+    "predev:verbose": "node scripts/ensure-db.mjs",
     "dev:verbose": "cross-env VERBOSE=true next dev --hostname 127.0.0.1",
     "benchmark:deepseek-ast": "node scripts/benchmark-deepseek-ast.mjs",
     "smoke:agentic-loop": "node scripts/smoke/agentic-loop.mjs",

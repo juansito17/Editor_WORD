@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import { isEmbeddedStateStale, readEmbeddedEditorState } from '@/lib/docxEmbeddedState';
 import { parseMammothHtmlToBlocks, repairMojibake, type ParsedBlock } from '@/lib/docxHtmlImport';
 import { applyPageSetupToBlocks, readDocxPageSetup } from '@/lib/docxPageSetupImport';
+import { applyEquationsToBlocks, extractEquations, replaceEquationPlaceholders } from '@/lib/docxEquations';
 
 export { repairMojibake };
 
@@ -145,9 +146,13 @@ export async function POST(req: Request) {
             }
         }
 
-        const documentXml = zip.file('word/document.xml')
+        const originalDocumentXml = zip.file('word/document.xml')
             ? await zip.file('word/document.xml')!.async('string')
             : null;
+        // Mammoth drops equations: they travel as placeholders and come back as Equation blocks.
+        const { xml: documentXml, equations } = originalDocumentXml
+            ? extractEquations(originalDocumentXml)
+            : { xml: null, equations: [] };
         const commentsXml = zip.file('word/comments.xml')
             ? await zip.file('word/comments.xml')!.async('string')
             : null;
@@ -237,10 +242,10 @@ export async function POST(req: Request) {
 
             // ── Step 3: Convert to blocks via Mammoth ─────────────────────────
             const workingZip = await JSZip.loadAsync(buffer);
-            if (workingDocXml !== documentXml) {
+            if (workingDocXml !== originalDocumentXml) {
                 workingZip.file('word/document.xml', workingDocXml);
             }
-            const workingBuffer = workingDocXml !== documentXml
+            const workingBuffer = workingDocXml !== originalDocumentXml
                 ? await workingZip.generateAsync({ type: 'nodebuffer' })
                 : buffer;
 
@@ -308,7 +313,13 @@ export async function POST(req: Request) {
                 blocks = cleanCommentMarkers(blocks);
             }
 
-            // ── Step 7: Page setup and footer of the file (paper size, orientation, margins) ──
+            // ── Step 7: Equations (one block in, one block out: comment indices stay valid) ──
+            blocks = applyEquationsToBlocks(blocks, equations);
+            for (const comment of finalComments) {
+                comment.selection = replaceEquationPlaceholders(comment.selection, equations, eq => eq.text);
+            }
+
+            // ── Step 8: Page setup and footer of the file (paper size, orientation, margins) ──
             blocks = applyPageSetupToBlocks(blocks, await readDocxPageSetup(zip));
         }
         const rawText = repairMojibake((await mammoth.extractRawText({ buffer })).value)

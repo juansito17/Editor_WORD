@@ -593,7 +593,7 @@ export function AssistantSidebar({
               <input
                 ref={chatPdfRef}
                 type="file"
-                accept=".pdf,application/pdf"
+                accept=".pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 className="hidden"
                 onChange={handleChatPdfChange}
               />

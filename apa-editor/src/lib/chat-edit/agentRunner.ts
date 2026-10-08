@@ -11,6 +11,7 @@ import { sendAgentFinalResponse } from './agentResponse';
 import { createAgentSessionOutputs } from './agentSessionTools';
 import { buildSingleLoopRuntime, buildSingleLoopToolDispatcher } from './singleLoopRuntime';
 import type { DocumentImage } from './documentImagesTool';
+import { resolveDocImageTokens } from './attachmentImagesTool';
 
 const FORWARDED_LLM_EVENTS = new Set(['sources', 'media', 'media-job']);
 /** Settings values of the Claude effort selector. */
@@ -82,10 +83,11 @@ export async function runChatAgent(params: {
         memoryContext: params.memoryContext,
     });
 
+    const attachmentIds = runtime.editorMessages.flatMap(message => message.attachments?.map(attachment => attachment.id).filter(Boolean) ?? []);
     const executeTool = buildSingleLoopToolDispatcher({
         provider: params.provider,
         providerGenerationConfig: params.providerGenerationConfig,
-        attachmentIds: runtime.editorMessages.flatMap(message => message.attachments?.map(attachment => attachment.id) ?? []),
+        attachmentIds,
         bodyApiKey: params.bodyApiKey,
         getBlocks: () => blocks,
         // Blocks created by a tool (insertions, templates, generated charts) get an id right away.
@@ -189,6 +191,8 @@ export async function runChatAgent(params: {
         snapshotMessage,
         sessionOutputs,
         furSummary,
+        // Images placed from a DOCX attachment travel as tokens until the document is returned.
+        resolveImages: next => resolveDocImageTokens(next, attachmentIds),
         send: params.send,
     });
 }

@@ -2217,10 +2217,10 @@ export default function Home() {
     try {
       const res = await fetch('/api/media', { method: 'POST', body: form });
       const data = await res.json();
-      if (!res.ok) { alert(data.error ?? 'Error al leer el PDF.'); return; }
+      if (!res.ok) { alert(data.error ?? 'Error al leer el archivo.'); return; }
       setMediaAttachments(prev => [...prev, data.attachment]);
     } catch {
-      alert('No se pudo procesar el PDF.');
+      alert('No se pudo procesar el archivo.');
     } finally {
       setIsLoadingAttachment(false);
       // reset input para permitir re-seleccionar el mismo archivo
