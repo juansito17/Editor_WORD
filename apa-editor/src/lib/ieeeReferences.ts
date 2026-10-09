@@ -497,11 +497,11 @@ export function convertUnambiguousAuthorDateCitations(blocks: any[]): any[] {
     }
 
     const replace = (text: string): string => {
-        const parenthetical = text.replace(/\(([A-ZÁÉÍÓÚÜÑ][^()\n]{0,100}?),\s*(\d{4})\)/g, (match, authorCue: string, year: string) => {
+        const parenthetical = text.replace(/\((\p{Lu}[^()\n]{0,100}?),\s*(\d{4})\)/gu, (match, authorCue: string, year: string) => {
             const numbers = candidates.get(`${getAuthorDateKey(authorCue)}|${year}`) ?? [];
             return numbers.length === 1 ? `[${numbers[0]}]` : match;
         });
-        return parenthetical.replace(/\b([A-ZÁÉÍÓÚÜÑ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ.'-]{1,60})\s*\((\d{4})\)/g, (match, authorCue: string, year: string) => {
+        return parenthetical.replace(/(?<![\p{L}\p{N}])(\p{Lu}[\p{L}\p{M}.'’-]{1,60})\s*\((\d{4})\)/gu, (match, authorCue: string, year: string) => {
             const numbers = candidates.get(`${getAuthorDateKey(authorCue)}|${year}`) ?? [];
             return numbers.length === 1 ? `[${numbers[0]}]` : match;
         });

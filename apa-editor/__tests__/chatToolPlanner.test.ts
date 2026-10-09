@@ -159,21 +159,6 @@ describe('chat tool planner', () => {
         expect(DEFAULT_GEMINI_REST_FALLBACK_MODELS.includes('gemini-3.5-pro' as any)).toBe(false);
     });
 
-    it('should build complementary search queries from document context when adding references', async () => {
-        const { buildSearchQueries } = await import('@/lib/searchService');
-
-        const queries = buildSearchQueries('agrega referencias reales', [
-            { type: 'Title', text: 'Comercio electrónico en Colombia' },
-            { type: 'Paragraph', text: 'Análisis del crecimiento del comercio digital y adopción de pagos electrónicos.' },
-        ]);
-
-        expect(queries).toEqual([
-            'agrega referencias reales',
-            'referencias bibliográficas académicas Comercio electrónico en Colombia Análisis del crecimiento del comercio digital y adopción de pagos electrónicos.',
-            'fuentes académicas Comercio electrónico en Colombia',
-        ]);
-    });
-
     it('should treat a local edit_document round as terminal after applying ops', async () => {
         const { isTerminalLocalEditRound: isTerminalLocalEditRoundForTest } = await import('@/lib/chat-edit/plannerRuntimeUtils');
 
@@ -201,15 +186,6 @@ describe('chat tool planner', () => {
         expect(buildCodexFunctionCallItemIdForTest('call_fpvuZlfSdTFvP2gYNWSj3QkJ')).toBe('fc_call_fpvuZlfSdTFvP2gYNWSj3QkJ');
         expect(buildCodexFunctionCallItemIdForTest('fc_existing')).toBe('fc_existing');
         expect(buildCodexFunctionCallItemIdForTest('call:bad/slash')).toBe('fc_call_bad_slash');
-    });
-
-    it('should keep whole-document style conversion out of references-only scope', async () => {
-        const { classifyEditScopeLLM } = await import('../src/lib/chat-edit/taskIntentUtils');
-        const callModel = vi.fn().mockResolvedValue('full');
-
-        await expect(classifyEditScopeLLM('pasalo a IEEE', 235, callModel)).resolves.toBe('full');
-        expect(callModel).toHaveBeenCalledOnce();
-        expect(callModel.mock.calls[0][1]).toContain('pasalo a IEEE');
     });
 
     it('should not expose internal tool banners in user-facing correction summaries', async () => {

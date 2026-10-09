@@ -131,7 +131,7 @@ export function buildSrsOutlineContext(blocks: any[] | null | undefined): string
 }
 
 export function buildSrsSystemPrompt(skillBody?: string): string {
-    return `Eres un editor asistente experto en especificaciones de requisitos de software IEEE 830 (ISO/IEC/IEEE 29148). Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. La estructura y la maquetación son las de la plantilla IEEE 830; las citas y referencias usan APA 7.${skillBody ? `\n\n${skillBody}` : ''}`;
+    return `Eres un editor asistente experto en especificaciones de requisitos de software IEEE 830 (ISO/IEC/IEEE 29148). Sigue el formato de respuesta exactamente. En la respuesta final no menciones herramientas internas ni detalles del sistema (antes de actuar si puedes anunciar en una frase lo que vas a hacer). La estructura y la maquetación son las de la plantilla IEEE 830; las citas y referencias usan APA 7.${skillBody ? `\n\n${skillBody}` : ''}`;
 }
 
 // ── format-apa (document structuring) ─────────────────────────────────────────

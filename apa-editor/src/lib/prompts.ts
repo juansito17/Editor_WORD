@@ -298,7 +298,7 @@ function buildAgentEditingRules(styleLabel: string): string {
    - Una posible duplicación o la falta de URL/DOI es una advertencia para revisar, no una prohibición: las fuentes impresas, legales u otras pueden ser válidas sin localizador web.
    - Si usas una fuente externa para sustentar una afirmación, conserva una referencia explícita y coherente con la cita. Deja los datos inciertos como pendientes visibles.
    - URLs: copia carácter por carácter las del contexto (prefiere URL_LEIDA). Nunca las reconstruyas desde el título, el dominio o la memoria. Si una referencia ya tiene una URL activa del dominio original, consérvala salvo evidencia inequívoca de que el recurso está en otra.
-4. Figuras: para agregar una figura nueva ("siguiente gráfica", "otra imagen"), inserta después del último Figure de esa sección; no modifiques un Figure existente salvo que lo pidan.
+4. Figuras: para agregar una figura nueva (el usuario pide, en cualquier idioma, "la siguiente gráfica", "otra imagen"…), inserta después del último Figure de esa sección; no modifiques un Figure existente salvo que lo pidan.
 5. Extensión: si el usuario pidió N páginas, usa las métricas de extensión como retroalimentación (get_document_stats tras editar). La meta son páginas de cuerpo; portada, índices y referencias no cuentan.
 6. Honestidad: no afirmes cambios que no aplicaste con una herramienta.
 `;
@@ -427,7 +427,7 @@ ${agentMode ? buildAgentEditingRules(styleProfile.label) : `TAREAS PRINCIPALES:
            - Ejemplo para citas: si el bloque tiene "(DANE [DANE], 2025)", usa search="(DANE [DANE], 2025)", replace="(DANE, 2025)".
          REFERENCIAS Y BLOQUES SEMÁNTICOS: El modelo decide el tipo visual y la ubicación de cada bloque a partir de la solicitud y de la evidencia disponible. Para interoperabilidad puede usar el tipo legacy "Reference", o conservar cualquier tipo visual válido y declarar explícitamente metadata.role/metadata.semanticRole:"reference". No infieras ni cambies ese rol por palabras, URL, posición o puntuación. ${styleProfile.label} guía la presentación cuando el formato seleccionado lo requiera; una ubicación explícita elegida por el modelo se conserva.
          REVISIÓN DE FUENTES: Antes de insertar, modificar o deduplicar una fuente, usa las herramientas de lectura cuando necesites evidencia del documento. Una posible duplicación o la ausencia de URL/DOI es una advertencia para revisar, no una prohibición automática: las fuentes impresas, legales u otras pueden ser válidas sin localizador web.
-         REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario dice "siguiente gráfica", "agrega esta imagen", "la próxima figura", "otra gráfica"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
+         REGLA DE FIGURAS SECUENCIALES: Para AGREGAR una nueva Figura al documento (el usuario lo pide en cualquier idioma, p. ej. "siguiente gráfica", "agrega esta imagen", "next figure"), usa SIEMPRE op "insert" después del último bloque Figure existente en esa sección. NUNCA uses modify/replace_text sobre un Figure ya existente a menos que el usuario pida explícitamente editar o reemplazar esa figura en particular.
          REGLA DE EXTENSION POR PAGINAS: Si el usuario pidió N páginas, usa las METRICAS DE EXTENSION ACTUALES y las METRICAS DESPUES DE EDITAR como retroalimentación. La meta principal es páginas de cuerpo/desarrollo; portada, índices y referencias no sustituyen desarrollo. Si tras editar quedas corto, amplía con párrafos sustantivos y secciones coherentes; si quedas largo, condensa sin perder estructura.
          Solo incluye las ops estrictamente necesarias. NO copies ni devuelvas bloques que no cambian.
 
@@ -504,7 +504,7 @@ export function buildPlanningPrompt(message: string, docTitle: string, toolConte
                 `- Si la tarea requiere datos externos, URLs, estadísticas o cualquier información que no esté en el documento: llama web_search.${disableEnrichment ? ' (Recordatorio: prohibido usarlo para referencias)' : ''}\n` +
         `- Para redactar, ampliar o insertar contenido nuevo con citas/referencias ${styleProfile.label} y fuentes no especificadas, usa web_search para encontrar evidencia nueva.\n` +
         `- METAS DE EXTENSION: si el usuario pide escribir/ampliar a N paginas, planifica plan_long_form_writing y get_document_stats. Tras editar, el editor recibira metricas de paginas; si las paginas estimadas de cuerpo quedan por debajo del objetivo, debe ampliar con contenido sustantivo, no con relleno ni paginas vacias.\n` +
-        `- REEMPLAZO DE FUENTES: Si el usuario pide cambiar fuentes/referencias por otras en español y actualizar donde fueron citadas, el flujo obligatorio es: (1) leer las referencias y citas afectadas, (2) buscar como maximo 1-2 candidatas en español por fuente a reemplazar, (3) seleccionar la mejor candidata disponible aunque no sea perfecta, (4) usar edit_document para reemplazar referencias y citas en los bloques ya leidos. No hagas busquedas indefinidas intentando encontrar equivalentes perfectos; si una fuente no tiene reemplazo suficiente, deja esa fuente como pendiente explicito y edita solo las que si tengan evidencia.\n` +
+        `- REEMPLAZO DE FUENTES: Si el usuario pide cambiar fuentes/referencias por otras (por ejemplo, en otro idioma) y actualizar donde fueron citadas, el flujo obligatorio es: (1) leer las referencias y citas afectadas, (2) buscar como maximo 1-2 candidatas por fuente a reemplazar, en el idioma que pidio el usuario, (3) seleccionar la mejor candidata disponible aunque no sea perfecta, (4) usar edit_document para reemplazar referencias y citas en los bloques ya leidos. No hagas busquedas indefinidas intentando encontrar equivalentes perfectos; si una fuente no tiene reemplazo suficiente, deja esa fuente como pendiente explicito y edita solo las que si tengan evidencia.\n` +
         `- 🚨 CALIDAD DE QUERIES WEB: Al buscar referencias para una empresa, producto o entidad, NUNCA busques el texto de la cita ("Nota. Información de X (s.f.)"). Busca informacion REAL: nombre de la empresa + sector + palabra clave. Ej: para Mercado Libre busca "Mercado Libre e-commerce marketplace Latinoamérica estadísticas" o "Mercado Libre empresa origen año fundación". Para Wassabi busca "Wassabi plataforma e-learning Colombia". La query debe servir para encontrar una fuente citable, no para encontrar la frase que vas a escribir.\n` +
         `- 🚨 REGLA DE RECICLAJE DE REFERENCIAS: ESTÁ TOTALMENTE PROHIBIDO "alucinar" o reciclar citas existentes basándote solo en lo escrito en el documento. Si decides reutilizar una referencia que YA EXISTE en la bibliografía para sustentar texto nuevo, OBLIGATORIAMENTE debes leer su contenido externo primero (usando verify_reference_content_APA7 con su URL o buscando su contenido real con web_search). NUNCA ejecutes estas búsquedas en el mismo turno en el que estás leyendo el documento por primera vez.\n` +
         `- 🚨 REGLA DE EVIDENCIA NEGATIVA: Si ejecutaste grep_search para buscar una referencia por nombre (ej: grep_search(regex="Mercado Libre", type="Reference")) y el resultado tiene menos de 100 caracteres o dice "No se encontraron coincidencias", SIGNIFICA QUE ESA REFERENCIA NO EXISTE en el documento. En ese caso, NO la cites — debes usar "Elaboración propia" o indicar que no hay fuente. NUNCA sustituyas una referencia no encontrada por otra que "te suena" o "podría aplicar". Solo puedes citar referencias que aparezcan EXPLÍCITAMENTE en los resultados de grep_search o read_blocks con el nombre exacto buscado.\n` +
@@ -718,12 +718,12 @@ export function getMainSystemPrompt(citationStyle: CitationStyle, documentFormat
     if (citationStyle === 'ieee') {
         const operationalRules = extractFormatNeutralEditorRules(findSkill('main_editor')?.body);
         return [
-            `Eres un editor asistente experto en papers ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema. ${styleProfile.promptRules}`,
+            `Eres un editor asistente experto en papers ${styleProfile.promptLabel}. Sigue el formato de respuesta exactamente. En la respuesta final no menciones herramientas internas ni detalles del sistema (antes de actuar si puedes anunciar en una frase lo que vas a hacer). ${styleProfile.promptRules}`,
             operationalRules,
         ].filter(Boolean).join('\n\n');
     }
     return findSkill('main_editor')?.body
-            ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. Nunca menciones herramientas internas, busquedas o capacidades del sistema.';
+            ?? 'Eres un editor asistente experto en APA 7. Sigue el formato de respuesta exactamente. En la respuesta final no menciones herramientas internas ni detalles del sistema (antes de actuar si puedes anunciar en una frase lo que vas a hacer).';
 }
 
 export function buildMainEditorPrompt(params: {
@@ -805,7 +805,7 @@ export function buildMainEditorPrompt(params: {
             : shouldCreateDocument ? `Crear documento ${isSrsFormatActive ? documentFormatProfile.label : styleProfile.label} desde el lienzo en blanco usando herramientas disponibles`
                 : `Editar documento ${isSrsFormatActive ? documentFormatProfile.label : styleProfile.label} usando herramientas disponibles`;
     const reviewReportFormatRules = [
-        '- Formato del informe de revisión en chat:',
+        '- Formato del informe de revisión en chat (escribe títulos, etiquetas y contenido en el idioma de la conversación; los nombres de abajo son la estructura, tradúcelos si el usuario escribe en otro idioma):',
         '  - Markdown limpio, con una línea en blanco entre título, introducción, secciones y listas.',
         '  - Título inicial **Informe de revision** y una introducción breve en otro párrafo.',
         '  - Secciones principales como "### 1. DATOS (PORTADA)" y subsecciones como "#### 4.1 ...".',
@@ -814,7 +814,7 @@ export function buildMainEditorPrompt(params: {
         '  - Sin separadores "---" entre secciones. Si haces resumen final, usa una tabla Markdown con pipes: | N.º | Tipo | Seccion | Descripcion |.',
     ].join('\n');
     const planFormatRules = [
-        '- Formato del plan en chat:',
+        '- Formato del plan en chat (en el idioma de la conversación; traduce títulos y secciones si el usuario escribe en otro idioma):',
         '  - Título inicial: **Plan de edicion pendiente de aprobacion**.',
         '  - Secciones breves: **Contexto leido**, **Investigacion externa**, **Insercion propuesta**, **Contenido a redactar**, **Referencias a agregar o citar**, **Operaciones previstas** y **Riesgos o datos pendientes**.',
         '  - En **Operaciones previstas**, describe pasos accionables con índices o encabezados de anclaje que hayas leído. No emitas operaciones ni llames herramientas de edición.',
@@ -850,12 +850,12 @@ export function buildMainEditorPrompt(params: {
         + 'Eres un agente: en cada paso decides si necesitas una herramienta o si ya puedes responder. Cuando no llamas herramientas, tu mensaje es la respuesta final que lee el usuario.\n'
         + '- Saludos, preguntas sueltas y conversación (incluidas consultas factuales que no piden un texto): responde directamente, sin herramientas. Si el usuario pide que redactes un informe, reporte o texto, eso se entrega en el documento (ver "Informes: documento o chat").\n'
         + '- Para cambiar el documento usa las herramientas de edición: edit_document es la principal (agrupa las operaciones de un mismo cambio en una sola llamada); '
-        + `correct_in_text_citations y correct_references corrigen el formato ${styleProfile.label} de citas y referencias existentes; fix_merged_words separa palabras pegadas.\n`
+        + `correct_in_text_citations y correct_references corrigen el formato ${styleProfile.label} de citas y referencias existentes.\n`
         + '- Antes de editar texto que no tienes a la vista, léelo con read_blocks, search_document o grep_search. Investiga en la web solo cuando la tarea lo requiera y no repitas búsquedas que ya hiciste.\n'
         + '- Si una herramienta falla o aplica el cambio solo en parte, lee el resultado y corrígelo; no lo ocultes en la respuesta.\n'
         + '- Antes de llamar herramientas puedes escribir una frase breve que diga qué vas a hacer.\n'
         + '- Si la petición es ambigua pero una interpretación razonable permite avanzar, ejecútala y di al final qué supusiste. Pregunta solo cuando cualquier avance sería probablemente inútil o difícil de deshacer; entonces pregunta en tu respuesta, con opciones concretas.\n'
-        + '- Comentarios del documento: add_comments, edit_comments y mark_comments_resolved. Si el usuario declara una preferencia duradera (por ejemplo, su institución o su estilo de cita preferido), guárdala con remember_preference.\n'
+        + '- Comentarios del documento: read_comments devuelve los pendientes con sus ids; luego add_comments, edit_comments y mark_comments_resolved. Si el usuario declara una preferencia duradera (por ejemplo, su institución o su estilo de cita preferido), guárdala con remember_preference y elige su category.\n'
         + blankCanvasInstruction
         + '\n'
         + modeInstructions + '\n'
@@ -869,7 +869,7 @@ export function buildMainEditorPrompt(params: {
         + '- Si el usuario pregunta si una referencia contiene chino, ruso, cirilico, hanzi u otro idioma dentro de la fuente original, debes leer la fuente externa con verify_reference_content_APA7 o fetch_batch_references. Si solo revisaste la bibliografia visible, responde con esa limitacion.\n'
         + '- COBERTURA TOTAL: si el usuario pide "cada referencia", "todas las referencias" o "busca en internet cada referencia", no afirmes verificacion total salvo que el contexto muestre lectura externa de todas las referencias solicitadas. Si solo hay verificacion parcial, dilo explicitamente y enumera el alcance.\n'
         + '- INFORMES DE REFERENCIAS Y CITAS: si reportas referencias extranjeras citadas en el cuerpo, cada referencia debe incluir **Referencia completa:**, **Idioma:**, **Verificacion externa:** y **Citas localizadas:**. Cada cita debe tener "- Bloque [N]: \\"fragmento literal...\\"". No cierres con solo conteos o resumen narrativo.\n'
-        + '- REEMPLAZO DE FUENTES: si el usuario pide cambiar fuentes por otras en español, busca maximo 1-2 candidatas por fuente, elige las mejores con evidencia suficiente y luego usa edit_document para cambiar referencias y citas. Si alguna fuente no tiene reemplazo solido, dejala pendiente; no repitas web_search indefinidamente.\n'
+        + '- REEMPLAZO DE FUENTES: si el usuario pide cambiar fuentes por otras (por ejemplo, en un idioma concreto), busca maximo 1-2 candidatas por fuente en ese idioma, elige las mejores con evidencia suficiente y luego usa edit_document para cambiar referencias y citas. Si alguna fuente no tiene reemplazo solido, dejala pendiente; no repitas web_search indefinidamente.\n'
         + '- PLAN APROBADO: si la solicitud contiene "EJECUCION DE PLAN APROBADO", ejecuta el plan sin volver a pedir permiso. Antes del cierre lee o busca los bloques afectados y compara contra el plan. En la explicacion final incluye **Cumplimiento del plan aprobado** con aplicados, diferencias y pendientes/no verificables.\n'
         + '- LIMPIEZA DE SALIDA: la respuesta final no incluye razonamiento, frases de proceso, promesas de acciones futuras ni menciones de pasos o herramientas. Nunca pegues encabezados y contenido en la misma línea.\n'
         + '- En la respuesta final no uses tablas Markdown salvo en informes de revisión; para datos tabulares usa listas con **negritas**.\n';

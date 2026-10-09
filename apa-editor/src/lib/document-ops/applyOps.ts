@@ -12,12 +12,13 @@ import {
     buildDecimalCommaFlexibleRegex,
 } from '@/lib/normalizeSpacing';
 
+/** Case-, accent- and punctuation-insensitive form; keeps letters of every script. */
 function normalizeTextForMatching(value: string): string {
     return value
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
-        .replace(/[^a-z0-9]+/g, ' ')
+        .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
         .trim();
 }
 
@@ -263,7 +264,7 @@ export function getReferenceSortKey(block: any): string {
         .replace(/\*/g, '')
         .replace(/\s+/g, ' ')
         .trim();
-    const normalized = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('es');
+    const normalized = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     const author = normalized.match(/^(.+?)\s*\(([^)]+)\)/)?.[1]?.trim() ?? normalized;
     const year = normalized.match(/\(([^)]+)\)/)?.[1]?.trim() ?? '';
     const title = normalized.replace(/^.+?\([^)]+\)\.?\s*/, '').trim();
@@ -438,8 +439,13 @@ function checkBlockExpectation(op: any, block: any, index: number): BlockExpecta
         };
     }
     if (typeof op.expect_text === 'string' && op.expect_text.trim()) {
-        const haystack = normalizeTextForMatching(extractBlockTextForSearch(block));
-        if (!haystack.includes(normalizeTextForMatching(op.expect_text))) {
+        const rawHaystack = extractBlockTextForSearch(block);
+        const wanted = normalizeTextForMatching(op.expect_text);
+        // Text made only of symbols normalizes to '' and would match any block: compare it literally.
+        const stillThere = wanted
+            ? normalizeTextForMatching(rawHaystack).includes(wanted)
+            : rawHaystack.includes(op.expect_text.trim());
+        if (!stillThere) {
             return {
                 ok: false,
                 message: `Op ${op.op}[${index}]: el bloque ya no contiene el texto esperado "${op.expect_text.slice(0, 60)}"; cambió desde que lo leíste. Op omitida. Bloque actual: ${describeBlockForError(block, index)}.`,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findSkill, loadSkills, selectSkillByTriggers } from '../src/lib/skills';
+import { findSkill } from '../src/lib/skills';
 import { buildMainEditorPrompt, buildTaskInstructions, getMainSystemPrompt } from '../src/lib/prompts';
 import { getAvailableToolDeclarations } from '../src/lib/chat-edit/plannerToolDeclarations';
 
@@ -12,18 +12,6 @@ describe('IEEE 830 SRS skill', () => {
     expect(skill?.body).toContain('Calidad de los requisitos');
     expect(skill?.body).toContain('No inventar');
     expect(skill?.body).toContain('APA 7');
-  });
-
-  it('enruta solicitudes IEEE 830 y no las confunde con citacion IEEE', () => {
-    const skills = loadSkills();
-    expect(selectSkillByTriggers('Audita mi especificacion de requisitos IEEE 830', skills)?.metadata.name)
-      .toBe('Especialista_IEEE830');
-    expect(selectSkillByTriggers('IEEE 830', skills)?.metadata.name)
-      .toBe('Especialista_IEEE830');
-    expect(selectSkillByTriggers('IEEE–830', skills)?.metadata.name)
-      .toBe('Especialista_IEEE830');
-    expect(selectSkillByTriggers('corrige las citas numericas IEEE', skills)?.metadata.name)
-      .toBe('Especialista_IEEE');
   });
 
   it('impone la estructura SRS solo cuando el formato IEEE 830 esta activo', () => {

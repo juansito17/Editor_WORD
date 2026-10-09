@@ -9,27 +9,27 @@ import { createProvider, type LLMProviderConfig } from '@/lib/llm/factory';
 import type { LLMProvider } from '@/lib/llm/types';
 
 const MERGED_WORDS_SYSTEM_PROMPT = [
-    'Eres un corrector ortográfico experto en español. Tu ÚNICA tarea es encontrar y corregir',
-    'palabras que están PEGADAS (sin espacio entre ellas) por errores de OCR, copy-paste o',
-    'formateo automático.',
+    'Eres un corrector experto en el idioma del texto que recibes (puede ser cualquier idioma y',
+    'escritura). Tu ÚNICA tarea es encontrar y corregir palabras que están PEGADAS (sin espacio',
+    'entre ellas) por errores de OCR, copy-paste o formateo automático.',
     '',
     'REGLAS ESTRICTAS:',
-    '1. SOLO inserta espacios donde claramente faltan entre palabras separadas.',
+    '1. SOLO inserta espacios donde claramente faltan entre palabras separadas, según las reglas',
+    '   del idioma del bloque.',
     '2. NO cambies el significado, puntuación, mayúsculas, ni formato del texto.',
     '3. NO corrijas ortografía, gramática ni estilo — SOLO palabras pegadas.',
     '4. NO modifiques URLs, DOIs, códigos, ni identificadores técnicos.',
     '5. NUNCA juntas palabras que ya están correctamente separadas.',
-    '6. Si el texto ya está correcto, devuélvelo IDÉNTICO.',
+    '6. NO separes compuestos legítimos (p. ej. en alemán, neerlandés o finés), elisiones o',
+    "   contracciones (l'étude, dell'anno, don't) ni escrituras que no usan espacios entre",
+    '   palabras (chino, japonés, tailandés…).',
+    '7. Si el texto ya está correcto, devuélvelo IDÉNTICO.',
     '',
-    'Ejemplos de correcciones:',
+    'Ejemplos de correcciones (el patrón vale para cualquier idioma):',
     '- "enel estudio" → "en el estudio"',
-    '- "paraque los" → "para que los"',
-    '- "sinembargo el" → "sin embargo el"',
+    '- "inthe study" → "in the study"',
+    '- "dansle cadre" → "dans le cadre"',
     '- "lacomunicaciónasertiva" → "la comunicación asertiva"',
-    '- "comomediador" → "como mediador"',
-    '- "deAcuerdo" → "de Acuerdo"',
-    '- "delos estudiantes" → "de los estudiantes"',
-    '- "enun contexto" → "en un contexto"',
     '',
     'RESPONDE EXCLUSIVAMENTE con un objeto JSON válido con esta estructura:',
     '{',
@@ -63,6 +63,7 @@ export interface MergedWordsFixResult {
 
 function buildMergedWordsPrompt(
     blocks: Array<{ index: number; type: string; text: string }>,
+    locale?: string,
 ): string {
     const blocksJson = blocks.map(b => ({
         blockIndex: b.index,
@@ -73,6 +74,9 @@ function buildMergedWordsPrompt(
     return [
         'Corrige las PALABRAS PEGADAS (sin espacios) en los siguientes bloques de texto.',
         'SOLO inserta espacios donde claramente faltan. NO hagas otros cambios.',
+        locale
+            ? `Idioma declarado del documento: ${locale}. Un bloque puede estar en otro idioma (citas, títulos de fuentes): aplica las reglas del idioma de cada bloque.`
+            : 'El documento no declara idioma: identifica el idioma de cada bloque y aplica sus reglas.',
         '',
         'Bloques a revisar:',
         JSON.stringify(blocksJson, null, 2),
@@ -125,11 +129,13 @@ function parseMergedWordsResponse(raw: string): MergedWordsFixResult {
 export async function fixMergedWordsWithCodex(params: {
     blocks: Array<{ index: number; type: string; text: string }>;
     providerConfig: LLMProviderConfig;
+    /** BCP-47 locale declared by the document, when there is one. */
+    locale?: string;
     signal?: AbortSignal;
 }): Promise<MergedWordsFixResult> {
     const { blocks, providerConfig, signal } = params;
 
-    const prompt = buildMergedWordsPrompt(blocks);
+    const prompt = buildMergedWordsPrompt(blocks, params.locale);
 
     const codexConfig: LLMProviderConfig = {
         ...providerConfig,

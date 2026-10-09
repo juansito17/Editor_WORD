@@ -1,3 +1,4 @@
+import { AUTHOR_CONJUNCTION_WORD_RE, isNoDateValue, NO_DATE_PATTERN } from './citationLocale';
 import {
     normalizeApaPaperType,
     normalizeCitationStyle,
@@ -47,13 +48,32 @@ const APA_STRUCTURAL_BLOCK_TYPES = new Set([
     'Title',
 ]);
 
+function declaredBlockRole(block: any): string {
+    const metadata = block?.metadata ?? {};
+    const role = [metadata.semanticRole, metadata.role].find(value => typeof value === 'string');
+    return typeof role === 'string' ? role.trim().toLowerCase() : '';
+}
+
+function documentTitleKey(blocks: any[]): string {
+    const titlePage = blocks.find(block => block?.type === 'TitlePage');
+    const title = titlePage?.metadata?.title ?? blocks.find(block => block?.type === 'Title')?.text;
+    return normalizeApaHeadingText(title);
+}
+
 /**
- * APA 7 no etiqueta la introducción como un encabezado de primer nivel.
- * Solo se considera redundante cuando es el primer encabezado de contenido,
- * para no ocultar una sección legítima llamada "Introducción" más adelante.
+ * APA 7 no etiqueta la introducción con un encabezado: el cuerpo empieza bajo
+ * el título del trabajo. No se compara el texto con «Introducción» en un
+ * idioma concreto: se avisa cuando el modelo declaró metadata.role
+ * "introduction", o cuando el primer Heading1 del cuerpo (sin contenido antes)
+ * no repite el título del trabajo; el mensaje cita el encabezado y el modelo
+ * decide si es la etiqueta de introducción. Un encabezado más adelante o con
+ * otro rol declarado no se marca.
  */
 export function isRedundantApaIntroductionHeading(block: any, index: number, blocks: any[]): boolean {
-    if (block?.type !== 'Heading1' || normalizeApaHeadingText(block.text) !== 'introduccion') return false;
+    if (block?.type !== 'Heading1' || !normalizeApaHeadingText(block.text)) return false;
+    const role = declaredBlockRole(block);
+    if (role === 'introduction') return true;
+    if (role) return false;
 
     const previousBodyContent = blocks.slice(0, index).some(previous => {
         if (!previous) return false;
@@ -61,8 +81,11 @@ export function isRedundantApaIntroductionHeading(block: any, index: number, blo
         if (previous.type === 'Paragraph' && !String(previous.text ?? '').trim()) return false;
         return true;
     });
+    if (previousBodyContent) return false;
 
-    return !previousBodyContent;
+    // Repeating the paper title at the top of the text is what APA asks for.
+    const titleKey = documentTitleKey(blocks);
+    return !titleKey || normalizeApaHeadingText(block.text) !== titleKey;
 }
 
 export function isApaLayoutSuppressed(block: any): boolean {
@@ -91,9 +114,9 @@ export const SUPPORTED_DOCUMENT_BLOCK_TYPES = new Set([
     'Caption', 'TableOfContents', 'TableOfFigures', 'TableOfTables',
     'HeaderImage', 'PageBreak', 'chart-request',
 ]);
-const REFERENCE_YEAR_RE = /\((?:s\.?\s*f\.?|n\.?\s*d\.?|\d{4}\s*[a-z]?)\)/i;
-const APA_CITATION_RE = /\(([^()]{1,180}?,\s*(?:\d{4}\s*[a-z]?|s\.?\s*f\.?|n\.?\s*d\.?)(?:\s*,[^()]*)?)\)/gi;
-const IEEE_AUTHOR_DATE_RE = /\(([A-ZÁÉÍÓÚÜÑ][^()\n]{1,100}?,\s*\d{4}\s*[a-z]?)\)/g;
+const REFERENCE_YEAR_RE = new RegExp(`\\((?:${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)\\)`, 'i');
+const APA_CITATION_RE = new RegExp(`\\(([^()]{1,180}?,\\s*(?:\\d{4}\\s*[a-z]?|${NO_DATE_PATTERN})(?:\\s*,[^()]*)?)\\)`, 'gi');
+const IEEE_AUTHOR_DATE_RE = /\((\p{Lu}[^()\n]{1,100}?,\s*\d{4}\s*[a-z]?)\)/gu;
 const BRACKETED_TEXT_RE = /\[([^\]\r\n]{1,1000})\](?!\()/gu;
 
 function containsTemplateMarker(text: string): boolean {
@@ -115,7 +138,8 @@ function normalizeKey(value: unknown): string {
     return String(value ?? '')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
-        .replace(/\b(?:et\s+al\.?|and|y|e)\b/gi, ' ')
+        .replace(/\bet\s+al\.?/gi, ' ')
+        .replace(AUTHOR_CONJUNCTION_WORD_RE, ' ')
         .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim()
@@ -228,7 +252,7 @@ export function applyApaReferenceYearSuffixes(blocks: any[]): any[] {
         const year = getReferenceYear(block);
         const baseYear = year.replace(/[a-z]$/i, '').trim();
         const author = normalizeKey(getReferenceAuthor(block));
-        if (!author || !baseYear || !/^(?:\d{4}|s\.?\s*f\.?|n\.?\s*d\.?)$/i.test(baseYear)) continue;
+        if (!author || !baseYear || !(/^\d{4}$/.test(baseYear) || isNoDateValue(baseYear))) continue;
         const key = `${author}|${baseYear.toLowerCase()}`;
         const group = groups.get(key) ?? [];
         group.push(block);
@@ -242,7 +266,7 @@ export function applyApaReferenceYearSuffixes(blocks: any[]): any[] {
         group.forEach((block, index) => {
             const oldYear = getReferenceYear(block);
             const baseYear = oldYear.replace(/[a-z]$/i, '').trim();
-            const suffix = /^(?:s\.?\s*f\.?|n\.?\s*d\.?)$/i.test(baseYear)
+            const suffix = isNoDateValue(baseYear)
                 ? `${baseYear}-${String.fromCharCode(97 + index)}`
                 : `${baseYear}${String.fromCharCode(97 + index)}`;
             suffixByBlock.set(block, suffix);
@@ -267,9 +291,20 @@ export function applyApaReferenceYearSuffixes(blocks: any[]): any[] {
     });
 }
 
-function hasLocator(value: string): boolean {
-    return /\b(?:p{1,2}\.\s*\d+|para\.\s*\d+|chapter\s+\d+|sec(?:tion)?\.\s*[^,;)]+|lines?\s+\d+)/i.test(value);
+const CITATION_YEAR_PREFIX_RE = new RegExp(`^[\\s\\S]*?(?:\\d{4}\\s*[a-z]?|${NO_DATE_PATTERN})`, 'i');
+
+/**
+ * A locator after the year, in any language: an abbreviation or word followed
+ * by a number ("p. 12", "párr. 3", "S. 12", "chap. 2", "line 4", "§ 5") or an
+ * abbreviation with a name ("sec. Método"). No list of locator words.
+ */
+function hasLocator(citation: string): boolean {
+    const afterYear = citation.replace(CITATION_YEAR_PREFIX_RE, '');
+    return /,\s*(?:[\p{L}§¶]{1,12}\.?\s*\d|\p{L}{1,10}\.\s*\S)/u.test(afterYear);
 }
+
+/** A quotation in straight, curly, guillemet, low-9 or CJK quotation marks. */
+const QUOTATION_RE = /["“”«»„‚‘’「『][^"“”«»„‚‘’「」『』]+["“”«»‘’」』]/u;
 
 function validateApa(blocks: any[], paperType: ApaPaperType, issues: FormatIssue[]): void {
     const titlePage = blocks.find(block => block?.type === 'TitlePage');
@@ -322,7 +357,7 @@ function validateApaBlocks(blocks: any[], issues: FormatIssue[], options: { stru
                 code: 'APA_INTRODUCTION_HEADING_REDUNDANT',
                 severity: 'warning',
                 blockId,
-                message: 'APA 7 no requiere un encabezado “Introducción”; el texto debe comenzar bajo el título del trabajo.',
+                message: `El primer encabezado del cuerpo es «${String(block.text ?? '').trim().slice(0, 80)}». En APA 7 la introducción no lleva encabezado: el texto comienza bajo el título del trabajo. Si este encabezado es la etiqueta de introducción (en cualquier idioma), elimínalo o sustitúyelo por el título; si es otra sección, ignora este aviso.`,
                 fixable: true,
             });
         }
@@ -346,7 +381,7 @@ function validateApaBlocks(blocks: any[], issues: FormatIssue[], options: { stru
             }
             for (const match of text.matchAll(APA_CITATION_RE)) {
                 const citation = match[1] ?? '';
-                if (/["“][^"”]+["”]/.test(text.slice(Math.max(0, (match.index ?? 0) - 160), match.index ?? 0)) && !hasLocator(citation)) {
+                if (QUOTATION_RE.test(text.slice(Math.max(0, (match.index ?? 0) - 160), match.index ?? 0)) && !hasLocator(citation)) {
                     issues.push({ code: 'APA_QUOTE_LOCATOR_MISSING', severity: 'warning', blockId, message: 'Una cita textual parece no incluir página, párrafo u otro localizador.', fixable: true });
                 }
             }

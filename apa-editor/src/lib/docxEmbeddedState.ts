@@ -41,6 +41,30 @@ const MAX_EMBEDDED_TEXT_CHARS = 5_000_000;
 const MAX_EMBEDDED_BASE64_CHARS = 14 * 1024 * 1024;
 /** Paragraph styles that Word regenerates by itself (tables of contents / figures): ignored by the fingerprint. */
 const GENERATED_PARAGRAPH_STYLE = /<w:pStyle w:val="(?:TOC\d*|TDC\d*|TableofFigures|TableOfFigures|Tabladeilustraciones|Tabladeilustraciones\d*)"/i;
+/**
+ * Word localizes style ids (TOC1, TDC1, TM1, Verzeichnis1…) but keeps the
+ * built-in style name in English in styles.xml ("toc 1", "table of figures"),
+ * so the name identifies a generated style in any Word language.
+ */
+const GENERATED_STYLE_NAME = /^(?:toc \d+|table of figures)$/i;
+
+async function generatedParagraphStyleIds(zip: JSZip): Promise<Set<string>> {
+    const ids = new Set<string>();
+    const xml = await zip.file('word/styles.xml')?.async('string');
+    if (typeof xml !== 'string') return ids;
+    for (const style of xml.match(/<w:style\b[^>]*>[\s\S]*?<\/w:style>/g) ?? []) {
+        const id = style.match(/w:styleId="([^"]+)"/)?.[1];
+        const name = style.match(/<w:name w:val="([^"]+)"/)?.[1];
+        if (id && name && GENERATED_STYLE_NAME.test(name.trim())) ids.add(id);
+    }
+    return ids;
+}
+
+function hasGeneratedParagraphStyle(paragraph: string, generatedIds: Set<string>): boolean {
+    if (GENERATED_PARAGRAPH_STYLE.test(paragraph)) return true;
+    const styleId = paragraph.match(/<w:pStyle w:val="([^"]+)"/)?.[1];
+    return Boolean(styleId && generatedIds.has(styleId));
+}
 
 /**
  * Hash of the body text of a .docx (paragraph text only; fields, tables of contents and zero-width
@@ -51,8 +75,9 @@ export async function computeDocxTextFingerprint(zip: JSZip): Promise<string | u
     if (!file) return undefined;
     const xml = await file.async('string');
     if (typeof xml !== 'string') return undefined;
+    const generatedIds = await generatedParagraphStyleIds(zip);
     const text = (xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? [])
-        .filter(paragraph => !GENERATED_PARAGRAPH_STYLE.test(paragraph))
+        .filter(paragraph => !hasGeneratedParagraphStyle(paragraph, generatedIds))
         .map(paragraph => (paragraph.match(/<w:t(?: [^>]*)?>[^<]*<\/w:t>/g) ?? [])
             .map(run => run.replace(/<[^>]+>/g, ''))
             .join(''))

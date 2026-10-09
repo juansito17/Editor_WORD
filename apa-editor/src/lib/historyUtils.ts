@@ -84,7 +84,7 @@ DEBES PRESERVAR:
 - Cambios aplicados al documento (qué secciones se editaron, qué se corrigió)
 - Compromisos o seguimientos prometidos
 
-Responde ÚNICAMENTE con el resumen en español, sin introducción ni meta-comentarios.`;
+Responde ÚNICAMENTE con el resumen, escrito en el idioma predominante de la conversación, sin introducción ni meta-comentarios.`;
 
 /**
  * Genera un resumen del historial antiguo usando el modelo disponible.

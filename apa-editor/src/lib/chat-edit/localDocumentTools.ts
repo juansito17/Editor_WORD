@@ -1,6 +1,7 @@
 import { extractBlockTextForSearch } from '@/lib/document-ops/applyOps';
-import { countWords, describeDocumentPageMetrics, estimateDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
+import { describeDocumentPageMetrics, estimateDocumentPageMetrics, resolveDocumentPageGeometry } from '@/lib/documentPageMetrics';
 import { resolveDocumentPresentation } from '@/lib/modelPresentation';
+import { countWords } from '@/lib/textSegmentation';
 import { getDocumentFormatProfile } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { formatBlockHandle } from '@/lib/blockIds';

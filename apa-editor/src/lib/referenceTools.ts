@@ -91,7 +91,8 @@ type CrossRefSearchOptions = {
 
 function formatAuthorList(authors: { given?: string; family?: string; name?: string }[] = []): string {
   const formatted = authors.map(formatAuthor).filter(Boolean);
-  if (formatted.length === 0) return 'Autor desconocido';
+  // No author: '' (APA moves the title to the author position; no filler text in any language).
+  if (formatted.length === 0) return '';
   if (formatted.length === 1) return formatted[0];
   if (formatted.length <= 20) return `${formatted.slice(0, -1).join(', ')}, & ${formatted.at(-1)}`;
   return `${formatted.slice(0, 19).join(', ')}, ... ${formatted.at(-1)}`;
@@ -134,19 +135,25 @@ function getCrossRefYear(work: CrossRefWork): string {
 export function buildApaFromCrossRef(work: CrossRefWork): string {
   const authors = formatAuthorList(work.author ?? []);
   const year = getCrossRefYear(work);
-  const title = work.title?.[0] ?? 'Sin título';
+  // A missing title is marked with the DOI in brackets, never with a phrase in one language.
+  const title = work.title?.[0]?.trim() || `[${work.DOI ? `doi:${work.DOI}` : '?'}]`;
   const journal = work['container-title']?.[0] ?? work.publisher ?? '';
   const locator = getAccessUrl(work);
+  const isBook = work.type === 'book' || work.type === 'monograph';
+  const formattedTitle = isBook ? `*${title}*` : title;
 
-  if (work.type === 'book' || work.type === 'monograph') {
-    return joinApaSegments([`${authors} (${year}).`, `*${title}*.`, journal ? `${journal}.` : '', locator]);
+  // APA 7: without an author, the title takes the author position.
+  const lead = authors ? [`${authors} (${year}).`, `${formattedTitle}.`] : [`${formattedTitle}.`, `(${year}).`];
+
+  if (isBook) {
+    return joinApaSegments([...lead, journal ? `${journal}.` : '', locator]);
   }
 
   const volumeSegment = work.volume ? `, *${work.volume}*` : '';
   const issueSegment = work.issue ? `(${work.issue})` : '';
   const pagesSegment = work.page ? `, ${work.page}` : '';
   const journalSegment = journal ? `*${journal}*${volumeSegment}${issueSegment}${pagesSegment}.` : work.page ? `${work.page}.` : '';
-  return joinApaSegments([`${authors} (${year}).`, `${title}.`, journalSegment, locator]);
+  return joinApaSegments([...lead, journalSegment, locator]);
 }
 
 export async function resolveDoi(doi: string): Promise<ResolvedReference> {
@@ -159,7 +166,7 @@ export async function resolveDoi(doi: string): Promise<ResolvedReference> {
   const work = json.message;
   return {
     type: 'doi',
-    title: work.title?.[0] ?? 'Sin título',
+    title: work.title?.[0] ?? '',
     authors: formatAuthorList(work.author ?? []),
     year: getCrossRefYear(work),
     source: work['container-title']?.[0] ?? work.publisher ?? '',
@@ -170,7 +177,7 @@ export async function resolveDoi(doi: string): Promise<ResolvedReference> {
 }
 
 function normalizeSearchString(value: string): string {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 function scoreCrossRefWork(work: CrossRefWork, query: string): number {
@@ -206,7 +213,7 @@ async function fetchCrossRefBibliographicMatches(query: string, options: CrossRe
       .sort((a, b) => b.score - a.score)
       .filter(({ score, item }) => score > 0 || Boolean(item.DOI || item.URL))
       .map(({ item }) => ({
-        title: item.title?.[0] ?? 'Sin título',
+        title: item.title?.[0] ?? '',
         authors: formatAuthorList(item.author ?? []),
         year: getCrossRefYear(item),
         source: item['container-title']?.[0] ?? item.publisher ?? '',

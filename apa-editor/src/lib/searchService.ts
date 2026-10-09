@@ -15,6 +15,7 @@ import {
     type WebSearchNormalizedResult,
 } from '@/lib/webSearchProviders';
 import { parseGeminiAuth } from '@/lib/geminiAuth';
+import { segmentWords, UNSPACED_SCRIPT_RE } from '@/lib/textSegmentation';
 import { ZaiProvider } from '@/lib/llm/providers/zai';
 
 
@@ -95,7 +96,8 @@ function normalizeTextForMatching(value: string): string {
     return value
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-zA-Z0-9\s]/g, ' ')
+        // Letters of every script: a Cyrillic or CJK query must not normalize to '' and be dropped.
+        .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .toLowerCase();
@@ -113,37 +115,6 @@ function dedupeSearchQueries(queries: string[]): string[] {
         deduped.push(trimmed);
     }
     return deduped.slice(0, 3);
-}
-
-export function buildSearchQueries(message: string, blocks: any[]): string[] {
-    const queries: string[] = [message.trim()];
-    const yearMatch = message.match(/\b(19|20)\d{2}\b/);
-    const doiMatch = message.match(/10\.\d{4,}\/\S+/);
-    const authorMatch = message.match(/\b([A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü]+)*)\b/);
-    const docTitle = blocks.find((b: any) => b.type === 'TitlePage' || b.type === 'Title')?.text ?? '';
-    const paragraphContext = blocks
-        .filter((b: any) => b.type === 'Paragraph' && typeof b.text === 'string' && b.text.trim().length > 20)
-        .map((b: any) => b.text.trim())
-        .join(' ')
-        .slice(0, 160);
-    const normalizedMessage = normalizeTextForMatching(message);
-
-    if (doiMatch) {
-        queries.push(`DOI ${doiMatch[0]}`);
-    }
-
-    if (authorMatch && yearMatch && !doiMatch) {
-        const combined = `${authorMatch[0]} ${yearMatch[0]}${docTitle ? ' ' + docTitle.slice(0, 60) : ''}`.trim();
-        if (combined !== message.trim()) {
-            queries.push(combined.slice(0, 200));
-        }
-    }
-
-    if (/(referenc|bibliograf|fuente)/.test(normalizedMessage) && docTitle) {
-        queries.push(`referencias bibliográficas académicas ${docTitle}${paragraphContext ? ` ${paragraphContext}` : ''}`.slice(0, 220));
-        queries.push(`fuentes académicas ${docTitle}`.slice(0, 180));
-    }
-    return dedupeSearchQueries(queries);
 }
 
 export async function generateSearchQueries(options: {
@@ -280,8 +251,10 @@ function setCachedSourceExcerpt(entry: SourceExcerpt): void {
  * Scoring semántico inspirado en OpenClaw Aria Snapshots.
  */
 export function extractRelevantPassages(text: string, query: string, maxChars = 2000): string {
-    const keywords = query.toLowerCase().split(/\s+/).filter(w => w.length > 2);
-    const passages = text.split(/\n+|(?<=[.!?])\s+/).filter(s => s.trim().length > 20);
+    // Words in any script; CJK/Thai queries are segmented instead of left as one long "word".
+    const keywords = segmentWords(query.toLowerCase()).filter(w => w.length > 2 || UNSPACED_SCRIPT_RE.test(w));
+    // CJK sentence marks end a sentence without a following space.
+    const passages = text.split(/\n+|(?<=[.!?])\s+|(?<=[。！？])/).filter(s => s.trim().length > 20);
     const scored = passages.map(p => {
         const pl = p.toLowerCase();
         let score = 0;
@@ -289,20 +262,21 @@ export function extractRelevantPassages(text: string, query: string, maxChars = 
         score += hitCount * 10;
         if (p.length < 100 && hitCount > 0) score += 15; // Heading
         if (/\b(19|20)\d{2}\b/.test(p)) score += 20; // Fecha (APA)
-        if (/[A-Z]{3,}/.test(p)) score += 5; // Siglas
+        if (/\p{Lu}{3,}/u.test(p)) score += 5; // Siglas
         // Fix #5: preservar pasajes con datos numéricos relevantes para validación
-        // (cifras, porcentajes, monedas — clave para verificar estadísticas citadas)
-        if (/\$[\d.,]+|[\d.,]+\s*(COP|USD|EUR|%|por ciento|millones|billones|mil)/i.test(p)) score += 15;
+        // (cifras, porcentajes, monedas — clave para verificar estadísticas citadas).
+        // Solo símbolos y códigos ISO: no depende del idioma de la página.
+        if (/[$€£¥₹][\d.,]+|[\d.,]+\s*(?:[A-Z]{3}\b|%|‰)/.test(p)) score += 15;
         if (/\b\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?\b/.test(p)) score += 5; // números grandes
         return { p, score };
     });
     const relevant = scored.filter(r => r.score > 0).sort((a, b) => b.score - a.score);
     if (relevant.length === 0) {
         const preview = text.slice(0, Math.min(maxChars, 800));
-        const header = '⚠️⚠️⚠️ NO SE ENCONTRARON COINCIDENCIAS SEMANTICAS ⚠️⚠️⚠️\n' +
-            'El contenido recuperado NO contiene los terminos de busqueda.\n' +
-            'POSIBLE ERROR DE URL: la pagina podria hablar de un tema completamente distinto.\n' +
-            'Verifica manualmente que la URL corresponda a la fuente citada.\n\n' +
+        const header = '⚠️ NO SE ENCONTRARON COINCIDENCIAS LITERALES ⚠️\n' +
+            'El contenido recuperado no contiene literalmente los terminos de busqueda.\n' +
+            'Puede estar escrito en otro idioma, usar sinonimos o tratar otro tema.\n' +
+            'Lee la previsualizacion y juzga tu si corresponde a la fuente citada antes de descartarla.\n\n' +
             `Previsualizacion del contenido (primeros ${Math.min(maxChars, 800)} caracteres):\n`;
         const suffix = text.length > Math.min(maxChars, 800) ? '\n\n[...El resto del contenido tampoco mostro coincidencias...]' : '';
         return header + preview + suffix;

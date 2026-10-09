@@ -38,19 +38,12 @@ type RunWebSearchToolParams = {
 };
 
 function normalizeTextForSearchRetry(value: string): string {
-    const normalized = value.normalize('NFD').toLowerCase();
-    let interim = '';
-
-    for (const char of normalized) {
-        const code = char.charCodeAt(0);
-        if (code >= 0x0300 && code <= 0x036f) continue;
-
-        const isAlphaNum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
-        const isWhitespace = char === ' ' || char === '\n' || char === '\t' || char === '\r';
-        interim += isAlphaNum || isWhitespace ? char : ' ';
-    }
-
-    return interim.replace(/\s+/g, ' ').trim();
+    return value
+        .normalize('NFD')
+        .replace(/[̀-ͯ]/g, '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+        .trim();
 }
 
 function shouldRetryPlannerWebSearchWithGeneratedQueries(
@@ -188,6 +181,6 @@ export async function runWebSearchTool(params: RunWebSearchToolParams): Promise<
     } catch (e) {
         await send({ status: 'thinking' });
         warn('web_search tool failed:', e);
-        return `La búsqueda seleccionada no pudo completarse: ${e instanceof Error ? e.message : 'error'}. Solicita cambiar el servicio manualmente; no inventes fuentes.`;
+        return `Error: la búsqueda seleccionada no pudo completarse: ${e instanceof Error ? e.message : 'error'}. Solicita cambiar el servicio manualmente; no inventes fuentes.`;
     }
 }

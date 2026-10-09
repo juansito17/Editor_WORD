@@ -104,8 +104,14 @@ export function parseNativeToolCallChunk(chunk: string): ToolCall | null {
     }
 }
 
+/**
+ * Reads only the summary line the edit handler writes first: the rest of the
+ * result quotes document text, which may contain any word in any language.
+ */
 export function editResultIsPartial(name: string, result: string): boolean {
-    return name === 'edit_document' && /EDICI[ÓO]N PARCIAL|Advertencias:|Op .*omitida|rechazada|no se pudo aplicar/i.test(result);
+    if (name !== 'edit_document') return false;
+    const summary = result.trimStart().split('\n', 1)[0];
+    return /^EDICI[ÓO]N PARCIAL\b/i.test(summary) || (/^Operaciones aplicadas/i.test(summary) && summary.includes('Advertencias:'));
 }
 
 function formatDuration(ms: number): string {

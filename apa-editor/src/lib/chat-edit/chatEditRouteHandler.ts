@@ -68,6 +68,7 @@ export async function createChatEditResponse(req: Request) {
                     blocks: request.blocks,
                     hasDocument: runtime.hasDocument,
                     selectionContext: request.selectionContext as { blockIndices: number[]; selectedText: string } | undefined,
+                    pendingComments: request.pendingComments,
                     focalIndices: runtime.focalIndices,
                     planOnly: runtime.planOnly,
                     recentHistory: runtime.recentHistory,

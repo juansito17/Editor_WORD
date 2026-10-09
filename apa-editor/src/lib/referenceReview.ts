@@ -1,3 +1,4 @@
+import { isNoDateValue } from './citationLocale';
 import { normalizeCitationStyle, type CitationStyle } from './citationStyle';
 import { referenceHasIeeeNumber } from './ieeeReferences';
 
@@ -39,10 +40,10 @@ function hasUsableReferenceUrl(url?: string): boolean {
 export function getReferenceReviewFlags(reference: ReferenceReviewInput): ReferenceReviewFlags {
     const hasLink = hasUsableReferenceUrl(reference.url) || !!reference.doi;
     // Una referencia de revista (tiene volumen o DOI) se considera con fuente aunque no tenga publisher/journal explícito
-    const isJournalLike = (!!reference.doi || !!reference.volume) && !!reference.author && !!reference.year && reference.year !== 'n.d.';
+    const isJournalLike = (!!reference.doi || !!reference.volume) && !!reference.author && !!reference.year && !isNoDateValue(reference.year);
     return {
         missingAuthor: !reference.author,
-        missingYear: !reference.year || reference.year === 'n.d.',
+        missingYear: !reference.year || isNoDateValue(reference.year),
         missingSourceContainer: !isJournalLike && (!reference.publisher && !reference.journal && !reference.url) || /^In\s+/i.test(reference.publisher ?? ''),
         // Misc is the neutral export fallback when no model-selected source
         // type exists. It is reviewable, but never auto-promoted to Book.

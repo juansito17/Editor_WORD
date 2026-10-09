@@ -3,6 +3,7 @@ import { resolveFormatSelection, type DocumentFormat } from '@/lib/documentForma
 import { resolveCodexToken, resolveGithubToken } from './requestContextUtils';
 import { automaticAccessConfig } from '@/lib/media/selectedAccess';
 import { ensureBlockIds } from '@/lib/blockIds';
+import { normalizePendingComments, type PendingComment } from './agentSessionTools';
 
 export async function parseChatEditRequest(req: Request): Promise<{
     body: any;
@@ -26,6 +27,7 @@ export async function parseChatEditRequest(req: Request): Promise<{
     solvingComment: any;
     relatedComments: any;
     compressedComments: any;
+    pendingComments: PendingComment[];
     disableEnrichment: any;
     sessionId: any;
     claudeCodeSessionId: any;
@@ -127,6 +129,7 @@ export async function parseChatEditRequest(req: Request): Promise<{
         solvingComment,
         relatedComments,
         compressedComments,
+        pendingComments: normalizePendingComments(body.comments),
         disableEnrichment,
         sessionId,
         claudeCodeSessionId,

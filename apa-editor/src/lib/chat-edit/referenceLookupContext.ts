@@ -1,3 +1,4 @@
+import { isNoDateValue, NO_DATE_PATTERN } from '@/lib/citationLocale';
 import { buildApaFromCrossRef, isGeminiSearchCooldownActive, searchCrossRefByBibliographicQuery } from '@/lib/referenceTools';
 import { warn } from '@/lib/logger';
 import { buildWebSearchContext, performWebSearch } from '@/lib/searchService';
@@ -8,11 +9,11 @@ function scoreReferenceBlockForLookup(block: any): number {
     const text = String(block?.text ?? '').trim();
     let score = 0;
     if (!metadata.author) score += 3;
-    if (!metadata.year || metadata.year === 'n.d.' || metadata.year === 's.f.') score += 3;
+    if (!metadata.year || isNoDateValue(metadata.year)) score += 3;
     if (!metadata.url && !metadata.doi) score += 2;
     if (!metadata.publisher && !metadata.journal) score += 1;
     if (text.length < 160) score += 1;
-    if (!/\(\d{4}[a-z]?\)|s\.f\.|n\.d\./i.test(text)) score += 1;
+    if (!new RegExp(`\\(\\d{4}[a-z]?\\)|\\(\\s*${NO_DATE_PATTERN}\\s*\\)`).test(text)) score += 1;
     return score;
 }
 
@@ -55,7 +56,7 @@ export async function buildPublicReferenceLookupContext(message: string, blocks:
                 return [
                     `Referencia consultada: ${query}`,
                     `Coincidencia encontrada: ${match.title}`,
-                    `Autores: ${match.authors}`,
+                    `Autores: ${match.authors || '(sin autor en CrossRef)'}`,
                     `Año: ${match.year}`,
                     `Fuente: ${match.source || 'N/A'}`,
                     `DOI: ${match.doi ?? 'N/A'}`,

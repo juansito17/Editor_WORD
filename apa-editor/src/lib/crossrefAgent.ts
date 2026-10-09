@@ -28,7 +28,7 @@ function normalizeText(value?: string): string {
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/https?:\/\/\S+/g, ' ')
-        .replace(/[^a-z0-9]+/gi, ' ')
+        .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .toLocaleLowerCase();

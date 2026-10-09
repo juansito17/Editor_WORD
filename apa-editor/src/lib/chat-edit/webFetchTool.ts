@@ -125,7 +125,8 @@ function fetchFailureMessage(url: string, error: unknown): string {
             : status === 429
                 ? 'el sitio limitó las peticiones (HTTP 429)'
                 : status ? `el sitio respondió HTTP ${status}` : 'no hubo respuesta legible';
-    return `Error: no se pudo leer ${url} (${reason}). No se encontró una copia de acceso abierto por DOI. `
+    const openAccessNote = doiFromUrl(url) ? ' No se encontró una copia de acceso abierto por DOI.' : '';
+    return `Error: no se pudo leer ${url} (${reason}).${openAccessNote} `
         + 'No reintentes esta URL: busca otra versión del mismo trabajo (arXiv, PubMed Central, repositorio institucional o la página del autor) o sigue con los datos que ya tienes.';
 }
 
@@ -161,32 +162,32 @@ function pageSpan(parts: string[], index: number): string {
 export async function runWebFetchTool(call: ToolCallLike, send: SendProgress, citationStyle?: CitationStyle): Promise<string> {
     const styleProfile = getCitationStyleProfile(normalizeCitationStyle(citationStyle));
     const rawUrl = String(call.args.url ?? '').trim();
-    if (!rawUrl) return 'Parámetro url requerido.';
+    if (!rawUrl) return 'Error: parámetro url requerido.';
     const requestedPart = Math.max(1, Math.floor(Number(call.args.part ?? 1)) || 1);
 
     let parsedUrl: URL;
     try {
         parsedUrl = new URL(rawUrl);
     } catch {
-        return `URL inválida: ${rawUrl}`;
+        return `Error: URL inválida: ${rawUrl}`;
     }
     if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        return `Protocolo no permitido: ${parsedUrl.protocol}. Solo http y https.`;
+        return `Error: protocolo no permitido: ${parsedUrl.protocol}. Solo http y https.`;
     }
     const hostname = parsedUrl.hostname.toLowerCase();
     const isPrivate = /^(localhost|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|::1|0\.0\.0\.0)/.test(hostname);
-    if (isPrivate) return `Acceso a host privado bloqueado: ${hostname}`;
+    if (isPrivate) return `Error: acceso a host privado bloqueado: ${hostname}`;
 
     await send({ status: 'searching' });
     try {
         const { fetched, openAccessUrl } = await fetchFullText(rawUrl);
         await send({ status: 'thinking' });
         const text = fetched.text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-        if (!text) return `No se pudo extraer texto de ${rawUrl}.`;
+        if (!text) return `Error: no se pudo extraer texto de ${rawUrl}. No la reintentes; busca otra copia de la fuente.`;
 
         const parts = splitIntoParts(text);
         if (requestedPart > parts.length) {
-            return `${rawUrl} solo tiene ${parts.length} parte(s); pediste la parte ${requestedPart}.`;
+            return `Error: ${rawUrl} solo tiene ${parts.length} parte(s); pediste la parte ${requestedPart}.`;
         }
         const index = requestedPart - 1;
         const isPdf = fetched.pdfPageCount !== undefined;

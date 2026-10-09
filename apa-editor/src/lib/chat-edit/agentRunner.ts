@@ -8,7 +8,7 @@ import { runAgentLoop, type AgentLoopResult } from './agentLoop';
 import { isStreamAbortError } from './routeHttpUtils';
 import { runClaudeAgentLoop } from './claudeAgentLoop';
 import { sendAgentFinalResponse } from './agentResponse';
-import { createAgentSessionOutputs } from './agentSessionTools';
+import { createAgentSessionOutputs, type PendingComment } from './agentSessionTools';
 import { buildSingleLoopRuntime, buildSingleLoopToolDispatcher } from './singleLoopRuntime';
 import type { DocumentImage } from './documentImagesTool';
 import { resolveDocImageTokens } from './attachmentImagesTool';
@@ -36,6 +36,8 @@ export async function runChatAgent(params: {
     blocks: any[] | null | undefined;
     hasDocument: boolean;
     selectionContext?: { blockIndices: number[]; selectedText: string };
+    /** Review comments still pending in the editor; read_comments hands them to the model. */
+    pendingComments?: PendingComment[];
     focalIndices: Set<number>;
     planOnly: boolean;
     recentHistory: Array<{ role: string; content: string }>;
@@ -95,6 +97,7 @@ export async function runChatAgent(params: {
         markModified: () => { blocksModified = true; },
         setFurSummary: summary => { furSummary = summary; },
         sessionOutputs,
+        pendingComments: params.pendingComments ?? [],
         visionSink: toolImages,
         intentMessage: params.intentMessage,
         originalMessage: params.message,

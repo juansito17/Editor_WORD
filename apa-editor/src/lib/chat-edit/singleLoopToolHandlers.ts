@@ -16,6 +16,7 @@ import {
 } from '@/lib/chat-edit/reviewReportUtils';
 import { detectRiskyDeleteInsertRewrite } from '@/lib/chat-edit/toolStepPresentation';
 import { enforceParentheticalInTextCitations, findUnusedReferences } from '@/lib/citationCorrection';
+import { resolveDocumentPresentation } from '@/lib/modelPresentation';
 import { fixMergedWordsWithCodex, type MergedWordsFixResult } from '@/lib/mergedWordsFixer';
 import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupContext';
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
@@ -410,6 +411,7 @@ export async function handleSingleLoopFixMergedWords(params: {
     try {
         fixResult = await fixMergedWordsWithCodex({
             blocks: targetBlocks,
+            locale: resolveDocumentPresentation(params.blocks).locale || undefined,
             providerConfig: params.providerInput as any,
             signal: AbortSignal.timeout(60_000),
         });

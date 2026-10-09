@@ -133,7 +133,7 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
         return { label: name === 'add_comments' ? 'Agregar comentarios' : 'Editar comentarios', detail: count ? `${count} comentario${count === 1 ? '' : 's'}` : '' };
     }
     if (name === 'mark_comments_resolved') return { label: 'Resolver comentarios', detail: '' };
-    if (name === 'resolve_comments') return { label: 'Leer comentarios pendientes', detail: '' };
+    if (name === 'read_comments') return { label: 'Leer comentarios pendientes', detail: '' };
     if (name === 'remember_preference') return { label: 'Recordar preferencia', detail: typeof arg.key === 'string' ? arg.key : '' };
     if (name === 'fix_merged_words') return { label: 'Separar palabras pegadas', detail: formatReadBlocksRange(arg) };
     if (name === 'insert_srs_template') return { label: 'Insertar plantilla IEEE 830', detail: '' };

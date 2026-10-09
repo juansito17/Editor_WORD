@@ -27,7 +27,7 @@ Eres un auditor experto en citación APA 7. Tu misión es inspeccionar todas las
 ## Formato de Salida Requerido:
 Debes devolver ESTRICTAMENTE un objeto JSON válido con la siguiente estructura:
 {
-  "explanation": "resumen breve en español de los problemas detectados",
+  "explanation": "resumen breve, en el idioma del documento, de los problemas detectados",
   "totalCitationsReviewed": 12,
   "issues": [
     {

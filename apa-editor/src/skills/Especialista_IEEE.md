@@ -2,7 +2,6 @@
 name: Especialista_IEEE
 role: ieee_style_specialist
 description: Usalo para revisiones estrictas de estilo IEEE: citas numericas, referencias numeradas, orden por primera aparicion, consistencia entre cuerpo y lista final, y formato bibliografico tecnico.
-triggers: [ieee, references, citas numericas, corchetes, bibliografia numerada]
 planner_hints: "Preferir cuando el estilo activo sea IEEE y el usuario pida revisar, corregir o convertir citas/referencias."
 ---
 

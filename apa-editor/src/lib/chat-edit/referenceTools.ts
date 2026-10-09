@@ -317,7 +317,7 @@ export async function runResolveDoiTool(
         return [
             `METADATOS DOI ${doi}:`,
             `Título: ${resolved.title}`,
-            `Autores: ${resolved.authors}`,
+            `Autores: ${resolved.authors || '(sin autor en CrossRef)'}`,
             `Año: ${resolved.year}`,
             `Fuente: ${resolved.source}`,
             `DOI: ${resolved.doi ?? 'N/A'}`,

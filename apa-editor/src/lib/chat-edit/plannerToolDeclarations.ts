@@ -17,6 +17,12 @@ const SRS_GUARDED_TOOLS = new Set([
     'find_unused_references',
     'fix_merged_words',
 ]);
+/**
+ * Providers whose models tend to glue words together in their output (Z.ai/GLM,
+ * DeepSeek). fix_merged_words exists for them; other models do not need it.
+ */
+export const MERGED_WORDS_PROVIDERS = new Set(['zai', 'deepseek']);
+
 const SRS_GUARD_NOTE = 'En una SRS IEEE 830 no alteres identificadores de requisito (RF-01), la numeración automática de los títulos ni la estructura de la plantilla (metadata.srsSection).';
 
 /** Skills whose rules are APA *layout* or IEEE-paper citations; in an SRS only their reference/citation rules apply. */
@@ -148,6 +154,7 @@ export function getAvailableToolDeclarations(options: {
     const isSrs = isSrsFormat(documentFormat);
     const styleProfile = getCitationStyleProfile(style);
     const baseTools = loadBaseTools().filter(tool => {
+        if (tool.name === 'fix_merged_words' && !MERGED_WORDS_PROVIDERS.has(String(options.provider ?? ''))) return false;
         if (tool.name === 'web_search' && options.managedWebSearchEnabled === false) return false;
         if (tool.name === 'web_search' && options.provider === 'openai-codex' && options.codexManagedWebSearchEnabled === false) {
             return false;
@@ -178,12 +185,6 @@ export function getAvailableToolDeclarations(options: {
         }
     };
     });
-
-    const commentTool: ToolDeclaration = {
-        name: 'resolve_comments',
-        description: 'Carga el contexto de los comentarios de revisión pendientes del documento para resolverlos. Úsala cuando el usuario pida resolver, solucionar, corregir o atender los comentarios del documento.',
-        parameters: { type: 'object', properties: {} },
-    };
 
     const grepSearchTool: ToolDeclaration = {
         name: 'grep_search',
@@ -286,7 +287,7 @@ export function getAvailableToolDeclarations(options: {
         description: 'Lee un fragmento de un archivo DOCX o de texto adjunto, usando el id y los números de fragmento indicados en el contexto. Declara los fragmentos leídos.',
         parameters: { type: 'object', properties: { id: { type: 'string' }, fragment: { type: 'integer' } }, required: ['id', 'fragment'] },
     };
-    return [...baseTools, ...skillTools, commentTool, grepSearchTool, searchDocumentTool, readBlocksTool, attachmentTool, ...srsTemplateTool, ...versionTools];
+    return [...baseTools, ...skillTools, grepSearchTool, searchDocumentTool, readBlocksTool, attachmentTool, ...srsTemplateTool, ...versionTools];
 }
 
 export function normalizePlannerTextArg(value: unknown): string | null {

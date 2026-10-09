@@ -36,7 +36,7 @@ Instrucciones para el AI.
 
 **`maxLoops`** solo se necesita si el skill requiere más de 3 iteraciones para completarse (ej. investigación multi-paso).
 
-**NO usar `triggers`** — el campo existe en el código pero está desactivado. No tiene efecto.
+**NO usar `triggers`** — el campo ya no existe: la skill se elige por su `description`, no por palabras clave.
 
 ## Convenciones de nombre
 

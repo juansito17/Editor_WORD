@@ -387,8 +387,7 @@ export function AssistantSidebar({
                 && (
                   msg.planApproval?.status === 'pending'
                   || (!msg.planApproval
-                    && msg.taskPlan?.taskType === 'planning_edit'
-                    && /Plan de edici[oó]n pendiente de aprobaci[oó]n|Apruebas que pase a modo Edit/i.test(msg.content))
+                    && msg.taskPlan?.taskType === 'planning_edit')
                 );
               const prevCheckpoint = msg.role === 'user'
                 ? (() => {

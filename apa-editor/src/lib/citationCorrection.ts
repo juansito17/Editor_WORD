@@ -1,4 +1,6 @@
 import { isReferenceSemanticBlock } from './semanticBlockType';
+import { resolveCitationPresentation } from './modelPresentation';
+import { AUTHOR_CONJUNCTION_SEPARATOR_RE, AUTHOR_CONJUNCTION_WORD_RE, NO_DATE_PATTERN, noDateKeyVariants } from './citationLocale';
 
 type CitationReference = {
     author: string;
@@ -39,10 +41,9 @@ export type CitationAuditResult = {
 
 const TEXT_BLOCK_TYPES = new Set(['Paragraph', 'Abstract', 'BlockQuote', 'ListItem', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'Heading6', 'Title', 'Table', 'Figure']);
 const METADATA_NOTE_BLOCK_TYPES = new Set(['Figure', 'Table', 'Paragraph']);
-const NO_DATE_PATTERN = 's[./]?\\s*f\\.?(?:-[a-z])?|n[./]?\\s*d\\.?(?:-[a-z])?';
-const REFERENCE_DATE_PAREN_RE = new RegExp(`\\(\\s*(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)(?:\\s*,[^)]*)?\\s*\\)`, 'i');
-// Sync with docxGenerator: more robust patterns
-const PARENTHETICAL_CITATION_RE = /\((["“”]?[A-ZÁ-ÚÑa-zá-úñ][^\d()]{0,140}(?:\([^()]*\)[^\d()]{0,60})*,\s*(?:[sS][./]?[fF]\.?(?:-[a-z])?|[nN][./]?[dD]\.?(?:-[a-z])?|\d{4}\s*[a-z]?)(?:[,;][^)]+)?)\)/g;
+const REFERENCE_DATE_PAREN_RE = new RegExp(`\\(\\s*(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)(?:\\s*,[^)]*)?\\s*\\)`, 'iu');
+// Sync with docxGenerator: more robust patterns. The author may start with a letter of any script.
+const PARENTHETICAL_CITATION_RE = new RegExp(`\\((["“”«„]?\\p{L}[^\\d()]{0,140}(?:\\([^()]*\\)[^\\d()]{0,60})*,\\s*(?:${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)(?:[,;][^)]+)?)\\)`, 'gu');
 const CITATION_YEAR_RE = new RegExp(`^(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)(.*)$`, 'i');
 
 function cloneRegex(regex: RegExp): RegExp {
@@ -125,7 +126,7 @@ function findNarrativeCitationCandidates(text: string): NarrativeCitationCandida
             continue;
         }
 
-        const hasUppercaseToken = authorCueWords.some(word => /[A-ZÁÉÍÓÚÜÑ]/.test(word));
+        const hasUppercaseToken = authorCueWords.some(word => /\p{Lu}/u.test(word));
         if (!hasUppercaseToken) {
             cursor = parenEnd + 1;
             continue;
@@ -160,7 +161,7 @@ function normalizeCitationKey(value: string): string {
         .replace(/\s+/g, ' ')
         .trim()
         .toLocaleLowerCase()
-        .replace(/\b(?:y|e|and)\b/g, '')   // remove Spanish/English conjunctions (matches docxGenerator)
+        .replace(AUTHOR_CONJUNCTION_WORD_RE, '')   // remove author conjunctions of any language (matches docxGenerator)
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -170,20 +171,21 @@ function getCorporateCitationAliases(corporate: string): string[] {
     const cleanedCorporate = corporate.trim().replace(/\.$/, '');
 
     // Extract explicit bracketed [CCCE] or parenthetical (CEPAL) abbreviation
-    const bracketedAbbrev = cleanedCorporate.match(/[\[(]([A-ZÁÉÍÓÚÜÑA-Z]{2,15})[\])]/)?.[1];
+    const bracketedAbbrev = cleanedCorporate.match(/[\[(](\p{Lu}{2,15})[\])]/u)?.[1];
     if (bracketedAbbrev) {
         aliases.add(bracketedAbbrev);
     }
-    const mixedCaseBracketedAbbrev = cleanedCorporate.match(/[\[(]([A-Za-z\u00C0-\u024F]{2,15})[\])]/)?.[1];
+    const mixedCaseBracketedAbbrev = cleanedCorporate.match(/[\[(](\p{L}{2,15})[\])]/u)?.[1];
     if (mixedCaseBracketedAbbrev) {
         aliases.add(mixedCaseBracketedAbbrev);
     }
 
     const words = cleanedCorporate
         .split(/\s+/)
-        .map(word => word.replace(/[^A-Za-zÁ-ÚÑá-úñ]/g, ''))
+        .map(word => word.replace(/[^\p{L}\p{M}]/gu, ''))
         .filter(Boolean);
-    const significantWords = words.filter(word => !/^(de|del|la|las|los|y|e|and|of|the)$/i.test(word));
+    // Short lower-case words are particles in any language (de, la, of, the, des, für, und…).
+    const significantWords = words.filter(word => !(word.length <= 3 && /^\p{Ll}/u.test(word)));
 
     aliases.add(cleanedCorporate);
     if (significantWords.length >= 2) {
@@ -213,8 +215,7 @@ function getCorporateCitationAliases(corporate: string): string[] {
 function splitAuthors(author: string): Array<{ last?: string; first?: string; corporate?: string }> {
     const normalized = author
         .replace(/\s+&\s+/g, ', ')
-        .replace(/\s+y\s+/gi, ', ')
-        .replace(/\s+and\s+/gi, ', ')
+        .replace(AUTHOR_CONJUNCTION_SEPARATOR_RE, ', ')
         .replace(/\s+/g, ' ')
         .trim();
 
@@ -223,7 +224,7 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
     for (let index = 0; index < commaParts.length - 1; index += 2) {
         const last = commaParts[index];
         const first = commaParts[index + 1];
-        if (!last || !/^([A-Z]\.\s*)+$/i.test(first)) {
+        if (!last || !/^(\p{L}\.[-\s]*)+$/u.test(first)) {
             matches.length = 0;
             break;
         }
@@ -291,9 +292,8 @@ function getReferenceCitationAliases(ref: CitationReference): string[] {
 
     if (surnames.length > 0) aliases.add(surnames[0]);
     if (surnames.length >= 2) {
+        // Keys drop "&" and the conjunction of any language, so one alias covers "y", "and", "et"…
         aliases.add(`${surnames[0]} & ${surnames[1]}`);
-        aliases.add(`${surnames[0]} y ${surnames[1]}`);
-        aliases.add(`${surnames[0]} and ${surnames[1]}`);
         // Also register "et al." alias for 2-author references as a fallback (sync with docxGenerator)
         aliases.add(`${surnames[0]} et al.`);
     }
@@ -349,16 +349,14 @@ function buildReferenceIndex(blocks: any[]): Map<string, CitationReference> {
 
             const normYear = ref.year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
 
-            // Alt form: sf↔nd (e.g. 'sfa'→'nda', bare 'sf'→'nd')
-            const altNormYear = normYear.startsWith('sf') ? normYear.replace(/^sf/, 'nd') : normYear.startsWith('nd') ? normYear.replace(/^nd/, 'sf') : null;
-            // Base without letter suffix (e.g. 'sfa'→'sf', 'ndb'→'nd'); only strip suffix from no-date forms
-            const baseNormYear = /^(sf|nd)[a-z]$/.test(normYear) ? normYear.slice(0, -1) : normYear;
+            // Every no-date form (s.f., n.d., s.d., o. J., b.d.) matches the others, with and without suffix.
+            const noDateYears = noDateKeyVariants(normYear);
+            const baseNoDateYears = /[a-z]$/.test(normYear) ? noDateKeyVariants(normYear.slice(0, -1)) : [];
             getReferenceCitationAliases(ref).forEach(alias => {
                 const normalizedAlias = normalizeCitationKey(alias);
                 if (!normalizedAlias) return;
                 index.set(`${normalizedAlias}_${normYear}`, ref);
-                if (altNormYear) index.set(`${normalizedAlias}_${altNormYear}`, ref);
-                if (baseNormYear !== normYear) index.set(`${normalizedAlias}_${baseNormYear}`, ref);
+                for (const year of [...noDateYears, ...baseNoDateYears]) index.set(`${normalizedAlias}_${year}`, ref);
                 setUniqueAuthorAlias(normalizedAlias, ref);
             });
         });
@@ -432,7 +430,7 @@ function resolveReference(index: Map<string, CitationReference>, authorCue: stri
 
 
 function extractCorporateAcronym(corporate: string): string | null {
-    return corporate.match(/\[([A-ZÁÉÍÓÚÜÑ]{2,15})\]/)?.[1] ?? null;
+    return corporate.match(/\[(\p{Lu}{2,15})\]/u)?.[1] ?? null;
 }
 
 function corporateMentionKey(corporate: string): string {
@@ -442,12 +440,12 @@ function corporateMentionKey(corporate: string): string {
 }
 
 function isUppercaseAcronym(value: string): boolean {
-    return /^[A-ZÁÉÍÓÚÜÑ]{2,10}$/.test(value.trim());
+    return /^\p{Lu}{2,10}$/u.test(value.trim());
 }
 
 function formatParentheticalAuthor(ref: CitationReference, originalCue: string, seenCorporate?: Set<string>): string {
     // When author is a bare acronym and we have a fullName from the reference text, use it
-    const effectiveAuthor = (ref.fullName && /^[A-ZÁÉÍÓÚÜÑ]{2,15}$/.test(ref.author.trim()))
+    const effectiveAuthor = (ref.fullName && /^\p{Lu}{2,15}$/u.test(ref.author.trim()))
         ? `${ref.fullName} [${ref.author.trim()}]`
         : ref.author;
     const _refForFormat = effectiveAuthor !== ref.author ? { ...ref, author: effectiveAuthor } : ref;
@@ -497,12 +495,8 @@ function isPersonalAuthorCitationStyleCompliant(ref: CitationReference, authorCu
     }
 
     if (surnames.length === 2) {
-        const expected = new Set([
-            normalizeCitationKey(`${surnames[0]} & ${surnames[1]}`),
-            normalizeCitationKey(`${surnames[0]} and ${surnames[1]}`),
-            normalizeCitationKey(`${surnames[0]} y ${surnames[1]}`),
-        ]);
-        return expected.has(normalizedCue);
+        // "&" and the conjunction of any language normalize away.
+        return normalizedCue === normalizeCitationKey(`${surnames[0]} & ${surnames[1]}`);
     }
 
     return normalizedCue === normalizeCitationKey(`${surnames[0]} et al.`);
@@ -563,49 +557,6 @@ function extractLeadIn(originalCue: string, ref: CitationReference): { leadIn: s
     }
 
     return { leadIn: '', cleanCue: originalCue };
-}
-
-function _formatNarrativeAuthor(ref: CitationReference, originalCue: string, seenCorporate?: Set<string>): string {
-    const effectiveAuthor = (ref.fullName && /^[A-ZÁÉÍÓÚÜÑ]{2,15}$/.test(ref.author.trim()))
-        ? `${ref.fullName} [${ref.author.trim()}]`
-        : ref.author;
-    const _refForFormat = effectiveAuthor !== ref.author ? { ...ref, author: effectiveAuthor } : ref;
-    
-    const { leadIn: prefix, cleanCue: cleanAuthorCue } = extractLeadIn(originalCue, ref);
-    const authors = splitAuthors(_refForFormat.author);
-    if (authors.length === 0) return originalCue.trim();
-
-    if (authors[0].corporate) {
-        const corporate = authors[0].corporate.trim().replace(/\.$/, '');
-        const acronym = extractCorporateAcronym(corporate);
-        const mentionKey = corporateMentionKey(corporate);
-        const cueAcronym = cleanAuthorCue.trim().split(/\s+/).at(-1) ?? '';
-        if (seenCorporate) {
-            const isFirst = !seenCorporate.has(mentionKey);
-            seenCorporate.add(mentionKey);
-            if (isUppercaseAcronym(cueAcronym)) {
-                return `${prefix}${cueAcronym}`.replace(/\s+/g, ' ').trim();
-            }
-            if (acronym) {
-                const base = isFirst
-                    ? `${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()} [${acronym}]`
-                    : acronym;
-                return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
-            }
-            return `${prefix}${corporate.replace(/\s*\[.*?\]\s*/g, '').trim()}`.replace(/\s+/g, ' ').trim();
-        }
-        const bracketed = cleanAuthorCue.match(/\[[^\]]+\]/)?.[0];
-        const base = bracketed ? `${corporate} ${bracketed}`.trim() : isUppercaseAcronym(cueAcronym) ? cueAcronym : corporate;
-        return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
-    }
-
-    const surnames = authors.map(author => author.last).filter((surname): surname is string => Boolean(surname));
-    const base = surnames.length === 1
-        ? surnames[0]
-        : surnames.length === 2
-            ? `${surnames[0]} and ${surnames[1]}`
-            : `${surnames[0]} et al.`;
-    return `${prefix}${base}`.replace(/\s+/g, ' ').trim();
 }
 
 function formatLocator(locator?: string): string {
@@ -673,42 +624,6 @@ function correctParentheticalCitations(text: string, index: Map<string, Citation
     });
 
     return { text: corrected, changes };
-}
-
-function correctNarrativeCitations(text: string, index: Map<string, CitationReference>, seenCorporate?: Set<string>): { text: string; changes: number } {
-    let changes = 0;
-    let corrected = text;
-    const candidates = findNarrativeCitationCandidates(text);
-
-    for (let i = candidates.length - 1; i >= 0; i--) {
-        const candidate = candidates[i];
-        const ref = resolveReference(index, candidate.authorCue, candidate.year, candidate.secondYear);
-        if (!ref) continue;
-
-        const correctedMatch = `${_formatNarrativeAuthor(ref, candidate.authorCue, seenCorporate)} (${ref.year || candidate.year}${candidate.locator.trim()})`
-            .replace(/\(\s+/g, '(')
-            .replace(/\s+\)/g, ')');
-
-        const original = text.slice(candidate.start, candidate.end);
-        if (correctedMatch !== original) {
-            changes += 1;
-        }
-
-        corrected = `${corrected.slice(0, candidate.start)}${correctedMatch}${corrected.slice(candidate.end)}`;
-    }
-
-    return { text: corrected, changes };
-}
-
-function correctBlockText(text: string, index: Map<string, CitationReference>, seenCorporate?: Set<string>): { text: string; changes: number } {
-    const parenthetical = correctParentheticalCitations(text, index, seenCorporate);
-    const narrative = correctNarrativeCitations(parenthetical.text, index, seenCorporate);
-    const normalizedText = narrative.text
-        .replace(new RegExp(`,\\s*(${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?)`, 'gi'), ', $1')
-        .replace(/;\s+/g, '; ')
-        .replace(/\(\s+/g, '(')
-        .replace(/\s+\)/g, ')');
-    return { text: normalizedText, changes: parenthetical.changes + narrative.changes + (normalizedText !== narrative.text ? 1 : 0) };
 }
 
 function normalizeCitationWhitespace(text: string): string {
@@ -876,56 +791,28 @@ function auditNarrativeCitations(
     return { issues, total, matched };
 }
 
-export function correctInTextCitations(blocks: any[]): CitationCorrectionResult {
-    const index = buildReferenceIndex(blocks);
-    if (index.size === 0) {
-        return { blocks, modifiedBlocks: 0, modifiedCitations: 0 };
-    }
-
-    let modifiedBlocks = 0;
-    let modifiedCitations = 0;
-    const seenCorporate = new Set<string>();
-
-    const updatedBlocks = blocks.map(block => {
-        let currentText = typeof block?.text === 'string' ? block.text : '';
-        let currentNote = typeof block?.metadata?.note === 'string' ? block.metadata.note : '';
-        let hasChanges = false;
-
-        if (TEXT_BLOCK_TYPES.has(block?.type) && currentText) {
-            const corrected = correctBlockText(currentText, index, seenCorporate);
-            if (corrected.text !== currentText) {
-                currentText = corrected.text;
-                modifiedCitations += corrected.changes;
-                hasChanges = true;
-            }
-        }
-
-        if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && currentNote) {
-            const corrected = correctBlockText(currentNote, index, seenCorporate);
-            if (corrected.text !== currentNote) {
-                currentNote = corrected.text;
-                modifiedCitations += corrected.changes;
-                hasChanges = true;
-            }
-        }
-
-        if (hasChanges) {
-            modifiedBlocks += 1;
-            return {
-                ...block,
-                text: currentText,
-                metadata: { ...block?.metadata, note: currentNote }
-            };
-        }
-
-        return block;
+function referenceSourceIds(blocks: any[]): Map<string, number> {
+    const ids = new Map<string, number>();
+    blocks.forEach((block, blockIndex) => {
+        const sourceId = typeof block?.metadata?.sourceId === 'string' ? block.metadata.sourceId.trim() : '';
+        if (sourceId && isReferenceSemanticBlock(block) && !ids.has(sourceId)) ids.set(sourceId, blockIndex);
     });
+    return ids;
+}
 
-    return { blocks: updatedBlocks, modifiedBlocks, modifiedCitations };
+/**
+ * A block that declares metadata.presentation.citations (even an empty list)
+ * owns its citations: the model linked each literal to a sourceId, so the
+ * text is not parsed for author/year patterns.
+ */
+function declaredCitationsOf(block: any): Array<{ text: string; sourceIds: string[] }> | null {
+    const presentation = resolveCitationPresentation(block);
+    return presentation.declared ? presentation.citations : null;
 }
 
 export function auditInTextCitations(blocks: any[]): CitationAuditResult {
     const index = buildReferenceIndex(blocks);
+    const sourceIds = referenceSourceIds(blocks);
     const issues: CitationIssue[] = [];
     let totalCitations = 0;
     let matchedCitations = 0;
@@ -940,6 +827,26 @@ export function auditInTextCitations(blocks: any[]): CitationAuditResult {
     }
 
     blocks.forEach((block, blockIndex) => {
+        const declared = declaredCitationsOf(block);
+        if (declared) {
+            for (const citation of declared) {
+                totalCitations++;
+                const missing = citation.sourceIds.filter(id => !sourceIds.has(id));
+                if (missing.length === 0) {
+                    matchedCitations++;
+                    continue;
+                }
+                issues.push({
+                    citationText: citation.text,
+                    authorCue: '',
+                    year: '',
+                    blockIndex,
+                    blockType: String(block?.type ?? ''),
+                    reason: `La cita declara sourceId sin referencia correspondiente: ${missing.join(', ')}.`,
+                });
+            }
+            return;
+        }
         if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') {
             auditText(block.text, blockIndex, String(block.type));
         } else if (METADATA_NOTE_BLOCK_TYPES.has(block?.type) && typeof block?.metadata?.note === 'string') {
@@ -971,6 +878,8 @@ export function enforceParentheticalInTextCitations(blocks: any[]): CitationCorr
     }
 
     const updatedBlocks = blocks.map(block => {
+        // Declared citations are literals the model chose; rewriting them would break their links.
+        if (declaredCitationsOf(block)) return block;
         let currentText = typeof block?.text === 'string' ? block.text : '';
         let currentNote = typeof block?.metadata?.note === 'string' ? block.metadata.note : '';
         let hasChanges = false;
@@ -1035,10 +944,22 @@ export function findUnusedReferences(blocks: any[]): UnusedReferencesResult {
 
     // Track which reference block indices are cited at least once
     const citedIndices = new Set<number>();
+    const sourceIds = referenceSourceIds(blocks);
 
     // Process all text blocks using the same extraction as auditInTextCitations
     for (let bi = 0; bi < blocks.length; bi++) {
         const block = blocks[bi];
+
+        const declared = declaredCitationsOf(block);
+        if (declared) {
+            for (const citation of declared) {
+                for (const id of citation.sourceIds) {
+                    const refIndex = sourceIds.get(id);
+                    if (refIndex !== undefined) citedIndices.add(refIndex);
+                }
+            }
+            continue;
+        }
 
         const texts: string[] = [];
         if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block?.text === 'string') texts.push(String(block.text));
@@ -1094,11 +1015,10 @@ export function findUnusedReferences(blocks: any[]): UnusedReferencesResult {
                     const normYear = ref.year.toLowerCase().replace(/[\s.]/g, '');
                     const authorIdx = normalizedSourceText.indexOf(authorKey);
                     const context = normalizedSourceText.slice(Math.max(0, authorIdx - 20), authorIdx + authorKey.length + 20);
-                    const yearVariants = normYear === 'sf'
-                        ? ['sf', 's f', 'nd', 'n d']
-                        : normYear === 'nd'
-                            ? ['nd', 'n d', 'sf', 's f']
-                            : [normYear];
+                    const noDateVariants = noDateKeyVariants(normYear);
+                    const yearVariants = noDateVariants.length > 0
+                        ? noDateVariants.flatMap(variant => [variant, `${variant[0]} ${variant.slice(1)}`])
+                        : [normYear];
                     if (yearVariants.some(yearVariant => context.includes(yearVariant))) {
                         citedIndices.add(ref.blockIndex as number);
                     }

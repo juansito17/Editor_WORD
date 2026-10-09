@@ -1,4 +1,5 @@
 import { listVersions, restoreVersion } from '@/lib/documentVersionStore';
+import { resolveDocumentPresentation } from '@/lib/modelPresentation';
 import { fixMergedWordsWithCodex } from '@/lib/mergedWordsFixer';
 import type { LLMProviderConfig } from '@/lib/llm/factory';
 import { buildLongFormToolContext } from '@/lib/prompts';
@@ -39,7 +40,7 @@ export async function runPlanLongFormWritingTool(
 
 export async function runListDocumentVersionsTool(sessionId?: string): Promise<string> {
     const normalizedSessionId = sessionId?.trim();
-    if (!normalizedSessionId) return 'No hay sessionId activo; no se puede consultar el historial de versiones.';
+    if (!normalizedSessionId) return 'Error: no hay sessionId activo; no se puede consultar el historial de versiones.';
     const versions = await listVersions(normalizedSessionId);
     if (versions.length === 0) return 'No hay versiones guardadas para este documento todavía.';
     return [
@@ -56,7 +57,7 @@ export async function runReadVersionBlocksTool(
     sanitizeBlockSrcsForAI: SanitizeBlocksForAI,
 ): Promise<string> {
     const normalizedSessionId = sessionId?.trim();
-    if (!normalizedSessionId) return 'No hay sessionId activo; no se puede leer el historial de versiones.';
+    if (!normalizedSessionId) return 'Error: no hay sessionId activo; no se puede leer el historial de versiones.';
     const versions = await listVersions(normalizedSessionId);
     if (versions.length === 0) return 'No hay versiones guardadas para este documento todavía.';
 
@@ -64,7 +65,7 @@ export async function runReadVersionBlocksTool(
     const targetVersion = requestedVersionId
         ? versions.find(version => version.id === requestedVersionId)
         : versions[0];
-    if (!targetVersion) return `No existe una versión con id ${requestedVersionId}.`;
+    if (!targetVersion) return `Error: no existe una versión con id ${requestedVersionId}.`;
 
     const restoredBlocks = await restoreVersion(normalizedSessionId, targetVersion.id);
     if (!Array.isArray(restoredBlocks) || restoredBlocks.length === 0) {
@@ -193,6 +194,7 @@ export async function runFixMergedWordsTool(call: ToolCallLike, blocks: any[], p
     try {
         const fixResult = await fixMergedWordsWithCodex({
             blocks: targetBlocks,
+            locale: resolveDocumentPresentation(blocks).locale || undefined,
             providerConfig: {
                 ...(providerConfig ?? {}),
                 type: 'openai-codex',

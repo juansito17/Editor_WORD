@@ -6,7 +6,7 @@ import { toCreateProviderConfig } from './providerGeneration';
 import { toToolProviderInput } from './providerGeneration';
 import { getAvailableToolDeclarations, type ToolDeclaration } from './plannerToolDeclarations';
 import { createSingleLoopToolDispatcher } from './singleLoopToolHandlers';
-import { isAgentSessionTool, runAgentSessionTool, withAgentSessionTools, type AgentSessionOutputs } from './agentSessionTools';
+import { isAgentSessionTool, runAgentSessionTool, withAgentSessionTools, type AgentSessionOutputs, type PendingComment } from './agentSessionTools';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import type { ThinkingChain } from '@/lib/thinkingChain';
 import { type CitationStyle } from '@/lib/citationStyle';
@@ -24,7 +24,6 @@ const REVIEW_ONLY_BLOCKED_TOOL_NAMES = new Set([
     'add_comments',
     'edit_comments',
     'mark_comments_resolved',
-    'resolve_comments',
     'edit_chart',
     'edit_document',
     'correct_in_text_citations',
@@ -208,6 +207,7 @@ export function buildSingleLoopToolDispatcher(params: {
     markModified: () => void;
     setFurSummary: (summary: any) => void;
     sessionOutputs: AgentSessionOutputs;
+    pendingComments?: PendingComment[];
     /** Receives the document images requested with view_document_images for the next model turn. */
     visionSink?: DocumentImage[];
     intentMessage: string;
@@ -285,7 +285,7 @@ export function buildSingleLoopToolDispatcher(params: {
     });
     return async (call: any) => {
         if (isAgentSessionTool(call.name)) {
-            return runAgentSessionTool(call, params.sessionOutputs);
+            return runAgentSessionTool(call, params.sessionOutputs, params.pendingComments);
         }
         if (call.name === 'generate_media') {
             if (!params.providerGenerationConfig.automaticCapabilities) return JSON.stringify({ error: 'La operación no está habilitada en este acceso.' });

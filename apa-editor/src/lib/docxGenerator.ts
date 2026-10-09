@@ -38,6 +38,7 @@ import JSZip from 'jszip';
 import { create } from 'xmlbuilder2';
 import crypto from 'crypto';
 import { attachEmbeddedEditorState } from './docxEmbeddedState';
+import { AUTHOR_CONJUNCTION_SEPARATOR_RE, AUTHOR_CONJUNCTION_WORD_RE, isNoDateValue, NO_DATE_PATTERN, noDateKeyVariants } from './citationLocale';
 import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock } from './semanticBlockType';
 import {
     resolveAppendixPresentation,
@@ -257,7 +258,7 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
 
     const normalized = author
         .replace(/\s+&\s+/g, ', ')
-        .replace(/\s+and\s+/gi, ', ')
+        .replace(AUTHOR_CONJUNCTION_SEPARATOR_RE, ', ')
         .replace(/\s+/g, ' ')
         .trim();
 
@@ -266,7 +267,7 @@ function splitAuthors(author: string): Array<{ last?: string; first?: string; co
     for (let index = 0; index < commaParts.length - 1; index += 2) {
         const last = commaParts[index];
         const first = commaParts[index + 1];
-        if (!last || !/^([A-Z]\.\s*)+$/i.test(first)) {
+        if (!last || !/^(\p{L}\.[-\s]*)+$/u.test(first)) {
             matches.length = 0;
             break;
         }
@@ -295,7 +296,7 @@ function normalizeCitationKey(value: string): string {
         .replace(/\s+/g, ' ')
         .trim()
         .toLocaleLowerCase()
-        .replace(/\b(?:y|e|and)\b/g, '')   // remove Spanish/English conjunctions
+        .replace(AUTHOR_CONJUNCTION_WORD_RE, '')   // remove author conjunctions of any language
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -305,20 +306,21 @@ function getCorporateCitationAliases(corporate: string): string[] {
     const cleanedCorporate = corporate.trim().replace(/\.$/, '');
 
     // Extraer sigla explícita entre corchetes [CCCE] o paréntesis (CEPAL)
-    const bracketedAbbrev = cleanedCorporate.match(/[\[(]([A-ZÁÉÍÓÚÜÑA-Z]{2,15})[\])]/)?.[1];
+    const bracketedAbbrev = cleanedCorporate.match(/[\[(](\p{Lu}{2,15})[\])]/u)?.[1];
     if (bracketedAbbrev) {
         aliases.add(bracketedAbbrev);
     }
-    const mixedCaseBracketedAbbrev = cleanedCorporate.match(/[\[(]([A-Za-z\u00C0-\u024F]{2,15})[\])]/)?.[1];
+    const mixedCaseBracketedAbbrev = cleanedCorporate.match(/[\[(](\p{L}{2,15})[\])]/u)?.[1];
     if (mixedCaseBracketedAbbrev) {
         aliases.add(mixedCaseBracketedAbbrev);
     }
 
     const words = cleanedCorporate
         .split(/\s+/)
-        .map(word => word.replace(/[^A-Za-zÁ-ÚÑá-úñ]/g, ''))
+        .map(word => word.replace(/[^\p{L}\p{M}]/gu, ''))
         .filter(Boolean);
-    const significantWords = words.filter(word => !/^(de|del|la|las|los|y|e|and|of|the)$/i.test(word));
+    // Short lower-case words are particles in any language (de, la, of, the, des, für, und…).
+    const significantWords = words.filter(word => !(word.length <= 3 && /^\p{Ll}/u.test(word)));
 
     aliases.add(cleanedCorporate);
 
@@ -367,9 +369,8 @@ function getReferenceCitationAliases(ref: ReferenceMetadata): string[] {
 
     if (surnames.length > 0) aliases.add(surnames[0]);
     if (surnames.length >= 2) {
+        // Keys drop "&" and the conjunction of any language, so one alias covers "y", "and", "et"…
         aliases.add(`${surnames[0]} & ${surnames[1]}`);
-        aliases.add(`${surnames[0]} and ${surnames[1]}`);
-        aliases.add(`${surnames[0]} y ${surnames[1]}`);
         // Also register "et al." alias for 2-author references as a fallback
         aliases.add(`${surnames[0]} et al.`);
     }
@@ -477,7 +478,7 @@ export function parseReferenceText(text: string): ReferenceMetadata {
     const url = urlMatch ? urlMatch[1].replace(/[.,;)\]]+$/, '') : '';
     const doi = getDoiFromReferenceText(clean);
     const withoutUrl = clean.replace(/\s*https?:\/\/\S+/g, '').trim();
-    const basicPattern = withoutUrl.match(/^(.+?)\(((?:s[./]?f\.?(?:-[a-z])?|n[./]?d\.?(?:-[a-z])?)|\d{4}\s*[a-z]?(?:,\s*[^)]+)?)\)\.\s*(.*)$/i);
+    const basicPattern = withoutUrl.match(new RegExp(`^(.+?)\\((${NO_DATE_PATTERN}|\\d{4}\\s*[a-z]?(?:,\\s*[^)]+)?)\\)\\.\\s*(.*)$`, 'i'));
 
     if (!basicPattern) {
         return { type: 'Misc', author: '', year: '', title: clean.slice(0, 200), publisher: '', url, doi };
@@ -1570,7 +1571,7 @@ export async function generateDocxBuffer(
             if (indices.length < 2) return;
             indices.forEach((refIndex, letterIndex) => {
                 const suffix = ALPHABET[letterIndex] ?? String(letterIndex + 1);
-                const isNoDate = /^(?:s\.?f\.?|n\.?d\.?)$/i.test(String(result[refIndex].year ?? '').trim());
+                const isNoDate = isNoDateValue(String(result[refIndex].year ?? ''));
                 const sep = isNoDate ? '-' : '';
                 result[refIndex] = { ...result[refIndex], year: `${result[refIndex].year ?? ''}${sep}${suffix}` };
             });
@@ -1635,10 +1636,11 @@ export async function generateDocxBuffer(
         // Normalize the year key: remove spaces and dots, convert hyphen-suffix to bare suffix
         // So 's.f.' → 'sf', 's.f.-a' → 'sfa', 'n.d.-b' → 'ndb', '2023a' → '2023a'
         const normYear = year.toLowerCase().replace(/[\s.]/g, '').replace(/-([a-z])$/, '$1');
-        const altNormYear = normYear.startsWith('sf') ? normYear.replace(/^sf/, 'nd') : normYear.startsWith('nd') ? normYear.replace(/^nd/, 'sf') : null;
+        // Every no-date form (s.f., n.d., s.d., o. J., b.d.) also matches the others.
+        const noDateYears = noDateKeyVariants(normYear);
         
         // Register bare base (e.g. '2024' from '2024, 9 de marzo', or 'sf' from 'sfa')
-        const baseNormMatch = normYear.match(/^(?:sf|nd|[0-9]{4})/);
+        const baseNormMatch = normYear.match(/^(?:sf|nd|sd|oj|bd|[0-9]{4})/);
         const baseNormYear = baseNormMatch ? baseNormMatch[0] : null;
         const suffixMatch = normYear.match(/[a-z]$/);
         const suffix = suffixMatch ? suffixMatch[0] : '';
@@ -1659,7 +1661,7 @@ export async function generateDocxBuffer(
                 tagMap.set(`${normalizedAlias}_${baseNormYear}`, tag);
             }
 
-            if (altNormYear) tagMap.set(`${normalizedAlias}_${altNormYear}`, tag);
+            for (const noDateYear of noDateYears) tagMap.set(`${normalizedAlias}_${noDateYear}`, tag);
             
             // Register with the literal year string too (for direct matching)
             tagMap.set(`${normalizedAlias}_${year}`, tag);

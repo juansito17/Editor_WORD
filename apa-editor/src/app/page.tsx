@@ -2122,9 +2122,7 @@ export default function Home() {
   const handleSolveComment = (comment: Comment) => {
     solvingCommentRef.current = comment;
     relatedCommentsCacheRef.current = findRelatedComments(comment, comments) as Comment[];
-    const promptMsg = isSrsFormat(documentFormat)
-      ? `Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo respetando la estructura de la SRS (IEEE 830) y las citas APA 7?`
-      : `Tengo este comentario: "${comment.text}" sobre el texto seleccionado: "${comment.selection}". •Puedes ayudarme a solucionarlo siguiendo las normas APA 7?`;
+    const promptMsg = `Tengo este comentario (id ${comment.id}): "${comment.text}" sobre el texto seleccionado: "${comment.selection}". ¿Puedes ayudarme a solucionarlo respetando el formato del documento?`;
     chatInputAreaRef.current?.setValue(promptMsg);
     setCanvasSelection({
       blockIndices: comment.blockIndices,
@@ -3664,6 +3662,10 @@ ${baseMsg}` : ''}`
         sessionId,
         jobContext: ctx,
         blocks: result?.blocks ?? [],
+        // Pending review comments: the agent reads them with read_comments.
+        comments: commentsRef.current
+          .filter(c => c.status === 'pending')
+          .map(({ id, text, blockIndices, selection, author }) => ({ id, text, blockIndices, selection, author })),
         citationStyle,
         documentFormat,
         message: userMsg,
@@ -3762,8 +3764,7 @@ ${baseMsg}` : ''}`
       && (
         approvedMessage.planApproval?.status === 'pending'
         || (!approvedMessage.planApproval
-          && approvedMessage.taskPlan?.taskType === 'planning_edit'
-          && /Plan de edici[oó]n pendiente de aprobaci[oó]n|Apruebas que pase a modo Edit/i.test(approvedMessage.content))
+          && approvedMessage.taskPlan?.taskType === 'planning_edit')
       );
     if (!approvedMessage || approvedMessage.role !== 'assistant' || !isPendingPlan) return;
     const planText = approvedMessage.content;

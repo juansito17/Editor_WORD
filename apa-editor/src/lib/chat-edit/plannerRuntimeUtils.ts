@@ -28,7 +28,6 @@ export function buildCumulativePlannerOpsExplanation(ops: any[]): string {
 
 export const PLANNER_REST_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_REST_TIMEOUT_MS', 120_000);
 export const PLANNER_RECONCILIATION_TIMEOUT_MS = parsePositiveIntEnv('PLANNER_RECONCILIATION_TIMEOUT_MS', 90_000);
-export const CLASSIFY_SCOPE_TIMEOUT_MS = parsePositiveIntEnv('CLASSIFY_SCOPE_TIMEOUT_MS', 30_000);
 
 export function buildPlannerModelSequence(fallbackModels: GeminiRestModelId[]): GeminiRestModelId[] {
     return Array.from(new Set(fallbackModels));

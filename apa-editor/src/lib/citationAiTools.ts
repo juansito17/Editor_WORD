@@ -286,7 +286,7 @@ function buildExpectedJsonShape(mode: CitationToolMode): string {
     if (mode === 'correct') {
         return [
             '{',
-            '  "explanation": "resumen breve en español",',
+            '  "explanation": "resumen breve en el idioma del documento",',
             '  "updates": [',
             '    { "blockIndex": 3, "newText": "texto corregido", "reason": "qué corregiste" }',
             '  ]',
@@ -296,7 +296,7 @@ function buildExpectedJsonShape(mode: CitationToolMode): string {
 
     return [
         '{',
-        '  "explanation": "resumen breve en español",',
+        '  "explanation": "resumen breve en el idioma del documento",',
         '  "totalCitationsReviewed": 12,',
         '  "issues": [',
         '    {',
@@ -337,7 +337,7 @@ function buildCorrectionPrompt(blocks: any[], userMessage?: string, citationStyl
     ].join('\n') : (skill?.body ?? [
         'Eres un revisor experto en citación APA 7.',
         'Tu tarea es revisar TODAS las citas intratextuales usando como fuente de verdad la bibliografía final del documento.',
-        'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., conectores en español e inglés, años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
+        'Debes contemplar casos complejos: autores corporativos, siglas, autores múltiples, et al., la conjunción entre autores propia del idioma del documento (y, and, et, und…), años con sufijo, citas narrativas, parentéticas y pequeños errores de puntuación.',
         'Regla crítica: para CITAS INTRATEXTUALES, devuelve por defecto formato parentético APA 7: (Autor, Año). Evita citas narrativas salvo instrucción explícita del usuario. Usa "&" para dos autores y usa "et al." desde la primera cita cuando haya tres o más autores. NUNCA apliques esta regla de abreviación de autores a los bloques TitlePage (portada).',
         'REGLA APA 7 — AUTORES CORPORATIVOS CON SIGLA: en la PRIMERA mención en el texto usa el nombre completo seguido de la sigla entre corchetes, p.ej. (Cámara Colombiana de Comercio Electrónico [CCCE], 2025). En las SIGUIENTES menciones usa solo la sigla: (CCCE, 2025). Nunca uses (CCCE [CCCE], 2025) — eso es incorrecto en APA 7.',
         'No cambies significado semántico del párrafo; solo corrige forma de citación y puntuación asociada.',
@@ -375,7 +375,7 @@ function buildAuditPrompt(blocks: any[], userMessage?: string, citationStyle: Ci
     ].join('\n') : (skill?.body ?? [
         'Eres un auditor experto en citación APA 7.',
         'Debes inspeccionar todas las citas intratextuales del documento y compararlas contra la bibliografía final.',
-        'Debes contemplar casos complejos: autores corporativos, siglas, nombres institucionales largos, autores múltiples, et al., conectores en español e inglés y pequeñas variaciones de puntuación.',
+        'Debes contemplar casos complejos: autores corporativos, siglas, nombres institucionales largos, autores múltiples, et al., la conjunción entre autores propia del idioma del documento (y, and, et, und…) y pequeñas variaciones de puntuación.',
         'Verifica además cumplimiento de política de estilo en CITAS INTRATEXTUALES: por defecto deben quedar en formato parentético (Autor, Año), salvo instrucción explícita del usuario para narrativa.',
         'Verifica que para tres o más autores se use "et al." desde la primera cita intratextual. Omite el bloque TitlePage de esta regla.',
         'Marca solo los casos que no tengan respaldo claro en las referencias finales o cuya correspondencia sea demasiado ambigua.',

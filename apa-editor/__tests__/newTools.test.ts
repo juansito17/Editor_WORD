@@ -104,7 +104,7 @@ describe('executeTool — web_fetch', () => {
             [], undefined, undefined, noopSend,
         );
 
-        expect(result).toContain('Protocolo no permitido');
+        expect(result).toContain('protocolo no permitido');
     });
 
     it('bloquea IPs de loopback (127.0.0.1)', async () => {
@@ -805,8 +805,7 @@ describe('extractRelevantPassages', () => {
 
         const result = extractRelevantPassages(text, 'Puerto Antioquia comercio exterior Uraba', 2000);
 
-        expect(result).toContain('NO SE ENCONTRARON COINCIDENCIAS SEMANTICAS');
-        expect(result).toContain('POSIBLE ERROR DE URL');
+        expect(result).toContain('NO SE ENCONTRARON COINCIDENCIAS LITERALES');
         expect(result).toContain('Previsualizacion del contenido');
         expect(result.length).toBeLessThan(1500); // preview limit 800 + header
     });
@@ -835,8 +834,7 @@ describe('extractRelevantPassages', () => {
         const result = extractRelevantPassages(text, 'Puerto Antioquia Uraba', 2000);
 
         expect(result).toContain('Puerto Antioquia');
-        expect(result).not.toContain('NO SE ENCONTRARON COINCIDENCIAS SEMANTICAS');
-        expect(result).not.toContain('POSIBLE ERROR DE URL');
+        expect(result).not.toContain('NO SE ENCONTRARON COINCIDENCIAS LITERALES');
     });
 });
 

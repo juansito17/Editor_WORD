@@ -77,7 +77,7 @@ Reglas:
 - No inventes problemas; si algo está bien, no lo reportes. Prioriza lo que más impacto tiene.
 - "excerpt" es una cita literal corta (máx. 160 caracteres) del texto problemático.
 - "suggestion" es una instrucción clara y ejecutable para corregirlo, escrita como orden para un editor.
-- Máximo ${MAX_FINDINGS} hallazgos. Escribe todo en español.
+- Máximo ${MAX_FINDINGS} hallazgos. Escribe "verdict", "summary", "strengths", "title", "detail" y "suggestion" en el idioma predominante del documento; "excerpt" es siempre literal. "severity" y "category" usan exactamente uno de los valores indicados, sin traducirlos.
 - "score" de 0 a 100 refleja la calidad global frente a las normas.
 
 Responde ÚNICAMENTE con un objeto JSON válido, sin texto adicional, con esta forma:

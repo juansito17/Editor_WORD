@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { auditInTextCitations, correctInTextCitations, enforceParentheticalInTextCitations, findUnusedReferences } from '../src/lib/citationCorrection';
+import { auditInTextCitations, enforceParentheticalInTextCitations, findUnusedReferences } from '../src/lib/citationCorrection';
 
-describe('correctInTextCitations', () => {
+describe('correccion de citas parenteticas (enforceParentheticalInTextCitations)', () => {
     it('should normalize two-author parenthetical citations using final references', () => {
         const blocks = [
             {
@@ -17,52 +17,11 @@ describe('correctInTextCitations', () => {
             }
         ];
 
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.modifiedCitations).toBeGreaterThan(0);
         expect(result.blocks[0].text).toBe('El sector se define mediante plataformas digitales (Laudon & Traver, 2021).');
-    });
-
-    it('should preserve narrative lead-ins while resolving corporate acronyms', () => {
-        const blocks = [
-            {
-                type: 'Paragraph',
-                text: 'Según la CCCE (2025), las ventas minoristas en línea siguen creciendo.',
-            },
-            {
-                type: 'Reference',
-                metadata: {
-                    author: 'Cámara Colombiana de Comercio Electrónico',
-                    year: '2025',
-                }
-            }
-        ];
-
-        const result = correctInTextCitations(blocks);
-
-        expect(result.blocks[0].text).toBe('Según la CCCE (2025), las ventas minoristas en línea siguen creciendo.');
-    });
-
-    it('should normalize two-author narrative citations to english joiners', () => {
-        const blocks = [
-            {
-                type: 'Paragraph',
-                text: 'Laudon y Traver (2021) sostienen que el sector sigue creciendo.',
-            },
-            {
-                type: 'Reference',
-                metadata: {
-                    author: 'Laudon, K. C., Traver, C. G.',
-                    year: '2021',
-                }
-            }
-        ];
-
-        const result = correctInTextCitations(blocks);
-
-        expect(result.modifiedBlocks).toBe(1);
-        expect(result.blocks[0].text).toBe('Laudon and Traver (2021) sostienen que el sector sigue creciendo.');
     });
 
     it('should normalize long institutional citations with bracketed acronyms', () => {
@@ -80,7 +39,7 @@ describe('correctInTextCitations', () => {
             }
         ];
 
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
 
         expect(result.blocks[0].text).toBe('La expansión regional fue impulsada por la conectividad (Ministerio de Tecnologías de la Información y las Comunicaciones [MinTIC], 2024).');
     });
@@ -100,7 +59,7 @@ describe('correctInTextCitations', () => {
             }
         ];
 
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[0].text).toBe('Hallazgo clave. El sector se define mediante plataformas digitales (Laudon & Traver, 2021).');
@@ -121,7 +80,7 @@ describe('correctInTextCitations', () => {
             },
         ];
 
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[0].text).toBe('La evidencia empírica respalda este patrón (Laudon et al., 2021).');
@@ -143,7 +102,7 @@ describe('correctInTextCitations', () => {
             },
         ];
 
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[0].text).toBe('La evidencia compara dos hallazgos (Alpha, 2021; Zeta, 2020).');
@@ -161,31 +120,11 @@ describe('correctInTextCitations', () => {
             },
         ];
 
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
 
         expect(result.blocks[0].text).toBe('La evidencia compara fuentes mixtas (Zeta, 2020; Alpha, 2021).');
     });
 
-    it('should preserve narrative corporate citations with hyphenated institutional names', () => {
-        const blocks = [
-            {
-                type: 'Paragraph',
-                text: 'El Observatorio de eCommerce - MinTIC (2024) reporta crecimiento acelerado del sector.',
-            },
-            {
-                type: 'Reference',
-                metadata: {
-                    author: 'Observatorio de eCommerce - MinTIC',
-                    year: '2024',
-                }
-            }
-        ];
-
-        const result = correctInTextCitations(blocks);
-
-        expect(result.modifiedBlocks).toBe(0);
-        expect(result.blocks[0].text).toBe('El Observatorio de eCommerce - MinTIC (2024) reporta crecimiento acelerado del sector.');
-    });
 });
 
 describe('auditInTextCitations', () => {
@@ -571,7 +510,7 @@ describe('findUnusedReferences', () => {
             },
         ];
 
-        const corrected = correctInTextCitations(blocks);
+        const corrected = enforceParentheticalInTextCitations(blocks);
         const audited = auditInTextCitations(blocks);
 
         expect(corrected.blocks[0].text).toBe('La organización publicó ambos informes (Data Lab, 2024).');
@@ -647,17 +586,6 @@ describe('multi-year narrative citation "CCCE (2024, 2025)" — diagnóstico', (
         expect(result.totalCitations).toBe(1);
         expect(result.matchedCitations).toBe(1);
         expect(result.unmatchedCitations).toBe(0);
-    });
-
-    // ── Nivel 3: correctInTextCitations no altera la nota ────────────────────
-    it('L3: correctInTextCitations no altera el texto de la nota de figura', () => {
-        const blocks = [
-            { type: 'Figure', metadata: { src: null, title: 'Figura 1', note: NOTE_TEXT } },
-            REF_2024,
-            REF_2025,
-        ];
-        const result = correctInTextCitations(blocks);
-        expect(result.blocks[0].metadata.note).toBe(NOTE_TEXT);
     });
 
     // ── Nivel 4: cita narrativa simple en nota figura (baseline) ─────────────
@@ -816,7 +744,7 @@ describe('s.f. (sin fecha) citation support', () => {
             { type: 'Paragraph', text: 'Según los datos disponibles (CEPAL, s.f.).' },
             { type: 'Reference', metadata: { author: 'CEPAL', year: 's.f.' } }
         ];
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
         expect(result.blocks[0].text).toBe('Según los datos disponibles (CEPAL, s.f.).');
     });
 
@@ -863,51 +791,10 @@ describe('citation lead-in prefix preservation', () => {
             }
         ];
 
-        const result = correctInTextCitations(blocks);
+        const result = enforceParentheticalInTextCitations(blocks);
 
         expect(result.modifiedBlocks).toBe(1);
         expect(result.blocks[0].text).toBe('El sector digital crece a tasas exponenciales (p. ej., Laudon & Traver, 2021). Ver también (véase CEPAL, s.f.).');
     });
 
-    it('should preserve complex narrative prefixes', () => {
-        const blocks = [
-            {
-                type: 'Paragraph',
-                text: 'Como lo señalan Laudon y Traver (2021), la adopción en línea es veloz.',
-            },
-            {
-                type: 'Reference',
-                metadata: {
-                    author: 'Laudon, K. C., Traver, C. G.',
-                    year: '2021',
-                }
-            }
-        ];
-
-        const result = correctInTextCitations(blocks);
-
-        expect(result.modifiedBlocks).toBe(1);
-        expect(result.blocks[0].text).toBe('Como lo señalan Laudon and Traver (2021), la adopción en línea es veloz.');
-    });
-
-    it('should preserve corporate acronym prefixes in narrative citations', () => {
-        const blocks = [
-            {
-                type: 'Paragraph',
-                text: 'De acuerdo con la CCCE (2025), las ventas son mayores.',
-            },
-            {
-                type: 'Reference',
-                metadata: {
-                    author: 'Cámara Colombiana de Comercio Electrónico',
-                    year: '2025',
-                }
-            }
-        ];
-
-        const result = correctInTextCitations(blocks);
-
-        expect(result.modifiedBlocks).toBe(0);
-        expect(result.blocks[0].text).toBe('De acuerdo con la CCCE (2025), las ventas son mayores.');
-    });
 });

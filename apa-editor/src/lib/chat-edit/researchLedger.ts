@@ -9,6 +9,8 @@
  * what it has before researching more.
  */
 
+import { segmentWords, UNSPACED_SCRIPT_RE } from '@/lib/textSegmentation';
+
 /** Searches on one topic before the memo calls it exhausted. */
 export const EXHAUSTED_TOPIC_SEARCHES = 3;
 /** Research actions without an edit before the memo asks to apply findings. */
@@ -16,28 +18,27 @@ export const RESEARCH_WITHOUT_EDIT_NUDGE = 8;
 const MEMO_MAX_QUERIES = 12;
 const MEMO_MAX_SOURCES = 10;
 
-const STOPWORDS = new Set([
-    'a', 'an', 'and', 'the', 'of', 'for', 'in', 'on', 'to', 'with', 'by', 'from', 'or', 'at', 'is',
-    'de', 'del', 'la', 'el', 'los', 'las', 'en', 'y', 'o', 'para', 'por', 'con', 'un', 'una', 'que', 'al',
-    'pdf', 'site', 'filetype',
-]);
-
 type Topic = { label: string; queries: string[]; tokens: Set<string>; identifiers: Set<string> };
 type Source = { url: string; parts: Set<number>; totalParts?: number };
 
+/**
+ * Words of a query in any script. Search operators are dropped; there is no
+ * stopword list, so no language gets special treatment.
+ */
 function tokenize(query: string): string[] {
-    return query
+    const withoutOperators = query
         .toLowerCase()
         .normalize('NFD').replace(/[̀-ͯ]/g, '')
-        .replace(/\b(site|filetype|intitle|inurl):\S+/g, ' ')
-        .split(/[^a-z0-9-]+/)
+        .replace(/(^|\s)(site|filetype|intitle|inurl):\S+/g, ' ');
+    return segmentWords(withoutOperators, { keepHyphens: true })
         .map(token => token.replace(/^-+|-+$/g, ''))
-        .filter(token => token.length > 1 && !STOPWORDS.has(token));
+        // One letter of an alphabet says nothing; one ideograph can be a whole word.
+        .filter(token => token.length > 1 || UNSPACED_SCRIPT_RE.test(token));
 }
 
 /** Codes such as "lsc-54" or "lsc70": a shared one means the same thing is being looked for. */
 function isIdentifier(token: string): boolean {
-    return /[a-z]/.test(token) && /\d/.test(token);
+    return /\p{L}/u.test(token) && /\p{N}/u.test(token);
 }
 
 function jaccard(a: Set<string>, b: Set<string>): number {

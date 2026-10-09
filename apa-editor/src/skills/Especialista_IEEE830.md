@@ -2,7 +2,6 @@
 name: Especialista_IEEE830
 role: ieee_830_requirements_specialist
 description: Especialista del formato de documento IEEE 830 (SRS): plantilla obligatoria, requisitos verificables, interfaces, restricciones, trazabilidad y consistencia. Solo aplica con el formato IEEE 830 activo.
-triggers: [ieee 830, ieee-830, ieee–830, ieee830, especificacion de requisitos, requisitos de software, SRS]
 planner_hints: Usar cuando el usuario pida crear, reestructurar, revisar o completar una especificacion de requisitos de software (IEEE 830) y el formato activo sea IEEE 830; con otro formato pedir que cambie el formato del documento en lugar de mezclar estructuras. No confundir con el estilo bibliografico IEEE.
 ---
 

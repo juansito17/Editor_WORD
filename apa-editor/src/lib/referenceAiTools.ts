@@ -1,3 +1,4 @@
+import { NO_DATE_PATTERN } from './citationLocale';
 import { jsonrepair } from 'jsonrepair';
 import type { GeminiRestModelId, ZaiModelId, ProviderAccessConfig } from '@/lib/llm/types';
 import { findSkill } from './skills';
@@ -140,7 +141,7 @@ function shouldSkipReferenceUpdate(originalBlock: any, update: ReferenceAiUpdate
 }
 
 function getReferenceAuthorSegment(text: string): string {
-    const yearMatch = text.match(/\(\s*(?:s\.f\.|n\.d\.|\d{4}[a-z]?(?:,\s*[^)]*)?)\s*\)/i);
+    const yearMatch = text.match(new RegExp(`\\(\\s*(?:${NO_DATE_PATTERN}|\\d{4}[a-z]?(?:,\\s*[^)]*)?)\\s*\\)`, 'i'));
     if (!yearMatch || yearMatch.index === undefined) return '';
     return text.slice(0, yearMatch.index).trim();
 }

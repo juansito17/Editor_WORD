@@ -23,13 +23,14 @@ export function stripInternalToolOutput(text: string): string {
     const kept: string[] = [];
     let skippingToolBlock = false;
     for (const line of text.split('\n')) {
-        if (line.includes('HERRAMIENTA:')) {
+        // Only the banner the tools print ("━━━ HERRAMIENTA: name ━━━"), not prose that mentions the word.
+        if (/^\s*━+\s*HERRAMIENTA:/.test(line)) {
             skippingToolBlock = true;
             continue;
         }
         if (skippingToolBlock) {
             const trimmed = line.trim();
-            const lower = trimmed.toLowerCase();
+            const lower = trimmed.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
             if (lower.startsWith('resultado:') || lower.startsWith('explicacion:')) {
                 kept.push(trimmed.slice(trimmed.indexOf(':') + 1).trim());
             }

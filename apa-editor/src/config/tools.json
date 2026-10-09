@@ -21,7 +21,7 @@
     },
     {
         "name": "web_search",
-        "description": "Busca en internet referencias bibliograficas academicas, datos actualizados, autores, publicaciones, estadisticas o informacion factual. El ano actual es {{year}}. DEBES usar este ano en tus busquedas cuando el usuario pida informacion reciente. Usala cuando el usuario pida fuentes reales, datos recientes, o cuando necesites informacion que no tienes disponible. Tambien usala para redactar, ampliar o insertar contenido nuevo cuando el usuario pide sustento externo, citas o referencias APA y no especifica fuentes concretas. IMPORTANTE: los resultados de busqueda NO equivalen a lectura completa ni validacion APA; para confirmar autor, fecha, titulo o correspondencia de una referencia existente usa verify_reference_content_APA7/fetch_batch_references. CUANDO NO USAR: No la uses si ya tienes referencias suficientes en el documento o si el usuario solo pide corregir formato. No la uses mas de 3 veces por tarea. PREFIERE SOBRE: web_fetch o verify_reference_content_APA7 cuando no tienes una URL o bloque de referencia especifico. CASOS BORDE: Si el primer query no retorna resultados relevantes, reformula con terminos mas especificos o en ingles.",
+        "description": "Busca en internet referencias bibliograficas academicas, datos actualizados, autores, publicaciones, estadisticas o informacion factual. El ano actual es {{year}}. DEBES usar este ano en tus busquedas cuando el usuario pida informacion reciente. Usala cuando el usuario pida fuentes reales, datos recientes, o cuando necesites informacion que no tienes disponible. Tambien usala para redactar, ampliar o insertar contenido nuevo cuando el usuario pide sustento externo, citas o referencias APA y no especifica fuentes concretas. IMPORTANTE: los resultados de busqueda NO equivalen a lectura completa ni validacion APA; para confirmar autor, fecha, titulo o correspondencia de una referencia existente usa verify_reference_content_APA7/fetch_batch_references. CUANDO NO USAR: No la uses si ya tienes referencias suficientes en el documento o si el usuario solo pide corregir formato. No la uses mas de 3 veces por tarea. PREFIERE SOBRE: web_fetch o verify_reference_content_APA7 cuando no tienes una URL o bloque de referencia especifico. CASOS BORDE: Si el primer query no retorna resultados relevantes, reformula con terminos mas especificos o en el idioma mas util para el tema (el ingles suele dar mas literatura academica internacional; para fuentes locales usa el idioma local).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -207,7 +207,7 @@
     },
     {
         "name": "add_comments",
-        "description": "Agrega comentarios de revisión al documento sobre bloques específicos. Úsala cuando el usuario pida agregar comentarios, anotar, revisar el texto con anotaciones, marcar secciones para revisión, o cuando quieras señalar algo al usuario sin modificar el cuerpo del documento. Los comentarios se incluyen en el campo new_comments[] del JSON de respuesta.",
+        "description": "Agrega comentarios de revisión al documento sobre bloques específicos. Úsala cuando el usuario pida agregar comentarios, anotar, revisar el texto con anotaciones, marcar secciones para revisión, o cuando quieras señalar algo al usuario sin modificar el cuerpo del documento.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -223,7 +223,7 @@
     },
     {
         "name": "edit_comments",
-        "description": "Edita o actualiza el texto de comentarios de revisión existentes en el documento. Úsala cuando el usuario pida modificar, cambiar, reescribir o ajustar el contenido de una anotación o comentario ya presente. Los cambios se incluyen en el campo edited_comments[] del JSON de respuesta.",
+        "description": "Edita o actualiza el texto de comentarios de revisión existentes en el documento. Úsala cuando el usuario pida modificar, cambiar, reescribir o ajustar el contenido de una anotación o comentario ya presente.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -348,7 +348,7 @@
     },
     {
         "name": "fix_merged_words",
-        "description": "Corrige palabras PEGADAS (sin espacios) en uno o más bloques del documento usando OpenAI Codex. Detecta errores como 'enel estudio', 'paraque los', 'sinembargo', 'delos estudiantes' y los separa correctamente. NO cambia puntuación, ortografía ni formato — SOLO inserta espacios donde claramente faltan entre palabras. Usa esta herramienta cuando veas palabras juntas que deberían estar separadas.\n\nParámetros:\n- from (obligatorio): índice del bloque a revisar\n- to (opcional): índice final del rango. Si no se especifica, solo corrige el bloque 'from'.",
+        "description": "Corrige palabras PEGADAS (sin espacios) en uno o más bloques del documento en cualquier idioma, usando OpenAI Codex. Detecta uniones como 'enel estudio' o 'inthe study' y las separa según las reglas del idioma del bloque, sin partir compuestos legítimos ni escrituras sin espacios. NO cambia puntuación, ortografía ni formato — SOLO inserta espacios donde claramente faltan entre palabras. Usa esta herramienta cuando veas palabras juntas que deberían estar separadas.\n\nParámetros:\n- from (obligatorio): índice del bloque a revisar\n- to (opcional): índice final del rango. Si no se especifica, solo corrige el bloque 'from'.",
         "parameters": {
             "type": "object",
             "properties": {

@@ -20,6 +20,32 @@ export function createAgentSessionOutputs(): AgentSessionOutputs {
     return { newComments: [], editedComments: [], resolvedCommentIds: [], memory: [] };
 }
 
+/** A review comment still pending in the editor, as sent by the client. */
+export interface PendingComment {
+    id: string;
+    text: string;
+    blockIndices: number[];
+    selection: string;
+    author?: string;
+}
+
+/** Keeps only well-formed pending comments from the request body. */
+export function normalizePendingComments(value: unknown): PendingComment[] {
+    if (!Array.isArray(value)) return [];
+    return value
+        .map(item => (item && typeof item === 'object' ? item as Record<string, unknown> : null))
+        .filter((item): item is Record<string, unknown> => Boolean(item))
+        .filter(item => item.status === undefined || item.status === 'pending')
+        .map(item => ({
+            id: asText(item.id),
+            text: asText(item.text),
+            blockIndices: asArray(item.blockIndices).map(Number).filter(Number.isInteger),
+            selection: asText(item.selection),
+            ...(asText(item.author) ? { author: asText(item.author) } : {}),
+        }))
+        .filter(comment => comment.id && comment.text);
+}
+
 const AGENT_SESSION_TOOLS: ToolDeclaration[] = [
     {
         name: 'add_comments',
@@ -66,6 +92,11 @@ const AGENT_SESSION_TOOLS: ToolDeclaration[] = [
             },
             required: ['comments'],
         },
+    },
+    {
+        name: 'read_comments',
+        description: 'Devuelve los comentarios de revisión pendientes del documento (id, texto, bloques y fragmento señalado). Llámala antes de atender, resolver, editar o marcar comentarios: los ids que necesitan edit_comments y mark_comments_resolved salen de aquí.',
+        parameters: { type: 'object', properties: {} },
     },
     {
         name: 'mark_comments_resolved',
@@ -117,7 +148,7 @@ function asText(value: unknown): string {
 }
 
 /** Records the call in `outputs` and returns the result the model reads. */
-export function runAgentSessionTool(call: ToolCall, outputs: AgentSessionOutputs): string {
+export function runAgentSessionTool(call: ToolCall, outputs: AgentSessionOutputs, pendingComments: PendingComment[] = []): string {
     const args = (call.args ?? {}) as Record<string, unknown>;
 
     if (call.name === 'add_comments') {
@@ -142,6 +173,11 @@ export function runAgentSessionTool(call: ToolCall, outputs: AgentSessionOutputs
         if (edits.length === 0) return 'Error: edit_comments requiere al menos un comentario con id y texto.';
         outputs.editedComments.push(...edits);
         return `${edits.length} comentario(s) actualizado(s).`;
+    }
+
+    if (call.name === 'read_comments') {
+        if (pendingComments.length === 0) return 'No hay comentarios de revisión pendientes en el documento.';
+        return `COMENTARIOS PENDIENTES (${pendingComments.length}):\n${JSON.stringify(pendingComments)}`;
     }
 
     if (call.name === 'mark_comments_resolved') {
