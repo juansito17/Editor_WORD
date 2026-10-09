@@ -6,6 +6,7 @@ import { buildLongFormToolContext } from '@/lib/prompts';
 import { normalizeDocumentFormat } from '@/lib/documentFormat';
 import { loadSkills } from '@/lib/skills';
 import { warn } from '@/lib/logger';
+import { getToolResultLimit, packJsonItemsWithinBudget } from '@/lib/chat-edit/toolResultGuards';
 
 type ToolCallLike = {
     args: Record<string, unknown>;
@@ -93,13 +94,20 @@ export async function runReadVersionBlocksTool(
         return `La versión ${targetVersion.id} no tiene bloques que coincidan con los filtros solicitados.`;
     }
 
+    const { included, json } = packJsonItemsWithinBudget(filtered, getToolResultLimit('read_version_blocks') - 1_000);
+    const omittedIndices = filtered.slice(included.length).map(item => item.index);
+    const sizeNote = omittedIndices.length > 0
+        ? `⚠️ TRUNCADO POR TAMAÑO: no cupieron completos los bloques con índices [${omittedIndices.join(', ')}]. Repite read_version_blocks con un query o type más específico, o con limit menor, para leerlos.`
+        : '';
+
     return [
         `BLOQUES RECUPERADOS DE LA VERSIÓN ${targetVersion.id}:`,
         `Fecha: ${new Date(targetVersion.timestamp).toISOString()}`,
-        `Origen: ${targetVersion.messageSnippet}`,
-        `Bloques devueltos: ${filtered.length}`,
+        `Origen: ${targetVersion.messageSnippet.slice(0, 300)}`,
+        `Bloques devueltos: ${included.length}`,
+        ...(sizeNote ? [sizeNote] : []),
         '',
-        JSON.stringify(filtered),
+        json,
         '',
         'INSTRUCCIÓN: si el usuario pidió restaurar contenido anterior, reutiliza estos bloques o su texto exacto en lugar de reconstruirlo de memoria.',
     ].join('\n');

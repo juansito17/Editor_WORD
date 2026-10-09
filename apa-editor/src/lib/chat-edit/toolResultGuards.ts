@@ -18,8 +18,30 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
 const AGGREGATE_TOOL_CONTEXT_LIMIT = 90_000;
 
+export function getToolResultLimit(toolName: string): number {
+    return TOOL_RESULT_LIMITS[toolName] ?? DEFAULT_TOOL_RESULT_LIMIT;
+}
+
+/**
+ * Toma elementos completos (en orden) mientras su JSON serializado quepa en `budget`.
+ * Siempre incluye al menos el primero, aunque por sí solo exceda el presupuesto, para que
+ * el llamador pueda avanzar. Evita que guardToolResult corte un JSON por la mitad.
+ */
+export function packJsonItemsWithinBudget<T>(items: T[], budget: number): { included: T[]; json: string } {
+    const parts: string[] = [];
+    let length = 2; // corchetes del array
+    for (const item of items) {
+        const serialized = JSON.stringify(item);
+        const added = serialized.length + (parts.length > 0 ? 1 : 0);
+        if (parts.length > 0 && length + added > budget) break;
+        parts.push(serialized);
+        length += added;
+    }
+    return { included: items.slice(0, parts.length), json: `[${parts.join(',')}]` };
+}
+
 export function guardToolResult(result: string, toolName: string): string {
-    const limit = TOOL_RESULT_LIMITS[toolName] ?? DEFAULT_TOOL_RESULT_LIMIT;
+    const limit = getToolResultLimit(toolName);
     if (result.length <= limit) return result;
 
     const headChars = Math.floor(limit * 0.70);

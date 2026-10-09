@@ -5,6 +5,7 @@ import { countWords } from '@/lib/textSegmentation';
 import { getDocumentFormatProfile } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { formatBlockHandle } from '@/lib/blockIds';
+import { getToolResultLimit, packJsonItemsWithinBudget } from '@/lib/chat-edit/toolResultGuards';
 
 type ToolCallLike = {
     args: Record<string, unknown>;
@@ -147,11 +148,24 @@ export function runReadBlocksTool(
     const slice = sanitizeBlockSrcsForAI(
         blocks.slice(from, to + 1).map((b: any, i: number) => ({ ...b, _index: from + i })),
     );
-    const truncationNote = (requestedTo > to && requestedTo <= blocks.length - 1)
-        ? ` ⚠️ TRUNCADO: pediste hasta ${requestedTo}, pero el límite es 30 bloques por llamada. Llama read_blocks de nuevo con from=${to + 1} to=${Math.min(requestedTo, to + maxBlocksPerRead)} para continuar.`
-        : '';
     const metrics = describeDocumentPageMetrics(blocks, documentFormat);
-    return `BLOQUES [${from}–${to}] (${slice.length} bloques)${truncationNote}:\n${JSON.stringify(slice)}\n\nMETRICAS DE EXTENSION DEL DOCUMENTO COMPLETO:\n${metrics}`;
+    const metricsSection = `\n\nMETRICAS DE EXTENSION DEL DOCUMENTO COMPLETO:\n${metrics}`;
+    // Reserva espacio para encabezado y avisos; el resto es para bloques completos.
+    const jsonBudget = getToolResultLimit('read_blocks') - metricsSection.length - 600;
+    const { included, json } = packJsonItemsWithinBudget(slice, jsonBudget);
+    const lastIncluded = from + included.length - 1;
+    const wantedTo = Math.min(blocks.length - 1, requestedTo);
+
+    let truncationNote = '';
+    if (lastIncluded < to) {
+        truncationNote = ` ⚠️ TRUNCADO POR TAMAÑO: solo caben completos los bloques ${from}–${lastIncluded}. Llama read_blocks de nuevo con from=${lastIncluded + 1} to=${Math.min(wantedTo, lastIncluded + maxBlocksPerRead)} para continuar.`;
+    } else if (requestedTo > to && requestedTo <= blocks.length - 1) {
+        truncationNote = ` ⚠️ TRUNCADO: pediste hasta ${requestedTo}, pero el límite es 30 bloques por llamada. Llama read_blocks de nuevo con from=${to + 1} to=${Math.min(requestedTo, to + maxBlocksPerRead)} para continuar.`;
+    }
+    if (included.length === 1 && json.length > jsonBudget) {
+        truncationNote += ' ⚠️ El bloque es demasiado grande y puede llegar recortado; usa search_document o grep_search para localizar el fragmento exacto.';
+    }
+    return `BLOQUES [${from}–${lastIncluded}] (${included.length} bloques)${truncationNote}:\n${json}${metricsSection}`;
 }
 
 export function runGetDocumentStatsTool(blocks: any[], documentFormat?: unknown): string {
