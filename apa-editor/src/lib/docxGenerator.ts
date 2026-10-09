@@ -1045,6 +1045,20 @@ function buildSrsTableBlock(
             ],
         })]
         : [];
+    // Specific notes with a superscript label: metadata.specificNotes = [{sup:'a', text:'...'}]
+    const specificNotes = Array.isArray(block.metadata?.specificNotes)
+        ? block.metadata.specificNotes as Array<{ sup: string; text: string }>
+        : [];
+    for (const sn of specificNotes) {
+        noteParagraphs.push(new Paragraph({
+            spacing: { before: 0, after: 120, line: 240, lineRule: 'auto' },
+            children: [
+                new TextRun({ text: String(sn.sup ?? ''), font, size: profile.figure.runSize, superScript: true }),
+                new TextRun({ text: ' ', font, size: profile.figure.runSize }),
+                ...parseMarkdownAndCitationRuns(String(sn.text ?? ''), tagMap, { font, size: profile.figure.runSize }, citationLcid, citationPresentation, sourceTagMap),
+            ],
+        }));
+    }
 
     return [
         ...(captionBelow ? [] : captionParagraphs),

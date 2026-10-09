@@ -257,4 +257,38 @@ describe('IEEE 830 Word export', () => {
     expect(paragraph).toContain('<w:sz w:val="22"/>');
     expect(paragraph).toContain('w:line="360"');
   });
+
+  it('exports the specific notes of a table after its general note, with superscript labels and citations', async () => {
+    const blocks = [
+      {
+        type: 'Table',
+        text: '| A | B |\n| --- | --- |\n| 1 | 2 |',
+        metadata: {
+          presentation: {
+            note: { label: 'Nota.', text: 'Nota general.' },
+            citations: [{ text: '(World Health Organization, 2023)', sourceId: 'who-2023' }],
+          },
+          specificNotes: [
+            { sup: 'a', text: 'MK note' },
+            { sup: 'b', text: 'Según (World Health Organization, 2023).' },
+          ],
+        },
+      },
+      {
+        type: 'Reference',
+        metadata: { type: 'Report', author: 'World Health Organization', year: '2023', title: 'Global health report', publisher: 'WHO', sourceId: 'who-2023' },
+      },
+    ];
+    const { document } = await exportSrs(blocks);
+    const general = paragraphOf(document, 'Nota general.');
+    const first = paragraphOf(document, 'MK note');
+    const second = paragraphOf(document, 'Según');
+    expect(document.indexOf(general)).toBeLessThan(document.indexOf(first));
+    expect(document.indexOf(first)).toBeLessThan(document.indexOf(second));
+    expect(first).toMatch(/<w:vertAlign w:val="superscript"\/>[\s\S]*<w:t[^>]*>a<\/w:t>/);
+    const sizeOf = (xml: string) => xml.match(/<w:sz w:val="(\d+)"\/>/)?.[1];
+    expect(sizeOf(first)).toBe(sizeOf(general));
+    expect(first).toContain('w:after="120"');
+    expect(second).toContain('CITATION Ref');
+  });
 });
