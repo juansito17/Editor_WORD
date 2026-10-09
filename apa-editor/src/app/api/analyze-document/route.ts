@@ -35,6 +35,13 @@ const bibliographicDeps: ReferenceVerificationDeps = {
 /** Search engines of the app that return results without going through the model. */
 const ENGINE_BACKENDS: WebSearchBackend[] = ['gemini-cli', 'gemini-api', 'zai', 'serper', 'brave'];
 
+/** The connection to the model closed while the response was streaming ("terminated", socket closed…). */
+function isDroppedConnection(error: unknown): boolean {
+    const err = error as { message?: unknown; code?: unknown; cause?: { message?: unknown; code?: unknown } } | null;
+    const text = [err?.message, err?.code, err?.cause?.message, err?.cause?.code].filter(Boolean).join(' ');
+    return /\bterminated\b|other side closed|UND_ERR_SOCKET|ECONNRESET|socket hang up/i.test(text);
+}
+
 /** Fields the selected access needs, shared by the analysis model and the web judge. */
 function providerFields(body: Record<string, any>, provider: AiProviderId) {
     return {
@@ -157,11 +164,26 @@ export async function POST(req: Request) {
             ? runReferenceVerification(blocks, webVerification(body, provider, llm, createProvider, req.signal), req.signal)
             : null;
 
-        const raw = await llm.complete(
+        const analyze = () => llm.complete(
             buildAnalysisSystemPrompt(styleLabel, isSrs, verifyOnline),
             [{ role: 'user', content: buildAnalysisUserPrompt(documentText) }],
             { signal: req.signal },
         );
+        let raw: string;
+        try {
+            raw = await analyze();
+        } catch (error) {
+            // A stream cut mid-response is not retried by the providers; nothing was shown yet, so
+            // the analysis can start over once.
+            if (req.signal.aborted || !isDroppedConnection(error)) throw error;
+            console.warn('Análisis: la conexión con el modelo se cortó; reintentando una vez.');
+            try {
+                raw = await analyze();
+            } catch (retryError) {
+                if (req.signal.aborted || !isDroppedConnection(retryError)) throw retryError;
+                return NextResponse.json({ error: 'Se cortó la conexión con el modelo dos veces seguidas. Intenta de nuevo en un momento.' }, { status: 502 });
+            }
+        }
 
         let parsed: unknown;
         try {
