@@ -558,6 +558,22 @@ describe('canvas workspace', () => {
     expect(html).toContain('alt="多言語の代替テキスト"');
   });
 
+  it('sizes and places figures in Canvas the way Word exports them', async () => {
+    const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
+    const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+    const render = (metadata: Record<string, unknown>) => {
+      const block = { type: 'Figure', metadata: { src, ...metadata } };
+      return renderToStaticMarkup(<>{renderDocumentBlock({ block, index: 0, allBlocks: [block], blockHeights: [], citationStyle: 'apa7' })}</>);
+    };
+
+    expect(render({})).toContain('width:1px');
+    expect(render({})).toContain('margin-left:auto');
+    const indented = render({ width: 150, indentLeft: '1in' });
+    expect(indented).toContain('width:200px');
+    expect(indented).toContain('margin-left:96px');
+    expect(render({ align: 'right' })).toContain('margin-right:0');
+  });
+
   it('renders a model-declared inline heading without assuming a period separator', async () => {
     const { renderDocumentBlock } = await import('../src/app/editor/renderDocumentBlock');
     const block = {

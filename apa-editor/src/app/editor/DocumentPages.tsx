@@ -14,6 +14,7 @@ import { resolveDocumentPresentation, resolveImageAlternativeText } from '@/lib/
 import { applyPageLayoutOverride, hasPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLayout';
 import { SrsPageFooter, SrsPageHeader } from './SrsPageChrome';
 import { resolveSrsLogoSrc } from '@/lib/srsLogoPlaceholder';
+import { PX_PER_PT, parseLengthPt } from '@/lib/figureLayout';
 
 /** The SRS header band (logo + title) is taller than the top margin; Word pushes the body down by the same amount. */
 const SRS_HEADER_ALLOWANCE_PX = 14;
@@ -197,6 +198,11 @@ export function DocumentPages({
   const headerBlock = result.blocks.find((block: any) => block.type === 'HeaderImage');
   const headerSrc = headerBlock?.metadata?.src;
   const headerAlternativeText = resolveImageAlternativeText(headerBlock);
+  // Same rule as the Word header: 0.48in tall by default, or the declared width (pt) with proportional height.
+  const headerWidthPt = parseLengthPt(headerBlock?.metadata?.width);
+  const headerImageSize = headerWidthPt && headerWidthPt > 0
+    ? { width: `${Math.round(headerWidthPt * PX_PER_PT)}px`, height: 'auto' }
+    : { width: 'auto', height: '0.48in' };
   // The SRS cover page carries no header or footer; the first page is the
   // cover only when the document actually starts with a cover block.
   const hasSrsCover = isSrs && result.blocks.some((block: any) => block.type === 'TitlePage');
@@ -306,8 +312,7 @@ export function DocumentPages({
                     position: 'absolute',
                     top: '0.35in',
                     left: `${pageMargins.left}in`,
-                    height: '0.48in',
-                    width: 'auto',
+                    ...headerImageSize,
                     objectFit: 'contain',
                   }}
                 />

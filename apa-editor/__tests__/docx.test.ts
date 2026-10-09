@@ -944,6 +944,24 @@ describe('docxGenerator', () => {
         expect(mediaFiles.length).toBeGreaterThan(0); // At least one image should be attached
     });
 
+    it('exports declared figure width, alignment and left indent', async () => {
+        const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+        const buffer = await generateApaDocxBuffer([
+            { type: 'Figure', metadata: { src: sampleBase64, width: 150, indentLeft: '1in' } },
+            { type: 'Figure', metadata: { src: sampleBase64, width: '2in', align: 'right' } },
+            { type: 'Figure', metadata: { src: sampleBase64, float: { offsetX: '1in', offsetY: 36 } } },
+        ]);
+        const zip = await JSZip.loadAsync(buffer);
+        const documentXml = await zip.file('word/document.xml')!.async('string');
+
+        // 150pt = 1905000 EMU wide; the 1in indent is 1440 twips.
+        expect(documentXml).toContain('cx="1905000" cy="1905000"');
+        expect(documentXml).toMatch(/<w:ind w:left="1440"\/>[\s\S]*?cx="1905000"/);
+        expect(documentXml).toMatch(/<w:jc w:val="right"\/>[\s\S]*?cx="1828800"/);
+        expect(documentXml).toMatch(/<wp:positionH relativeFrom="page"><wp:posOffset>914400<\/wp:posOffset>/);
+        expect(documentXml).toMatch(/<wp:positionV relativeFrom="page"><wp:posOffset>457200<\/wp:posOffset>/);
+    });
+
     it('preserves model-declared Unicode image alternative text in native Word accessibility properties', async () => {
         const sampleBase64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
         const buffer = await generateApaDocxBuffer([{

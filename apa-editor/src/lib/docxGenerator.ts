@@ -5,6 +5,7 @@ import { getHeaderRowCount, resolveTableLayout, type CellAlign } from '@/lib/tab
 import { DEFAULT_PAGE_MARGIN_TWIPS, LETTER_DOCX_PAGE_SIZE, resolvePageLayoutOverride, toDocxPageProperties } from '@/lib/pageLayout';
 import { parsePipeTableRows } from './pipeTable';
 import { getImageDimensions } from './imageDimensions';
+import { EMU_PER_PT, PX_PER_PT, TWIPS_PER_PT, parseLengthPt, resolveFigureLayout, resolveFigureSizePx } from './figureLayout';
 import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
 import { resolveDocxFormatProfile, type DocxFormatProfile } from './docxFormatProfile';
 import {
@@ -1147,31 +1148,9 @@ async function buildFigureBlock(
                 ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/bmp': 'bmp' } as Record<string, 'png'|'jpg'|'gif'|'bmp'>)[mime] ?? 'png'
             );
             const MAX_W = profile.figure.maxWidthPx; // APA/IEEE: 6.5in × 96dpi (carta, márgenes 1in, igual que canvas); SRS: ancho de texto A4
-            const MAX_H = profile.figure.maxHeightPx;
-            const dims = getImageDimensions(buffer);
-            // No upscale: respetar tamaño natural si es menor que MAX_W
-            const naturalW = (dims && dims.width > 0) ? dims.width : MAX_W;
-            const naturalH = (dims && dims.height > 0) ? dims.height : Math.round(MAX_W * 0.6);
-            let w = Math.min(MAX_W, naturalW);
-            let h = Math.round(w * (naturalH / naturalW));
-            // Clamp height
-            if (h > MAX_H) { w = Math.round(MAX_H * (naturalW / naturalH)); h = MAX_H; }
-            // Garantizar valores enteros positivos
-            w = Math.max(1, Math.round(w));
-            h = Math.max(1, Math.round(h));
-
-            // Escala custom si el usuario especificó ancho (en pt)
-            if (m.width && typeof m.width === 'number') {
-                const scale = m.width / w;
-                w = m.width;
-                h = Math.round(h * scale);
-            }
-
-            // Posición flotante opcional: m.float = { h: 'left'|'right'|'center', v: 'top'|'bottom'|'center', offsetX?: pt, offsetY?: pt }
-            const floatOpt = m.float as { h?: string; v?: string; offsetX?: number; offsetY?: number } | undefined;
-
-            const horizAlignMap: Record<string, string> = { left: 'left', right: 'right', center: 'center' };
-            const vertAlignMap: Record<string, string> = { top: 'top', bottom: 'bottom', center: 'center' };
+            const layout = resolveFigureLayout(m, MAX_W / PX_PER_PT);
+            const { width: w, height: h } = resolveFigureSizePx(getImageDimensions(buffer), layout, MAX_W, profile.figure.maxHeightPx);
+            const floatOpt = layout.float;
 
             const imageRunOpts: any = {
                 data: buffer,
@@ -1188,12 +1167,12 @@ async function buildFigureBlock(
 
             if (floatOpt) {
                 imageRunOpts.floating = {
-                    horizontalPosition: floatOpt.offsetX !== undefined
-                        ? { relative: 'page', offset: floatOpt.offsetX * 914400 / 72 }
-                        : { relative: 'margin', align: horizAlignMap[floatOpt.h ?? 'left'] ?? 'left' },
-                    verticalPosition: floatOpt.offsetY !== undefined
-                        ? { relative: 'page', offset: floatOpt.offsetY * 914400 / 72 }
-                        : { relative: 'margin', align: vertAlignMap[floatOpt.v ?? 'top'] ?? 'top' },
+                    horizontalPosition: floatOpt.offsetXPt !== undefined
+                        ? { relative: 'page', offset: Math.round(floatOpt.offsetXPt * EMU_PER_PT) }
+                        : { relative: 'margin', align: floatOpt.h },
+                    verticalPosition: floatOpt.offsetYPt !== undefined
+                        ? { relative: 'page', offset: Math.round(floatOpt.offsetYPt * EMU_PER_PT) }
+                        : { relative: 'margin', align: floatOpt.v },
                     wrap: { type: 'square', side: 'bothSides' },
                     margins: { top: 91440, bottom: 91440, left: 114300, right: 114300 },
                     allowOverlap: false,
@@ -1201,9 +1180,11 @@ async function buildFigureBlock(
                 };
             }
 
+            const inlineAlignment = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT }[layout.align];
             docxContent.push(new Paragraph({
                 children: [new ImageRun(imageRunOpts)],
-                alignment: floatOpt ? AlignmentType.LEFT : AlignmentType.CENTER,
+                alignment: floatOpt ? AlignmentType.LEFT : inlineAlignment,
+                ...(layout.indentLeftPt > 0 ? { indent: { left: Math.round(layout.indentLeftPt * TWIPS_PER_PT) } } : {}),
                 spacing: paragraphSpacing,
             }));
         } catch (e) {
@@ -1892,9 +1873,11 @@ export async function generateDocxBuffer(
                             const base64Data = srcStr.includes(',') ? srcStr.split(',')[1] : srcStr;
                             const imgBuffer = Buffer.from(base64Data, 'base64');
                             const dims = getImageDimensions(imgBuffer);
-                            const targetH = 46; // 46px ≈ 0.48in at 96 DPI
-                            const imgH = targetH;
-                            const imgW = dims ? Math.round(targetH * (dims.width / dims.height)) : Math.round(targetH * 2);
+                            const aspect = dims && dims.width > 0 && dims.height > 0 ? dims.width / dims.height : 2;
+                            // Default height 46px ≈ 0.48in at 96 DPI; a declared width (pt) scales it proportionally.
+                            const declaredWidthPt = parseLengthPt(headerImageBlock.metadata.width);
+                            const imgW = declaredWidthPt && declaredWidthPt > 0 ? Math.round(declaredWidthPt * PX_PER_PT) : Math.round(46 * aspect);
+                            const imgH = Math.max(1, Math.round(imgW / aspect));
                             const imageRunOptions: any = {
                                 data: imgBuffer,
                                 transformation: { width: imgW, height: imgH },

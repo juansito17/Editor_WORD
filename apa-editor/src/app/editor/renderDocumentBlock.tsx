@@ -12,6 +12,8 @@ import { applyPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLa
 import { getHeaderRowCount, resolveTableLayout, type TableCell } from '@/lib/tableModel';
 import { isApaLayoutSuppressed } from '@/lib/formatValidation';
 import { getDataUrlImageDimensions } from '@/lib/imageDimensions';
+import { resolveDocxFormatProfile } from '@/lib/docxFormatProfile';
+import { PX_PER_PT, resolveFigureLayout, resolveFigureSizePx } from '@/lib/figureLayout';
 import { getSemanticMetadataEntries, humanizeSemanticLabel, isReferenceSemanticBlock, stringifySemanticMetadata } from '@/lib/semanticBlockType';
 import {
   resolveAppendixPresentation,
@@ -1245,6 +1247,20 @@ export function renderDocumentBlock({
       // Con las dimensiones reales, next/image recibe la proporción correcta y el
       // ancho fijo por CSS escala ambas medidas sin avisos de aspect ratio.
       const intrinsicSize = getDataUrlImageDimensions(metadata.src);
+      // Same size and placement Word receives: the exporter's limits, capped by this page's text width.
+      const figureLimits = resolveDocxFormatProfile(formatProfile.id, citationStyle, presentationContext).figure;
+      const figureMaxWidthPx = Math.min(pageGeometry.contentWidthPx, figureLimits.maxWidthPx);
+      const figureLayout = resolveFigureLayout(metadata, figureMaxWidthPx / PX_PER_PT);
+      const figureSize = resolveFigureSizePx(intrinsicSize, figureLayout, figureMaxWidthPx, figureLimits.maxHeightPx);
+      // The canvas shows a floating image at its horizontal position; text wrapping and the
+      // vertical position only exist in Word, where the image is anchored to the page.
+      const figureFloat = figureLayout.float;
+      const figureAlign = figureFloat
+        ? (figureFloat.offsetXPt !== undefined ? 'left' : figureFloat.h)
+        : figureLayout.align;
+      const figureLeftPx = figureFloat
+        ? (figureFloat.offsetXPt !== undefined ? Math.max(0, figureFloat.offsetXPt * PX_PER_PT - pageGeometry.marginPx.left) : 0)
+        : figureLayout.indentLeftPt * PX_PER_PT;
       const centeredCaptions = isIeee || isSrs;
       const captionNode = (position: 'above' | 'below') => captionPosition === position && (caption.text || caption.title) ? (
         <>
@@ -1266,18 +1282,18 @@ export function renderDocumentBlock({
             <Image
               src={metadata.src}
               alt={alternativeText.description || alternativeText.title || caption.title || ''}
-              width={intrinsicSize?.width ?? pageGeometry.contentWidthPx}
-              height={intrinsicSize?.height ?? 351}
+              width={intrinsicSize?.width ?? figureSize.width}
+              height={intrinsicSize?.height ?? figureSize.height}
               unoptimized
               style={{
-                width: `${pageGeometry.contentWidthPx}px`,
+                width: `${figureSize.width}px`,
                 maxWidth: '100%',
                 height: 'auto',
                 display: 'block',
                 marginTop: 0,
-                marginRight: 'auto',
+                marginRight: figureAlign === 'right' ? 0 : 'auto',
                 marginBottom: 0,
-                marginLeft: 'auto',
+                marginLeft: figureAlign === 'left' ? `${figureLeftPx}px` : 'auto',
               }}
             />
           ) : isErrorFigure ? (
