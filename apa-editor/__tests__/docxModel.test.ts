@@ -171,6 +171,16 @@ describe('Word export — listas numeradas y anidadas en el SRS', () => {
         return { zip, documentXml: await zip.file('word/document.xml')!.async('string') };
     };
 
+    it('la portada exporta cada autor en su propio párrafo', async () => {
+        const { documentXml } = await exportSrs([
+            { type: 'TitlePage', text: '', metadata: { title: 'Mi SRS', project: 'X', organization: 'Politécnico', authors: ['Ana Pérez', 'Luis Gómez'] } },
+            { type: 'Heading1', text: 'Introducción' },
+        ]);
+        const texts = paragraphsOf(documentXml).map(textOf);
+        expect(texts).toContain('Ana Pérez');
+        expect(texts).toContain('Luis Gómez');
+    });
+
     it('son listas nativas (no marcadores escritos a mano) y conservan la viñeta propia de la plantilla', async () => {
         const { zip, documentXml } = await exportSrs([
             { type: 'Heading1', text: 'Alcance', metadata: { srsSection: 'scope' } },

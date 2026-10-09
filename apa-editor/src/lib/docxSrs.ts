@@ -333,28 +333,31 @@ function buildSrsCoverLogo(logo: NonNullable<SrsCoverInput['logo']>): (Paragraph
 export function buildSrsTitlePageParagraphs(input: SrsCoverInput): (Paragraph | Table)[] {
     const { profile } = input;
     const indent = { left: 2880 };
-    const gray = (text: string, size: number, bold = false) => new TextRun({ text, font: profile.font, size, bold, color: COVER_GRAY });
+    // Values may carry several lines (e.g. one author per line); Word ignores `\n` inside a run.
+    const gray = (text: string, size: number, bold = false) => text.split(/\r?\n/).map((part, index) =>
+        new TextRun({ text: part, font: profile.font, size, bold, color: COVER_GRAY, break: index > 0 ? 1 : undefined }));
+    const extraLines = input.extraLines.flatMap(line => line.split(/\r?\n/)).map(line => line.trim()).filter(Boolean);
     return [
         new Paragraph({
             indent,
             spacing: { before: 3600, after: 0, line: 240, lineRule: 'auto' },
             border: { top: { style: BorderStyle.SINGLE, size: 6, color: RULE, space: 6 } },
-            children: [gray(input.title, 30, true)],
+            children: gray(input.title, 30, true),
         }),
         new Paragraph({
             indent,
             spacing: { before: 120, after: 0, line: 240, lineRule: 'auto' },
-            children: [gray(`${input.projectLabel ? `${input.projectLabel} ` : ''}${input.project}`, 22, true)],
+            children: gray(`${input.projectLabel ? `${input.projectLabel} ` : ''}${input.project}`, 22, true),
         }),
         new Paragraph({
             indent,
             spacing: { before: 0, after: 0, line: 240, lineRule: 'auto' },
             children: [new TextRun({ text: `${input.revisionLabel ? `${input.revisionLabel} ` : ''}${input.revision}`, font: profile.font, size: 22, color: NAVY })],
         }),
-        ...input.extraLines.map(line => new Paragraph({
+        ...extraLines.map(line => new Paragraph({
             indent,
             spacing: { before: 0, after: 0, line: 240, lineRule: 'auto' },
-            children: [gray(line, 20)],
+            children: gray(line, 20),
         })),
         ...(input.logo ? buildSrsCoverLogo(input.logo) : []),
         new Paragraph({ children: [new PageBreak()] }),

@@ -198,16 +198,25 @@ function scoreCrossRefWork(work: CrossRefWork, query: string): number {
 }
 
 async function fetchCrossRefBibliographicMatches(query: string, options: CrossRefSearchOptions = {}): Promise<CrossRefSearchHit[]> {
+  return (await lookupCrossRefBibliographic(query, options)) ?? [];
+}
+
+/**
+ * CrossRef bibliographic search that tells "nothing matched" ([]) apart from
+ * "could not ask" (null: cooldown, network error or a failed response).
+ */
+export async function lookupCrossRefBibliographic(query: string, options: CrossRefSearchOptions = {}): Promise<CrossRefSearchHit[] | null> {
   const trimmedQuery = query.trim();
-  if (!trimmedQuery || isCrossRefCooldownActive()) return [];
+  if (!trimmedQuery) return [];
+  if (isCrossRefCooldownActive()) return null;
   const rows = Math.min(Math.max(options.rows ?? 8, 1), 20);
   const url = `https://api.crossref.org/works?rows=${rows}&query.bibliographic=${encodeURIComponent(trimmedQuery)}`;
-  if (isSsrfBlocked(url)) return [];
+  if (isSsrfBlocked(url)) return null;
   try {
     const request = buildCrossrefRequest(url);
     const res = await fetch(request.url, { headers: request.headers, signal: AbortSignal.timeout(10_000) });
-    if (res.status === 429) { activateCrossRefCooldown(); return []; }
-    if (!res.ok) return [];
+    if (res.status === 429) { activateCrossRefCooldown(); return null; }
+    if (!res.ok) return null;
     const json: { message?: { items?: CrossRefWork[] } } = await res.json();
     return (json.message?.items ?? [])
       .map(item => ({ item, score: scoreCrossRefWork(item, trimmedQuery) }))
@@ -222,7 +231,25 @@ async function fetchCrossRefBibliographicMatches(query: string, options: CrossRe
         url: getAccessUrl(item),
         raw: item,
       }));
-  } catch { return []; }
+  } catch { return null; }
+}
+
+/**
+ * Whether a DOI is registered with any agency (CrossRef, DataCite, mEDRA…),
+ * asked of the doi.org handle service: null when it could not be checked.
+ */
+export async function isDoiRegistered(doi: string): Promise<boolean | null> {
+  const url = `https://doi.org/api/handles/${encodeURIComponent(doi)}`;
+  if (isSsrfBlocked(url)) return null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (res.status === 404) return false;
+    if (!res.ok) return null;
+    const json: { responseCode?: number } = await res.json();
+    if (json.responseCode === 1) return true;
+    if (json.responseCode === 100) return false;
+    return null;
+  } catch { return null; }
 }
 
 export async function searchCrossRefByBibliographicQuery(query: string): Promise<CrossRefSearchHit | null> {

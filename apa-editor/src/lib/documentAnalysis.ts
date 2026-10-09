@@ -4,6 +4,8 @@
  * la respuesta JSON del LLM en hallazgos accionables.
  */
 
+import type { ReferenceVerificationSummary } from '@/lib/referenceVerification';
+
 export type AnalysisSeverity = 'critical' | 'warning' | 'suggestion';
 export type AnalysisCategory = 'citas' | 'referencias' | 'estructura' | 'redaccion' | 'formato' | 'contenido';
 
@@ -26,6 +28,8 @@ export interface DocumentAnalysis {
     findings: AnalysisFinding[];
     model?: string;
     analyzedAt?: number;
+    /** Resultado de la verificación en internet de la lista de referencias, si se hizo. */
+    referenceVerification?: ReferenceVerificationSummary & { error?: string };
 }
 
 export type FindingState = 'dismissed' | 'sent' | 'commented';
@@ -40,6 +44,8 @@ export interface AnalysisBlockInput {
     index: number;
     type: string;
     text: string;
+    /** Entrada de la lista de referencias: se verifica en internet. */
+    isReference?: boolean;
 }
 export const ANALYSIS_CATEGORIES: AnalysisCategory[] = ['citas', 'referencias', 'estructura', 'redaccion', 'formato', 'contenido'];
 
@@ -65,7 +71,7 @@ export function buildAnalysisDocument(blocks: AnalysisBlockInput[]): string {
     return lines.join('\n');
 }
 
-export function buildAnalysisSystemPrompt(styleLabel: string, isSrs: boolean): string {
+export function buildAnalysisSystemPrompt(styleLabel: string, isSrs: boolean, referencesVerifiedOnline = false): string {
     const docKind = isSrs
         ? `una especificación de requisitos de software (IEEE 830) con citas ${styleLabel}`
         : `un trabajo académico con normas ${styleLabel}`;
@@ -75,7 +81,7 @@ Revisa: citas en el texto y su correspondencia con la lista de referencias, form
 Reglas:
 - Cada hallazgo debe referirse a bloques concretos usando los números entre corchetes [n] del documento.
 - No inventes problemas; si algo está bien, no lo reportes. Prioriza lo que más impacto tiene.
-- "excerpt" es una cita literal corta (máx. 160 caracteres) del texto problemático.
+${referencesVerifiedOnline ? '- La existencia de cada referencia, sus DOI, sus enlaces y sus años se comprueban en internet por separado: no reportes que una obra no existe, que un DOI es inválido, que un enlace está roto ni que el año no es el de la obra publicada. Sí revisa el formato de las referencias y su correspondencia con las citas (incluido que el año de la cita coincida con el de su referencia).\n' : ''}- "excerpt" es una cita literal corta (máx. 160 caracteres) del texto problemático.
 - "suggestion" es una instrucción clara y ejecutable para corregirlo, escrita como orden para un editor.
 - Máximo ${MAX_FINDINGS} hallazgos. Escribe "verdict", "summary", "strengths", "title", "detail" y "suggestion" en el idioma predominante del documento; "excerpt" es siempre literal. "severity" y "category" usan exactamente uno de los valores indicados, sin traducirlos.
 - "score" de 0 a 100 refleja la calidad global frente a las normas.

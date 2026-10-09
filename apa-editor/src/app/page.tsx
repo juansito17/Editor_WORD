@@ -2207,7 +2207,12 @@ export default function Home() {
 
   const getAnalysisBlocks = () => {
     if (result?.blocks?.length) {
-      return result.blocks.map((block, index) => ({ index, type: String(block.type ?? 'Paragraph'), text: String(block.text ?? '') }));
+      return result.blocks.map((block, index) => ({
+        index,
+        type: String(block.type ?? 'Paragraph'),
+        text: String(block.text ?? ''),
+        ...(isReferenceSemanticBlock(block) ? { isReference: true } : {}),
+      }));
     }
     return content.split(/\n\s*\n/).map((text, index) => ({ index, type: 'Paragraph', text }));
   };
@@ -2230,6 +2235,8 @@ export default function Home() {
           citationStyle,
           documentFormat,
           ...buildSelectedModelFields(),
+          // Step 2 of the reference check searches the web with the same access as the chat.
+          ...readSearchConfig(aiProvider),
         }),
       });
       const data = await response.json().catch(() => ({}));

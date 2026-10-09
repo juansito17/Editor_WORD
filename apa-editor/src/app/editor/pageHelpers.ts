@@ -417,18 +417,31 @@ export function paginateBlocksWithHeights(
       if (sepIdx === -1) sepIdx = 1;
 
       // The header is line 0, the separator and any further header rows declared with headerRows:
-      // the continuation repeats all of them, not just the first.
-      const headerRows = Math.max(1, Math.trunc(Number(block.metadata?.presentation?.table?.headerRows)) || 1);
-      const headerLineCount = sepIdx + 1 + (headerRows - 1);
+      // the continuation repeats all of them, not just the first. A table labelled by its first
+      // column (or with no header at all) has no header row: line 0 is data and is not repeated.
+      const tableHeader = block.metadata?.presentation?.table?.header;
+      const hasHeaderRow = tableHeader !== 'column' && tableHeader !== 'none';
+      const headerRows = hasHeaderRow ? Math.max(1, Math.trunc(Number(block.metadata?.presentation?.table?.headerRows)) || 1) : 0;
+      const headerLineCount = hasHeaderRow ? sepIdx + 1 + (headerRows - 1) : sepIdx + 1;
       if (headerLineCount >= lines.length) return null;
 
-      const dataRowsCount = Math.max(1, lines.length - headerLineCount);
-      const rowsWeCanFit = Math.floor((spaceForData / dataHeight) * dataRowsCount);
-      if (rowsWeCanFit < 1 || rowsWeCanFit >= dataRowsCount) return null;
+      // Without a header row, line 0 is the first data row and is counted with the rest.
+      const dataRowsCount = Math.max(1, lines.length - headerLineCount + (hasHeaderRow ? 0 : 1));
+      // A pipe table needs a row after its separator: without a header row each part keeps at
+      // least two rows, so a lone row is moved to the next page with the one before it.
+      const minRowsPerPart = hasHeaderRow ? 1 : 2;
+      const rowsThatFit = Math.floor((spaceForData / dataHeight) * dataRowsCount);
+      if (rowsThatFit >= dataRowsCount) return null;
+      const rowsWeCanFit = Math.min(rowsThatFit, dataRowsCount - minRowsPerPart);
+      if (rowsWeCanFit < minRowsPerPart) return null;
 
-      const splitAt = headerLineCount + rowsWeCanFit;
+      const splitAt = hasHeaderRow ? headerLineCount + rowsWeCanFit : headerLineCount + rowsWeCanFit - 1;
       const firstPartLines = lines.slice(0, splitAt);
-      const secondPartLines = [...lines.slice(0, headerLineCount), ...lines.slice(splitAt)];
+      // A pipe table needs a separator after its first line: the continuation's first data row
+      // takes the place of the header line.
+      const secondPartLines = hasHeaderRow
+        ? [...lines.slice(0, headerLineCount), ...lines.slice(splitAt)]
+        : [lines[splitAt], lines[sepIdx], ...lines.slice(splitAt + 1)];
       const firstH = availableHeight;
       const secondH = Math.max(50, tableTotalH - spaceForData + overhead * 0.5);
 

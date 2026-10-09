@@ -3,6 +3,7 @@ import { areBlockListsEqual, blockContentKey, diffBlocks, paginateBlocksWithHeig
 import { LETTER_PAGE_GEOMETRY } from '@/lib/documentFormat';
 import { getHeaderRowCount, resolveTableLayout } from '@/lib/tableModel';
 import { ensureBlockIds } from '@/lib/blockIds';
+import { parsePipeTableRows } from '@/lib/pipeTable';
 
 const doc = () => [
     { type: 'Heading1', text: 'Introducción' },
@@ -99,6 +100,48 @@ describe('partir una tabla larga entre páginas', () => {
     it('con un solo encabezado sigue repitiendo solo esa fila', () => {
         const [, second] = paginate(buildTable());
         expect(second.text.split('\n').slice(0, 3)[2]).toMatch(/^\| fila \d+ \|/);
+    });
+
+    it('una tabla etiquetada por columna no repite su primera fila en la continuación', () => {
+        const rows = Array.from({ length: 30 }, (_, i) => `| Campo ${i} | valor ${i} |`);
+        const table = {
+            type: 'Table',
+            text: ['| Nombre | Ana; Luis |', '| --- | --- |', ...rows].join('\n'),
+            metadata: { presentation: { table: { header: 'column', merges: [{ row: 3, col: 0, colSpan: 2 }] } } },
+        };
+        const [first, second] = paginate(table);
+        expect(second._isContinuation).toBe(true);
+        expect(second.text).not.toContain('Nombre');
+        const secondLines = second.text.split('\n');
+        expect(secondLines[0]).toMatch(/^\| Campo \d+ \|/);
+        expect(secondLines[1]).toBe('| --- | --- |');
+        // Ambas partes conservan juntas todas las filas, sin duplicar ni perder ninguna.
+        const withoutSeparator = (block: any) => block.text.split('\n').filter((_: string, i: number) => i !== 1);
+        expect([...withoutSeparator(first), ...withoutSeparator(second)]).toEqual(table.text.split('\n').filter((_, i) => i !== 1));
+        // La combinación de la fila 3 queda en la parte que contiene esa fila, con su índice ajustado.
+        const rowsInFirst = withoutSeparator(first).length;
+        const secondMerges = second.metadata.presentation.table.merges;
+        if (rowsInFirst > 3) expect(first.metadata.presentation.table.merges).toContainEqual({ row: 3, col: 0, colSpan: 2 });
+        else expect(secondMerges).toContainEqual({ row: 3 - rowsInFirst, col: 0, colSpan: 2 });
+    });
+
+    it('al partir una ficha corta ninguna parte queda con una sola fila mostrada como texto', () => {
+        const fields = ['Nombre', 'Rol', 'Categoría profesional', 'Responsabilidades', 'Información de contacto', 'Aprobación'];
+        const table = {
+            type: 'Table',
+            text: [`| ${fields[0]} | Ana |`, '| --- | --- |', ...fields.slice(1).map(field => `| ${field} |  |`)].join('\n'),
+            metadata: { presentation: { table: { header: 'column' } } },
+        };
+        for (let filler = 100; filler <= LETTER_PAGE_GEOMETRY.contentHeightPx; filler += 10) {
+            const parts = paginateBlocksWithHeights([{ type: 'Paragraph', text: 'x' }, table], [filler, 200], { geometry: LETTER_PAGE_GEOMETRY })
+                .flat()
+                .filter(block => block.type === 'Table');
+            for (const part of parts) {
+                const rows = parsePipeTableRows(part.text);
+                expect(rows?.length ?? 0).toBeGreaterThanOrEqual(2);
+            }
+            expect(parts.flatMap(part => parsePipeTableRows(part.text)!.map(row => row[0]))).toEqual(fields);
+        }
     });
 });
 

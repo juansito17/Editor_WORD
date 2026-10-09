@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Crosshair,
+  Globe,
   FileWarning,
   Layers,
   Lightbulb,
@@ -56,10 +57,57 @@ const CATEGORY_META: Record<AnalysisCategory, { label: string; icon: React.React
 const LOADING_STEPS = [
   'Leyendo el documento completo',
   'Cruzando citas con referencias',
+  'Verificando referencias en internet',
   'Evaluando estructura y títulos',
   'Revisando redacción y estilo',
   'Priorizando hallazgos',
 ];
+
+function ReferenceVerificationCard({ summary }: { summary: NonNullable<DocumentAnalysis['referenceVerification']> }) {
+  if (summary.error && summary.checked === 0) {
+    return (
+      <div className="mb-4 flex gap-2 rounded-xl bg-white px-3.5 py-3 text-[12px] leading-relaxed text-slate-500 shadow-sm ring-1 ring-slate-200">
+        <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span>No se pudieron verificar las referencias en internet.</span>
+      </div>
+    );
+  }
+  const items = [
+    { value: summary.verified, label: 'confirmadas', tone: 'text-emerald-700' },
+    { value: summary.withIssues, label: 'con discrepancias', tone: 'text-rose-700' },
+    { value: summary.brokenLinks, label: 'enlaces caídos', tone: 'text-amber-700' },
+    { value: summary.notFound, label: 'no localizadas', tone: 'text-sky-700' },
+    { value: summary.unverifiable, label: 'sin verificar', tone: 'text-slate-500' },
+  ].filter(item => item.value > 0);
+  return (
+    <div className="mb-4 rounded-xl bg-white px-3.5 py-3 shadow-sm ring-1 ring-slate-200">
+      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+        <Globe className="h-3.5 w-3.5" />
+        Referencias verificadas en internet · {summary.checked}
+      </div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[12px]">
+        {items.map(item => (
+          <span key={item.label} className={item.tone}>
+            <span className="font-bold tabular-nums">{item.value}</span> {item.label}
+          </span>
+        ))}
+      </div>
+      {summary.webSearch && summary.webSearch !== 'unavailable' && (summary.webChecked ?? 0) > 0 && (
+        <p className="mt-1.5 text-[11px] text-slate-400">
+          {summary.webChecked} que no estaban en CrossRef se buscaron en la web {summary.webSearch === 'model' ? 'con la búsqueda del modelo' : 'con el motor de búsqueda configurado'}.
+        </p>
+      )}
+      {summary.webSearch === 'unavailable' && (
+        <p className="mt-1.5 text-[11px] text-slate-400">
+          El acceso seleccionado no tiene búsqueda web: las que no están en CrossRef no se pudieron buscar en la web.
+        </p>
+      )}
+      {summary.skipped > 0 && (
+        <p className="mt-1.5 text-[11px] text-slate-400">{summary.skipped} referencias no se revisaron por el límite de cada análisis.</p>
+      )}
+    </div>
+  );
+}
 
 function formatAnalyzedAt(timestamp?: number): string | null {
   if (!timestamp) return null;
@@ -397,7 +445,7 @@ export function DocumentAnalysisPanel({
             </span>
             <h3 className="text-sm font-semibold text-slate-900">Revisión completa con IA</h3>
             <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">
-              Revisa citas, referencias, estructura y redacción, y te propone arreglos que puedes aplicar con un clic.
+              Revisa citas, referencias, estructura y redacción, comprueba las referencias en internet y te propone arreglos que puedes aplicar con un clic.
             </p>
             <button onClick={onRun} className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:from-indigo-500 hover:to-violet-500">
               <Sparkles className="h-3.5 w-3.5" />
@@ -414,6 +462,8 @@ export function DocumentAnalysisPanel({
                   {analysis.summary}
                 </p>
               )}
+
+              {analysis.referenceVerification && <ReferenceVerificationCard summary={analysis.referenceVerification} />}
 
               {analysis.strengths.length > 0 && (
                 <div className="mb-4 rounded-xl bg-emerald-50/70 px-3.5 py-3 ring-1 ring-emerald-100">
