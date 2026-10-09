@@ -118,7 +118,11 @@ async function fetchFullText(url: string): Promise<FullText> {
 /** Explains a failed read so the model moves on instead of retrying the same URL. */
 function fetchFailureMessage(url: string, error: unknown): string {
     const status = Number(String((error as Error)?.message ?? '').match(/HTTP (\d{3})/)?.[1]);
-    const reason = status === 401 || status === 403
+    // By name: importing networkSecurity here would load undici eagerly.
+    const sizeLimit = (error as Error)?.name === 'ResponseSizeLimitError' ? Number((error as { limit?: number }).limit) || 0 : 0;
+    const reason = sizeLimit
+        ? `el archivo supera el límite de ${Math.round(sizeLimit / 1024 / 1024)} MB`
+        : status === 401 || status === 403
         ? `el sitio respondió HTTP ${status}: bloquea lectores automáticos`
         : status === 404 || status === 410
             ? `la página no existe (HTTP ${status})`
@@ -197,7 +201,8 @@ export async function runWebFetchTool(call: ToolCallLike, send: SendProgress, ci
             fetched.resolvedUrl && fetched.resolvedUrl !== rawUrl ? `URL resuelta: ${fetched.resolvedUrl}` : '',
             isPdf ? `Documento PDF de ${fetched.pdfPageCount} páginas; el texto marca cada página con [Página n] para citar páginas exactas.` : '',
             fetched.metadata?.author ? `Autor sugerido por metadatos: ${fetched.metadata.author}` : '',
-            fetched.metadata?.date ? `Fecha sugerida por metadatos: ${fetched.metadata.date}` : '',
+            fetched.metadata?.date ? `Fecha sugerida por metadatos: ${fetched.metadata.date}${fetched.metadata.dateSource ? ` (${fetched.metadata.dateSource})` : ''}` : '',
+            fetched.metadata?.modifiedDate ? `Última modificación declarada: ${fetched.metadata.modifiedDate}` : '',
             fetched.metadata?.siteName ? `Sitio: ${fetched.metadata.siteName}` : '',
         ].filter(Boolean);
         const remaining = parts.length - requestedPart;

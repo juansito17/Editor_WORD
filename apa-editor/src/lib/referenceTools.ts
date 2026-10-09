@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import { fetchPublicResource, isPrivateOrReservedIp } from './networkSecurity';
+import { extractHtmlDates, parsePdfDate } from './sourceDates';
 
 const require = createRequire(import.meta.url);
 
@@ -233,6 +234,10 @@ export interface UrlContentMetadata {
   title?: string;
   author?: string;
   date?: string;
+  /** Last modification the source declares; not a publication date. */
+  modifiedDate?: string;
+  /** Where `date` came from, so the model can weigh it (e.g. a PDF's file creation date). */
+  dateSource?: string;
   siteName?: string;
 }
 
@@ -249,6 +254,8 @@ function pdfTitleFromUrl(url: string): string {
 /** Ceilings for `full` reads, which callers page through instead of truncating. */
 const FULL_PDF_MAX_PAGES = 300;
 const FULL_TEXT_MAX_CHARS = 600_000;
+/** Theses and scanned books routinely exceed 20 MB. */
+export const PDF_MAX_BYTES = 100 * 1024 * 1024;
 
 export interface FetchedUrlText {
   text: string;
@@ -273,7 +280,7 @@ export async function fetchUrlText(url: string, options: { full?: boolean } = {}
       timeoutMs: 20_000,
       // Repositories (Zenodo…) serve PDFs as a generic binary download.
       maxBytes: headers => /application\/(pdf|octet-stream)/.test((headers.get('content-type') ?? '').toLowerCase())
-        ? 20 * 1024 * 1024
+        ? PDF_MAX_BYTES
         : 1_250_000,
     });
   };
@@ -305,7 +312,13 @@ export async function fetchUrlText(url: string, options: { full?: boolean } = {}
     const pdf = options.full
       ? await extractPdfPages(buffer, { maxPages: FULL_PDF_MAX_PAGES, maxChars: FULL_TEXT_MAX_CHARS, pageMarkers: true })
       : await extractPdfPages(buffer);
-    return { text: pdf.text, title: pdfTitleFromUrl(resolvedUrl || url), resolvedUrl, pdfPageCount: pdf.pageCount };
+    const pdfMetadata: UrlContentMetadata = {
+      // The PDF's Author/Title fields often name whoever typed the file, not the work's author.
+      date: pdf.info?.created,
+      modifiedDate: pdf.info?.modified,
+      dateSource: pdf.info?.created ? 'fecha de creación del archivo PDF; puede diferir de la publicación' : undefined,
+    };
+    return { text: pdf.text, title: pdfTitleFromUrl(resolvedUrl || url), resolvedUrl, pdfPageCount: pdf.pageCount, metadata: pdfMetadata };
   }
   const html = new TextDecoder().decode(res.bytes);
 
@@ -316,7 +329,12 @@ export async function fetchUrlText(url: string, options: { full?: boolean } = {}
   const sanitizedHtml = sanitizeHtml(html);
   info(`fetchUrlText: after sanitize: ${sanitizedHtml.length} chars (removed ${html.length - sanitizedHtml.length})`);
 
-  const metadata: UrlContentMetadata = {};
+  const declaredDates = extractHtmlDates(html);
+  const metadata: UrlContentMetadata = {
+    date: declaredDates.published,
+    modifiedDate: declaredDates.modified,
+    dateSource: declaredDates.published ? 'metadatos de la página' : undefined,
+  };
 
   // Fast path: HTML very large even after sanitization → regex-based markdown extraction
   if (sanitizedHtml.length > 600_000) {
@@ -339,7 +357,6 @@ export async function fetchUrlText(url: string, options: { full?: boolean } = {}
     const doc = dom.window.document;
     metadata.title = (doc.querySelector('title')?.textContent?.trim() || doc.querySelector('meta[property="og:title"]')?.getAttribute('content')?.trim()) || undefined;
     metadata.author = (doc.querySelector('meta[name="author"]')?.getAttribute('content')?.trim() || doc.querySelector('meta[property="article:author"]')?.getAttribute('content')?.trim()) || undefined;
-    metadata.date = (doc.querySelector('meta[property="article:published_time"]')?.getAttribute('content')?.trim() || doc.querySelector('time')?.getAttribute('datetime')?.trim()) || undefined;
     metadata.siteName = doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content')?.trim() || undefined;
 
     const reader = new Readability(doc);
@@ -395,11 +412,29 @@ export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<str
   return (await extractPdfPages(buffer, { maxPages })).text;
 }
 
+export interface PdfInfo {
+  created?: string;
+  modified?: string;
+}
+
+/** Dates from the PDF's document information dictionary. */
+async function readPdfInfo(pdf: any): Promise<PdfInfo | undefined> {
+  try {
+    const { info: documentInfo } = await pdf.getMetadata();
+    return {
+      created: parsePdfDate(documentInfo?.CreationDate),
+      modified: parsePdfDate(documentInfo?.ModDate),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** PDF text plus the document's total page count; markers let readers cite pages. */
 export async function extractPdfPages(
   buffer: Buffer,
   { maxPages = 20, maxChars = 15000, pageMarkers = false }: { maxPages?: number; maxChars?: number; pageMarkers?: boolean } = {},
-): Promise<{ text: string; pageCount: number }> {
+): Promise<{ text: string; pageCount: number; info?: PdfInfo }> {
   try {
     const pdfjs = await loadPdfJsModule();
     const pdf = await pdfjs.getDocument({
@@ -426,7 +461,7 @@ export async function extractPdfPages(
       }
     }
 
-    return { text: parts.join("\n\n").slice(0, maxChars), pageCount: pdf.numPages };
+    return { text: parts.join("\n\n").slice(0, maxChars), pageCount: pdf.numPages, info: await readPdfInfo(pdf) };
   } catch (error) {
     warn(`extractPdfText: error al procesar el PDF:`, error);
     throw new Error("Error interno al extraer el texto del PDF");

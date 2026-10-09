@@ -261,7 +261,8 @@ export async function runReferenceContentTool(
             }
             if (data.title && data.title !== data.url) lines.push(`   Título: ${data.title}`);
             if (data.metadata?.author) lines.push(`   Autor sugerido: ${data.metadata.author}`);
-            if (data.metadata?.date) lines.push(`   Fecha sugerida: ${data.metadata.date}`);
+            if (data.metadata?.date) lines.push(`   Fecha sugerida: ${data.metadata.date}${data.metadata.dateSource ? ` (${data.metadata.dateSource})` : ''}`);
+            if (data.metadata?.modifiedDate) lines.push(`   Última modificación declarada: ${data.metadata.modifiedDate}`);
             if (data.metadata?.siteName) lines.push(`   Sitio: ${data.metadata.siteName}`);
             if (data.mismatchWarning) lines.push(`   🚨 ${data.mismatchWarning}`);
             lines.push(`   Pasajes relevantes:\n${data.passages}`);
