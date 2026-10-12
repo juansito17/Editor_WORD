@@ -75,9 +75,12 @@ export function buildAnalysisSystemPrompt(styleLabel: string, isSrs: boolean, re
     const docKind = isSrs
         ? `una especificación de requisitos de software (IEEE 830) con citas ${styleLabel}`
         : `un trabajo académico con normas ${styleLabel}`;
+    const srsScope = isSrs
+        ? `\nEl documento sigue la plantilla IEEE 830: ${styleLabel} solo rige las citas y la lista de referencias. La portada, los títulos, la numeración de secciones y las tablas de la plantilla (control de versiones, requisitos, escenarios, validación) siguen IEEE 830, no ${styleLabel}: no exijas numeración, títulos ni notas de tabla o figura al estilo ${styleLabel} ni cites ${styleLabel} como norma de presentación. Evalúa la presentación frente a IEEE 830 (completitud de secciones, requisitos identificables, verificables y trazables).\n`
+        : '';
     return `Eres un revisor académico experto y exigente. Analizas ${docKind} y detectas problemas reales y concretos.
 Revisa: citas en el texto y su correspondencia con la lista de referencias, formato de referencias ${styleLabel}, estructura y jerarquía de títulos, coherencia y claridad de la redacción, ortografía y gramática, consistencia de formato (tablas, figuras, listas) y solidez del contenido (afirmaciones sin respaldo, vacíos argumentativos).
-
+${srsScope}
 Reglas:
 - Cada hallazgo debe referirse a bloques concretos usando los números entre corchetes [n] del documento.
 - No inventes problemas; si algo está bien, no lo reportes. Prioriza lo que más impacto tiene.
