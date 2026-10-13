@@ -13,7 +13,8 @@ a lo que pida el usuario.
 
 Tipos soportados: bar, horizontal_bar, grouped_bar, stacked_bar, line, step,
 scatter, pie, histogram, boxplot, heatmap, area, stacked_area,
-violin, lollipop, bubble, dual_axis, forest_plot, subplots
+violin, lollipop, bubble, dual_axis, forest_plot, subplots, y los diagramas
+diagram y sequence (ver diagram_renderer.py)
 """
 import sys
 import json
@@ -25,6 +26,8 @@ matplotlib.use('Agg')  # Backend no interactivo — esencial para subprocess en 
 import matplotlib.pyplot as plt
 from matplotlib import ticker as mticker
 import numpy as np
+
+from diagram_renderer import DIAGRAM_RENDERERS
 
 # Paleta de grises APA (publicación en blanco/negro por defecto)
 APA_GRAYSCALE = ['#000000', '#3a3a3a', '#6d6d6d', '#9e9e9e', '#c4c4c4', '#e0e0e0']
@@ -1149,8 +1152,17 @@ def main():
     dpi = int(spec.get('dpi', 300))
     dpi = max(120, min(600, dpi))
 
+    # Diagramas: la figura toma el tamaño de su contenido.
+    if chart_type in DIAGRAM_RENDERERS:
+        try:
+            fig = DIAGRAM_RENDERERS[chart_type](spec, STYLE, dpi)
+        except Exception as e:
+            print(f'Error al renderizar {chart_type}: {e}', file=sys.stderr)
+            sys.exit(1)
+        if title:
+            fig.suptitle(title, fontsize=fs(2), fontfamily=STYLE['font'])
     # Subplots: manejo especial con figura completa en lugar de ax único
-    if chart_type == 'subplots':
+    elif chart_type == 'subplots':
         fig = plt.figure(figsize=figsize, facecolor='white', dpi=dpi)
         try:
             render_subplots(spec, fig)
@@ -1163,7 +1175,7 @@ def main():
     else:
         renderer = RENDERERS.get(chart_type)
         if renderer is None:
-            supported = ', '.join(RENDERERS.keys()) + ', subplots'
+            supported = ', '.join([*RENDERERS.keys(), 'subplots', *DIAGRAM_RENDERERS.keys()])
             print(f'chart_type "{chart_type}" no soportado. Tipos: {supported}', file=sys.stderr)
             sys.exit(1)
 

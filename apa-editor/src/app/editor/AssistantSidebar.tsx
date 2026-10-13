@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import {
   Bot,
   FilePlus,
+  FolderGit2,
   Highlighter,
   ImagePlus,
   Loader2,
@@ -646,7 +647,7 @@ export function AssistantSidebar({
 
               {/* Each select sizes to its own value; on a narrow panel the row wraps instead of clipping. */}
               <div className="mt-1 flex min-h-6 flex-wrap items-center gap-x-1.5 gap-y-0.5 pt-1 text-[11px] text-slate-500">
-                <div ref={attachMenuRef} className="relative shrink-0">
+                <div ref={attachMenuRef} className="relative flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
                     title="Adjuntar archivo o imagen"
@@ -656,6 +657,18 @@ export function AssistantSidebar({
                   >
                     {isLoadingAttachment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
                   </button>
+                  {mediaControls && (
+                    <button
+                      type="button"
+                      title="Adjuntar carpeta de un proyecto de código para que el asistente la lea (documentación, diagramas…)"
+                      aria-label="Adjuntar carpeta de proyecto"
+                      disabled={isChatting}
+                      onClick={() => document.getElementById('chat-project-folder')?.click()}
+                      className="flex h-5 w-5 items-center justify-center rounded text-slate-500 transition-all hover:bg-white/70 hover:text-indigo-600 disabled:opacity-30"
+                    >
+                      <FolderGit2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   {attachMenuOpen && (
                     <div
                       className="absolute bottom-full left-0 mb-1 w-44 bg-white border border-neutral-200 rounded-xl shadow-lg overflow-hidden z-50"

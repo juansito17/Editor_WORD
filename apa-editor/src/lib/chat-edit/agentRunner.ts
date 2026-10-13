@@ -12,6 +12,7 @@ import { createAgentSessionOutputs, type PendingComment } from './agentSessionTo
 import { buildSingleLoopRuntime, buildSingleLoopToolDispatcher } from './singleLoopRuntime';
 import type { DocumentImage } from './documentImagesTool';
 import { resolveDocImageTokens } from './attachmentImagesTool';
+import { resolveProjectImageTokens } from './projectTools';
 
 const FORWARDED_LLM_EVENTS = new Set(['sources', 'media', 'media-job']);
 /** Settings values of the Claude effort selector. */
@@ -194,8 +195,8 @@ export async function runChatAgent(params: {
         snapshotMessage,
         sessionOutputs,
         furSummary,
-        // Images placed from a DOCX attachment travel as tokens until the document is returned.
-        resolveImages: next => resolveDocImageTokens(next, attachmentIds),
+        // Images placed from a DOCX attachment or a code project travel as tokens until the document is returned.
+        resolveImages: async next => resolveProjectImageTokens(await resolveDocImageTokens(next, attachmentIds), attachmentIds),
         send: params.send,
     });
 }

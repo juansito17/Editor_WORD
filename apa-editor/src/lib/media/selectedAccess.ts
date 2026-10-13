@@ -14,7 +14,8 @@ export function selectedAccess(provider: string, config: Record<string, any> = {
     const mediaProvider = provider === 'openai-api' || provider === 'gemini-api' || generalZai ? provider as MediaProvider : undefined;
     const nativeSearch = capabilities.supportsNativeWebSearch;
     const managedSearch = nativeSearch ? undefined : provider === 'gemini-cli' ? 'gemini-cli' : provider === 'gemini-api' && !/gemma/.test(model) ? 'gemini-api' : generalZai ? 'zai' : undefined;
-    const extensions = ['.docx', '.txt', '.md', '.csv'];
+    // A .zip is read as a code project.
+    const extensions = ['.docx', '.txt', '.md', '.csv', '.zip'];
     if (capabilities.input.includes('image')) extensions.push('.png', '.jpg', '.jpeg', '.webp', '.gif');
     if (capabilities.input.includes('pdf')) extensions.push('.pdf');
     if (capabilities.input.includes('audio')) extensions.push('.wav', '.mp3', '.m4a', '.ogg', '.flac', '.webm');

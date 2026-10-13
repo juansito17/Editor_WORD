@@ -1,7 +1,7 @@
 ---
 name: Generador_de_Graficas
 role: chart_generator
-description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área, violin, lollipop, bubble, dual_axis, forest_plot, subplots con múltiples paneles). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
+description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área, violin, lollipop, bubble, dual_axis, forest_plot, subplots con múltiples paneles) o un diagrama de funcionamiento (flujo, arquitectura, componentes, estados, secuencia). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
 maxLoops: 1
 planner_hints: "Usar SOLO para gráficas generadas desde datos (chart-request). NO usar si el usuario adjunta una imagen existente. No usar si ya existe una gráfica en el documento y el usuario quiere editarla — en ese caso usa edit_chart."
 ---
@@ -45,6 +45,8 @@ Activa este skill cuando el usuario:
 | `dual_axis` | Combinar dos tipos con escalas Y distintas (ej: barras + línea) | ver campos `left` y `right` |
 | `forest_plot` | Meta-análisis: estimados de efecto con intervalos de confianza | `{"studies":[...],"effect":[...],"ci_lower":[...],"ci_upper":[...]}` |
 | `subplots` | Múltiples gráficas en una sola figura (ej: 4 líneas en un panel 2×2) | campo `panels` con array de specs |
+| `diagram` | Diagrama de flujo, arquitectura, componentes, estados o dependencias | campos `nodes`, `edges` y opcionalmente `groups` (sin `data`) |
+| `sequence` | Diagrama de secuencia: mensajes entre participantes en orden | campos `participants` y `messages` (sin `data`) |
 
 ## Schema del bloque chart-request
 
@@ -198,6 +200,65 @@ Campos opcionales más usados:
   }
 }
 ```
+
+### Diagrama de flujo / arquitectura (`diagram`)
+
+El sistema calcula la disposición: capas en la dirección del flujo (`direction`: `"TB"` arriba→abajo, `"LR"` izquierda→derecha), conexiones de retorno por un carril exterior y grupos enmarcados. Tú declaras solo nodos, conexiones y grupos.
+
+```json
+{
+  "type": "chart-request",
+  "metadata": {"presentation": {"caption": {"label": "Figura", "number": "auto", "title": "Arquitectura del sistema"}}},
+  "spec": {
+    "chart_type": "diagram",
+    "direction": "TB",
+    "groups": [{"id": "fe", "label": "Frontend"}, {"id": "be", "label": "Backend"}],
+    "nodes": [
+      {"id": "user", "label": "Usuario", "shape": "ellipse"},
+      {"id": "ui", "label": "Interfaz web", "group": "fe"},
+      {"id": "api", "label": "API REST", "group": "be"},
+      {"id": "db", "label": "Base de datos", "shape": "cylinder"},
+      {"id": "valid", "label": "¿Datos válidos?", "shape": "diamond", "group": "be"}
+    ],
+    "edges": [
+      {"from": "user", "to": "ui", "label": "usa"},
+      {"from": "ui", "to": "api", "label": "HTTP"},
+      {"from": "api", "to": "valid"},
+      {"from": "valid", "to": "db", "label": "sí"},
+      {"from": "valid", "to": "ui", "label": "no: error", "style": "dashed"}
+    ]
+  }
+}
+```
+
+- `shape`: `box` (por defecto: proceso, módulo, componente), `round` (inicio/fin, servicio externo), `diamond` (decisión), `ellipse` (actor, evento), `cylinder` (base de datos, almacenamiento), `note` (archivo, documento).
+- `style: "dashed"` para dependencias opcionales, respuestas o flujos asíncronos; `arrow: false` para una asociación sin dirección.
+- Máximo 80 nodos: si el sistema es más grande, haz un diagrama general y otros por módulo. Rótulos cortos (2–5 palabras); el detalle va en el texto.
+
+### Diagrama de secuencia (`sequence`)
+
+```json
+{
+  "type": "chart-request",
+  "spec": {
+    "chart_type": "sequence",
+    "numbered": true,
+    "participants": [{"id": "u", "label": "Usuario", "shape": "actor"}, {"id": "app", "label": "App"}, {"id": "api", "label": "API"}, {"id": "db", "label": "BD"}],
+    "messages": [
+      {"from": "u", "to": "app", "label": "Inicia sesión"},
+      {"from": "app", "to": "api", "label": "POST /login"},
+      {"from": "api", "to": "db", "label": "Buscar usuario"},
+      {"from": "db", "to": "api", "label": "Registro", "style": "dashed"},
+      {"from": "api", "to": "api", "label": "Verificar contraseña"},
+      {"from": "api", "to": "app", "label": "Token JWT", "style": "dashed"}
+    ]
+  }
+}
+```
+
+Las respuestas van con `style: "dashed"`; un mensaje de un participante a sí mismo representa un paso interno. Máximo 12 participantes y 80 mensajes.
+
+**Diagramas de código:** cuando el diagrama describe un proyecto adjunto, cada nodo, conexión y mensaje debe corresponder a algo que leíste (módulos, rutas, llamadas, tablas); no completes con componentes típicos que el proyecto no tiene.
 
 ### Cuándo usar cada tipo
 

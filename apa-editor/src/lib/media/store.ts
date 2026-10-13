@@ -6,6 +6,7 @@ import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { mediaAttachments, mediaJobs } from '@/lib/db/schema';
 import type { DocumentAttachmentImage, MediaAttachment, MediaKind, MediaJob } from './types';
 import type { DocxImage } from './docxMarkdown';
+import { MAX_PROJECT_ZIP_BYTES } from './projectFilter';
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_GENERATED_BYTES = 100 * 1024 * 1024;
@@ -17,7 +18,11 @@ export const MEDIA_MIME_TYPES: Record<string, MediaKind> = {
     'text/plain': 'text', 'text/markdown': 'text', 'text/csv': 'text',
     'audio/wav': 'audio', 'audio/x-wav': 'audio', 'audio/mpeg': 'audio', 'audio/mp4': 'audio', 'audio/ogg': 'audio', 'audio/webm': 'audio', 'audio/flac': 'audio',
     'video/mp4': 'video', 'video/webm': 'video',
+    // A ZIP is a code project (a folder upload is zipped in the browser).
+    'application/zip': 'project',
 };
+/** Other names browsers give the same format. */
+const MIME_ALIASES: Record<string, string> = { 'application/x-zip-compressed': 'application/zip', 'application/x-zip': 'application/zip' };
 export class MediaError extends Error {
     constructor(message: string, public status = 400) { super(message); }
 }
@@ -48,7 +53,7 @@ function assertSignature(bytes: Buffer, mime: string) {
         : mime === 'image/gif' ? /^GIF8[79]a/.test(prefix.toString('ascii'))
         : mime === 'image/webp' ? prefix.toString('ascii', 0, 4) === 'RIFF' && prefix.toString('ascii', 8, 12) === 'WEBP'
         : mime === 'application/pdf' ? prefix.toString('ascii', 0, 5) === '%PDF-'
-        : mime.includes('wordprocessingml') ? prefix.toString('ascii', 0, 2) === 'PK'
+        : mime.includes('wordprocessingml') || mime === 'application/zip' ? prefix.toString('ascii', 0, 2) === 'PK'
         : mime.includes('wav') ? prefix.toString('ascii', 0, 4) === 'RIFF' && prefix.toString('ascii', 8, 12) === 'WAVE'
         : mime.endsWith('/mp4') ? prefix.toString('ascii', 4, 8) === 'ftyp'
         : mime.endsWith('/webm') ? prefix.subarray(0, 4).equals(Buffer.from([26,69,223,163]))
@@ -156,15 +161,21 @@ async function saveDocumentImage(image: DocxImage, documentName: string, images:
 }
 export async function saveMedia(bytes: Buffer, name: string, mimeType: string, generated = false): Promise<MediaAttachment> {
     mimeType = mimeType.split(';')[0].toLowerCase();
+    mimeType = MIME_ALIASES[mimeType] ?? mimeType;
     const kind = MEDIA_MIME_TYPES[mimeType];
     if (!kind) throw new MediaError('Formato de archivo no compatible.', 415);
-    if (!bytes.length || bytes.length > (generated ? MAX_GENERATED_BYTES : MAX_UPLOAD_BYTES)) throw new MediaError('El archivo excede el límite permitido o está vacío.', 413);
+    if (!bytes.length || bytes.length > (generated ? MAX_GENERATED_BYTES : kind === 'project' ? MAX_PROJECT_ZIP_BYTES : MAX_UPLOAD_BYTES)) throw new MediaError('El archivo excede el límite permitido o está vacío.', 413);
     assertSignature(bytes, mimeType);
     const id = createHash('sha256').update(mimeType).update(bytes).digest('hex');
     const attachment: MediaAttachment = { id, name: path.basename(name).slice(0, 200), mimeType, kind, size: bytes.length, durationSeconds: audioDuration(bytes, mimeType) };
     if (kind === 'text') {
         try { attachment.extractedText = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
         catch { throw new MediaError('El archivo de texto debe estar codificado en UTF-8.'); }
+    }
+    if (kind === 'project') {
+        // Loaded here like the DOCX reader: most importers of this module never see a ZIP.
+        const { indexProjectArchive } = await import('./projectArchive');
+        attachment.project = await indexProjectArchive(bytes, attachment.name);
     }
     if (kind === 'document') {
         // Markdown keeps headings, lists, tables and equations (as LaTeX); raw text is the fallback.

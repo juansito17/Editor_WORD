@@ -13,6 +13,8 @@ function runPython(specJson: string): Promise<string> {
         const proc = spawn('python', [PYTHON_SCRIPT], {
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
+            // Error messages carry accents; on Windows Python would write them in the ANSI code page.
+            env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
         });
 
         let stdout = '';
@@ -73,8 +75,9 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'JSON inválido en el cuerpo de la solicitud' }, { status: 400 });
     }
 
-    // dual_axis usa {left, right}, forest_plot usa {data:{studies,...}}, subplots usa {panels}
-    const datalessTypes = ['dual_axis', 'forest_plot', 'subplots'];
+    // dual_axis usa {left, right}, forest_plot usa {data:{studies,...}}, subplots usa {panels},
+    // diagram usa {nodes, edges} y sequence usa {participants, messages}
+    const datalessTypes = ['dual_axis', 'forest_plot', 'subplots', 'diagram', 'sequence'];
     if (!spec.chart_type || (!spec.data && !datalessTypes.includes(spec.chart_type as string))) {
         return NextResponse.json(
             { error: 'Los campos "chart_type" y "data" son requeridos' },

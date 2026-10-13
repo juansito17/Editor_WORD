@@ -1,4 +1,4 @@
-export type MediaKind = 'image' | 'pdf' | 'document' | 'text' | 'audio' | 'video';
+export type MediaKind = 'image' | 'pdf' | 'document' | 'text' | 'audio' | 'video' | 'project';
 /** Persist only references in conversations; data is populated on the server. */
 export interface MediaAttachment {
     id: string;
@@ -11,6 +11,27 @@ export interface MediaAttachment {
     durationSeconds?: number;
     /** Images extracted from a DOCX, in document order; each is its own stored image attachment. */
     images?: DocumentAttachmentImage[];
+    /** Index of a code project uploaded as a ZIP (folder upload); the files stay inside the ZIP. */
+    project?: ProjectManifest;
+    /** Number of files of a project, the part of its index the browser keeps. */
+    projectFiles?: number;
+}
+export interface ProjectFileEntry {
+    /** Relative to the project root, with forward slashes. */
+    path: string;
+    size: number;
+    kind: 'text' | 'image' | 'binary';
+    lines?: number;
+    /** 1-based number of an image, used in the __PROJECT_IMAGE_…__ token. */
+    image?: number;
+    mimeType?: string;
+}
+export interface ProjectManifest {
+    /** Name of the uploaded folder. */
+    root: string;
+    files: ProjectFileEntry[];
+    /** Entries left out on the server (dependencies, build output, secrets, oversized files). */
+    omitted: number;
 }
 export interface DocumentAttachmentImage {
     /** 1-based number used in the Markdown ("[Imagen N]") and in the __DOC_IMAGE_…__ token. */

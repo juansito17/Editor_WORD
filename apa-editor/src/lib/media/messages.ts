@@ -2,6 +2,7 @@ import type { LLMMessage } from '@/lib/llm/types';
 import { getModelCapabilities } from '@/lib/llm/capabilities';
 import type { MediaAttachment } from './types';
 import { readMedia, MediaError } from './store';
+import { projectAttachmentNote } from './projectOverview';
 
 export { messageImages, attachLegacyImages } from './messageImages';
 /** Token a Figure/HeaderImage src uses to place an image extracted from a DOCX attachment. */
@@ -23,7 +24,8 @@ export async function prepareMediaMessages(messages: LLMMessage[], provider: str
         const attachments = await Promise.all((message.attachments ?? []).map(async reference => {
             if (reference.id) {
                 const { attachment, bytes } = await readMedia(reference.id);
-                return { ...attachment, data: bytes.toString('base64') };
+                // A project is read file by file with tools; its ZIP never goes to the model.
+                return attachment.kind === 'project' ? attachment : { ...attachment, data: bytes.toString('base64') };
             }
             if (reference.kind !== 'image' || !reference.data) throw new MediaError('Adjunto sin referencia persistente.');
             if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(reference.mimeType) || !/^[A-Za-z0-9+/]+={0,2}$/.test(reference.data) || reference.data.length > 14 * 1024 * 1024) throw new MediaError('Imagen no válida.', 415);
@@ -32,7 +34,9 @@ export async function prepareMediaMessages(messages: LLMMessage[], provider: str
         let content = message.content;
         const native: MediaAttachment[] = [];
         for (const attachment of attachments) {
-            if (attachment.kind === 'document' || attachment.kind === 'text') {
+            if (attachment.kind === 'project') {
+                content += projectAttachmentNote(attachment);
+            } else if (attachment.kind === 'document' || attachment.kind === 'text') {
                 // Explicit sections retain coverage and are addressable by the model.
                 const text = attachment.extractedText ?? '';
                 const segments = text.match(/[\s\S]{1,12000}/g) ?? [];
