@@ -7,6 +7,8 @@ const PYTHON_TIMEOUT_MS = 30_000;
 const PYTHON_SCRIPT = path.join(process.cwd(), 'src', 'lib', 'chart_generator.py');
 const MAX_CHART_REQUEST_BYTES = 2 * 1024 * 1024;
 const MAX_CHART_OUTPUT_BYTES = 15 * 1024 * 1024;
+/** chart_type de diagram_renderer.py: no llevan "data". */
+const DIAGRAM_CHART_TYPES = ['diagram', 'flowchart', 'state', 'class', 'er', 'sequence', 'usecase', 'tree', 'mindmap', 'timeline', 'gantt'];
 
 function runPython(specJson: string): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -75,9 +77,9 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: 'JSON inválido en el cuerpo de la solicitud' }, { status: 400 });
     }
 
-    // dual_axis usa {left, right}, forest_plot usa {data:{studies,...}}, subplots usa {panels},
-    // diagram usa {nodes, edges} y sequence usa {participants, messages}
-    const datalessTypes = ['dual_axis', 'forest_plot', 'subplots', 'diagram', 'sequence'];
+    // dual_axis usa {left, right}, forest_plot usa {data:{studies,...}}, subplots usa {panels};
+    // los diagramas traen su propia estructura (nodes, classes, entities, tasks…).
+    const datalessTypes = ['dual_axis', 'forest_plot', 'subplots', ...DIAGRAM_CHART_TYPES];
     if (!spec.chart_type || (!spec.data && !datalessTypes.includes(spec.chart_type as string))) {
         return NextResponse.json(
             { error: 'Los campos "chart_type" y "data" son requeridos' },

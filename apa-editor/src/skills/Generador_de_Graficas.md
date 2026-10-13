@@ -1,7 +1,7 @@
 ---
 name: Generador_de_Graficas
 role: chart_generator
-description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área, violin, lollipop, bubble, dual_axis, forest_plot, subplots con múltiples paneles) o un diagrama de funcionamiento (flujo, arquitectura, componentes, estados, secuencia). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
+description: Activar SOLO cuando el usuario pida crear o generar una gráfica o visualización a partir de datos numéricos (barras, líneas, dispersión, pastel, histograma, boxplot, heatmap, área, violin, lollipop, bubble, dual_axis, forest_plot, subplots con múltiples paneles) o un diagrama (flujo, arquitectura, componentes, secuencia, clases UML, entidad-relación, estados, casos de uso, árbol o estructura, mapa mental, línea de tiempo, Gantt). NO activar si el usuario quiere insertar una imagen, logo, foto o archivo que ya adjuntó al chat — en ese caso el Editor Principal usa un bloque Figure con __ATTACHED_IMAGE_N__.
 maxLoops: 1
 planner_hints: "Usar SOLO para gráficas generadas desde datos (chart-request). NO usar si el usuario adjunta una imagen existente. No usar si ya existe una gráfica en el documento y el usuario quiere editarla — en ese caso usa edit_chart."
 ---
@@ -45,8 +45,7 @@ Activa este skill cuando el usuario:
 | `dual_axis` | Combinar dos tipos con escalas Y distintas (ej: barras + línea) | ver campos `left` y `right` |
 | `forest_plot` | Meta-análisis: estimados de efecto con intervalos de confianza | `{"studies":[...],"effect":[...],"ci_lower":[...],"ci_upper":[...]}` |
 | `subplots` | Múltiples gráficas en una sola figura (ej: 4 líneas en un panel 2×2) | campo `panels` con array de specs |
-| `diagram` | Diagrama de flujo, arquitectura, componentes, estados o dependencias | campos `nodes`, `edges` y opcionalmente `groups` (sin `data`) |
-| `sequence` | Diagrama de secuencia: mensajes entre participantes en orden | campos `participants` y `messages` (sin `data`) |
+| diagramas | Flujo, arquitectura, secuencia, clases, ER, estados, casos de uso, árbol, mapa mental, línea de tiempo, Gantt | ver la sección **Diagramas** |
 
 ## Schema del bloque chart-request
 
@@ -201,9 +200,30 @@ Campos opcionales más usados:
 }
 ```
 
-### Diagrama de flujo / arquitectura (`diagram`)
+## Diagramas
 
-El sistema calcula la disposición: capas en la dirección del flujo (`direction`: `"TB"` arriba→abajo, `"LR"` izquierda→derecha), conexiones de retorno por un carril exterior y grupos enmarcados. Tú declaras solo nodos, conexiones y grupos.
+Los diagramas también son `chart-request` (sin `data`). Tú declaras los elementos y sus relaciones; el sistema calcula la disposición, enruta los conectores sin cruzar nodos, mide el texto y aplica el estilo del formato activo (color sobrio con sombra suave en SRS/plain; blanco, gris y negro en APA/IEEE). No declares coordenadas ni tamaños.
+
+| chart_type | Para mostrar | Campos |
+|---|---|---|
+| `flowchart` / `diagram` | Flujo de un proceso, arquitectura, componentes, despliegue, dependencias | `nodes`, `edges`, `groups`, `direction` |
+| `sequence` | Interacción entre participantes en el tiempo (peticiones, llamadas) | `participants`, `messages`, `fragments`, `notes`, `numbered` |
+| `class` | Diagrama de clases UML | `classes`, `relations` |
+| `er` | Modelo de datos entidad-relación (tablas, claves, cardinalidad) | `entities`, `relationships` |
+| `state` | Máquina de estados (ciclo de vida de una entidad) | `states`, `transitions` |
+| `usecase` | Casos de uso UML: actores y funcionalidades del sistema | `system`, `actors`, `usecases`, `links` |
+| `tree` | Jerarquía: organigrama, estructura de carpetas o módulos | `root` (anidado) o `nodes` con `parent`; `direction` TB/LR |
+| `mindmap` | Mapa mental de un tema y sus subtemas | `root` |
+| `timeline` | Hitos o historial de versiones | `events` |
+| `gantt` | Cronograma de tareas | `tasks`, `today` |
+
+Reglas comunes:
+- Rótulos cortos (2–6 palabras); el detalle va en el texto del documento.
+- Prefiere varios diagramas pequeños (general + uno por flujo o módulo) a uno enorme. Límites: 80 nodos, 60 clases, 50 entidades, 12 participantes, 120 nodos de árbol.
+- `colors` (array de colores) cambia la paleta; `shadow: false` quita las sombras.
+- Si el diagrama describe código o un documento, cada elemento debe corresponder a algo que leíste: no completes con componentes típicos que no existen.
+
+### Flujo, arquitectura y componentes (`flowchart` / `diagram`)
 
 ```json
 {
@@ -212,53 +232,141 @@ El sistema calcula la disposición: capas en la dirección del flujo (`direction
   "spec": {
     "chart_type": "diagram",
     "direction": "TB",
-    "groups": [{"id": "fe", "label": "Frontend"}, {"id": "be", "label": "Backend"}],
+    "groups": [{"id": "fe", "label": "Cliente"}, {"id": "be", "label": "Backend"}, {"id": "data", "label": "Datos"}],
     "nodes": [
-      {"id": "user", "label": "Usuario", "shape": "ellipse"},
-      {"id": "ui", "label": "Interfaz web", "group": "fe"},
-      {"id": "api", "label": "API REST", "group": "be"},
-      {"id": "db", "label": "Base de datos", "shape": "cylinder"},
-      {"id": "valid", "label": "¿Datos válidos?", "shape": "diamond", "group": "be"}
+      {"id": "user", "label": "Usuario", "shape": "actor"},
+      {"id": "web", "label": "Aplicación web", "detail": "Next.js", "shape": "component", "group": "fe"},
+      {"id": "api", "label": "API REST", "detail": "Express", "shape": "component", "group": "be"},
+      {"id": "queue", "label": "Cola de eventos", "shape": "queue", "group": "be"},
+      {"id": "db", "label": "PostgreSQL", "shape": "cylinder", "group": "data"},
+      {"id": "pay", "label": "Pasarela de pagos", "shape": "cloud"}
     ],
     "edges": [
-      {"from": "user", "to": "ui", "label": "usa"},
-      {"from": "ui", "to": "api", "label": "HTTP"},
-      {"from": "api", "to": "valid"},
-      {"from": "valid", "to": "db", "label": "sí"},
-      {"from": "valid", "to": "ui", "label": "no: error", "style": "dashed"}
+      {"from": "user", "to": "web", "label": "HTTPS"},
+      {"from": "web", "to": "api", "label": "JSON"},
+      {"from": "api", "to": "db"},
+      {"from": "api", "to": "queue", "label": "publica", "style": "dashed"},
+      {"from": "api", "to": "pay"}
     ]
   }
 }
 ```
 
-- `shape`: `box` (por defecto: proceso, módulo, componente), `round` (inicio/fin, servicio externo), `diamond` (decisión), `ellipse` (actor, evento), `cylinder` (base de datos, almacenamiento), `note` (archivo, documento).
-- `style: "dashed"` para dependencias opcionales, respuestas o flujos asíncronos; `arrow: false` para una asociación sin dirección.
-- Máximo 80 nodos: si el sistema es más grande, haz un diagrama general y otros por módulo. Rótulos cortos (2–5 palabras); el detalle va en el texto.
+- `shape`: `box` (proceso, módulo), `rounded`, `round` (inicio/fin), `diamond` (decisión), `parallelogram` (entrada/salida), `document`, `cylinder` (base de datos), `queue` (cola de mensajes), `subroutine` (subproceso), `hexagon` (preparación), `note`, `ellipse`, `circle`, `cloud` (servicio externo, Internet), `component` (componente UML), `node` (servidor o dispositivo), `package`, `actor`, `external` (borde punteado), `start` y `end` (círculos de inicio y fin, sin texto).
+- `detail`: segunda línea más pequeña bajo el nombre (tecnología, versión, responsabilidad).
+- `edges[].style`: `solid`, `dashed` (asíncrono, opcional, respuesta) o `dotted`; `arrow`: `none`, `both` o `start`; `head: "open"` para punta abierta.
+- `groups`: capas, módulos o zonas de red; cada grupo se enmarca y se colorea.
+- `direction`: `TB` (arriba-abajo, por defecto) o `LR` (izquierda-derecha, mejor para flujos largos y lineales).
 
-### Diagrama de secuencia (`sequence`)
+### Secuencia (`sequence`)
 
 ```json
-{
-  "type": "chart-request",
-  "spec": {
-    "chart_type": "sequence",
-    "numbered": true,
-    "participants": [{"id": "u", "label": "Usuario", "shape": "actor"}, {"id": "app", "label": "App"}, {"id": "api", "label": "API"}, {"id": "db", "label": "BD"}],
-    "messages": [
-      {"from": "u", "to": "app", "label": "Inicia sesión"},
-      {"from": "app", "to": "api", "label": "POST /login"},
-      {"from": "api", "to": "db", "label": "Buscar usuario"},
-      {"from": "db", "to": "api", "label": "Registro", "style": "dashed"},
-      {"from": "api", "to": "api", "label": "Verificar contraseña"},
-      {"from": "api", "to": "app", "label": "Token JWT", "style": "dashed"}
-    ]
-  }
-}
+{"chart_type": "sequence", "numbered": true,
+ "participants": [{"id": "u", "label": "Usuario", "shape": "actor"}, {"id": "app", "label": "App"}, {"id": "api", "label": "API"}, {"id": "db", "label": "BD", "shape": "database"}],
+ "messages": [
+   {"from": "u", "to": "app", "label": "Inicia sesión"},
+   {"from": "app", "to": "api", "label": "POST /login"},
+   {"from": "api", "to": "db", "label": "Buscar usuario"},
+   {"from": "db", "to": "api", "label": "Registro", "style": "dashed"},
+   {"from": "api", "to": "api", "label": "Verificar contraseña"},
+   {"from": "api", "to": "app", "label": "200 + token", "style": "dashed"},
+   {"from": "api", "to": "app", "label": "401", "style": "dashed"}
+ ],
+ "fragments": [{"type": "alt", "label": "credenciales válidas", "start": 6, "end": 7, "else": [{"at": 7, "label": "inválidas"}]}],
+ "notes": [{"text": "El token expira en 1 hora", "right_of": "api", "after": 6}]}
 ```
 
-Las respuestas van con `style: "dashed"`; un mensaje de un participante a sí mismo representa un paso interno. Máximo 12 participantes y 80 mensajes.
+- `style`: `solid` (llamada), `dashed` (respuesta) o `async`. Con respuestas punteadas se dibujan barras de activación automáticamente (`activations: false` las quita).
+- `fragments`: `alt`, `loop`, `opt`, `par`, `critical`, `break`, `ref`; `start`/`end` son números de mensaje (desde 1). `else` separa ramas de un `alt`.
+- `notes`: `over` (uno o varios participantes), `right_of` o `left_of`; `after` = número del mensaje tras el que va (0 = al inicio).
 
-**Diagramas de código:** cuando el diagrama describe un proyecto adjunto, cada nodo, conexión y mensaje debe corresponder a algo que leíste (módulos, rutas, llamadas, tablas); no completes con componentes típicos que el proyecto no tiene.
+### Clases UML (`class`)
+
+```json
+{"chart_type": "class",
+ "classes": [
+   {"id": "ent", "name": "Entidad", "stereotype": "abstract", "attributes": ["# id: string"], "methods": ["+ validar(): boolean"]},
+   {"id": "ped", "name": "Pedido", "attributes": ["- total: number"], "methods": ["+ confirmar(): void"]},
+   {"id": "lin", "name": "LineaPedido", "attributes": ["- cantidad: number"]},
+   {"id": "repo", "name": "Repositorio<T>", "stereotype": "interface", "methods": ["+ guardar(item: T): void"]},
+   {"id": "rp", "name": "RepositorioPedidos"}
+ ],
+ "relations": [
+   {"from": "ped", "to": "ent", "type": "inheritance"},
+   {"from": "rp", "to": "repo", "type": "implementation"},
+   {"from": "ped", "to": "lin", "type": "composition", "from_multiplicity": "1", "to_multiplicity": "1..*"},
+   {"from": "rp", "to": "ped", "type": "dependency"}
+ ]}
+```
+
+- `type`: `inheritance` y `implementation` (from = hija/implementación, to = padre/interfaz), `composition` y `aggregation` (from = el todo), `association` (`directed: true` para navegabilidad), `dependency`.
+- `stereotype`: `interface`, `abstract` (nombre en cursiva), `enum` o cualquier texto.
+
+### Entidad-relación (`er`)
+
+```json
+{"chart_type": "er",
+ "entities": [
+   {"id": "u", "name": "usuarios", "attributes": ["id uuid PK", "email varchar(255) UK", "nombre varchar(120)"]},
+   {"id": "p", "name": "pedidos", "attributes": ["id uuid PK", "usuario_id uuid FK", "total numeric(10,2)"]}
+ ],
+ "relationships": [{"from": "u", "to": "p", "cardinality": "1:0..N", "label": "realiza"}]}
+```
+
+- Atributos como texto `"nombre tipo [PK|FK|UK]"` o como objeto `{"name", "type", "key"}`.
+- `cardinality` `"origen:destino"` con `1`, `0..1`, `N`/`M`/`*`, `1..N`, `0..N` (notación pata de gallo).
+
+### Estados (`state`)
+
+```json
+{"chart_type": "state", "direction": "LR",
+ "states": [{"id": "i", "type": "initial"}, {"id": "b", "label": "Borrador", "actions": ["entry / crear registro"]},
+            {"id": "r", "label": "En revisión"}, {"id": "c", "type": "choice"}, {"id": "p", "label": "Publicado"}, {"id": "f", "type": "final"}],
+ "transitions": [{"from": "i", "to": "b"}, {"from": "b", "to": "r", "label": "enviar"}, {"from": "r", "to": "c"},
+                 {"from": "c", "to": "p", "label": "[aprobado]"}, {"from": "c", "to": "b", "label": "[rechazado]"}, {"from": "p", "to": "f"}]}
+```
+
+### Casos de uso (`usecase`)
+
+```json
+{"chart_type": "usecase", "system": "Tienda en línea",
+ "actors": [{"id": "c", "label": "Cliente"}, {"id": "a", "label": "Administrador", "side": "right"}],
+ "usecases": [{"id": "u1", "label": "Realizar pedido"}, {"id": "u2", "label": "Pagar pedido"}, {"id": "u3", "label": "Gestionar catálogo"}],
+ "links": [{"from": "c", "to": "u1"}, {"from": "u1", "to": "u2", "type": "include"}, {"from": "a", "to": "u3"}]}
+```
+
+`type`: `association` (actor–caso), `include`, `extend`, `generalization`. Los actores secundarios o sistemas externos van con `side: "right"`.
+
+### Árbol y mapa mental (`tree`, `mindmap`)
+
+```json
+{"chart_type": "tree", "direction": "LR",
+ "root": {"label": "mi-proyecto", "detail": "Next.js", "children": [
+   {"label": "src/app", "detail": "Interfaz y rutas", "children": [{"label": "api/"}, {"label": "components/"}]},
+   {"label": "src/lib", "detail": "Lógica de negocio"},
+   {"label": "tests", "detail": "Vitest"}]}}
+```
+
+`tree` con `direction: "TB"` es un organigrama; con `"LR"` es una jerarquía horizontal (ideal para estructuras de carpetas). `mindmap` usa el mismo `root` y reparte las ramas a ambos lados.
+
+### Línea de tiempo y Gantt (`timeline`, `gantt`)
+
+```json
+{"chart_type": "timeline", "events": [{"date": "Ene 2026", "label": "Inicio", "description": "Requisitos"}, {"date": "Mar 2026", "label": "Versión 1.0"}]}
+```
+
+```json
+{"chart_type": "gantt", "today": "2026-03-02",
+ "tasks": [
+   {"id": "a", "label": "Requisitos", "start": "2026-01-05", "duration": "2w", "section": "Análisis", "progress": 100},
+   {"id": "b", "label": "Diseño", "after": "a", "duration": "10d", "section": "Diseño", "progress": 40},
+   {"label": "Entrega", "start": "2026-03-20", "milestone": true, "section": "Diseño"}
+ ]}
+```
+
+Fechas `AAAA-MM-DD`; `duration` en días (`10`, `"10d"`), semanas (`"2w"`) o meses (`"1m"`); `after` encadena con el `id` de una tarea anterior.
+
+## Gráficas de datos: guía
 
 ### Cuándo usar cada tipo
 

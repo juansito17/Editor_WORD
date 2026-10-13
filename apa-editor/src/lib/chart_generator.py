@@ -14,7 +14,8 @@ a lo que pida el usuario.
 Tipos soportados: bar, horizontal_bar, grouped_bar, stacked_bar, line, step,
 scatter, pie, histogram, boxplot, heatmap, area, stacked_area,
 violin, lollipop, bubble, dual_axis, forest_plot, subplots, y los diagramas
-diagram y sequence (ver diagram_renderer.py)
+diagram, flowchart, state, class, er, sequence, usecase, tree, mindmap, timeline
+y gantt (ver diagram_renderer.py y diagram_special.py)
 """
 import sys
 import json

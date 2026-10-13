@@ -37,7 +37,21 @@ Usa los bloques del editor: títulos por sección, párrafos, listas y `Table` p
 
 ## 3. Diagramas
 
-- Genera los diagramas con `chart-request` (`chart_type: "diagram"` o `"sequence"`, ver Generador_de_Graficas). Cada nodo y mensaje sale de lo que leíste: nombres reales de módulos, rutas, servicios y tablas.
+Genera los diagramas con `chart-request` (ver Generador_de_Graficas, sección **Diagramas**). Elige según lo que encontraste en el código:
+
+| Si encontraste… | Diagrama |
+|---|---|
+| Capas, servicios, frontend/backend, BD, servicios externos | `diagram` con `groups` por capa y `shape` (component, cylinder, queue, cloud, actor) |
+| Un flujo de negocio o un algoritmo con decisiones | `flowchart` |
+| Una petición que recorre varios módulos (login, checkout, API) | `sequence`, con los nombres reales de rutas y funciones |
+| Clases, interfaces, herencia (POO) | `class` con atributos y métodos reales |
+| Modelos/tablas (ORM, migraciones, SQL, esquemas) | `er` con columnas, claves y cardinalidades reales |
+| Estados de una entidad (pedido, ticket, documento) | `state` |
+| Roles de usuario y funcionalidades | `usecase` |
+| Estructura de carpetas o módulos | `tree` con `direction: "LR"` |
+| Historial de versiones o roadmap | `timeline`; planificación con fechas → `gantt` |
+
+- Cada nodo, clase, tabla y mensaje sale de lo que leíste: nombres reales de módulos, rutas, servicios y tablas.
 - Prefiere varios diagramas pequeños y legibles (general + uno por flujo importante) a uno enorme.
 - Pon leyenda en `metadata.presentation.caption` según el formato activo y explica el diagrama en el texto.
 

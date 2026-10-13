@@ -1,550 +1,492 @@
 """
 diagram_renderer.py
-Diagramas de funcionamiento para chart_generator.py, dibujados con matplotlib.
+Diagramas de funcionamiento para chart_generator.py.
 
-- diagram:  grafo dirigido (flujo, arquitectura, componentes, estados). Capas por
-            camino más largo, orden dentro de cada capa por baricentro y grupos
-            opcionales dibujados como un marco alrededor de sus nodos.
-- sequence: diagrama de secuencia (participantes con línea de vida y mensajes).
+Grafos con disposición automática por capas (diagram_layout.LayeredGraph):
+- diagram / flowchart: flujo, arquitectura, componentes, despliegue (formas UML y de flujo).
+- state: máquina de estados (inicial, final, decisión, acciones por estado).
+- class: diagrama de clases UML (herencia, implementación, composición, agregación…).
+- er: entidad-relación con notación pata de gallo.
 
-Las cadenas visibles salen solo del spec. Las medidas se calculan en pulgadas, así
-que la figura crece con el contenido y el texto conserva el tamaño del estilo.
+Los de disposición propia están en diagram_special.py (sequence, usecase, tree,
+mindmap, timeline, gantt). Las cadenas visibles salen solo del spec.
 """
-import textwrap
+from matplotlib.patches import FancyBboxPatch
 
-import matplotlib.pyplot as plt
-from matplotlib.patches import Ellipse, FancyArrowPatch, FancyBboxPatch, Polygon, Rectangle
+from diagram_layout import (LayeredGraph, as_direction, as_list, as_text, canonical_shape, draw_connector, draw_label, draw_shape,
+                            make_canvas, text)
+from diagram_special import SPECIAL_RENDERERS
+from diagram_theme import Metrics, Theme
 
 MAX_NODES = 80
 MAX_EDGES = 160
-MAX_PARTICIPANTS = 12
-MAX_MESSAGES = 80
-MAX_FIGURE_INCHES = 22.0
-SHAPES = ('box', 'round', 'diamond', 'ellipse', 'cylinder', 'note')
-FILL_COLORS = ['#e3f2fd', '#fde7e7', '#e8f5e9', '#fff3e0', '#f3e5f5', '#e0f7fa']
+LINE_STYLES = ('solid', 'dashed', 'dotted')
 
 
-def _text(value, field):
-    if value is None:
-        return ''
-    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
-        raise ValueError(f'{field} debe ser texto')
-    return str(value).strip()
+# ---------------------------------------------------------------- parsing ---
 
-
-def _wrap(label, width):
-    lines = []
-    for paragraph in label.split('\n'):
-        lines.extend(textwrap.wrap(paragraph, width=width) or [''])
-    return lines
-
-
-class Metrics:
-    """Medidas de texto aproximadas en pulgadas para el tamaño de fuente del estilo."""
-
-    def __init__(self, font_size):
-        self.font_size = font_size
-        self.char = font_size * 0.56 / 72
-        self.line = font_size * 1.35 / 72
-
-    def box(self, lines, min_width=1.0):
-        longest = max((len(line) for line in lines), default=0)
-        return max(min_width, longest * self.char + 0.32), len(lines) * self.line + 0.24
-
-
-def _palette(style, spec):
-    custom = spec.get('colors')
-    if isinstance(custom, list) and custom and all(isinstance(c, str) for c in custom):
-        return custom
-    return FILL_COLORS if style['palette'] == 'color' else ['white']
-
-
-def _setup_axes(fig, ax, width, height):
-    ax.set_xlim(0, width)
-    ax.set_ylim(0, height)
-    ax.set_aspect('equal')
-    ax.axis('off')
-    fig.patch.set_facecolor('white')
-    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-
-def _figure(width, height, dpi):
-    scale = min(1.0, MAX_FIGURE_INCHES / max(width, height))
-    fig = plt.figure(figsize=(width * scale, height * scale), dpi=dpi, facecolor='white')
-    return fig, fig.add_axes([0, 0, 1, 1])
-
-
-# ---------------------------------------------------------------- diagram ---
-
-def _parse_graph(spec):
-    raw_nodes = spec.get('nodes')
-    if not isinstance(raw_nodes, list) or not raw_nodes:
-        raise ValueError('diagram: "nodes" debe ser un array no vacío de {id, label}')
-    if len(raw_nodes) > MAX_NODES:
-        raise ValueError(f'diagram: máximo {MAX_NODES} nodos; divide el diagrama en varios')
+def parse_groups(spec, chart_type):
     groups = {}
-    for i, raw in enumerate(spec.get('groups') or []):
-        if not isinstance(raw, dict) or not _text(raw.get('id'), 'groups.id'):
-            raise ValueError(f'diagram: el grupo {i + 1} necesita "id"')
-        groups[_text(raw['id'], 'groups.id')] = {'label': _text(raw.get('label'), 'groups.label'), 'order': i}
-    nodes, order = {}, []
-    for i, raw in enumerate(raw_nodes):
+    for i, raw in enumerate(as_list(spec, 'groups', chart_type, required=False)):
+        if not isinstance(raw, dict) or not as_text(raw.get('id'), 'groups.id'):
+            raise ValueError(f'{chart_type}: el grupo {i + 1} necesita "id"')
+        groups[as_text(raw['id'], 'groups.id')] = {'label': as_text(raw.get('label'), 'groups.label'), 'order': i, 'color': raw.get('color')}
+    return groups
+
+
+def unique_id(raw, i, field, seen, chart_type):
+    node_id = as_text(raw.get('id'), f'{field}.id')
+    if not node_id:
+        raise ValueError(f'{chart_type}: el elemento {i + 1} de "{field}" necesita "id"')
+    if node_id in seen:
+        raise ValueError(f'{chart_type}: id repetido "{node_id}"')
+    return node_id
+
+
+def check_endpoints(edges, nodes, chart_type, key):
+    for i, edge in enumerate(edges):
+        for end in (edge['from'], edge['to']):
+            if end not in nodes:
+                raise ValueError(f'{chart_type}: el elemento {i + 1} de "{key}" usa "{end}", que no está definido')
+
+
+# --------------------------------------------------------------- painting ---
+
+def paint_groups(ax, graph, theme, metrics):
+    for group_id, (left, bottom, right, top) in graph.group_frames().items():
+        group = graph.groups[group_id]
+        fill, edge = theme.resolve_color(group.get('color'), group['order'] + 1) if theme.color else ('#ffffff', theme.group_edge)
+        ax.add_patch(FancyBboxPatch((left, bottom), right - left, top - bottom, boxstyle='round,pad=0,rounding_size=0.1',
+                                    facecolor=_soft(fill) if theme.color else fill, edgecolor=edge, linewidth=0.9,
+                                    linestyle=(0, (5, 3)), zorder=1))
+        if group['label']:
+            text(ax, left + 0.12, top - 0.07, group['label'], theme, size=-0.5, bold=True, color=edge if theme.color else theme.text, ha='left', va='top', z=1.5)
+
+
+def _soft(color):
+    from diagram_theme import _blend
+    return _blend(color, 0.55)
+
+
+def paint_edges(ax, graph, theme, metrics):
+    for edge in graph.edges:
+        draw_connector(ax, edge['points'], theme, start=edge.get('start'), end=edge.get('end', 'arrow'), style=edge.get('style', 'solid'))
+        if edge.get('label_lines'):
+            x, y, ha = graph.label_position(edge)
+            draw_label(ax, x, y, edge['label_lines'], theme, metrics, ha=ha)
+        for key, index in (('start_text', 0), ('end_text', -1)):
+            if edge.get(key):
+                _end_note(ax, edge['points'], index, edge[key], theme)
+
+
+def _end_note(ax, points, index, value, theme):
+    """Multiplicidad junto a un extremo del conector."""
+    path = points if index == 0 else points[::-1]
+    tip, other = path[0], path[1]
+    dx, dy = other[0] - tip[0], other[1] - tip[1]
+    length = max((dx ** 2 + dy ** 2) ** 0.5, 1e-9)
+    ux, uy = dx / length, dy / length
+    # Del lado contrario al giro siguiente, para no quedar encima del conector.
+    px, py = -uy, ux
+    if len(path) > 2 and (path[2][0] - other[0]) * px + (path[2][1] - other[1]) * py > 0:
+        px, py = -px, -py
+    along = min(0.2, length / 2)
+    x, y = tip[0] + ux * along + px * 0.11, tip[1] + uy * along + py * 0.11
+    text(ax, x, y, value, theme, size=-1.5, color=theme.muted, z=6)
+
+
+def finish(graph, theme, metrics, dpi, paint_node):
+    fig, ax = make_canvas(graph.bounds(), dpi)
+    paint_groups(ax, graph, theme, metrics)
+    paint_edges(ax, graph, theme, metrics)
+    for node in graph.nodes.values():
+        paint_node(ax, node)
+    return fig
+
+
+# ------------------------------------------------------------ flow graph ---
+
+def _arrow_ends(raw):
+    arrow = raw.get('arrow', True)
+    head = 'open' if raw.get('head') == 'open' else 'arrow'
+    if arrow is False or arrow == 'none':
+        return None, None
+    if arrow == 'both':
+        return head, head
+    if arrow == 'start':
+        return head, None
+    return None, head
+
+
+def size_flow_node(node, metrics, max_text):
+    shape = node['shape']
+    if shape in ('start', 'end'):
+        node['w'] = node['h'] = 0.28 if shape == 'start' else 0.32
+        node['lines'], node['detail_lines'] = [], []
+        return
+    node['lines'] = metrics.wrap(node['label'], max_text, bold=bool(node['detail']))
+    node['detail_lines'] = metrics.wrap(node['detail'], max_text, small=True) if node['detail'] else []
+    tw = max(metrics.block_width(node['lines'], bold=bool(node['detail'])), metrics.block_width(node['detail_lines'], small=True))
+    th = len(node['lines']) * metrics.line + len(node['detail_lines']) * metrics.small_line + (0.04 if node['detail_lines'] else 0)
+    w, h = max(1.0, tw + 0.42), max(0.46, th + 0.3)
+    extra = {'parallelogram': (0.38, 0), 'hexagon': (0.36, 0), 'cylinder': (0, 0.22), 'queue': (0.22, 0), 'document': (0, 0.12),
+             'note': (0.12, 0), 'node': (0.14, 0.12), 'package': (0, 0.16), 'component': (0.26, 0.06), 'subroutine': (0.18, 0)}
+    if shape == 'diamond':
+        w, h = max(1.1, tw * 1.5 + 0.45), max(0.72, th * 1.7 + 0.32)
+    elif shape in ('ellipse', 'cloud'):
+        w, h = tw * (1.28 if shape == 'ellipse' else 1.45) + 0.42, th * (1.4 if shape == 'ellipse' else 1.6) + 0.34
+    elif shape == 'circle':
+        w = h = max(0.6, max(tw, th) * 1.12 + 0.3)
+    elif shape == 'actor':
+        node['figure_h'], node['figure_w'] = 0.55, 0.5
+        w, h = max(0.6, tw + 0.1), 0.55 + 0.08 + th
+    else:
+        dw, dh = extra.get(shape, (0, 0))
+        w, h = w + dw, h + dh
+    node['w'], node['h'] = w, h
+
+
+def paint_flow_node(ax, node, theme, metrics):
+    shape = node['shape']
+    fill, edge = node['colors']
+    if shape == 'start':
+        draw_shape(ax, 'start', node['x'], node['y'], node['w'], node['h'], theme.line, theme.line, theme)
+        return
+    if shape == 'end':
+        draw_shape(ax, 'end', node['x'], node['y'], node['w'], node['h'], 'white', theme.line, theme)
+        return
+    draw_shape(ax, shape, node['x'], node['y'], node['w'], node['h'], fill, edge, theme)
+    x, y = node['x'], node['y']
+    label_h = len(node['lines']) * metrics.line
+    detail_h = len(node['detail_lines']) * metrics.small_line
+    total = label_h + (detail_h + 0.04 if detail_h else 0)
+    if shape == 'actor':
+        y = node['y'] + node['h'] / 2 - node['figure_h'] - 0.08 - total / 2
+    elif shape == 'cylinder':
+        y -= min(0.09, node['h'] * 0.18) / 2
+    elif shape == 'package':
+        y -= min(0.14, node['h'] * 0.25) / 2
+    elif shape == 'node':
+        x -= 0.06
+        y -= 0.06
+    elif shape == 'component':
+        x -= 0.08
+    elif shape == 'document':
+        y += 0.03
+    top = y + total / 2
+    text(ax, x, top - label_h / 2, '\n'.join(node['lines']), theme, bold=bool(node['detail_lines']))
+    if node['detail_lines']:
+        text(ax, x, top - label_h - 0.04 - detail_h / 2, '\n'.join(node['detail_lines']), theme, size=-1, color=theme.muted)
+
+
+def render_flow(spec, style, dpi, chart_type='diagram'):
+    theme = Theme(style, spec)
+    metrics = Metrics(theme)
+    direction = as_direction(spec, chart_type, 'TB')
+    groups = parse_groups(spec, chart_type)
+    max_text = 1.75 if direction == 'TB' else 1.9
+    nodes = {}
+    for i, raw in enumerate(as_list(spec, 'nodes', chart_type, limit=MAX_NODES)):
         if isinstance(raw, str):
             raw = {'id': raw}
         if not isinstance(raw, dict):
-            raise ValueError(f'diagram: el nodo {i + 1} debe ser un objeto {{id, label}}')
-        node_id = _text(raw.get('id'), 'nodes.id')
-        if not node_id:
-            raise ValueError(f'diagram: el nodo {i + 1} necesita "id"')
-        if node_id in nodes:
-            raise ValueError(f'diagram: id de nodo repetido "{node_id}"')
-        shape = raw.get('shape', 'box')
-        if shape not in SHAPES:
-            raise ValueError(f'diagram: shape "{shape}" no soportado. Usa: {", ".join(SHAPES)}')
-        group = _text(raw.get('group'), 'nodes.group') or None
+            raise ValueError(f'{chart_type}: el nodo {i + 1} debe ser un objeto {{id, label}}')
+        node_id = unique_id(raw, i, 'nodes', nodes, chart_type)
+        shape = canonical_shape(raw.get('shape', 'box'))
+        group = as_text(raw.get('group'), 'nodes.group') or None
         if group is not None and group not in groups:
-            groups[group] = {'label': '', 'order': len(groups)}
-        label = _text(raw.get('label'), 'nodes.label') or node_id
-        nodes[node_id] = {'id': node_id, 'label': label, 'shape': shape, 'group': group, 'index': i}
-        order.append(node_id)
-    raw_edges = spec.get('edges') or []
-    if not isinstance(raw_edges, list):
-        raise ValueError('diagram: "edges" debe ser un array de {from, to}')
-    if len(raw_edges) > MAX_EDGES:
-        raise ValueError(f'diagram: máximo {MAX_EDGES} conexiones')
+            groups[group] = {'label': '', 'order': len(groups), 'color': None}
+        label = as_text(raw.get('label'), 'nodes.label')
+        node = {'id': node_id, 'shape': shape, 'group': group, 'index': i, 'label': label if label or shape in ('start', 'end') else node_id,
+                'detail': as_text(raw.get('detail'), 'nodes.detail'), 'group_order': groups[group]['order'] if group else -1}
+        default = groups[group]['order'] + 1 if group is not None and theme.color else 0
+        node['colors'] = theme.resolve_color(raw.get('color'), default)
+        size_flow_node(node, metrics, max_text)
+        nodes[node_id] = node
     edges = []
-    for i, raw in enumerate(raw_edges):
+    for i, raw in enumerate(as_list(spec, 'edges', chart_type, required=False, limit=MAX_EDGES)):
         if not isinstance(raw, dict):
-            raise ValueError(f'diagram: la conexión {i + 1} debe ser un objeto {{from, to}}')
-        source, target = _text(raw.get('from'), 'edges.from'), _text(raw.get('to'), 'edges.to')
-        for end in (source, target):
-            if end not in nodes:
-                raise ValueError(f'diagram: la conexión {i + 1} usa el nodo "{end}", que no está en "nodes"')
-        edges.append({
-            'from': source, 'to': target, 'label': _text(raw.get('label'), 'edges.label'),
-            'dashed': raw.get('style') == 'dashed', 'arrow': raw.get('arrow', True) is not False,
-        })
-    return nodes, order, edges, groups
-
-
-def _layers(order, edges):
-    """Capa de cada nodo por camino más largo, tras invertir las aristas que cierran ciclos."""
-    succ = {n: [] for n in order}
-    for edge in edges:
-        if edge['from'] != edge['to']:
-            succ[edge['from']].append(edge['to'])
-    state, back = {}, set()
-    for root in order:
-        if root in state:
-            continue
-        state[root] = 1
-        stack = [(root, iter(succ[root]))]
-        while stack:
-            node, children = stack[-1]
-            child = next(children, None)
-            if child is None:
-                state[node] = 2
-                stack.pop()
-            elif state.get(child) == 1:
-                back.add((node, child))
-            elif child not in state:
-                state[child] = 1
-                stack.append((child, iter(succ[child])))
-    forward = {n: [] for n in order}
-    indegree = {n: 0 for n in order}
-    for edge in edges:
-        a, b = edge['from'], edge['to']
-        if a == b:
-            continue
-        if (a, b) in back:
-            a, b = b, a
-        forward[a].append(b)
-        indegree[b] += 1
-    rank = {n: 0 for n in order}
-    queue = [n for n in order if indegree[n] == 0]
-    while queue:
-        node = queue.pop(0)
-        for child in forward[node]:
-            rank[child] = max(rank[child], rank[node] + 1)
-            indegree[child] -= 1
-            if indegree[child] == 0:
-                queue.append(child)
-    return rank, back
-
-
-def _order_layers(nodes, order, edges, rank, groups):
-    count = max(rank.values()) + 1
-    layers = [[n for n in order if rank[n] == r] for r in range(count)]
-    neighbours = {n: [] for n in order}
-    for edge in edges:
-        if edge['from'] != edge['to']:
-            neighbours[edge['from']].append(edge['to'])
-            neighbours[edge['to']].append(edge['from'])
-
-    def group_key(node_id):
-        group = nodes[node_id]['group']
-        return groups[group]['order'] if group is not None else -1
-
-    for sweep in range(8):
-        sequence = range(1, count) if sweep % 2 == 0 else range(count - 2, -1, -1)
-        for r in sequence:
-            ref = {n: i for i, n in enumerate(layers[r - 1 if sweep % 2 == 0 else r + 1])}
-            position = {n: i for i, n in enumerate(layers[r])}
-
-            def barycenter(node_id):
-                linked = [ref[m] for m in neighbours[node_id] if m in ref]
-                return sum(linked) / len(linked) if linked else position[node_id]
-            layers[r].sort(key=lambda n: (barycenter(n), nodes[n]['index']))
-    # Los nodos de un mismo grupo quedan juntos dentro de su capa.
-    for layer in layers:
-        first, position = {}, {}
-        for i, n in enumerate(layer):
-            first.setdefault(group_key(n), i)
-            position[n] = i
-        layer.sort(key=lambda n: (first[group_key(n)], position[n]))
-    return layers
-
-
-def _draw_shape(ax, node, colors, line_width):
-    x, y, w, h = node['x'], node['y'], node['w'], node['h']
-    fill = colors[node['color'] % len(colors)]
-    common = {'facecolor': fill, 'edgecolor': 'black', 'linewidth': line_width, 'zorder': 3}
-    shape = node['shape']
-    if shape == 'diamond':
-        patch = Polygon([(x, y + h / 2), (x + w / 2, y), (x, y - h / 2), (x - w / 2, y)], closed=True, **common)
-    elif shape == 'ellipse':
-        patch = Ellipse((x, y), w, h, **common)
-    elif shape == 'round':
-        patch = FancyBboxPatch((x - w / 2, y - h / 2), w, h, boxstyle=f'round,pad=0,rounding_size={h / 2:.3f}', **common)
-    elif shape == 'cylinder':
-        rim = min(0.16, h * 0.25)
-        patch = Rectangle((x - w / 2, y - h / 2 + rim / 2), w, h - rim, **common)
-        ax.add_patch(Ellipse((x, y - h / 2 + rim / 2), w, rim, **common))
-        ax.add_patch(Ellipse((x, y + h / 2 - rim / 2), w, rim, **dict(common, zorder=4)))
-    elif shape == 'note':
-        fold = min(0.14, h * 0.3)
-        patch = Polygon([(x - w / 2, y - h / 2), (x + w / 2, y - h / 2), (x + w / 2, y + h / 2 - fold),
-                         (x + w / 2 - fold, y + h / 2), (x - w / 2, y + h / 2)], closed=True, **common)
-    else:
-        patch = FancyBboxPatch((x - w / 2, y - h / 2), w, h, boxstyle='round,pad=0,rounding_size=0.05', **common)
-    ax.add_patch(patch)
-    return patch
+            raise ValueError(f'{chart_type}: la conexión {i + 1} debe ser un objeto {{from, to}}')
+        style_name = raw.get('style', 'solid')
+        if style_name not in LINE_STYLES:
+            raise ValueError(f'{chart_type}: style "{style_name}" no soportado; usa solid, dashed o dotted')
+        start, end = _arrow_ends(raw)
+        label = as_text(raw.get('label'), 'edges.label')
+        edges.append({'from': as_text(raw.get('from'), 'edges.from'), 'to': as_text(raw.get('to'), 'edges.to'), 'style': style_name,
+                      'start': start, 'end': end, 'label_lines': metrics.wrap(label, 1.5, small=True) if label else []})
+    check_endpoints(edges, nodes, chart_type, 'edges')
+    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='bus')
+    return finish(graph, theme, metrics, dpi, lambda ax, node: paint_flow_node(ax, node, theme, metrics))
 
 
 def render_diagram(spec, style, dpi):
-    nodes, order, edges, groups = _parse_graph(spec)
-    direction = str(spec.get('direction', 'TB')).upper()
-    if direction not in ('TB', 'LR'):
-        raise ValueError('diagram: "direction" debe ser "TB" (arriba-abajo) o "LR" (izquierda-derecha)')
-    metrics = Metrics(style['font_size'])
-    wrap_at = 20 if direction == 'TB' else 24
-    for node in nodes.values():
-        node['lines'] = _wrap(node['label'], wrap_at)
-        node['w'], node['h'] = metrics.box(node['lines'], 0.9 if node['shape'] != 'diamond' else 1.2)
-        if node['shape'] == 'diamond':
-            node['w'], node['h'] = node['w'] * 1.45, node['h'] * 1.6
-        elif node['shape'] == 'ellipse':
-            node['w'], node['h'] = node['w'] * 1.2, node['h'] * 1.25
-    rank, back = _layers(order, edges)
-    layers = _order_layers(nodes, order, edges, rank, groups)
-
-    # Separaciones: más espacio entre capas si las conexiones llevan rótulo.
-    labelled = any(edge['label'] for edge in edges)
-    group_label = metrics.line + 0.04 if any(g['label'] for g in groups.values()) else 0.0
-    within_gap = 0.35 if direction == 'TB' else 0.3
-    across_gap = (0.75 if labelled else 0.5) if direction == 'TB' else (1.25 if labelled else 0.7)
-    group_pad = 0.18 if groups else 0.0
-    if direction == 'TB':
-        across_gap += group_label
-
-    # Coordenadas a lo largo de la capa (along) y entre capas (across); la y crece hacia
-    # abajo, por eso se invierte al final.
-    along_extent = []
-    for layer in layers:
-        sizes = [nodes[n]['w'] if direction == 'TB' else nodes[n]['h'] for n in layer]
-        gaps = sum(within_gap + (2 * group_pad if nodes[a]['group'] != nodes[b]['group'] else 0) for a, b in zip(layer, layer[1:]))
-        along_extent.append(sum(sizes) + gaps)
-    total_along = max(along_extent)
-    across = 0.0
-    for r, layer in enumerate(layers):
-        depth = max(nodes[n]['h'] if direction == 'TB' else nodes[n]['w'] for n in layer)
-        cursor = (total_along - along_extent[r]) / 2
-        for i, n in enumerate(layer):
-            node = nodes[n]
-            node['slot'] = i / (len(layer) - 1) if len(layer) > 1 else None
-            if i and node['group'] != nodes[layer[i - 1]]['group']:
-                cursor += 2 * group_pad
-            size = node['w'] if direction == 'TB' else node['h']
-            node['along'], node['across'] = cursor + size / 2, across + depth / 2
-            cursor += size + within_gap
-        across += depth + across_gap
-    for node in nodes.values():
-        node['x'], node['y'] = (node['along'], -node['across']) if direction == 'TB' else (node['across'], -node['along'])
-
-    def side_point(node, positive, offset=0.0):
-        """Punto medio del lado derecho/izquierdo (TB) o inferior/superior (LR)."""
-        if direction == 'TB':
-            return (node['x'] + (node['w'] / 2 if positive else -node['w'] / 2), node['y'] + offset)
-        return (node['x'] + offset, node['y'] + (-node['h'] / 2 if positive else node['h'] / 2))
-
-    by_rank = {}
-    for node in nodes.values():
-        by_rank.setdefault(rank[node['id']], []).append(node)
-
-    def blocked(node, positive):
-        """Si otro nodo de su capa queda entre el nodo y el carril de ese lado."""
-        others = [n for n in by_rank[rank[node['id']]] if n is not node]
-        if direction == 'TB':
-            return any((n['x'] > node['x']) if positive else (n['x'] < node['x']) for n in others)
-        return any((n['y'] < node['y']) if positive else (n['y'] > node['y']) for n in others)
-
-    def exit_points(node, positive, lane, outgoing):
-        """Tramo del nodo al carril: por su lado si nada lo tapa en su capa; si no, por el
-        hueco entre capas (debajo/derecha al salir, encima/izquierda al llegar)."""
-        layer = by_rank[rank[node['id']]]
-        if direction == 'TB':
-            if not blocked(node, positive):
-                start = side_point(node, positive)
-                return [start, (lane, start[1])]
-            if outgoing:
-                edge_y, gap_y = node['y'] - node['h'] / 2, min(n['y'] - n['h'] / 2 for n in layer) - across_gap * 0.2
-            else:
-                edge_y, gap_y = node['y'] + node['h'] / 2, max(n['y'] + n['h'] / 2 for n in layer) + across_gap * 0.2
-            return [(node['x'], edge_y), (node['x'], gap_y), (lane, gap_y)]
-        if not blocked(node, positive):
-            start = side_point(node, positive)
-            return [start, (start[0], lane)]
-        if outgoing:
-            edge_x, gap_x = node['x'] + node['w'] / 2, max(n['x'] + n['w'] / 2 for n in layer) + across_gap * 0.2
-        else:
-            edge_x, gap_x = node['x'] - node['w'] / 2, min(n['x'] - n['w'] / 2 for n in layer) - across_gap * 0.2
-        return [(edge_x, node['y']), (gap_x, node['y']), (gap_x, lane)]
-
-    # Rutas: directa entre capas vecinas, curva en un par ida/vuelta, y por un carril
-    # exterior para retornos y saltos de capa, que en línea recta cruzarían otros nodos.
-    pairs = {(e['from'], e['to']) for e in edges}
-    lanes = {True: 0, False: 0}
-    routes = []
-    for edge in edges:
-        a, b = nodes[edge['from']], nodes[edge['to']]
-        reverse = (edge['from'], edge['to']) in back
-        span = abs(rank[edge['from']] - rank[edge['to']])
-        if a is b:
-            # Al lado opuesto al de los carriles (izquierda en TB, arriba en LR).
-            loop = 0.3
-            half = a['w'] / 2 if direction == 'TB' else a['h'] / 2
-            inset = half / 2 if a['shape'] == 'diamond' else half * 0.134 if a['shape'] == 'ellipse' else 0.0
-            quarter = a['h'] / 4 if direction == 'TB' else a['w'] / 4
-            if direction == 'TB':
-                p1, p2 = (a['x'] - half + inset, a['y'] + quarter), (a['x'] - half + inset, a['y'] - quarter)
-                out = (-loop - inset, 0)
-            else:
-                p1, p2 = (a['x'] - quarter, a['y'] + half - inset), (a['x'] + quarter, a['y'] + half - inset)
-                out = (0, loop + inset)
-            points = [p1, (p1[0] + out[0], p1[1] + out[1]), (p2[0] + out[0], p2[1] + out[1]), p2]
-            routes.append({'edge': edge, 'kind': 'path', 'points': points, 'label_side': direction == 'TB'})
-        elif span == 1 and (edge['to'], edge['from']) in pairs:
-            routes.append({'edge': edge, 'kind': 'curve', 'rad': 0.25})
-        elif span <= 1 and not reverse:
-            routes.append({'edge': edge, 'kind': 'curve', 'rad': 0.0})
-        else:
-            # El lado con menos nodos en medio; si empatan, el más cercano al origen.
-            slot = a['slot'] if a['slot'] is not None else b['slot']
-            preferred = slot >= 0.5 if slot is not None else reverse
-            cost = {side: blocked(a, side) + blocked(b, side) for side in (True, False)}
-            positive = preferred if cost[preferred] <= cost[not preferred] else not preferred
-            lo, hi = sorted((rank[edge['from']], rank[edge['to']]))
-            band = [n for n in nodes.values() if lo <= rank[n['id']] <= hi]
-            step = 0.3 + lanes[positive] * 0.2
-            lanes[positive] += 1
-            if direction == 'TB':
-                lane = max(n['x'] + n['w'] / 2 for n in band) + step if positive else min(n['x'] - n['w'] / 2 for n in band) - step
-            else:
-                lane = min(n['y'] - n['h'] / 2 for n in band) - step if positive else max(n['y'] + n['h'] / 2 for n in band) + step
-            points = [*exit_points(a, positive, lane, True), *reversed(exit_points(b, positive, lane, False))]
-            routes.append({'edge': edge, 'kind': 'path', 'points': points, 'label_side': direction == 'TB'})
-    for route in routes:
-        if route['kind'] == 'path':
-            # El rótulo va en el tramo más largo, que es el del carril.
-            points = route['points']
-            (x1, y1), (x2, y2) = max(zip(points, points[1:]), key=lambda seg: abs(seg[0][0] - seg[1][0]) + abs(seg[0][1] - seg[1][1]))
-            route['label_at'] = ((x1 + x2) / 2, (y1 + y2) / 2)
-            # Un carril a la izquierda lleva su rótulo a la izquierda.
-            route['label_left'] = direction == 'TB' and x1 < route['points'][0][0]
-
-    # Lienzo: nodos, marcos de grupo y carriles, más un margen.
-    xs = [v for n in nodes.values() for v in (n['x'] - n['w'] / 2, n['x'] + n['w'] / 2)]
-    ys = [v for n in nodes.values() for v in (n['y'] - n['h'] / 2, n['y'] + n['h'] / 2 + (group_pad + group_label if n['group'] is not None else 0))]
-    for route in routes:
-        if route['kind'] == 'path':
-            xs.extend(p[0] for p in route['points'])
-            ys.extend(p[1] for p in route['points'])
-    margin = 0.15 + group_pad
-    side_labels = [r for r in routes if r['kind'] == 'path' and r['label_side'] and r['edge']['label']]
-    room = max((min(len(r['edge']['label']), 22) * metrics.char * 0.9 + 0.15 for r in side_labels), default=0.0)
-    left_room = room if any(r['label_left'] for r in side_labels) else 0.0
-    right_room = room if any(not r['label_left'] for r in side_labels) else 0.0
-    min_x, max_x = min(xs) - margin - left_room, max(xs) + margin + right_room
-    min_y, max_y = min(ys) - margin, max(ys) + margin
-
-    fig, ax = _figure(max_x - min_x, max_y - min_y, dpi)
-    _setup_axes(fig, ax, max_x - min_x, max_y - min_y)
-    ax.set_xlim(min_x, max_x)
-    ax.set_ylim(min_y, max_y)
-    colors = _palette(style, spec)
-    group_colors = {g: i for i, g in enumerate(groups)}
-    for node in nodes.values():
-        node['color'] = group_colors[node['group']] + 1 if node['group'] is not None and len(colors) > 1 else 0
-    font = {'fontfamily': style['font'], 'fontsize': style['font_size']}
-    label_font = dict(font, fontsize=style['font_size'] - 1)
-    label_box = {'boxstyle': 'round,pad=0.15', 'facecolor': 'white', 'edgecolor': 'none'}
-
-    for group_id, group in groups.items():
-        members = [n for n in nodes.values() if n['group'] == group_id]
-        if not members:
-            continue
-        left = min(n['x'] - n['w'] / 2 for n in members) - group_pad
-        right = max(n['x'] + n['w'] / 2 for n in members) + group_pad
-        bottom = min(n['y'] - n['h'] / 2 for n in members) - group_pad
-        top = max(n['y'] + n['h'] / 2 for n in members) + group_pad + (group_label if group['label'] else 0)
-        ax.add_patch(FancyBboxPatch((left, bottom), right - left, top - bottom, boxstyle='round,pad=0,rounding_size=0.08',
-                                    facecolor='#fafafa' if len(colors) > 1 else 'white', edgecolor='#555555',
-                                    linewidth=0.8, linestyle='--', zorder=1))
-        if group['label']:
-            ax.text(left + 0.08, top - 0.05, group['label'], ha='left', va='top', fontweight='bold', zorder=2, **dict(font, fontsize=style['font_size'] - 0.5))
-
-    patches = {}
-    for node in nodes.values():
-        patches[node['id']] = _draw_shape(ax, node, colors, 0.9)
-        ax.text(node['x'], node['y'], '\n'.join(node['lines']), ha='center', va='center', zorder=5, linespacing=1.15, **font)
-
-    for route in routes:
-        edge = route['edge']
-        line = {'color': 'black', 'linewidth': 0.9, 'linestyle': '--' if edge['dashed'] else '-'}
-        head = '-|>' if edge['arrow'] else '-'
-        label = '\n'.join(_wrap(edge['label'], 22)) if edge['label'] else ''
-        if route['kind'] == 'curve':
-            a, b = nodes[edge['from']], nodes[edge['to']]
-            rad = route['rad']
-            ax.add_patch(FancyArrowPatch((a['x'], a['y']), (b['x'], b['y']), patchA=patches[a['id']], patchB=patches[b['id']],
-                                         arrowstyle=head, mutation_scale=11, connectionstyle=f'arc3,rad={rad}',
-                                         shrinkA=2, shrinkB=2, zorder=2, **line))
-            if label:
-                # Punto medio de la curva de Bézier que dibuja arc3.
-                dx, dy = b['x'] - a['x'], b['y'] - a['y']
-                at = ((a['x'] + b['x']) / 2 + rad * dy / 2, (a['y'] + b['y']) / 2 - rad * dx / 2)
-                ax.text(*at, label, ha='center', va='center', zorder=6, bbox=label_box, **label_font)
-        else:
-            points = route['points']
-            ax.plot([p[0] for p in points[:-1]], [p[1] for p in points[:-1]], zorder=2, solid_joinstyle='miter', **line)
-            ax.add_patch(FancyArrowPatch(points[-2], points[-1], arrowstyle=head, mutation_scale=11, shrinkA=0, shrinkB=1, zorder=2, **line))
-            if label:
-                x, y = route['label_at']
-                if route['label_side']:
-                    left = route['label_left']
-                    ax.text(x - 0.06 if left else x + 0.06, y, label, ha='right' if left else 'left', va='center', zorder=6, bbox=label_box, **label_font)
-                else:
-                    ax.text(x, y, label, ha='center', va='center', zorder=6, bbox=label_box, **label_font)
-    return fig
+    return render_flow(spec, style, dpi, 'diagram')
 
 
-# --------------------------------------------------------------- sequence ---
+def render_flowchart(spec, style, dpi):
+    return render_flow(spec, style, dpi, 'flowchart')
 
-def render_sequence(spec, style, dpi):
-    raw_participants = spec.get('participants')
-    if not isinstance(raw_participants, list) or not raw_participants:
-        raise ValueError('sequence: "participants" debe ser un array no vacío de {id, label}')
-    if len(raw_participants) > MAX_PARTICIPANTS:
-        raise ValueError(f'sequence: máximo {MAX_PARTICIPANTS} participantes')
-    participants, ids = [], {}
-    for i, raw in enumerate(raw_participants):
+
+# ------------------------------------------------------------------ state ---
+
+def render_state(spec, style, dpi):
+    theme = Theme(style, spec)
+    metrics = Metrics(theme)
+    direction = as_direction(spec, 'state', 'LR')
+    groups = parse_groups(spec, 'state')
+    nodes = {}
+    for i, raw in enumerate(as_list(spec, 'states', 'state', limit=MAX_NODES)):
         if isinstance(raw, str):
             raw = {'id': raw}
-        if not isinstance(raw, dict) or not _text(raw.get('id'), 'participants.id'):
-            raise ValueError(f'sequence: el participante {i + 1} necesita "id"')
-        pid = _text(raw['id'], 'participants.id')
-        if pid in ids:
-            raise ValueError(f'sequence: participante repetido "{pid}"')
-        ids[pid] = i
-        participants.append({'id': pid, 'label': _text(raw.get('label'), 'participants.label') or pid,
-                             'actor': raw.get('shape') == 'actor'})
-    raw_messages = spec.get('messages')
-    if not isinstance(raw_messages, list) or not raw_messages:
-        raise ValueError('sequence: "messages" debe ser un array no vacío de {from, to, label}')
-    if len(raw_messages) > MAX_MESSAGES:
-        raise ValueError(f'sequence: máximo {MAX_MESSAGES} mensajes; divide el diagrama')
-    numbered = spec.get('numbered') is True
-    messages = []
-    for i, raw in enumerate(raw_messages):
         if not isinstance(raw, dict):
-            raise ValueError(f'sequence: el mensaje {i + 1} debe ser un objeto {{from, to, label}}')
-        source, target = _text(raw.get('from'), 'messages.from'), _text(raw.get('to'), 'messages.to')
-        for end in (source, target):
-            if end not in ids:
-                raise ValueError(f'sequence: el mensaje {i + 1} usa "{end}", que no está en "participants"')
-        label = _text(raw.get('label'), 'messages.label')
-        messages.append({'from': ids[source], 'to': ids[target], 'label': f'{i + 1}. {label}' if numbered else label,
-                         'dashed': raw.get('style') == 'dashed'})
-
-    metrics = Metrics(style['font_size'])
-    for p in participants:
-        p['lines'] = _wrap(p['label'], 18)
-        p['w'], p['h'] = metrics.box(p['lines'], 1.0)
-    # Cada hueco entre líneas de vida debe caber el rótulo más largo que lo cruza.
-    gaps = [max(participants[i]['w'], participants[i + 1]['w']) / 2 + 0.3 for i in range(len(participants) - 1)]
-    for m in messages:
-        lo, hi = sorted((m['from'], m['to']))
-        span = max(1, hi - lo)
-        needed = min(len(m['label']), 46) * metrics.char + 0.3
-        # Un mensaje a sí mismo escribe su rótulo a la derecha, en el hueco siguiente.
-        for i in range(lo, min(max(hi, lo + 1), len(gaps))):
-            gaps[i] = max(gaps[i], needed / span)
-    margin = 0.2
-    xs = [margin + participants[0]['w'] / 2]
-    for gap in gaps:
-        xs.append(xs[-1] + gap)
-    width = xs[-1] + max(participants[-1]['w'] / 2, 0.9) + margin
-    head = max(p['h'] for p in participants)
-    rows = []
-    for m in messages:
-        lines = _wrap(m['label'], 46)
-        rows.append(max(0.42, len(lines) * metrics.line + 0.2) + (0.18 if m['from'] == m['to'] else 0))
-        m['lines'] = lines
-    height = margin + head + 0.25 + sum(rows) + 0.2 + head + margin
-
-    fig, ax = _figure(width, height, dpi)
-    _setup_axes(fig, ax, width, height)
-    colors = _palette(style, spec)
-    font = {'fontfamily': style['font'], 'fontsize': style['font_size']}
-    top_y = height - margin - head / 2
-    bottom_y = margin + head / 2
-    for x, p in zip(xs, participants):
-        ax.plot([x, x], [bottom_y + head / 2, top_y - head / 2], color='#555555', linewidth=0.8, linestyle='--', zorder=1)
-        for y in (top_y, bottom_y):
-            ax.add_patch(FancyBboxPatch((x - p['w'] / 2, y - p['h'] / 2), p['w'], p['h'], boxstyle='round,pad=0,rounding_size=0.04',
-                                        facecolor=colors[0], edgecolor='black', linewidth=0.9, zorder=3))
-            ax.text(x, y, '\n'.join(p['lines']), ha='center', va='center', zorder=4, fontweight='bold' if p['actor'] else 'normal', **font)
-
-    y = top_y - head / 2 - 0.25
-    for m, row in zip(messages, rows):
-        y -= row
-        x1, x2 = xs[m['from']], xs[m['to']]
-        text = '\n'.join(m['lines'])
-        line_style = '--' if m['dashed'] else '-'
-        if x1 == x2:
-            loop = 0.35
-            top, bottom = y + 0.16, y - 0.06
-            ax.plot([x1, x1 + loop, x1 + loop], [top, top, bottom], color='black', linewidth=0.9, linestyle=line_style, zorder=2)
-            ax.add_patch(FancyArrowPatch((x1 + loop, bottom), (x1, bottom), arrowstyle='-|>', mutation_scale=10, color='black',
-                                         linewidth=0.9, linestyle=line_style, shrinkA=0, shrinkB=0, zorder=2))
-            ax.text(x1 + loop + 0.08, (top + bottom) / 2, text, ha='left', va='center', zorder=5, **dict(font, fontsize=style['font_size'] - 1))
+            raise ValueError(f'state: el estado {i + 1} debe ser un objeto {{id, label}}')
+        node_id = unique_id(raw, i, 'states', nodes, 'state')
+        kind = raw.get('type', 'state')
+        if kind not in ('state', 'initial', 'final', 'choice'):
+            raise ValueError('state: "type" debe ser state, initial, final o choice')
+        label = as_text(raw.get('label'), 'states.label') or ('' if kind in ('initial', 'final', 'choice') else node_id)
+        actions = [as_text(a, 'states.actions') for a in (raw.get('actions') or []) if as_text(a, 'states.actions')]
+        group = as_text(raw.get('group'), 'states.group') or None
+        if group is not None and group not in groups:
+            groups[group] = {'label': '', 'order': len(groups), 'color': None}
+        node = {'id': node_id, 'index': i, 'kind': kind, 'group': group, 'group_order': groups[group]['order'] if group else -1,
+                'shape': {'initial': 'start', 'final': 'end', 'choice': 'diamond', 'state': 'rounded'}[kind]}
+        node['colors'] = theme.resolve_color(raw.get('color'), (groups[group]['order'] + 1) if group and theme.color else 0)
+        if kind in ('initial', 'final'):
+            node['w'] = node['h'] = 0.28 if kind == 'initial' else 0.32
+            node['lines'] = []
+        elif kind == 'choice':
+            node['lines'] = metrics.wrap(label, 1.2, small=True) if label else []
+            node['w'], node['h'] = 0.42, 0.42
         else:
-            ax.add_patch(FancyArrowPatch((x1, y), (x2, y), arrowstyle='-|>', mutation_scale=11, color='black', linewidth=0.9,
-                                         linestyle=line_style, shrinkA=0, shrinkB=0, zorder=2))
-            ax.text((x1 + x2) / 2, y + 0.05, text, ha='center', va='bottom', zorder=5, linespacing=1.1,
-                    bbox={'boxstyle': 'round,pad=0.1', 'facecolor': 'white', 'edgecolor': 'none'},
-                    **dict(font, fontsize=style['font_size'] - 1))
-    return fig
+            node['lines'] = metrics.wrap(label, 1.8, bold=True)
+            node['actions'] = [line for action in actions for line in metrics.wrap(action, 2.2, small=True)]
+            tw = max(metrics.block_width(node['lines'], bold=True), metrics.block_width(node['actions'], small=True))
+            node['header_h'] = len(node['lines']) * metrics.line + 0.2
+            node['w'] = max(1.1, tw + 0.4)
+            node['h'] = node['header_h'] + (len(node['actions']) * metrics.small_line + 0.18 if node['actions'] else 0.12)
+        nodes[node_id] = node
+    edges = []
+    for i, raw in enumerate(as_list(spec, 'transitions', 'state', required=False, limit=MAX_EDGES)):
+        if not isinstance(raw, dict):
+            raise ValueError(f'state: la transición {i + 1} debe ser un objeto {{from, to, label}}')
+        label = as_text(raw.get('label'), 'transitions.label')
+        edges.append({'from': as_text(raw.get('from'), 'transitions.from'), 'to': as_text(raw.get('to'), 'transitions.to'),
+                      'style': 'dashed' if raw.get('style') == 'dashed' else 'solid', 'end': 'arrow',
+                      'label_lines': metrics.wrap(label, 1.6, small=True) if label else []})
+    check_endpoints(edges, nodes, 'state', 'transitions')
+    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='bus')
+
+    def paint(ax, node):
+        fill, edge = node['colors']
+        if node['kind'] == 'initial':
+            draw_shape(ax, 'start', node['x'], node['y'], node['w'], node['h'], theme.line, theme.line, theme)
+        elif node['kind'] == 'final':
+            draw_shape(ax, 'end', node['x'], node['y'], node['w'], node['h'], 'white', theme.line, theme)
+        elif node['kind'] == 'choice':
+            draw_shape(ax, 'diamond', node['x'], node['y'], node['w'], node['h'], fill, edge, theme)
+            if node['lines']:
+                text(ax, node['x'], node['y'] + node['h'] / 2 + 0.05, '\n'.join(node['lines']), theme, size=-1, va='bottom', color=theme.muted)
+        else:
+            draw_shape(ax, 'rounded', node['x'], node['y'], node['w'], node['h'], fill, edge, theme)
+            top = node['y'] + node['h'] / 2
+            name_y = top - node['header_h'] / 2 if node['actions'] else node['y']
+            text(ax, node['x'], name_y, '\n'.join(node['lines']), theme, bold=True)
+            if node['actions']:
+                divider = top - node['header_h']
+                ax.plot([node['x'] - node['w'] / 2, node['x'] + node['w'] / 2], [divider, divider], color=edge, linewidth=0.8, zorder=4)
+                text(ax, node['x'] - node['w'] / 2 + 0.16, divider - 0.09, '\n'.join(node['actions']), theme, size=-1, ha='left', va='top', color=theme.muted)
+    return finish(graph, theme, metrics, dpi, paint)
 
 
-DIAGRAM_RENDERERS = {'diagram': render_diagram, 'sequence': render_sequence}
+# ------------------------------------------------------------------ class ---
+
+CLASS_RELATIONS = {
+    # tipo: (estilo, punta en "from", punta en "to", arriba en la disposición)
+    'inheritance': ('solid', None, 'triangle', 'to'),
+    'implementation': ('dashed', None, 'triangle', 'to'),
+    'composition': ('solid', 'diamond', None, 'from'),
+    'aggregation': ('solid', 'diamond_open', None, 'from'),
+    'association': ('solid', None, None, 'from'),
+    'dependency': ('dashed', None, 'open', 'from'),
+}
+STEREOTYPE_COLORS = {'interface': 3, 'abstract': 5, 'enum': 2, 'enumeration': 2}
+
+
+def compartment_block(ax, node, theme, metrics, header_fill, header_text, sections, header_lines, italic=False):
+    """Caja con cabecera de color y compartimentos (clases y entidades)."""
+    x, y, w, h = node['x'], node['y'], node['w'], node['h']
+    left, top = x - w / 2, y + h / 2
+    edge = node['border']
+    if theme.shadow:
+        ax.add_patch(FancyBboxPatch((left + 0.03, y - h / 2 - 0.035), w, h, boxstyle='round,pad=0,rounding_size=0.05',
+                                    facecolor='#000000', edgecolor='none', alpha=0.11, zorder=2.6))
+    ax.add_patch(FancyBboxPatch((left, y - h / 2), w, h, boxstyle='round,pad=0,rounding_size=0.05', facecolor='white', edgecolor='none', zorder=3))
+    header_h = node['header_h']
+    ax.add_patch(FancyBboxPatch((left, top - header_h), w, header_h, boxstyle='round,pad=0,rounding_size=0.05', facecolor=header_fill, edgecolor='none', zorder=3.1))
+    ax.add_patch(FancyBboxPatch((left, top - header_h), w, min(0.06, header_h / 2), boxstyle='square,pad=0', facecolor=header_fill, edgecolor='none', zorder=3.15))
+    cursor = top - 0.1
+    for line, small, bold in header_lines:
+        height = metrics.small_line if small else metrics.line
+        text(ax, x, cursor - height / 2, line, theme, size=-1 if small else 0, bold=bold, italic=italic and bold, color=header_text, z=4)
+        cursor -= height
+    cursor = top - header_h
+    for rows in sections:
+        ax.plot([left, left + w], [cursor, cursor], color=edge, linewidth=0.8, zorder=3.6)
+        cursor -= 0.08
+        for row in rows:
+            row(ax, cursor - metrics.small_line * 1.2 / 2)
+            cursor -= metrics.small_line * 1.2
+        cursor -= 0.06
+    ax.add_patch(FancyBboxPatch((left, y - h / 2), w, h, boxstyle='round,pad=0,rounding_size=0.05', facecolor='none', edgecolor=edge, linewidth=theme.node_lw, zorder=3.7))
+
+
+def render_class(spec, style, dpi):
+    theme = Theme(style, spec)
+    metrics = Metrics(theme)
+    direction = as_direction(spec, 'class', 'TB')
+    groups = parse_groups(spec, 'class')
+    nodes = {}
+    for i, raw in enumerate(as_list(spec, 'classes', 'class', limit=60)):
+        if not isinstance(raw, dict):
+            raise ValueError(f'class: la clase {i + 1} debe ser un objeto {{id, name, attributes, methods}}')
+        node_id = unique_id(raw, i, 'classes', nodes, 'class')
+        name = as_text(raw.get('name'), 'classes.name') or node_id
+        stereotype = as_text(raw.get('stereotype'), 'classes.stereotype')
+        attributes = [as_text(a, 'classes.attributes') for a in (raw.get('attributes') or [])]
+        methods = [as_text(m, 'classes.methods') for m in (raw.get('methods') or [])]
+        group = as_text(raw.get('group'), 'classes.group') or None
+        if group is not None and group not in groups:
+            groups[group] = {'label': '', 'order': len(groups), 'color': None}
+        header = ([(f'«{stereotype}»', True, False)] if stereotype else []) + [(name, False, True)]
+        tw = max([metrics.width(line, bold=bold, small=small) for line, small, bold in header]
+                 + [metrics.width(m, small=True) for m in attributes + methods])
+        index = STEREOTYPE_COLORS.get(stereotype.lower(), 0) if theme.color else 0
+        header_fill, header_text = theme.header(index) if raw.get('color') is None else (theme.resolve_color(raw['color'])[1], '#ffffff')
+        node = {'id': node_id, 'index': i, 'group': group, 'group_order': groups[group]['order'] if group else -1, 'shape': 'box',
+                'header': header, 'attributes': attributes, 'methods': methods, 'abstract': stereotype.lower() == 'abstract',
+                'header_fill': header_fill, 'header_text': header_text, 'border': theme.scheme(index)[1] if theme.color else '#000000'}
+        node['header_h'] = sum(metrics.small_line if small else metrics.line for _, small, _ in header) + 0.2
+        rows = lambda items: max(1, len(items)) * metrics.small_line * 1.2 + 0.14 if items else 0.16
+        node['w'] = max(1.4, tw + 0.36)
+        node['h'] = node['header_h'] + rows(attributes) + rows(methods)
+        nodes[node_id] = node
+    edges = []
+    for i, raw in enumerate(as_list(spec, 'relations', 'class', required=False, limit=MAX_EDGES)):
+        if not isinstance(raw, dict):
+            raise ValueError(f'class: la relación {i + 1} debe ser un objeto {{from, to, type}}')
+        kind = raw.get('type', 'association')
+        if kind not in CLASS_RELATIONS:
+            raise ValueError(f'class: type "{kind}" no soportado. Usa: {", ".join(CLASS_RELATIONS)}')
+        line_style, start, end, upper = CLASS_RELATIONS[kind]
+        if kind == 'association' and raw.get('directed'):
+            end = 'open'
+        source, target = as_text(raw.get('from'), 'relations.from'), as_text(raw.get('to'), 'relations.to')
+        label = as_text(raw.get('label'), 'relations.label')
+        edge = {'from': source, 'to': target, 'style': line_style, 'start': start, 'end': end,
+                'label_lines': metrics.wrap(label, 1.5, small=True) if label else [],
+                'start_text': as_text(raw.get('from_multiplicity'), 'relations.from_multiplicity'),
+                'end_text': as_text(raw.get('to_multiplicity'), 'relations.to_multiplicity')}
+        if upper == 'to':
+            edge['rank_from'], edge['rank_to'] = target, source
+        edges.append(edge)
+    check_endpoints(edges, nodes, 'class', 'relations')
+    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='spread', along_gap=0.6, label_room=0.15)
+
+    def paint(ax, node):
+        def member(value):
+            return lambda ax, y: text(ax, node['x'] - node['w'] / 2 + 0.14, y, value, theme, size=-1, ha='left', z=4)
+        sections = [[member(a) for a in node['attributes']], [member(m) for m in node['methods']]]
+        compartment_block(ax, node, theme, metrics, node['header_fill'], node['header_text'], sections, node['header'], italic=node['abstract'])
+    return finish(graph, theme, metrics, dpi, paint)
+
+
+# --------------------------------------------------------------------- er ---
+
+CARDINALITY = {'1': 'only_one', '0..1': 'zero_or_one', '0,1': 'zero_or_one', '1..n': 'one_or_many', '1..*': 'one_or_many',
+               '0..n': 'zero_or_many', '0..*': 'zero_or_many', 'n': 'many', 'm': 'many', '*': 'many'}
+ER_ENDS = ('only_one', 'one', 'zero_or_one', 'many', 'one_or_many', 'zero_or_many')
+
+
+def _cardinality(raw, i):
+    value = as_text(raw.get('cardinality', '1:N'), 'relationships.cardinality').lower().replace(' ', '')
+    parts = value.split(':')
+    if len(parts) != 2 or any(part not in CARDINALITY for part in parts):
+        raise ValueError(f'er: la relación {i + 1} tiene cardinality "{value}"; usa p. ej. "1:N", "1:1", "N:M", "0..1:N", "1:0..N"')
+    start, end = (CARDINALITY[p] for p in parts)
+    for key, current in (('from_end', start), ('to_end', end)):
+        if raw.get(key) is not None and raw[key] not in ER_ENDS:
+            raise ValueError(f'er: {key} debe ser uno de {", ".join(ER_ENDS)}')
+    return raw.get('from_end') or start, raw.get('to_end') or end
+
+
+def render_er(spec, style, dpi):
+    theme = Theme(style, spec)
+    metrics = Metrics(theme)
+    direction = as_direction(spec, 'er', 'LR')
+    groups = parse_groups(spec, 'er')
+    nodes = {}
+    for i, raw in enumerate(as_list(spec, 'entities', 'er', limit=50)):
+        if not isinstance(raw, dict):
+            raise ValueError(f'er: la entidad {i + 1} debe ser un objeto {{id, name, attributes}}')
+        node_id = unique_id(raw, i, 'entities', nodes, 'er')
+        name = as_text(raw.get('name'), 'entities.name') or node_id
+        rows = []
+        for attr in raw.get('attributes') or []:
+            if isinstance(attr, str):
+                parts = attr.split()
+                attr = {'name': parts[0] if parts else '', 'type': ' '.join(p for p in parts[1:] if p.upper() not in ('PK', 'FK', 'UK')),
+                        'key': ','.join(p.upper() for p in parts[1:] if p.upper() in ('PK', 'FK', 'UK'))}
+            if not isinstance(attr, dict):
+                raise ValueError(f'er: los atributos de "{name}" deben ser objetos {{name, type, key}} o textos "nombre tipo PK"')
+            rows.append((as_text(attr.get('key'), 'attributes.key').upper(), as_text(attr.get('name'), 'attributes.name'), as_text(attr.get('type'), 'attributes.type')))
+        group = as_text(raw.get('group'), 'entities.group') or None
+        if group is not None and group not in groups:
+            groups[group] = {'label': '', 'order': len(groups), 'color': None}
+        key_w = max((metrics.width(k, bold=True, small=True) for k, _, _ in rows if k), default=0)
+        name_w = max((metrics.width(n, small=True) for _, n, _ in rows), default=0)
+        type_w = max((metrics.width(t, small=True) for _, _, t in rows if t), default=0)
+        index = (groups[group]['order'] + 1 if group else 0) if theme.color else 0
+        header_fill, header_text = theme.header(index)
+        node = {'id': node_id, 'index': i, 'group': group, 'group_order': groups[group]['order'] if group else -1, 'shape': 'box', 'rows': rows,
+                'key_w': key_w + 0.12 if key_w else 0, 'name_w': name_w, 'header_fill': header_fill, 'header_text': header_text,
+                'border': theme.scheme(index)[1] if theme.color else '#000000', 'header': [(name, False, True)]}
+        node['header_h'] = metrics.line + 0.2
+        node['w'] = max(1.5, metrics.width(name, bold=True) + 0.4, node['key_w'] + name_w + (type_w + 0.25 if type_w else 0) + 0.32)
+        node['h'] = node['header_h'] + (len(rows) * metrics.small_line * 1.2 + 0.14 if rows else 0.16)
+        nodes[node_id] = node
+    edges = []
+    for i, raw in enumerate(as_list(spec, 'relationships', 'er', required=False, limit=MAX_EDGES)):
+        if not isinstance(raw, dict):
+            raise ValueError(f'er: la relación {i + 1} debe ser un objeto {{from, to, cardinality}}')
+        start, end = _cardinality(raw, i)
+        label = as_text(raw.get('label'), 'relationships.label')
+        edges.append({'from': as_text(raw.get('from'), 'relationships.from'), 'to': as_text(raw.get('to'), 'relationships.to'),
+                      'style': 'dashed' if raw.get('identifying') is False else 'solid', 'start': start, 'end': end,
+                      'label_lines': metrics.wrap(label, 1.4, small=True) if label else []})
+    check_endpoints(edges, nodes, 'er', 'relationships')
+    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='spread', along_gap=0.5, label_room=0.25)
+
+    def paint(ax, node):
+        left = node['x'] - node['w'] / 2
+
+        def row(key, name, kind):
+            def draw(ax, y):
+                if key:
+                    text(ax, left + 0.14, y, key, theme, size=-1.5, bold=True, ha='left', color=node['border'] if theme.color else theme.text, z=4)
+                text(ax, left + 0.14 + node['key_w'], y, name, theme, size=-1, bold='PK' in key, ha='left', z=4)
+                if kind:
+                    text(ax, node['x'] + node['w'] / 2 - 0.14, y, kind, theme, size=-1, ha='right', color=theme.muted, z=4)
+            return draw
+        compartment_block(ax, node, theme, metrics, node['header_fill'], node['header_text'], [[row(*r) for r in node['rows']]], node['header'])
+    return finish(graph, theme, metrics, dpi, paint)
+
+
+DIAGRAM_RENDERERS = {
+    'diagram': render_diagram,
+    'flowchart': render_flowchart,
+    'state': render_state,
+    'class': render_class,
+    'er': render_er,
+    **SPECIAL_RENDERERS,
+}
