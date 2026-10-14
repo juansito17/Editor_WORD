@@ -435,6 +435,17 @@ function resolvePdfJsStandardFontDataPath(): string {
   return pdfJsStandardFontDataPath!;
 }
 
+/** An opened pdf.js document, for callers that need more than the plain text (layout, metadata). */
+export async function openPdfDocument(buffer: Buffer): Promise<any> {
+  const pdfjs = await loadPdfJsModule();
+  return pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    disableWorker: true,
+    standardFontDataUrl: resolvePdfJsStandardFontDataPath(),
+    verbosity: pdfjs.VerbosityLevel?.ERRORS ?? 0,
+  }).promise;
+}
+
 export async function extractPdfText(buffer: Buffer, maxPages = 20): Promise<string> {
   return (await extractPdfPages(buffer, { maxPages })).text;
 }

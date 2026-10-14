@@ -44,7 +44,10 @@ describe('project filter', () => {
         expect(projectSkipReason('certs/server.key', 10)).toBe('credenciales');
         expect(projectSkipReason('package-lock.json', 10)).toBeTruthy();
         expect(projectSkipReason('app.exe', 10)).toBe('binario');
-        expect(projectSkipReason('bundle.js', 5 * 1024 * 1024)).toBe('archivo demasiado grande');
+        expect(projectSkipReason('bundle.js', 5 * 1024 * 1024)).toBe('archivo de texto de más de 1 MB');
+        expect(projectSkipReason('informe.doc', 10)).toContain('formato antiguo');
+        expect(projectSkipReason('tesis/capitulo1.docx', 10)).toBeNull();
+        expect(projectSkipReason('datos/ventas.csv', 10 * 1024 * 1024)).toBeNull();
         expect(projectSkipReason('.env.example', 10)).toBeNull();
         expect(projectSkipReason('bin/cli.js', 10)).toBeNull();
         expect(projectSkipReason('docs/logo.png', 1000)).toBeNull();
@@ -80,14 +83,14 @@ describe('code project attached to the chat', () => {
 
         const images = new JSZip();
         images.file('logo.png', PNG);
-        await expect(saveMedia(await images.generateAsync({ type: 'nodebuffer' }), 'malo.zip', 'application/zip')).rejects.toThrow(/no contiene archivos de texto/);
+        await expect(saveMedia(await images.generateAsync({ type: 'nodebuffer' }), 'malo.zip', 'application/zip')).rejects.toThrow(/no contiene archivos legibles/);
     });
 
     it('gives the model the project map and tool instructions, not the ZIP', async () => {
         const project = await saveMedia(await projectZip(), 'tienda.zip', 'application/zip');
         const [message] = await prepareMediaMessages([{ role: 'user', content: 'Documenta el proyecto', attachments: [{ id: project.id, name: project.name, kind: 'project', mimeType: 'application/zip', size: project.size }] }], 'gemini-api', 'gemini-2.5-flash');
         expect(message.attachments).toEqual([]);
-        expect(message.content).toContain(`Proyecto de código "tienda"; id=${project.id}`);
+        expect(message.content).toContain(`Carpeta "tienda"; id=${project.id}`);
         expect(message.content).toContain('project_read_file');
         expect(message.content).toContain('server.js (4 líneas)');
         expect(message.content).not.toContain('express()');
@@ -116,7 +119,7 @@ describe('code project attached to the chat', () => {
 
         expect(await runProjectTool({ name: 'project_read_file', args: { id: project.id, path: '../.env' } }, ids)).toMatch(/^Error: El archivo/);
         expect(await runProjectTool({ name: 'project_read_file', args: { id: project.id, path: 'node_modules/express/index.js' } }, ids)).toMatch(/^Error/);
-        expect(await runProjectTool({ name: 'project_list_files', args: { id: project.id } }, [])).toMatch(/no corresponde a un proyecto adjunto/);
+        expect(await runProjectTool({ name: 'project_list_files', args: { id: project.id } }, [])).toMatch(/no corresponde a una carpeta adjunta/);
     });
 
     it('shows project images and places them in the document', async () => {

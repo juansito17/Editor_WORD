@@ -23,37 +23,44 @@ export function readSearchConfig(_provider: string) {
     const key = typeof window === 'undefined' || engine === 'auto' ? undefined : sessionStorage.getItem(`apa-search-${engine}-key`) || undefined;
     return { automaticCapabilities: true, searchEngine: engine, searchEngineApiKey: key };
 }
-export async function uploadMediaFile(file: File) {
-    const form = new FormData(); form.append('file', file);
-    const response = await fetch('/api/media', { method: 'POST', body: form });
-    const result = await response.json();
+/** Larger files go in parts: the API proxy buffers request bodies up to 30 MB. */
+const DIRECT_UPLOAD_BYTES = 18 * 1024 * 1024;
+
+async function jsonRequest(url: string, init: RequestInit) {
+    const response = await fetch(url, init);
+    const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || 'No se pudo adjuntar el archivo.');
-    return result.attachment as import('./types').MediaAttachment;
+    return result;
 }
 
-/**
- * Zips a folder chosen in the browser (files carry webkitRelativePath) into one project
- * archive, leaving out what the agent should not read: dependencies, build output,
- * binaries and secrets. The server applies the same filter to any ZIP it receives.
- */
-export async function zipProjectFolder(files: File[], onProgress?: (status: string) => void): Promise<File> {
-    const { MAX_PROJECT_FILES, MAX_PROJECT_ZIP_BYTES, projectSkipReason } = await import('./projectFilter');
-    const paths = files.map(file => (file.webkitRelativePath || file.name).replace(/\\/g, '/'));
-    const root = paths[0]?.split('/')[0] || 'proyecto';
-    const kept: Array<{ file: File; path: string }> = [];
-    let skipped = 0;
-    files.forEach((file, i) => {
-        const relative = paths[i].startsWith(`${root}/`) ? paths[i].slice(root.length + 1) : paths[i];
-        if (projectSkipReason(relative, file.size)) skipped++;
-        else kept.push({ file, path: paths[i] });
-    });
-    if (!kept.length) throw new Error('La carpeta no tiene archivos de código o texto para leer (se omiten dependencias, compilados, binarios y credenciales).');
-    if (kept.length > MAX_PROJECT_FILES) throw new Error(`La carpeta tiene ${kept.length} archivos de código; el máximo es ${MAX_PROJECT_FILES}. Elige una subcarpeta.`);
-    onProgress?.(`Comprimiendo ${kept.length} archivos${skipped ? ` (${skipped} omitidos)` : ''}…`);
-    const { default: JSZip } = await import('jszip');
-    const zip = new JSZip();
-    for (const { file, path } of kept) zip.file(path, file);
-    const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-    if (blob.size > MAX_PROJECT_ZIP_BYTES) throw new Error(`El proyecto comprimido ocupa ${(blob.size / 1024 / 1024).toFixed(1)} MB; el máximo es ${MAX_PROJECT_ZIP_BYTES / 1024 / 1024} MB. Elige una subcarpeta o quita datos e imágenes grandes.`);
-    return new File([blob], `${root}.zip`, { type: 'application/zip' });
+/** Uploads a chat attachment; `onProgress` receives the fraction sent (0–1). */
+export async function uploadMediaFile(file: File, onProgress?: (fraction: number) => void) {
+    if (file.size <= DIRECT_UPLOAD_BYTES) {
+        const form = new FormData(); form.append('file', file);
+        const result = await jsonRequest('/api/media', { method: 'POST', body: form });
+        onProgress?.(1);
+        return result.attachment as import('./types').MediaAttachment;
+    }
+    const post = (body: object) => jsonRequest('/api/media/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const { uploadId, partBytes, parts } = await post({ action: 'start', name: file.name, mimeType: file.type, size: file.size });
+    try {
+        for (let index = 0; index < parts; index++) {
+            const part = file.slice(index * partBytes, (index + 1) * partBytes);
+            // A dropped connection retries the same part a couple of times.
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    await jsonRequest(`/api/media/upload?uploadId=${uploadId}&index=${index}`, { method: 'PUT', body: part });
+                    break;
+                } catch (error) {
+                    if (attempt >= 2) throw error;
+                    await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
+                }
+            }
+            onProgress?.((index + 1) / parts);
+        }
+        return (await post({ action: 'complete', uploadId })).attachment as import('./types').MediaAttachment;
+    } catch (error) {
+        void post({ action: 'abort', uploadId }).catch(() => {});
+        throw error;
+    }
 }

@@ -17,21 +17,65 @@ export interface MediaAttachment {
     projectFiles?: number;
 }
 export interface ProjectFileEntry {
-    /** Relative to the project root, with forward slashes. */
+    /** Relative to the folder root, with forward slashes. */
     path: string;
     size: number;
-    kind: 'text' | 'image' | 'binary';
+    /** 'document': PDF, Word, Excel or PowerPoint whose text was extracted on upload. */
+    kind: 'text' | 'image' | 'document' | 'binary';
+    /** Lines of the text, or of the extracted text for a document. */
     lines?: number;
     /** 1-based number of an image, used in the __PROJECT_IMAGE_…__ token. */
     image?: number;
     mimeType?: string;
+    format?: 'pdf' | 'docx' | 'xlsx' | 'pptx';
+    meta?: ProjectDocumentMeta;
+    /** CSV, TSV or spreadsheet: project_query_table can summarize it. */
+    table?: boolean;
+    /** Credentials detected in the text; they are hidden whenever the agent reads it. */
+    secrets?: number;
+    /** Why a document's text could not be extracted. */
+    error?: string;
+}
+/** What a document says about itself; bibliographic fields are hints the agent must verify. */
+export interface ProjectDocumentMeta {
+    title?: string;
+    authors?: string[];
+    year?: number;
+    /** 'metadatos' when the year is only the file's creation date. */
+    yearSource?: 'metadatos';
+    doi?: string;
+    arxiv?: string;
+    isbn?: string;
+    pages?: number;
+    slides?: number;
+    sheets?: Array<{ name: string; rows: number; columns: number }>;
+    /** A PDF without a text layer (scanned pages). */
+    scanned?: boolean;
 }
 export interface ProjectManifest {
     /** Name of the uploaded folder. */
     root: string;
     files: ProjectFileEntry[];
-    /** Entries left out on the server (dependencies, build output, secrets, oversized files). */
+    /** Entries left out on the server (dependencies, build output, secrets, .gitignore, oversized files). */
     omitted: number;
+    /** The extracted text of the documents is stored next to the ZIP. */
+    extracted?: boolean;
+}
+/** One look of the agent into an uploaded folder; the chat lists what it read. */
+export interface ProjectActivity {
+    projectId: string;
+    root: string;
+    /** Files of the folder with text the agent could read. */
+    readable: number;
+    action: 'list' | 'read' | 'search' | 'table' | 'references' | 'images';
+    path?: string;
+    /** Lines read (1-based, inclusive) and total lines of the file. */
+    start?: number;
+    end?: number;
+    total?: number;
+    query?: string;
+    matches?: number;
+    paths?: string[];
 }
 export interface DocumentAttachmentImage {
     /** 1-based number used in the Markdown ("[Imagen N]") and in the __DOC_IMAGE_…__ token. */

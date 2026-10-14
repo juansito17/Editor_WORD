@@ -2840,6 +2840,10 @@ export default function Home() {
         const job = payload.llm_event.job;
         updateThread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, mediaJobs: [...new Map([...(item.mediaJobs || []), job].map(job => [job.id, job])).values()] } : item));
       }
+      if (payload.llm_event?.type === 'project-activity') {
+        const activity = payload.llm_event.activity;
+        updateThread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, projectActivity: [...(item.projectActivity || []), activity] } : item));
+      }
       if (payload.llm_event?.type === 'sources') {
         const sources = payload.llm_event.sources.filter((source: any) => /^https?:\/\//.test(source.uri));
         updateThread(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, sources: [...new Map([...(item.sources || []), ...sources].map((source: any) => [source.uri, source])).values()] as any } : item));

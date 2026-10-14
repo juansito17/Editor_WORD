@@ -19,6 +19,7 @@ import {
   Check,
 } from 'lucide-react';
 import { type AiProviderId } from '@/lib/llm/registry';
+import { droppedDirectories, folderDropEvents, readDroppedDirectory } from '@/lib/media/folderUpload';
 import {
   CODEX_MODEL_OPTIONS,
   DEEPSEEK_MODEL_OPTIONS,
@@ -42,6 +43,7 @@ import {
 } from '@/lib/claudeCodeModels';
 import { ChatInputArea, type ChatInputAreaHandle } from './ChatInputArea';
 import { AgentActivityCard, hasAgentActivity } from './AgentActivityCard';
+import { ProjectCoverageCard } from './ProjectCoverageCard';
 import { useCodexAccountModels } from './useCodexAccountModels';
 import {
   type ChatImageAttachment,
@@ -286,7 +288,16 @@ export function AssistantSidebar({
         e.preventDefault();
         e.stopPropagation();
         setChatDropActive(false);
-        if (onFilesDrop) { onFilesDrop(Array.from(e.dataTransfer.files)); return; }
+        // A dropped folder goes to the folder review; the browser only exposes its entries during the event.
+        const directories = mediaControls ? droppedDirectories(e.dataTransfer) : [];
+        if (directories.length) {
+          void readDroppedDirectory(directories[0])
+            .then(files => folderDropEvents?.dispatchEvent(new CustomEvent('folder', { detail: files })))
+            .catch(error => alert(`No se pudo leer la carpeta: ${(error as Error).message}`));
+        }
+        const directoryNames = new Set(directories.map(directory => directory.name));
+        const droppedFiles = Array.from(e.dataTransfer.files).filter(file => !(directoryNames.has(file.name) && !file.type));
+        if (onFilesDrop) { if (droppedFiles.length) onFilesDrop(droppedFiles); return; }
         const files = Array.from(e.dataTransfer.files).filter(file => file.type.startsWith('image/'));
         files.forEach(file => {
           const reader = new FileReader();
@@ -431,6 +442,7 @@ export function AssistantSidebar({
                       ? <AgentActivityCard index={i} msg={msg} toggledCards={expandedThoughts} setToggledCards={setExpandedThoughts} />
                       : null}
                     <MessageBody msg={msg} />
+                    {msg.projectActivity && msg.projectActivity.length > 0 && <ProjectCoverageCard activity={msg.projectActivity} />}
                     {msg.attachments?.map(file => <MediaPreview key={file.id} attachment={file} onInsert={onMediaInsert} />)}
                     {msg.mediaJobs?.map(job => <MediaJobCard key={job.id} initialJob={job} onUpdate={onMediaJobUpdate} onInsert={onMediaInsert} onAttach={onMediaAttach} />)}
                     {msg.mediaJob && <MediaJobCard initialJob={msg.mediaJob} onUpdate={onMediaJobUpdate} onInsert={onMediaInsert} onAttach={onMediaAttach} />}
@@ -660,7 +672,7 @@ export function AssistantSidebar({
                   {mediaControls && (
                     <button
                       type="button"
-                      title="Adjuntar carpeta de un proyecto de código para que el asistente la lea (documentación, diagramas…)"
+                      title="Adjuntar una carpeta (código, documentos, datos) para que el asistente la lea; también puedes arrastrarla al chat"
                       aria-label="Adjuntar carpeta de proyecto"
                       disabled={isChatting}
                       onClick={() => document.getElementById('chat-project-folder')?.click()}

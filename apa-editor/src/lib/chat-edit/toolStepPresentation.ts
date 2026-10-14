@@ -139,15 +139,17 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
     if (name === 'insert_srs_template') return { label: 'Insertar plantilla IEEE 830', detail: '' };
     if (name === 'add_srs_requirement') return { label: 'Agregar requisito', detail: typeof arg.title === 'string' ? arg.title.slice(0, 60) : '' };
     if (name === 'read_attachment') return { label: 'Leer archivo adjunto', detail: '' };
-    if (name === 'project_list_files') return { label: 'Explorar proyecto', detail: [arg.path, arg.pattern].filter(value => typeof value === 'string' && value).join(' · ') };
+    if (name === 'project_list_files') return { label: 'Explorar carpeta', detail: [arg.path, arg.pattern].filter(value => typeof value === 'string' && value).join(' · ') };
     if (name === 'project_read_file') {
         const range = Number.isInteger(arg.start_line) ? ` · líneas ${arg.start_line}${Number.isInteger(arg.end_line) ? `-${arg.end_line}` : '+'}` : '';
-        return { label: 'Leer archivo del proyecto', detail: typeof arg.path === 'string' ? `${arg.path}${range}` : '' };
+        return { label: 'Leer archivo de la carpeta', detail: typeof arg.path === 'string' ? `${arg.path}${range}` : '' };
     }
-    if (name === 'project_search') return { label: 'Buscar en el proyecto', detail: typeof arg.query === 'string' ? arg.query.slice(0, 60) : '' };
+    if (name === 'project_search') return { label: 'Buscar en la carpeta', detail: typeof arg.query === 'string' ? arg.query.slice(0, 60) : '' };
+    if (name === 'project_query_table') return { label: 'Consultar tabla', detail: [arg.path, arg.sheet].filter(value => typeof value === 'string' && value).join(' · ') };
+    if (name === 'project_references') return { label: 'Detectar referencias de la carpeta', detail: '' };
     if (name === 'view_project_images') {
         const paths = Array.isArray(arg.paths) ? arg.paths.filter(path => typeof path === 'string') : [];
-        return { label: 'Ver imágenes del proyecto', detail: paths.length ? paths.join(', ').slice(0, 80) : '' };
+        return { label: 'Ver imágenes de la carpeta', detail: paths.length ? paths.join(', ').slice(0, 80) : '' };
     }
     if (name === 'generate_media') return { label: 'Generar contenido multimedia', detail: typeof arg.operation === 'string' ? arg.operation : '' };
     if (name === 'ask_clarification') return { label: 'Pedir aclaración', detail: '' };

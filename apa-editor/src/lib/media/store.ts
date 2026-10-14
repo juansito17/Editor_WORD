@@ -10,7 +10,8 @@ import { MAX_PROJECT_ZIP_BYTES } from './projectFilter';
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_GENERATED_BYTES = 100 * 1024 * 1024;
-const MAX_STORE_BYTES = 1024 * 1024 * 1024;
+// Folders of documents (PDF, slides) are large; the store holds a few of them.
+const MAX_STORE_BYTES = 5 * 1024 * 1024 * 1024;
 export const MEDIA_MIME_TYPES: Record<string, MediaKind> = {
     'image/png': 'image', 'image/jpeg': 'image', 'image/webp': 'image', 'image/gif': 'image',
     'application/pdf': 'pdf',
@@ -29,6 +30,18 @@ export class MediaError extends Error {
 function root() { return path.join(process.env.APA_EDITOR_STATE_DIR || path.join(process.cwd(), 'data'), 'media'); }
 // The bytes always stay on disk (streamed with Range support); with Postgres the attachment
 // metadata and the jobs live in the database instead of the sibling .json files.
+/** Parts of an upload sent in several requests (folders larger than one request). */
+export function uploadDirectory(uploadId: string) {
+    if (!/^[a-f0-9-]{36}$/.test(uploadId)) throw new MediaError('Referencia de subida inválida.');
+    return path.join(root(), 'uploads', uploadId);
+}
+export function uploadsRoot() { return path.join(root(), 'uploads'); }
+/** What the browser keeps of an attachment: no extracted text and no folder index, which the server reads itself. */
+export function attachmentReference({ extractedText: _text, project, ...rest }: MediaAttachment) {
+    return project ? { ...rest, projectFiles: project.files.length } : rest;
+}
+/** Extracted text of the documents of a folder upload, next to its ZIP. */
+export function projectTextPath(id: string) { validateId(id); return path.join(root(), `${id}.text.zip`); }
 function validateId(id: string) { if (!/^[a-f0-9]{64}$/.test(id)) throw new MediaError('Referencia de archivo inválida.'); }
 function jobPath(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new MediaError('Referencia de tarea inválida.');
@@ -172,10 +185,13 @@ export async function saveMedia(bytes: Buffer, name: string, mimeType: string, g
         try { attachment.extractedText = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
         catch { throw new MediaError('El archivo de texto debe estar codificado en UTF-8.'); }
     }
+    let projectText: Buffer | null = null;
     if (kind === 'project') {
         // Loaded here like the DOCX reader: most importers of this module never see a ZIP.
-        const { indexProjectArchive } = await import('./projectArchive');
-        attachment.project = await indexProjectArchive(bytes, attachment.name);
+        const { indexProjectArchive, packProjectText } = await import('./projectArchive');
+        const { manifest, extracted } = await indexProjectArchive(bytes, attachment.name);
+        attachment.project = manifest;
+        projectText = await packProjectText(extracted);
     }
     if (kind === 'document') {
         // Markdown keeps headings, lists, tables and equations (as LaTeX); raw text is the fallback.
@@ -202,6 +218,7 @@ export async function saveMedia(bytes: Buffer, name: string, mimeType: string, g
             if (await storedBytes() + bytes.length > MAX_STORE_BYTES) throw new MediaError('El almacén de archivos está lleno. Elimina archivos que ya no necesites.', 507);
             await fs.writeFile(filename, bytes, { flag: 'wx', mode: 0o600 });
         }
+        if (projectText) await fs.writeFile(projectTextPath(id), projectText, { mode: 0o600 });
         if (isPostgresEnabled()) {
             const db = await getDb();
             await db.insert(mediaAttachments).values({ id, size: attachment.size, attachment })
@@ -223,7 +240,9 @@ export async function deleteMedia(id: string): Promise<void> {
     validateId(id);
     await serialized(async () => {
         if (isPostgresEnabled()) await (await getDb()).delete(mediaAttachments).where(eq(mediaAttachments.id, id));
-        await Promise.all([fs.rm(path.join(root(), `${id}.json`), { force: true }), fs.rm(path.join(root(), `${id}.bin`), { force: true })]);
+        await Promise.all([fs.rm(path.join(root(), `${id}.json`), { force: true }), fs.rm(path.join(root(), `${id}.bin`), { force: true }), fs.rm(projectTextPath(id), { force: true })]);
+        // A folder read moments ago stays in memory; drop it so its files are no longer served.
+        (await import('./projectArchive')).forgetLoadedProject(id);
     });
 }
 export async function saveJob(job: MediaJob): Promise<void> {

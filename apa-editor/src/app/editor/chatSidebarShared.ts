@@ -65,6 +65,8 @@ export interface ChatMessage {
   mediaJob?: import('@/lib/media/types').MediaJob;
   mediaJobs?: import('@/lib/media/types').MediaJob[];
   sources?: Array<{ title: string; uri: string; kind?: 'web' | 'bibliographic' }>;
+  /** What the agent read, searched or queried in attached folders during this answer. */
+  projectActivity?: import('@/lib/media/types').ProjectActivity[];
   reasoningSteps?: ReasoningStep[];
   taskPlan?: TaskPlan;
   verificationResult?: VerificationResult;

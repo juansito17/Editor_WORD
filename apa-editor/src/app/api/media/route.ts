@@ -1,11 +1,4 @@
-import { saveMedia, readMedia, deleteMedia, MAX_UPLOAD_BYTES, mediaHttpError, MediaError } from '@/lib/media/store';
-import { MAX_PROJECT_ZIP_BYTES } from '@/lib/media/projectFilter';
-import type { MediaAttachment } from '@/lib/media/types';
-
-/** What the browser keeps: no extracted text and no project index, which the server reads itself. */
-function reference({ extractedText: _text, project, ...rest }: MediaAttachment) {
-    return project ? { ...rest, projectFiles: project.files.length } : rest;
-}
+import { saveMedia, readMedia, deleteMedia, MAX_UPLOAD_BYTES, mediaHttpError, MediaError, attachmentReference as reference } from '@/lib/media/store';
 export const runtime = 'nodejs';
 
 export async function POST(req: Request) {
@@ -15,7 +8,7 @@ export async function POST(req: Request) {
         if (!reader) throw new MediaError('Archivo requerido.');
         const chunks: Uint8Array[] = []; let size = 0;
         try {
-            for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > Math.max(MAX_UPLOAD_BYTES, MAX_PROJECT_ZIP_BYTES) + 65536) { await reader.cancel(); throw new MediaError('Máximo 20 MB por archivo (28 MB para un proyecto comprimido).', 413); } chunks.push(value); }
+            for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > MAX_UPLOAD_BYTES + 65536) { await reader.cancel(); throw new MediaError('Máximo 20 MB por archivo; los archivos mayores se suben por partes.', 413); } chunks.push(value); }
         } finally { reader.releaseLock(); }
         const form = await new Request(req.url, { method: 'POST', headers: { 'content-type': req.headers.get('content-type') ?? '' }, body: Buffer.concat(chunks) }).formData();
         const file = form.get('file');

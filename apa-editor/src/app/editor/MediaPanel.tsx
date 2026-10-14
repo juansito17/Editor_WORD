@@ -1,10 +1,12 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { selectedAccess } from '@/lib/media/selectedAccess';
 import Image from 'next/image';
 import { FileText, FolderGit2 } from 'lucide-react';
 import { type MediaAttachment, type MediaJob, type MediaOperation } from '@/lib/media/types';
-import { readGenerationKey, uploadMediaFile, zipProjectFolder } from '@/lib/media/clientConfig';
+import { readGenerationKey, uploadMediaFile } from '@/lib/media/clientConfig';
+import { folderDropEvents, pickedFolderFiles, planFolderUpload, zipFolderPlan, type FolderFile, type FolderPlan } from '@/lib/media/folderUpload';
+import { ProjectUploadDialog } from './ProjectUploadDialog';
 
 const labels: Record<MediaOperation, string> = { 'generate-image': 'Generar imagen', 'edit-image': 'Editar imagen', transcribe: 'Transcribir audio', speech: 'Generar voz', 'generate-video': 'Generar vídeo', 'edit-video': 'Editar vídeo' };
 const statuses = { pending: 'Pendiente', running: 'Ejecutando', completed: 'Completada', failed: 'Fallida', cancelled: 'Cancelada' };
@@ -71,30 +73,53 @@ export function MediaPanel({ attachments, onChange, provider, model, endpoint, d
     const [status, setStatus] = useState('');
     const [error, setError] = useState('');
     const access = selectedAccess(provider, { apiModel: model, codexModel: model, copilotModel: model, claudeCodeModel: model, deepseekModel: model, ollamaModelId: model, fallbackModels: model ? [model] : undefined, zaiModels: model ? [model] : undefined, zaiEndpointId: endpoint });
+    const [plan, setPlan] = useState<FolderPlan | null>(null);
+    // The drop listener outlives renders; it reads the current attachments from here.
+    const attachmentsRef = useRef(attachments);
+    attachmentsRef.current = attachments;
+    const percent = (fraction: number) => `${Math.round(fraction * 100)} %`;
     async function upload(files: FileList | null) {
         if (!files) return;
         setBusy(true); setError('');
         const uploaded: MediaAttachment[] = [];
-        try { for (const file of Array.from(files)) uploaded.push(await uploadMediaFile(file)); }
+        try {
+            for (const file of Array.from(files)) {
+                uploaded.push(await uploadMediaFile(file, fraction => setStatus(`Subiendo ${file.name}… ${percent(fraction)}`)));
+            }
+        }
         catch (err) { setError((err as Error).message); }
-        finally { onChange([...new Map([...attachments, ...uploaded].map(file => [file.id, file])).values()]); setBusy(false); }
+        finally { onChange([...new Map([...attachmentsRef.current, ...uploaded].map(file => [file.id, file])).values()]); setBusy(false); setStatus(''); }
     }
-    /** A chosen folder is zipped here, without dependencies, build output or secrets, and sent as one project. */
-    async function uploadFolder(files: FileList | null) {
-        if (!files?.length) return;
+    /** A chosen or dropped folder is reviewed by the user before anything is sent. */
+    async function reviewFolder(files: FolderFile[]) {
+        if (!files.length) return;
+        setBusy(true); setError(''); setStatus('Revisando la carpeta…');
+        try { setPlan(await planFolderUpload(files)); }
+        catch (err) { setError((err as Error).message); }
+        finally { setBusy(false); setStatus(''); }
+    }
+    async function uploadFolder(chosen: FolderPlan, paths: Set<string>) {
+        setPlan(null);
         setBusy(true); setError('');
         try {
-            const zipped = await zipProjectFolder(Array.from(files), setStatus);
-            setStatus('Subiendo el proyecto…');
-            const project = await uploadMediaFile(zipped);
-            onChange([...attachments.filter(item => item.id !== project.id), project]);
+            const zipped = await zipFolderPlan(chosen, paths, fraction => setStatus(`Comprimiendo la carpeta… ${percent(fraction)}`));
+            const folder = await uploadMediaFile(zipped, fraction => setStatus(fraction < 1 ? `Subiendo la carpeta… ${percent(fraction)}` : 'Leyendo los documentos de la carpeta…'));
+            onChange([...attachmentsRef.current.filter(item => item.id !== folder.id), folder]);
         } catch (err) { setError((err as Error).message); }
         finally { setBusy(false); setStatus(''); }
     }
+    useEffect(() => {
+        const events = folderDropEvents;
+        if (!events) return;
+        const listener = (event: Event) => { if (!disabled) void reviewFolder((event as CustomEvent<FolderFile[]>).detail); };
+        events.addEventListener('folder', listener);
+        return () => events.removeEventListener('folder', listener);
+    }, [disabled]);
     return <div className="mb-2 text-xs">
         <input id="chat-media-files" aria-label="Adjuntar archivos al chat" type="file" multiple accept={access.accept} disabled={busy || disabled} className="hidden" onChange={event => { void upload(event.target.files); event.target.value = ''; }} />
         {/* webkitdirectory is not in React's input props; every browser the editor supports implements it. */}
-        <input id="chat-project-folder" aria-label="Adjuntar carpeta de proyecto" type="file" multiple disabled={busy || disabled} className="hidden" ref={input => { input?.setAttribute('webkitdirectory', ''); }} onChange={event => { void uploadFolder(event.target.files); event.target.value = ''; }} />
+        <input id="chat-project-folder" aria-label="Adjuntar carpeta de proyecto" type="file" multiple disabled={busy || disabled} className="hidden" ref={input => { input?.setAttribute('webkitdirectory', ''); }} onChange={event => { void reviewFolder(pickedFolderFiles(Array.from(event.target.files ?? []))); event.target.value = ''; }} />
+        {plan && <ProjectUploadDialog plan={plan} onCancel={() => setPlan(null)} onConfirm={paths => void uploadFolder(plan, paths)} />}
         {busy && <p role="status">{status || 'Adjuntando…'}</p>}
         {attachments.map(file => <div key={file.id} className="mt-1 flex justify-between gap-2"><span className="flex min-w-0 items-center gap-1 truncate">{file.kind === 'project' && <FolderGit2 aria-hidden className="h-3.5 w-3.5 shrink-0 text-blue-700" />}{file.name}{file.kind === 'project' && file.projectFiles ? <span className="shrink-0 text-slate-500"> · {file.projectFiles} archivos</span> : null}</span><button type="button" disabled={disabled || busy} onClick={() => onChange(attachments.filter(item => item.id !== file.id))}>Quitar</button></div>)}
         {error && <p role="alert" className="mt-1 text-red-700">{error}</p>}
