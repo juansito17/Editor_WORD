@@ -17,7 +17,8 @@ export function describeProjectFile(file: ProjectFileEntry): string {
     if (file.kind === 'document') {
         const meta = file.meta ?? {};
         const extent = meta.pages ? `${meta.pages} págs.` : meta.slides ? `${meta.slides} diapositivas` : meta.sheets ? `${meta.sheets.length} hoja${meta.sheets.length === 1 ? '' : 's'}: ${meta.sheets.map(sheet => `${sheet.name} ${sheet.rows}×${sheet.columns}`).join(', ')}` : '';
-        return `${FORMAT_NAMES[file.format ?? ''] ?? 'documento'}${extent ? `, ${extent}` : ''}${meta.scanned ? ', escaneado sin texto' : `, ${file.lines} líneas de texto`}${file.table ? ', tabla' : ''}${secrets}`;
+        const textless = !meta.scanned && meta.textlessPages?.length ? `, páginas sin texto: ${meta.textlessPages.slice(0, 12).join(', ')}${meta.textlessPages.length > 12 ? '…' : ''}` : '';
+        return `${FORMAT_NAMES[file.format ?? ''] ?? 'documento'}${extent ? `, ${extent}` : ''}${meta.scanned ? ', escaneado: léelo con view_project_pdf_pages' : `, ${file.lines} líneas de texto${textless}`}${file.table ? ', tabla' : ''}${secrets}`;
     }
     return `${file.error ?? `binario ${(file.size / 1024).toFixed(0)} KB, no legible`}`;
 }
@@ -61,6 +62,7 @@ export function projectAttachmentNote(attachment: MediaAttachment): string {
     const images = count('image');
     const tables = manifest.files.filter(file => file.table).length;
     const papers = manifest.files.filter(file => file.format === 'pdf').length;
+    const scans = manifest.files.filter(file => file.meta?.scanned || file.meta?.textlessPages?.length).length;
     const parts = [`${count('text')} de texto o código`, documents ? `${documents} documentos (PDF, Word, Excel o PowerPoint)` : '', tables ? `${tables} tablas` : '', images ? `${images} imágenes` : ''].filter(Boolean);
     return `\n[Carpeta "${manifest.root}"; id=${attachment.id}; ${manifest.files.length} archivos: ${parts.join(', ')}${manifest.omitted ? `; ${manifest.omitted} omitidos al subirla (dependencias, compilados, binarios, credenciales, .gitignore o archivos demasiado grandes)` : ''}]\n`
         + 'El contenido de los archivos NO está en este mensaje. Explóralo con project_list_files, project_search y project_read_file (id de la carpeta) antes de describir, resumir, documentar o diagramar: '
@@ -68,6 +70,7 @@ export function projectAttachmentNote(attachment: MediaAttachment): string {
         + 'No inventes contenido que no leíste; si no revisaste una parte, dilo. Cita los PDF con su página ([Página N]).'
         + (tables ? ' Para datos (CSV, Excel) usa project_query_table: describe columnas, filtra y agrega con cifras exactas para tablas y gráficas.' : '')
         + (papers ? ' Para armar referencias de los documentos usa project_references y verifica cada una (resolve_doi o la primera página) antes de escribirla en el estilo activo.' : '')
+        + (scans ? ` ${scans} PDF tienen páginas escaneadas o sin texto: léelas como imagen con view_project_pdf_pages (si el modelo admite imágenes); no supongas su contenido.` : '')
         + (images ? ' Para colocar una imagen de la carpeta en el documento usa un bloque Figure con metadata.src igual a su token (__PROJECT_IMAGE_…__, lo dan project_list_files y view_project_images); el sistema lo reemplaza por la imagen real.' : '')
         + '\nEstructura:\n' + projectTree(manifest) + '\n';
 }

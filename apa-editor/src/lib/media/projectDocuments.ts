@@ -11,6 +11,11 @@ import type { ProjectDocumentMeta } from './types';
 const MAX_PDF_PAGES = 300;
 const MAX_DOCUMENT_CHARS = 2_000_000;
 const MAX_SHEET_ROWS = 200_000;
+/** Fewer visible characters than this and a PDF page counts as a scan or an image. */
+const MIN_PAGE_TEXT = 25;
+export const TEXTLESS_PAGE_NOTE = '[Página sin texto legible (escaneada o imagen): para leerla usa view_project_pdf_pages con este número de página.]';
+/** Width in pixels of a PDF page shown to the model: enough to read the body text of a scan. */
+const PAGE_IMAGE_WIDTH = 1500;
 
 export interface ExtractedDocument { text: string; meta: ProjectDocumentMeta }
 
@@ -104,6 +109,7 @@ async function extractPdf(bytes: Buffer): Promise<ExtractedDocument> {
     const parts: string[] = [];
     let length = 0;
     let titleCandidate = '';
+    const textless: number[] = [];
     for (let number = 1; number <= pages && length < MAX_DOCUMENT_CHARS; number++) {
         const page = await pdf.getPage(number);
         const content = await page.getTextContent();
@@ -115,10 +121,12 @@ async function extractPdf(bytes: Buffer): Promise<ExtractedDocument> {
             titleCandidate = items.filter((item: any) => item.str.trim() && size(item) >= largest - 0.5).map((item: any) => item.str.trim()).join(' ').replace(/\s+/g, ' ').slice(0, 300);
         }
         const text = items.map((item: any) => item.str + (item.hasEOL ? '\n' : ' ')).join('').replace(/[ \t]+\n/g, '\n').replace(/[ \t]{2,}/g, ' ').trim();
-        if (text) {
-            parts.push(`[Página ${number}]\n${text}`);
-            length += text.length;
-        }
+        // A page with almost no text is usually a scan or a picture: the agent can look at it.
+        if (text.replace(/\s/g, '').length < MIN_PAGE_TEXT) {
+            textless.push(number);
+            parts.push(`[Página ${number}]\n${text ? `${text}\n` : ''}${TEXTLESS_PAGE_NOTE}`);
+        } else parts.push(`[Página ${number}]\n${text}`);
+        length += text.length;
     }
     let info: any = {};
     try { info = (await pdf.getMetadata())?.info ?? {}; } catch { /* sin metadatos */ }
@@ -134,7 +142,8 @@ async function extractPdf(bytes: Buffer): Promise<ExtractedDocument> {
         ...ids,
         ...(ids.year === undefined && created ? { year: Number(created), yearSource: 'metadatos' as const } : {}),
     };
-    if (!parts.length) meta.scanned = true;
+    if (textless.length) meta.textlessPages = textless.slice(0, 500);
+    if (textless.length === pages) meta.scanned = true;
     const note = pdf.numPages > pages ? `\n\n[Se extrajeron las primeras ${pages} de ${pdf.numPages} páginas.]` : '';
     return { text: parts.join('\n\n').slice(0, MAX_DOCUMENT_CHARS) + note, meta };
 }
@@ -258,4 +267,34 @@ export async function extractProjectDocument(format: ProjectDocumentFormat, byte
     if (format === 'docx') return extractDocx(bytes);
     if (format === 'xlsx') return extractXlsx(bytes);
     return extractPptx(bytes);
+}
+
+/**
+ * PDF pages rendered as JPEG, so a model that sees images can read scans, photos of
+ * documents, charts and tables. Uses @napi-rs/canvas, which pdf.js installs with itself.
+ */
+export async function renderPdfPages(bytes: Buffer, pages: number[]): Promise<Array<{ page: number; jpeg: Buffer }>> {
+    const { openPdfDocument } = await import('@/lib/referenceTools');
+    const pdf = await openPdfDocument(bytes);
+    try {
+        const factory = pdf.canvasFactory;
+        if (!factory) throw new Error('Este servidor no puede convertir páginas de PDF a imagen.');
+        const rendered: Array<{ page: number; jpeg: Buffer }> = [];
+        for (const number of pages) {
+            if (!Number.isInteger(number) || number < 1 || number > pdf.numPages) throw new Error(`La página ${number} no existe; el PDF tiene ${pdf.numPages}.`);
+            const page = await pdf.getPage(number);
+            const base = page.getViewport({ scale: 1 });
+            const viewport = page.getViewport({ scale: Math.min(4, PAGE_IMAGE_WIDTH / base.width) });
+            const { canvas, context } = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
+            // Scans can be transparent where nothing is printed; the sheet is painted white first.
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: context, viewport, canvas }).promise;
+            rendered.push({ page: number, jpeg: Buffer.from(await canvas.encode('jpeg', 82)) });
+            page.cleanup();
+        }
+        return rendered;
+    } finally {
+        await pdf.destroy();
+    }
 }

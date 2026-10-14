@@ -8,9 +8,8 @@ import { createIgnoreMatcher } from '@/lib/media/projectIgnore';
 import { findSecrets, redactSecrets } from '@/lib/media/projectSecrets';
 import { planFolderUpload, zipFolderPlan } from '@/lib/media/folderUpload';
 import { parseNumber, queryTable, sheetsOf } from '@/lib/chat-edit/projectTables';
-import { runProjectTool } from '@/lib/chat-edit/projectTools';
+import { runProjectTool, runViewProjectPdfPagesTool } from '@/lib/chat-edit/projectTools';
 import { summarizeProjectActivity } from '@/app/editor/ProjectCoverageCard';
-import { generateApaDocxBuffer } from '@/lib/docxGenerator';
 import type { ProjectActivity } from '@/lib/media/types';
 
 /** A one-page PDF: a large title line, a smaller body with a DOI, and an Info dictionary. */
@@ -32,6 +31,40 @@ function makePdf(title: string, body: string[], info: Record<string, string>): B
     pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
     pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
     return Buffer.from(pdf, 'latin1');
+}
+
+/** A PDF whose pages are the given content streams; a page drawn only with shapes has no text, like a scan. */
+function makePagesPdf(streams: string[]): Buffer {
+    const pageIds = streams.map((_, i) => 4 + i * 2);
+    const objects: string[] = [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        `<< /Type /Pages /Kids [${pageIds.map(id => `${id} 0 R`).join(' ')}] /Count ${streams.length} >>`,
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ];
+    streams.forEach((stream, i) => {
+        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[i] + 1} 0 R >>`);
+        objects.push(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`);
+    });
+    let pdf = '%PDF-1.4\n';
+    const offsets: number[] = [];
+    objects.forEach((object, i) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${object}\nendobj\n`; });
+    const xref = Buffer.byteLength(pdf);
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return Buffer.from(pdf, 'latin1');
+}
+
+const TEXT_PAGE = 'BT /F1 12 Tf 72 700 Td (Resultados del estudio sobre aprendizaje autonomo en la universidad) Tj ET';
+const SCAN_PAGE = '0 0 1 rg 72 500 300 200 re f';
+
+/** The smallest Word document mammoth reads: one paragraph per line. */
+async function makeDocx(paragraphs: string[]): Promise<Buffer> {
+    const zip = new JSZip();
+    zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+    zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+    const body = paragraphs.map(text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join('');
+    zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`);
+    return zip.generateAsync({ type: 'nodebuffer' });
 }
 
 async function makeXlsx(): Promise<Buffer> {
@@ -143,7 +176,7 @@ describe('folder review in the browser', () => {
 
 describe('documents inside an uploaded folder', () => {
     it('extracts PDF, Word, Excel and PowerPoint text and their bibliographic hints', async () => {
-        const docx = await generateApaDocxBuffer([{ type: 'Heading1', text: 'Marco teórico' } as any, { type: 'Paragraph', text: 'El aprendizaje autónomo mejora la retención.' } as any]);
+        const docx = await makeDocx(['Marco teórico', 'El aprendizaje autónomo mejora la retención.']);
         const pdf = makePdf('Machine Learning in Higher Education', ['Juan Usuga and Maria Lopez', 'Published: 12 March 2021', 'https://doi.org/10.1016/j.compedu.2021.104211.'], { Title: 'Microsoft Word - final.docx', Author: 'Juan Usuga; Maria Lopez', CreationDate: 'D:20200101' });
         const folder = await saveMedia(await folderZip({
             'capitulos/marco.docx': docx,
@@ -260,6 +293,40 @@ describe('upload in parts', () => {
     });
 });
 
+describe('scanned PDF pages', () => {
+    it('marks pages without text and lets a vision model see them as images', async () => {
+        const folder = await saveMedia(await folderZip({
+            'escaneo.pdf': makePagesPdf([SCAN_PAGE, SCAN_PAGE]),
+            'mixto.pdf': makePagesPdf([TEXT_PAGE, SCAN_PAGE, TEXT_PAGE]),
+        }), 'tesis.zip', 'application/zip');
+        const files = Object.fromEntries(folder.project!.files.map(file => [file.path, file]));
+        expect(files['escaneo.pdf'].meta).toMatchObject({ scanned: true, pages: 2, textlessPages: [1, 2] });
+        expect(files['mixto.pdf'].meta).toMatchObject({ pages: 3, textlessPages: [2] });
+        expect(files['mixto.pdf'].meta?.scanned).toBeUndefined();
+
+        const ids = [folder.id];
+        expect(await runProjectTool({ name: 'project_read_file', args: { id: folder.id, path: 'escaneo.pdf' } }, ids)).toContain('Léelo como imagen con view_project_pdf_pages');
+        const mixed = await runProjectTool({ name: 'project_read_file', args: { id: folder.id, path: 'mixto.pdf' } }, ids);
+        expect(mixed).toMatch(/\[Página 2\]\n\s*\d+\| \[Página sin texto legible/);
+        expect(mixed).toContain('Resultados del estudio');
+
+        const activity: ProjectActivity[] = [];
+        const viewed = await runViewProjectPdfPagesTool({ name: 'view_project_pdf_pages', args: { id: folder.id, path: 'mixto.pdf', pages: [2, 9] } }, ids, 20 * 1024 * 1024, a => activity.push(a));
+        expect(viewed.images).toHaveLength(1);
+        expect(viewed.images[0].mimeType).toBe('image/jpeg');
+        expect(Buffer.from(viewed.images[0].data, 'base64').subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+        expect(viewed.result).toContain('las páginas 2 de mixto.pdf (de 3)');
+        expect(viewed.result).toContain('fuera de rango (el PDF tiene 3): 9');
+        expect(activity).toMatchObject([{ action: 'pages', path: 'mixto.pdf', pages: [2] }]);
+
+        const many = await runViewProjectPdfPagesTool({ name: 'view_project_pdf_pages', args: { id: folder.id, path: 'mixto.pdf', pages: [1, 2, 3, 1] } }, ids, 20 * 1024 * 1024);
+        expect(many.images).toHaveLength(3);
+        const tooSmall = await runViewProjectPdfPagesTool({ name: 'view_project_pdf_pages', args: { id: folder.id, path: 'mixto.pdf', pages: [1] } }, ids, 100);
+        expect(tooSmall.result).toMatch(/^Error:.*no cabe en el límite/);
+        expect((await runViewProjectPdfPagesTool({ name: 'view_project_pdf_pages', args: { id: folder.id, path: 'nada.pdf', pages: [1] } }, ids, 1e7)).result).toMatch(/^Error: El archivo "nada.pdf" no está/);
+    }, 60_000);
+});
+
 describe('what the agent read', () => {
     it('merges read ranges per file and counts searches', () => {
         const base = { projectId: 'p1', root: 'tesis', readable: 10 };
@@ -269,10 +336,13 @@ describe('what the agent read', () => {
             { ...base, action: 'read', path: 'b.pdf', start: 1, end: 50, total: 50 },
             { ...base, action: 'search', query: 'retención', matches: 4 },
             { ...base, action: 'table', path: 'ventas.csv' },
+            { ...base, action: 'pages', path: 'b.pdf', pages: [3, 1] },
+            { ...base, action: 'pages', path: 'b.pdf', pages: [1, 2] },
         ];
         const [project] = summarizeProjectActivity(activity);
         expect(project.files.map(f => [f.path, f.covered, f.total])).toEqual([['a.md', 200, 300], ['b.pdf', 50, 50], ['ventas.csv', 0, 0]]);
         expect(project.files[0].ranges).toEqual([[1, 200]]);
         expect(project.searches).toEqual([{ query: 'retención', matches: 4 }]);
+        expect(project.files[1].pages).toEqual([1, 2, 3]);
     });
 });

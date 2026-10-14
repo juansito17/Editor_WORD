@@ -19,6 +19,7 @@ export const PROJECT_SEARCH_TOOL = 'project_search';
 export const PROJECT_QUERY_TABLE_TOOL = 'project_query_table';
 export const PROJECT_REFERENCES_TOOL = 'project_references';
 export const VIEW_PROJECT_IMAGES_TOOL = 'view_project_images';
+export const VIEW_PROJECT_PDF_PAGES_TOOL = 'view_project_pdf_pages';
 export const PROJECT_TOOL_NAMES = new Set([PROJECT_LIST_FILES_TOOL, PROJECT_READ_FILE_TOOL, PROJECT_SEARCH_TOOL, PROJECT_QUERY_TABLE_TOOL, PROJECT_REFERENCES_TOOL]);
 
 const MAX_LISTED_FILES = 300;
@@ -29,6 +30,7 @@ const MAX_LINE_CHARS = 2_000;
 const MAX_SEARCH_MATCHES = 150;
 const MAX_MATCHES_PER_FILE = 20;
 const MAX_IMAGES_PER_CALL = 4;
+const MAX_PDF_PAGES_PER_CALL = 4;
 const TOKEN = /^__PROJECT_IMAGE_([a-f0-9]{8})_(\d+)__$/;
 
 const idProperty = { type: 'string', description: 'id de la carpeta adjunta (aparece en "Carpeta …; id=…").' };
@@ -127,6 +129,21 @@ export const viewProjectImagesDeclaration: ToolDeclaration = {
     },
 };
 
+export const viewProjectPdfPagesDeclaration: ToolDeclaration = {
+    name: VIEW_PROJECT_PDF_PAGES_TOOL,
+    description: `Muestra páginas de un PDF de la carpeta como imágenes, para leer lo que no tiene texto: PDF escaneados o fotografiados, páginas marcadas como "sin texto legible", y también gráficas, tablas complejas, fórmulas o figuras de cualquier PDF. `
+        + `Máximo ${MAX_PDF_PAGES_PER_CALL} páginas por llamada; llegan en el siguiente mensaje. Transcribe o resume solo lo que se ve; si algo es ilegible, dilo en vez de completarlo.`,
+    parameters: {
+        type: 'object',
+        properties: {
+            id: idProperty,
+            path: { type: 'string', description: 'Ruta del PDF, tal como la lista project_list_files.' },
+            pages: { type: 'array', items: { type: 'integer' }, description: 'Números de página (desde 1).' },
+        },
+        required: ['id', 'path', 'pages'],
+    },
+};
+
 /** Glob → RegExp: `**` crosses folders, `*` and `?` stay within one, `{a,b}` alternates. */
 export function globToRegExp(glob: string): RegExp {
     let source = '';
@@ -197,7 +214,10 @@ async function readFile(id: string, args: Record<string, unknown>, report: Repor
     if (entry.kind === 'image') return `Error: ${entry.path} es una imagen; usa view_project_images para verla o su token ${projectImageToken(id, entry.image!)} para colocarla.`;
     if (entry.error) return `Error: ${entry.error}`;
     if (text === null) return `Error: ${entry.path} es un archivo binario y no se puede leer como texto.`;
-    if (entry.meta?.scanned) return `Error: ${entry.path} es un PDF escaneado sin capa de texto; no se puede leer su contenido. Díselo al usuario.`;
+    if (entry.meta?.scanned) {
+        return `${entry.path} es un PDF escaneado de ${entry.meta.pages} página(s), sin texto extraíble. Léelo como imagen con view_project_pdf_pages (hasta ${MAX_PDF_PAGES_PER_CALL} páginas por llamada). `
+            + 'Si no puedes ver imágenes con el modelo actual, díselo al usuario y sugiérele un modelo con visión.';
+    }
     const lines = text.split('\n');
     if (text.endsWith('\n')) lines.pop();
     const total = lines.length;
@@ -333,6 +353,46 @@ export async function runViewProjectImagesTool(call: ToolCall, attachmentIds: st
         ...(skipped.length ? [`Omitidas: ${skipped.join('; ')}.`] : []),
     ];
     return { result: attached.length ? lines.join('\n') : `Error: ${lines.join(' ')}`, images };
+}
+
+export async function runViewProjectPdfPagesTool(call: ToolCall, attachmentIds: string[], maxInputBytes: number, onActivity?: (activity: ProjectActivity) => void): Promise<{ result: string; images: DocumentImage[] }> {
+    const id = resolveProjectId(call.args?.id, attachmentIds);
+    if (!id) return { result: 'Error: ese id no corresponde a una carpeta adjunta a esta conversación.', images: [] };
+    const requested = Array.isArray(call.args?.pages) ? [...new Set(call.args.pages.map(Number).filter(Number.isInteger))] as number[] : [];
+    if (!requested.length) return { result: 'Error: indica en "pages" al menos un número de página.', images: [] };
+    try {
+        const { entry, bytes } = await readProjectFile(id, typeof call.args?.path === 'string' ? call.args.path : '');
+        if (entry.format !== 'pdf') return { result: `Error: ${entry.path} no es un PDF. Para imágenes usa view_project_images.`, images: [] };
+        const total = entry.meta?.pages ?? 0;
+        const valid = requested.filter(page => page >= 1 && (!total || page <= total));
+        const pages = valid.slice(0, MAX_PDF_PAGES_PER_CALL);
+        const notes = [
+            ...(valid.length < requested.length ? [`páginas fuera de rango (el PDF tiene ${total}): ${requested.filter(page => !valid.includes(page)).join(', ')}`] : []),
+            ...(valid.length > pages.length ? [`solo se envían ${MAX_PDF_PAGES_PER_CALL} por llamada; pide después: ${valid.slice(MAX_PDF_PAGES_PER_CALL).join(', ')}`] : []),
+        ];
+        if (!pages.length) return { result: `Error: ${notes.join('; ')}.`, images: [] };
+        const { renderPdfPages } = await import('@/lib/media/projectDocuments');
+        const images: DocumentImage[] = [];
+        const sent: number[] = [];
+        let budget = maxInputBytes;
+        for (const { page, jpeg } of await renderPdfPages(bytes, pages)) {
+            if (jpeg.length > budget) { notes.push(`la página ${page} no cabe en el límite de entrada del modelo`); continue; }
+            budget -= jpeg.length;
+            images.push({ data: jpeg.toString('base64'), mimeType: 'image/jpeg' });
+            sent.push(page);
+        }
+        if (sent.length && onActivity) {
+            const manifest = await readProjectManifest(id);
+            onActivity({ projectId: id, root: manifest.root, readable: manifest.files.filter(isReadable).length, action: 'pages', path: entry.path, pages: sent });
+        }
+        const lines = [
+            sent.length ? `Se adjuntan en el siguiente mensaje las páginas ${sent.join(', ')} de ${entry.path}${total ? ` (de ${total})` : ''}, en ese orden. Cita la página de lo que transcribas.` : 'No se adjuntó ninguna página.',
+            ...(notes.length ? [`Avisos: ${notes.join('; ')}.`] : []),
+        ];
+        return { result: sent.length ? lines.join('\n') : `Error: ${lines.join(' ')}`, images };
+    } catch (error) {
+        return { result: errorMessage(error), images: [] };
+    }
 }
 
 function isImageBlock(block: any): boolean {

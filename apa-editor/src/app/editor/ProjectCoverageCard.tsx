@@ -7,7 +7,7 @@ import type { ProjectActivity } from '@/lib/media/types';
  * much of each), searches and tables. It lets the user judge what the answer rests on.
  */
 
-export interface FileCoverage { path: string; total: number; covered: number; ranges: Array<[number, number]>; table?: boolean; image?: boolean }
+export interface FileCoverage { path: string; total: number; covered: number; ranges: Array<[number, number]>; table?: boolean; image?: boolean; pages?: number[] }
 export interface ProjectCoverage { projectId: string; root: string; readable: number; files: FileCoverage[]; searches: Array<{ query: string; matches: number }>; references: boolean }
 
 /** Merges overlapping line ranges. */
@@ -42,6 +42,10 @@ export function summarizeProjectActivity(activity: ProjectActivity[]): ProjectCo
             entry.covered = entry.ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0);
         } else if (item.action === 'table' && item.path) file(item.path).table = true;
         else if (item.action === 'images') for (const path of item.paths ?? []) file(path).image = true;
+        else if (item.action === 'pages' && item.path) {
+            const entry = file(item.path);
+            entry.pages = [...new Set([...(entry.pages ?? []), ...(item.pages ?? [])])].sort((a, b) => a - b);
+        }
         else if (item.action === 'search' && item.query) project.searches.push({ query: item.query, matches: item.matches ?? 0 });
         else if (item.action === 'references') project.references = true;
     }
@@ -53,7 +57,7 @@ export function ProjectCoverageCard({ activity }: { activity: ProjectActivity[] 
     if (!projects.length) return null;
     return <>
         {projects.map(project => {
-            const read = project.files.filter(file => file.covered > 0 || file.table);
+            const read = project.files.filter(file => file.covered > 0 || file.table || file.pages?.length);
             const partial = read.filter(file => file.total && file.covered < file.total).length;
             return (
                 <details key={project.projectId} className="mt-2 rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-600">
@@ -81,6 +85,7 @@ export function ProjectCoverageCard({ activity }: { activity: ProjectActivity[] 
                                     </>}
                                     {file.table && <span className="shrink-0 text-slate-400">tabla consultada</span>}
                                     {file.image && <span className="shrink-0 text-slate-400">imagen vista</span>}
+                                    {file.pages?.length ? <span className="shrink-0 text-slate-400">{file.pages.length === 1 ? 'página vista' : 'páginas vistas'}: {file.pages.join(', ')}</span> : null}
                                 </li>
                             );
                         })}

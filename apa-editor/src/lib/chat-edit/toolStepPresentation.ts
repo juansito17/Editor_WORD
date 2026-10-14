@@ -146,6 +146,10 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
     }
     if (name === 'project_search') return { label: 'Buscar en la carpeta', detail: typeof arg.query === 'string' ? arg.query.slice(0, 60) : '' };
     if (name === 'project_query_table') return { label: 'Consultar tabla', detail: [arg.path, arg.sheet].filter(value => typeof value === 'string' && value).join(' · ') };
+    if (name === 'view_project_pdf_pages') {
+        const pages = Array.isArray(arg.pages) ? arg.pages.filter(page => Number.isInteger(page)) : [];
+        return { label: 'Ver páginas del PDF', detail: [typeof arg.path === 'string' ? arg.path : '', pages.length ? `pág. ${pages.join(', ')}` : ''].filter(Boolean).join(' · ') };
+    }
     if (name === 'project_references') return { label: 'Detectar referencias de la carpeta', detail: '' };
     if (name === 'view_project_images') {
         const paths = Array.isArray(arg.paths) ? arg.paths.filter(path => typeof path === 'string') : [];

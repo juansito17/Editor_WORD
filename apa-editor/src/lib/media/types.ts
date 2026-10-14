@@ -51,6 +51,8 @@ export interface ProjectDocumentMeta {
     sheets?: Array<{ name: string; rows: number; columns: number }>;
     /** A PDF without a text layer (scanned pages). */
     scanned?: boolean;
+    /** PDF pages with almost no text (scans, pictures); the agent reads them as images. */
+    textlessPages?: number[];
 }
 export interface ProjectManifest {
     /** Name of the uploaded folder. */
@@ -67,7 +69,7 @@ export interface ProjectActivity {
     root: string;
     /** Files of the folder with text the agent could read. */
     readable: number;
-    action: 'list' | 'read' | 'search' | 'table' | 'references' | 'images';
+    action: 'list' | 'read' | 'search' | 'table' | 'references' | 'images' | 'pages';
     path?: string;
     /** Lines read (1-based, inclusive) and total lines of the file. */
     start?: number;
@@ -76,6 +78,8 @@ export interface ProjectActivity {
     query?: string;
     matches?: number;
     paths?: string[];
+    /** PDF pages the agent looked at as images. */
+    pages?: number[];
 }
 export interface DocumentAttachmentImage {
     /** 1-based number used in the Markdown ("[Imagen N]") and in the __DOC_IMAGE_…__ token. */
