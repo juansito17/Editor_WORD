@@ -1,3 +1,4 @@
+import { isCommercialEdition } from '@/lib/edition';
 import { generateHash, getFromCache, setToCache } from './cacheManager';
 import { warn, info } from './logger';
 import {
@@ -373,8 +374,9 @@ export async function performWebSearch(
         if (!allowPublicCrossRefFallback) throw new Error('Z.ai no completó la búsqueda. Cambia el servicio manualmente.');
     }
 
-    // Gemini CLI OAuth search (100% gratuito)
-    if (backend === 'gemini-cli' || (backend === 'auto' && !hasGeminiKey)) {
+    // Gemini CLI OAuth search (100% gratuito). It signs in with the server owner's account, so
+    // the commercial edition never picks it automatically (and GeminiCliClient refuses to start).
+    if (backend === 'gemini-cli' || (backend === 'auto' && !hasGeminiKey && !isCommercialEdition())) {
         try {
             const settled = await Promise.allSettled(queries.map(async (query, i) => {
                 onProgress?.({ type: 'query_start', query, index: i, total: queries.length });

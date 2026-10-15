@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 export const runtime = 'nodejs';
 
@@ -12,7 +13,7 @@ function isChatModel(item: GeminiModelRecord): boolean {
         && !/(embedding|image|tts|audio|live|transcribe|robotics)/.test(id);
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const body = await req.json().catch(() => ({})) as { apiKey?: string };
         const apiKey = (body.apiKey?.trim() || process.env.GEMINI_API_KEY || '').trim();
@@ -50,3 +51,5 @@ export async function POST(req: Request) {
         });
     }
 }
+
+export const POST = apiRoute(handlePOST);

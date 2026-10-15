@@ -1,3 +1,4 @@
+import { assertPersonalEdition } from '@/lib/edition';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -259,6 +260,8 @@ export async function resolveCopilotApiToken(params: {
     fetchImpl?: typeof fetch;
     cachePath?: string;
 }): Promise<{ token: string; expiresAt: number; source: string; baseUrl: string }> {
+    // Copilot tokens come from a personal GitHub subscription: personal edition only.
+    assertPersonalEdition('GitHub Copilot');
     const env = params.env ?? process.env;
     const githubAuth = resolveGitHubTokenFromSources({ githubToken: params.githubToken, env });
     const accountHash = githubAuth ? createHash('sha256').update(githubAuth.token).digest('hex') : undefined;

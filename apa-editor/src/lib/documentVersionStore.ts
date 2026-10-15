@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'crypto';
 import { and, desc, eq, notInArray } from 'drizzle-orm';
+import { currentOwnerId } from '@/lib/auth/owner';
 import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { documentVersions } from '@/lib/db/schema';
 import { warn } from '@/lib/logger';
@@ -82,28 +83,33 @@ function assertSessionId(sessionId: string) {
     if (!SESSION_ID_RE.test(sessionId)) throw new Error('Invalid session id');
 }
 
+/** Every query is scoped to one owner: session ids come from the client. */
+function ofSession(ownerId: string, sessionId: string) {
+    return and(eq(documentVersions.ownerId, ownerId), eq(documentVersions.sessionId, sessionId));
+}
+
 const pgVersions = {
-    async latestChecksum(sessionId: string): Promise<string | undefined> {
+    async latestChecksum(ownerId: string, sessionId: string): Promise<string | undefined> {
         const db = await getDb();
         const [row] = await db.select({ checksum: documentVersions.checksum }).from(documentVersions)
-            .where(eq(documentVersions.sessionId, sessionId))
+            .where(ofSession(ownerId, sessionId))
             .orderBy(desc(documentVersions.seq))
             .limit(1);
         return row?.checksum;
     },
-    async add(sessionId: string, version: DocumentVersion) {
+    async add(ownerId: string, sessionId: string, version: DocumentVersion) {
         const db = await getDb();
         await db.transaction(async tx => {
-            await tx.insert(documentVersions).values({ ...version, sessionId });
+            await tx.insert(documentVersions).values({ ...version, ownerId, sessionId });
             const keep = tx.select({ id: documentVersions.id }).from(documentVersions)
-                .where(eq(documentVersions.sessionId, sessionId))
+                .where(ofSession(ownerId, sessionId))
                 .orderBy(desc(documentVersions.seq))
                 .limit(MAX_VERSIONS_PER_SESSION);
             await tx.delete(documentVersions)
-                .where(and(eq(documentVersions.sessionId, sessionId), notInArray(documentVersions.id, keep)));
+                .where(and(ofSession(ownerId, sessionId), notInArray(documentVersions.id, keep)));
         });
     },
-    async list(sessionId: string): Promise<Omit<DocumentVersion, 'blocks'>[]> {
+    async list(ownerId: string, sessionId: string): Promise<Omit<DocumentVersion, 'blocks'>[]> {
         const db = await getDb();
         return db.select({
             id: documentVersions.id,
@@ -112,13 +118,13 @@ const pgVersions = {
             blockCount: documentVersions.blockCount,
             checksum: documentVersions.checksum,
         }).from(documentVersions)
-            .where(eq(documentVersions.sessionId, sessionId))
+            .where(ofSession(ownerId, sessionId))
             .orderBy(desc(documentVersions.seq));
     },
-    async blocks(sessionId: string, versionId: string): Promise<any[] | null> {
+    async blocks(ownerId: string, sessionId: string, versionId: string): Promise<any[] | null> {
         const db = await getDb();
         const [row] = await db.select({ blocks: documentVersions.blocks }).from(documentVersions)
-            .where(and(eq(documentVersions.sessionId, sessionId), eq(documentVersions.id, versionId)));
+            .where(and(ofSession(ownerId, sessionId), eq(documentVersions.id, versionId)));
         return (row?.blocks as any[] | undefined) ?? null;
     },
 };
@@ -142,6 +148,8 @@ export function snapshotVersion(sessionId: string, blocks: any[], messageSnippet
         return rejected;
     }
 
+    // Read now: `write` runs after the previous snapshots, possibly outside the request scope.
+    const ownerId = currentOwnerId();
     const json = JSON.stringify(blocks);
     const snapshot = JSON.parse(json) as any[];
     const checksum = createHash('sha256').update(json).digest('hex').slice(0, 16);
@@ -158,8 +166,8 @@ export function snapshotVersion(sessionId: string, blocks: any[], messageSnippet
     const write = async (): Promise<DocumentVersion | null> => {
         if (isPostgresEnabled()) {
             // No guardar si el contenido es idéntico al último snapshot
-            if (await pgVersions.latestChecksum(sessionId) === checksum) return null;
-            await pgVersions.add(sessionId, version);
+            if (await pgVersions.latestChecksum(ownerId, sessionId) === checksum) return null;
+            await pgVersions.add(ownerId, sessionId, version);
             return version;
         }
         const store = loadStore(sessionId);
@@ -184,7 +192,7 @@ export function snapshotVersion(sessionId: string, blocks: any[], messageSnippet
 export async function listVersions(sessionId: string): Promise<Omit<DocumentVersion, 'blocks'>[]> {
     if (isPostgresEnabled()) {
         assertSessionId(sessionId);
-        return pgVersions.list(sessionId);
+        return pgVersions.list(currentOwnerId(), sessionId);
     }
     const store = loadStore(sessionId);
     return store.versions.map(({ id, timestamp, messageSnippet, blockCount, checksum }) => ({
@@ -199,7 +207,7 @@ export async function listVersions(sessionId: string): Promise<Omit<DocumentVers
 export async function restoreVersion(sessionId: string, versionId: string): Promise<any[] | null> {
     if (isPostgresEnabled()) {
         assertSessionId(sessionId);
-        return pgVersions.blocks(sessionId, versionId);
+        return pgVersions.blocks(currentOwnerId(), sessionId, versionId);
     }
     const store = loadStore(sessionId);
     const version = store.versions.find(v => v.id === versionId);

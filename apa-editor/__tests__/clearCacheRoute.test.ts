@@ -15,7 +15,7 @@ describe('clear-cache route', () => {
 
     it('should clear the cache successfully', async () => {
         const { POST } = await import('../src/app/api/clear-cache/route');
-        const response = await POST();
+        const response = await POST(new Request('http://localhost/api/clear-cache', { method: 'POST' }));
         const payload = await response.json();
 
         expect(response.status).toBe(200);
@@ -30,7 +30,7 @@ describe('clear-cache route', () => {
         });
 
         const { POST } = await import('../src/app/api/clear-cache/route');
-        const response = await POST();
+        const response = await POST(new Request('http://localhost/api/clear-cache', { method: 'POST' }));
         const payload = await response.json();
 
         expect(response.status).toBe(500);

@@ -6,6 +6,7 @@ import { resolveCopilotApiToken } from '../githubCopilot';
 import { getModelCapabilities, setDiscoveredModelCapabilities, type ModelCapabilities } from './capabilities';
 import { discoverCodexModels } from './providers/codex/models';
 import { resolveAllowedOllamaBaseUrl, OLLAMA_DEFAULT_BASE_URL } from './providers/ollama';
+import { EditionFeatureUnavailableError, isProviderAvailable } from '@/lib/edition';
 
 export interface CatalogModel { id: string; capabilities: ModelCapabilities; availability: 'pending' | 'listed'; }
 export interface ModelCatalog { provider: string; models: CatalogModel[]; source: 'authenticated' | 'static' | 'local'; documentedAt: string; fetchedAt?: string; warning?: string; }
@@ -32,6 +33,7 @@ export async function discoverOllamaCapabilities(model: string, rawEndpoint = OL
 }
 export async function discoverModelCatalog(provider: string, config: Record<string, unknown> = {}): Promise<ModelCatalog> {
     if (!staticModels[provider]) throw new Error('Proveedor desconocido.');
+    if (!isProviderAvailable(provider)) throw new EditionFeatureUnavailableError('Este proveedor');
     const endpointId = String(config.zaiEndpointId || 'zai-global');
     const endpoint = provider === 'ollama' ? resolveAllowedOllamaBaseUrl(String(config.ollamaBaseUrl || OLLAMA_DEFAULT_BASE_URL)) : provider === 'zai' ? endpointId : provider;
     const credentialField = provider === 'openai-api' ? 'openaiApiKey' : provider === 'anthropic-api' ? 'anthropicApiKey' : provider === 'github-copilot' ? 'githubToken' : provider === 'openai-codex' ? 'codexToken' : 'apiKey';

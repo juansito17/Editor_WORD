@@ -1,7 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
+import { currentOwnerId } from '@/lib/auth/owner';
 import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { sessionFolders } from '@/lib/db/schema';
 import { SESSION_ID_RE } from './fileSessionStore';
@@ -59,8 +60,9 @@ const fileFolderStore = {
 
 const pgFolderStore = {
   async list(): Promise<SessionFolder[]> {
+    const ownerId = currentOwnerId();
     const db = await getDb();
-    const rows = await db.select().from(sessionFolders).orderBy(asc(sessionFolders.position));
+    const rows = await db.select().from(sessionFolders).where(eq(sessionFolders.ownerId, ownerId)).orderBy(asc(sessionFolders.position));
     return rows.map(row => ({
       id: row.id,
       name: row.name,
@@ -70,11 +72,12 @@ const pgFolderStore = {
   },
 
   async replace(folders: SessionFolder[]): Promise<void> {
+    const ownerId = currentOwnerId();
     const db = await getDb();
     await db.transaction(async tx => {
-      await tx.delete(sessionFolders);
+      await tx.delete(sessionFolders).where(eq(sessionFolders.ownerId, ownerId));
       if (folders.length > 0) {
-        await tx.insert(sessionFolders).values(folders.map((folder, position) => ({ ...folder, pinned: folder.pinned === true, position })));
+        await tx.insert(sessionFolders).values(folders.map((folder, position) => ({ ...folder, ownerId, pinned: folder.pinned === true, position })));
       }
     });
   },

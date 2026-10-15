@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchPublicResource, ResponseSizeLimitError } from '@/lib/networkSecurity';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
     const url = req.nextUrl.searchParams.get('url');
     if (!url) return NextResponse.json({ error: 'missing url' }, { status: 400 });
 
@@ -33,3 +34,5 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: 'proxy error' }, { status: 500 });
     }
 }
+
+export const GET = apiRoute(handleGET);

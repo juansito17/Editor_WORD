@@ -1,3 +1,4 @@
+import { currentOwnerId } from '@/lib/auth/owner';
 import { sse } from './routeHttpUtils';
 import { chatJobsStore } from './chatJobsStore';
 
@@ -24,6 +25,8 @@ export interface ChatJobSummary {
 type Listener = (event: string | null) => void;
 
 interface ChatJob extends Omit<ChatJobSummary, 'eventCount'> {
+    /** Only this owner can list, re-attach to, cancel or acknowledge the job. */
+    ownerId: string;
     events: string[];
     controller: AbortController;
     listeners: Set<Listener>;
@@ -47,6 +50,12 @@ function summarize(job: ChatJob): ChatJobSummary {
         eventCount: job.events.length,
         context: job.context,
     };
+}
+
+/** The job, when it exists and belongs to the requesting owner. */
+function ownJob(id: string): ChatJob | undefined {
+    const job = registry.get(id);
+    return job && job.ownerId === currentOwnerId() ? job : undefined;
 }
 
 function pruneFinishedJobs(now = Date.now()) {
@@ -97,11 +106,13 @@ export interface StartChatJobParams {
 
 export function startChatJob(params: StartChatJobParams): ChatJobSummary {
     pruneFinishedJobs();
+    const ownerId = currentOwnerId();
     const id = params.id && CHAT_JOB_ID_RE.test(params.id) && !registry.has(params.id)
         ? params.id
         : crypto.randomUUID();
     const job: ChatJob = {
         id,
+        ownerId,
         sessionId: typeof params.sessionId === 'string' ? params.sessionId : '',
         status: 'running',
         createdAt: Date.now(),
@@ -111,7 +122,7 @@ export function startChatJob(params: StartChatJobParams): ChatJobSummary {
         listeners: new Set(),
     };
     registry.set(id, job);
-    chatJobsStore.started(summarize(job));
+    chatJobsStore.started(summarize(job), ownerId);
 
     let failed = false;
     const send = async (data: object) => {
@@ -129,17 +140,18 @@ export function startChatJob(params: StartChatJobParams): ChatJobSummary {
 }
 
 export function getChatJob(id: string): ChatJobSummary | null {
-    const job = registry.get(id);
+    const job = ownJob(id);
     return job ? summarize(job) : null;
 }
 
 export function listChatJobs(): ChatJobSummary[] {
     pruneFinishedJobs();
-    return [...registry.values()].map(summarize);
+    const ownerId = currentOwnerId();
+    return [...registry.values()].filter(job => job.ownerId === ownerId).map(summarize);
 }
 
 export function cancelChatJob(id: string): boolean {
-    const job = registry.get(id);
+    const job = ownJob(id);
     if (!job || job.status !== 'running') return false;
     push(job, { cancelled: true });
     job.controller.abort();
@@ -149,7 +161,7 @@ export function cancelChatJob(id: string): boolean {
 
 /** The client saved the result: the job is no longer needed for recovery. */
 export function acknowledgeChatJob(id: string): boolean {
-    const job = registry.get(id);
+    const job = ownJob(id);
     if (!job || job.status === 'running') return false;
     registry.delete(id);
     chatJobsStore.removed(id);
@@ -161,7 +173,7 @@ export function acknowledgeChatJob(id: string): boolean {
  * reader: the job keeps running for whoever re-attaches later.
  */
 export function subscribeChatJob(id: string, from = 0): ReadableStream<Uint8Array> | null {
-    const job = registry.get(id);
+    const job = ownJob(id);
     if (!job) return null;
     const encoder = new TextEncoder();
     let listener: Listener | null = null;
@@ -204,7 +216,8 @@ export function chatJobStreamResponse(stream: ReadableStream<Uint8Array>, jobId:
 /** Jobs of this process plus the finished ones persisted before a restart. */
 export async function listAllChatJobs(): Promise<ChatJobSummary[]> {
     const live = listChatJobs();
-    const stored = await chatJobsStore.listStored(live.map(job => job.id));
+    // Every job of this process, whoever owns it, is excluded: the stored copy of another owner's live job is not a finished one.
+    const stored = await chatJobsStore.listStored([...registry.keys()]);
     return [...live, ...stored];
 }
 
@@ -225,6 +238,11 @@ export async function subscribeAnyChatJob(id: string, from = 0): Promise<Readabl
             controller.close();
         },
     });
+}
+
+/** A guest signed in: its live jobs now belong to the account (the stored rows move in `adoptGuestData`). */
+export function reassignChatJobs(fromOwnerId: string, toOwnerId: string): void {
+    for (const job of registry.values()) if (job.ownerId === fromOwnerId) job.ownerId = toOwnerId;
 }
 
 export function resetChatJobsForTest() {

@@ -29,6 +29,20 @@
       "when": 1791441693743,
       "tag": "0003_session_folder_pins",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1792022188680,
+      "tag": "0004_accounts_and_owners",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1792024655799,
+      "tag": "0005_guests_and_usage",
+      "breakpoints": true
     }
   ]
 }

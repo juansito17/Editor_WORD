@@ -5,6 +5,7 @@ import { isEmbeddedStateStale, readEmbeddedEditorState } from '@/lib/docxEmbedde
 import { parseMammothHtmlToBlocks, repairMojibake, type ParsedBlock } from '@/lib/docxHtmlImport';
 import { applyPageSetupToBlocks, readDocxPageSetup } from '@/lib/docxPageSetupImport';
 import { applyEquationsToBlocks, extractEquations, replaceEquationPlaceholders } from '@/lib/docxEquations';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 export { repairMojibake };
 
@@ -78,7 +79,7 @@ function postProcessBlocks(blocks: ParsedBlock[]): ParsedBlock[] {
 
 // ── Main handler ──────────────────────────────────────────────────────────────
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const MAX_DOCX_BYTES = 25 * 1024 * 1024;
         const MAX_ZIP_ENTRIES = 2_000;
@@ -332,3 +333,5 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: getErrorMessage(error) }, { status: 500 });
     }
 }
+
+export const POST = apiRoute(handlePOST);

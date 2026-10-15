@@ -4,6 +4,7 @@ import { normalizeApaPaperType } from '@/lib/citationStyle';
 import { getDocumentFormatProfile, resolveFormatSelection } from '@/lib/documentFormat';
 import { validateFormatting } from '@/lib/formatValidation';
 import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 const MAX_DOCX_REQUEST_BYTES = 15 * 1024 * 1024;
 const MAX_BLOCKS = 5_000;
@@ -14,7 +15,7 @@ function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const {
             blocks = [],
@@ -70,3 +71,5 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: `Error generating DOCX: ${getErrorMessage(error)}` }, { status: 500 });
     }
 }
+
+export const POST = apiRoute(handlePOST);

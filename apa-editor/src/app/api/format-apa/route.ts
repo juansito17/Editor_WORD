@@ -25,6 +25,7 @@ import {
     buildCitationCorrectionNotice,
     findChangedBlockCitationProblems,
 } from '@/lib/citationContract';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 // Estos bloques pueden representar contenido únicamente a través de metadata
 // (por ejemplo, una portada o una imagen de encabezado con `src`).
@@ -375,7 +376,7 @@ function assertStructuredBlockPreservation(original: ApaBlock[], candidate: ApaB
 }
 
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     const requestBody = automaticAccessConfig(await req.json()) as FormatApaRequest;
     const accessConfig = { openaiApiKey: requestBody.openaiApiKey, anthropicApiKey: requestBody.anthropicApiKey, apiModel: requestBody.apiModel, zaiEndpointId: requestBody.zaiEndpointId, signal: req.signal };
     const invokeModel = (...args: Parameters<typeof invokeModelWithConfig>) => { args[23] = accessConfig; return invokeModelWithConfig(...args); };
@@ -872,4 +873,4 @@ Responde SOLO con un objeto JSON con esta forma exacta:
     });
 }
 
-
+export const POST = apiRoute(handlePOST, { aiRequest: true });

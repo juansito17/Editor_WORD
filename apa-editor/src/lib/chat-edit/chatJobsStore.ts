@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, lt, ne, notInArray } from 'drizzle-orm';
+import { currentOwnerId } from '@/lib/auth/owner';
 import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { chatJobEvents, chatJobs } from '@/lib/db/schema';
 import { warn } from '@/lib/logger';
@@ -56,7 +57,7 @@ function flushEvents(jobId: string) {
 }
 
 export const chatJobsStore = {
-    started(job: ChatJobSummary) {
+    started(job: ChatJobSummary, ownerId: string) {
         if (!isPostgresEnabled()) return;
         state.pending.set(job.id, { nextSeq: 0, buffer: [] });
         void enqueue(async () => {
@@ -64,6 +65,7 @@ export const chatJobsStore = {
             const db = await getDb();
             await db.insert(chatJobs).values({
                 id: job.id,
+                ownerId,
                 sessionId: job.sessionId,
                 status: job.status,
                 createdAt: job.createdAt,
@@ -116,10 +118,11 @@ export const chatJobsStore = {
     /** Acknowledges a finished job that only exists in the database. */
     async acknowledgeStored(jobId: string): Promise<boolean> {
         if (!isPostgresEnabled()) return false;
+        const ownerId = currentOwnerId();
         await state.queue;
         const db = await getDb();
         const deleted = await db.delete(chatJobs)
-            .where(and(eq(chatJobs.id, jobId), ne(chatJobs.status, 'running')))
+            .where(and(eq(chatJobs.id, jobId), eq(chatJobs.ownerId, ownerId), ne(chatJobs.status, 'running')))
             .returning({ id: chatJobs.id });
         return deleted.length > 0;
     },
@@ -127,11 +130,12 @@ export const chatJobsStore = {
     /** Finished jobs that only exist in the database (the process restarted since). */
     async listStored(excludeIds: string[]): Promise<ChatJobSummary[]> {
         if (!isPostgresEnabled()) return [];
+        const ownerId = currentOwnerId();
         await state.queue;
         await recoverInterruptedJobs();
         const db = await getDb();
         const rows = await db.select().from(chatJobs)
-            .where(excludeIds.length ? notInArray(chatJobs.id, excludeIds) : undefined)
+            .where(and(eq(chatJobs.ownerId, ownerId), excludeIds.length ? notInArray(chatJobs.id, excludeIds) : undefined))
             .orderBy(desc(chatJobs.createdAt));
         const counts = new Map<string, number>();
         if (rows.length) {
@@ -154,9 +158,10 @@ export const chatJobsStore = {
     /** Replays a stored job's events from `from` on; null when the job is unknown. */
     async readEvents(jobId: string, from: number): Promise<string[] | null> {
         if (!isPostgresEnabled()) return null;
+        const ownerId = currentOwnerId();
         await state.queue;
         const db = await getDb();
-        const [job] = await db.select({ id: chatJobs.id }).from(chatJobs).where(eq(chatJobs.id, jobId));
+        const [job] = await db.select({ id: chatJobs.id }).from(chatJobs).where(and(eq(chatJobs.id, jobId), eq(chatJobs.ownerId, ownerId)));
         if (!job) return null;
         const rows = await db.select({ event: chatJobEvents.event }).from(chatJobEvents)
             .where(and(eq(chatJobEvents.jobId, jobId), gte(chatJobEvents.seq, Math.max(0, Math.floor(from) || 0))))

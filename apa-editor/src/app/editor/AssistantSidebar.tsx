@@ -19,6 +19,7 @@ import {
   Check,
 } from 'lucide-react';
 import { type AiProviderId } from '@/lib/llm/registry';
+import { isProviderAvailable } from '@/lib/edition';
 import { droppedDirectories, folderDropEvents, readDroppedDirectory } from '@/lib/media/folderUpload';
 import {
   CODEX_MODEL_OPTIONS,
@@ -243,7 +244,7 @@ export function AssistantSidebar({
 
   if (!isOpen) return null;
 
-  const providerOptions: Array<{ value: AiProviderId; label: string }> = [
+  const providerOptions = ([
     { value: 'openai-api', label: 'OpenAI API' },
     { value: 'anthropic-api', label: 'Anthropic API' },
     { value: 'openai-codex', label: 'Codex' },
@@ -254,7 +255,7 @@ export function AssistantSidebar({
     { value: 'zai', label: 'Z.AI' },
     { value: 'deepseek', label: 'DeepSeek' },
     { value: 'ollama', label: 'Ollama' },
-  ];
+  ] satisfies Array<{ value: AiProviderId; label: string }>).filter(option => isProviderAvailable(option.value));
   const githubCopilotReasoningEffortOptions = getGitHubCopilotReasoningEffortOptions(githubCopilotModel);
 
   const currentModelLabel =

@@ -5,6 +5,7 @@ import { eq, sql } from 'drizzle-orm';
 import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
 import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { images } from '@/lib/db/schema';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 const IMAGES_DIR = path.join(process.cwd(), 'data', 'images');
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -17,7 +18,7 @@ function imagePath(hash: string) {
 }
 
 // GET /api/images?hash=abc123  → {data, mimeType}
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
   const { searchParams } = new URL(req.url);
   const hash = searchParams.get('hash');
   if (!hash || !/^[a-f0-9]{64}$/.test(hash))
@@ -44,7 +45,7 @@ export async function GET(req: Request) {
 }
 
 // POST /api/images  body: {data: string, mimeType: string}  → {hash}
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
   try {
     const { data, mimeType } = await readJsonBodyWithLimit<{ data?: unknown; mimeType?: unknown }>(req, MAX_IMAGE_JSON_BYTES);
     if (typeof data !== 'string' || typeof mimeType !== 'string')
@@ -91,3 +92,6 @@ export async function POST(req: Request) {
     return Response.json({ error: String(err) }, { status: 500 });
   }
 }
+
+export const GET = apiRoute(handleGET);
+export const POST = apiRoute(handlePOST);

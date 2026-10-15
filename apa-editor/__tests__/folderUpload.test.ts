@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { saveMedia, deleteMedia, projectTextPath } from '@/lib/media/store';
+import { saveMedia, deleteMedia, readProjectTextBlob } from '@/lib/media/store';
 import { createIgnoreMatcher } from '@/lib/media/projectIgnore';
 import { findSecrets, redactSecrets } from '@/lib/media/projectSecrets';
 import { planFolderUpload, zipFolderPlan } from '@/lib/media/folderUpload';
@@ -188,7 +188,7 @@ describe('documents inside an uploaded folder', () => {
         }), 'tesis.zip', 'application/zip');
         const files = Object.fromEntries(folder.project!.files.map(file => [file.path, file]));
         expect(folder.project!.extracted).toBe(true);
-        expect(await fs.stat(projectTextPath(folder.id))).toBeTruthy();
+        expect(await readProjectTextBlob(folder.id)).toBeTruthy();
         expect(files['viejo.doc']).toBeUndefined();
         expect(folder.project!.omitted).toBe(1);
 
@@ -216,7 +216,7 @@ describe('documents inside an uploaded folder', () => {
         expect(references).toContain('3 documento(s); 1 con DOI');
 
         await deleteMedia(folder.id);
-        await expect(fs.stat(projectTextPath(folder.id))).rejects.toThrow();
+        expect(await readProjectTextBlob(folder.id)).toBeNull();
     }, 60_000);
 
     it('hides credentials when the agent reads or searches a file', async () => {

@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 
 import { requestGitHubCopilotDeviceCode } from '@/lib/githubCopilotAuth';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : 'No se pudo iniciar el login con GitHub.';
 }
 
-export async function POST() {
+async function handlePOST() {
     try {
         const device = await requestGitHubCopilotDeviceCode('read:user');
 
@@ -25,3 +26,5 @@ export async function POST() {
         );
     }
 }
+
+export const POST = apiRoute(handlePOST, { personalOnly: true });

@@ -68,6 +68,8 @@ import {
   type GitHubCopilotReasoningEffort,
 } from '@/lib/githubCopilotModels';
 import { DEFAULT_CLAUDE_CODE_MODEL, normalizeClaudeCodeModel, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
+import { DEFAULT_PROVIDER_ID, isCommercialEdition, isProviderAvailable } from '@/lib/edition';
+import { GuestSignInButton } from './editor/GuestSignInButton';
 import { repairVisibleText, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
 import {
   DEFAULT_GEMINI_CLI_FALLBACK_MODELS,
@@ -611,8 +613,9 @@ export default function Home() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   type AiProvider = import('@/lib/llm/registry').AiProviderId;
   const [aiProvider, setAiProvider] = useState<AiProvider>(() => {
-    if (typeof window !== 'undefined') return (localStorage.getItem('apa-ai-provider') as AiProvider) ?? 'gemini-api';
-    return 'gemini-api';
+    const stored = typeof window !== 'undefined' ? localStorage.getItem('apa-ai-provider') as AiProvider | null : null;
+    // A provider this edition does not offer (e.g. saved by the personal build) falls back to the default.
+    return stored && isProviderAvailable(stored) ? stored : DEFAULT_PROVIDER_ID;
   });
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [apiKeySaved, setApiKeySaved] = useState(false);
@@ -4199,6 +4202,7 @@ ${baseMsg}` : ''}`
             <div className="text-[11px] text-slate-400">Documento activo</div>
           </div>
           <div className="flex items-center gap-3">
+            {isCommercialEdition() && <GuestSignInButton />}
 
             <input
               type="file"

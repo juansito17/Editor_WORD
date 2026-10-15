@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 
 import { pollGitHubCopilotAccessToken } from '@/lib/githubCopilotAuth';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : 'No se pudo completar el login con GitHub.';
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const { deviceCode, intervalMs } = await req.json() as { deviceCode?: string; intervalMs?: number };
         if (!deviceCode?.trim()) {
@@ -23,3 +24,5 @@ export async function POST(req: Request) {
         );
     }
 }
+
+export const POST = apiRoute(handlePOST, { personalOnly: true });

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { and, asc, desc, eq, gte, lt, sql } from 'drizzle-orm';
 import { getDb, type Db } from '@/lib/db/client';
 import { canvasRevisions, chatMessages, sessionCheckpoints, sessions } from '@/lib/db/schema';
+import { currentOwnerId } from '@/lib/auth/owner';
 import { sessionSortTime, type SessionSummary, type StoredSession } from './fileSessionStore';
 
 /**
@@ -34,6 +35,12 @@ export interface SessionDelta {
 
 /** The client computed its delta against a state the server no longer has. */
 export class SessionRevisionMismatchError extends Error {}
+
+/**
+ * The session id belongs to another owner. Ids are chosen by the client, so a write must not
+ * take over a row it did not create; the route answers as if the session did not exist.
+ */
+export class SessionOwnedByAnotherUserError extends Error {}
 
 /** Rows per INSERT statement and per page when streaming a session back. */
 const WRITE_BATCH_BYTES = 16 * 1024 * 1024;
@@ -148,13 +155,15 @@ function* allEntries(items: unknown[]): Generator<[number, unknown]> {
 
 /** Returns the session's new revision. */
 async function writeSession(session: StoredSession, merge: boolean, delta?: SessionDelta): Promise<number> {
+    const ownerId = currentOwnerId();
     const database = await getDb();
     return database.transaction(async tx => {
         const [current] = await tx
-            .select({ header: sessions.header, collections: sessions.collections, messageCount: sessions.messageCount, headerHash: sessions.headerHash, revision: sessions.revision })
+            .select({ ownerId: sessions.ownerId, header: sessions.header, collections: sessions.collections, messageCount: sessions.messageCount, headerHash: sessions.headerHash, revision: sessions.revision })
             .from(sessions)
             .where(eq(sessions.id, session.id))
             .for('update');
+        if (current && current.ownerId !== ownerId) throw new SessionOwnedByAnotherUserError(`session ${session.id} belongs to another owner`);
         if (delta && current?.revision !== delta.baseRevision) {
             throw new SessionRevisionMismatchError(`session ${session.id} is at revision ${current?.revision ?? 'none'}, not ${delta.baseRevision}`);
         }
@@ -181,7 +190,7 @@ async function writeSession(session: StoredSession, merge: boolean, delta?: Sess
         };
 
         if (!current) {
-            await tx.insert(sessions).values({ id: session.id, header, ...row });
+            await tx.insert(sessions).values({ id: session.id, ownerId, header, ...row });
         } else if (current.headerHash === headerHash) {
             await tx.update(sessions).set(row).where(eq(sessions.id, session.id));
         } else {
@@ -268,7 +277,7 @@ export const pgSessionStore = {
             folderId: sessions.folderId,
             messageCount: sessions.messageCount,
             totalCost: sessions.totalCost,
-        }).from(sessions).orderBy(desc(sessions.sortTime));
+        }).from(sessions).where(eq(sessions.ownerId, currentOwnerId())).orderBy(desc(sessions.sortTime));
         return rows.map(row => ({
             id: row.id,
             title: optional(row.title),
@@ -285,12 +294,14 @@ export const pgSessionStore = {
     },
 
     async read(id: string): Promise<{ body: ReadableStream; size?: number; revision?: number } | null> {
+        const ownerId = currentOwnerId();
         const db = await getDb();
         const [row] = await db
             .select({ header: sql<string>`${sessions.header}::text`, collections: sessions.collections, revision: sessions.revision })
             .from(sessions)
-            .where(eq(sessions.id, id));
+            .where(and(eq(sessions.id, id), eq(sessions.ownerId, ownerId)));
         if (!row) return null;
+        // The stream reads the collection rows later, outside the request scope: the owner was checked here.
         return { body: streamSession(db, row.header, row.collections, id), revision: row.revision };
     },
 
@@ -312,7 +323,8 @@ export const pgSessionStore = {
     },
 
     async remove(id: string): Promise<void> {
+        const ownerId = currentOwnerId();
         const db = await getDb();
-        await db.delete(sessions).where(eq(sessions.id, id));
+        await db.delete(sessions).where(and(eq(sessions.id, id), eq(sessions.ownerId, ownerId)));
     },
 };

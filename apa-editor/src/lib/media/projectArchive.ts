@@ -1,7 +1,6 @@
-import fs from 'node:fs/promises';
 import JSZip from 'jszip';
 import type { ProjectFileEntry, ProjectManifest } from './types';
-import { MediaError, projectTextPath, readMedia } from './store';
+import { MediaError, readMedia, readProjectTextBlob } from './store';
 import { MAX_PROJECT_FILES, isProjectDataFile, projectDocumentFormat, projectImageMimeType, projectSkipReason } from './projectFilter';
 import { createIgnoreMatcher } from './projectIgnore';
 import { findSecrets } from './projectSecrets';
@@ -146,7 +145,7 @@ function loadProject(id: string): Promise<LoadedProject> {
     if (!pending) {
         pending = readMedia(id).then(async ({ attachment, bytes }) => {
             if (attachment.kind !== 'project' || !attachment.project) throw new MediaError('Este adjunto no es una carpeta de proyecto.', 422);
-            const texts = attachment.project.extracted ? await fs.readFile(projectTextPath(id)).then(buffer => JSZip.loadAsync(buffer), () => null) : null;
+            const texts = attachment.project.extracted ? await readProjectTextBlob(id).then(buffer => buffer ? JSZip.loadAsync(buffer) : null, () => null) : null;
             return { manifest: attachment.project, entries: (await projectEntries(await JSZip.loadAsync(bytes), attachment.name)).entries, texts };
         });
         loaded.set(id, pending);

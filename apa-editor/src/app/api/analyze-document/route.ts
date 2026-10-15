@@ -24,6 +24,7 @@ import {
     type WebVerificationDeps,
 } from '@/lib/referenceVerification';
 import { performWebSearch, type WebSearchBackend } from '@/lib/searchService';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 const bibliographicDeps: ReferenceVerificationDeps = {
     resolveDoi,
@@ -132,7 +133,7 @@ async function runReferenceVerification(
     }
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const body = await req.json();
         const provider = (body.provider || 'gemini-cli') as AiProviderId;
@@ -213,3 +214,5 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: error?.message || 'Error interno al analizar el documento.' }, { status: 500 });
     }
 }
+
+export const POST = apiRoute(handlePOST, { aiRequest: true });

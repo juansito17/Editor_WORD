@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { SEARCH_ENGINES, type SearchEngine } from '@/lib/media/searchEngine';
+import { isSearchEngineAvailable, SEARCH_ENGINES, type SearchEngine } from '@/lib/media/searchEngine';
 
 export function SearchSettings({ engine, onChange }: { engine: SearchEngine; onChange: (engine: SearchEngine) => void }) {
     const [searchKey, setSearchKey] = useState(() => typeof window === 'undefined' ? '' : sessionStorage.getItem(`apa-search-${engine}-key`) || '');
@@ -12,7 +12,7 @@ export function SearchSettings({ engine, onChange }: { engine: SearchEngine; onC
             localStorage.setItem('apa-web-search-backend', selected);
             onChange(selected);
         }}>
-            {SEARCH_ENGINES.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+            {SEARCH_ENGINES.filter(option => isSearchEngineAvailable(option.id)).map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
         </select>
         <p className="text-xs text-neutral-500">{engine === 'auto'
             ? 'Usa la búsqueda disponible en el proveedor seleccionado.'

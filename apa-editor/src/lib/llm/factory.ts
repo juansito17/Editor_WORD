@@ -7,6 +7,7 @@ import { TOOL_DRAFT_CHUNK_PREFIX } from './toolDrafts';
 import { DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS } from './modelCatalog';
 import { selectedProviderModel } from './modelSelection';
 import { getModelCapabilities } from './capabilities';
+import { EditionFeatureUnavailableError, isProviderAvailable } from '@/lib/edition';
 
 function manualSelectionConfig(type: string, config: Record<string, unknown>): Record<string, unknown> {
     // Model and transport changes require a user selection, including CLI → API.
@@ -43,6 +44,8 @@ function withMedia(provider: LLMProvider, type: string, config: Record<string, u
 
 function prepareProviderAuth(type: string | undefined): void {
     if (type && !(PROVIDER_IDS as readonly string[]).includes(type)) throw new Error('Proveedor desconocido. Selecciona un proveedor manualmente.');
+    // An unset type falls back to gemini-api, which every edition offers.
+    if (type && !isProviderAvailable(type)) throw new EditionFeatureUnavailableError('Este proveedor');
     if (type === 'openai-codex') {
         ensureCodexAuthFileCredentials();
     }

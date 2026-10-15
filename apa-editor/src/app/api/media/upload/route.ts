@@ -3,6 +3,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { attachmentReference, MAX_UPLOAD_BYTES, MediaError, mediaHttpError, saveMedia, uploadDirectory, uploadsRoot } from '@/lib/media/store';
 import { MAX_PROJECT_ZIP_BYTES } from '@/lib/media/projectFilter';
+import { apiRoute } from '@/lib/auth/apiRoute';
+import { currentOwnerId } from '@/lib/auth/owner';
 
 export const runtime = 'nodejs';
 
@@ -15,11 +17,15 @@ export const runtime = 'nodejs';
 const PART_BYTES = 8 * 1024 * 1024;
 const STALE_MS = 24 * 60 * 60 * 1000;
 
-interface UploadMeta { name: string; mimeType: string; size: number; created: number }
+interface UploadMeta { name: string; mimeType: string; size: number; created: number; ownerId?: string }
 
+/** The upload's metadata; another owner's upload is reported as missing. */
 async function readMeta(uploadId: string): Promise<UploadMeta> {
-    try { return JSON.parse(await fs.readFile(path.join(uploadDirectory(uploadId), 'meta.json'), 'utf8')); }
+    let meta: UploadMeta;
+    try { meta = JSON.parse(await fs.readFile(path.join(uploadDirectory(uploadId), 'meta.json'), 'utf8')); }
     catch { throw new MediaError('La subida no existe o caducó. Vuelve a adjuntar el archivo.', 404); }
+    if ((meta.ownerId ?? currentOwnerId()) !== currentOwnerId()) throw new MediaError('La subida no existe o caducó. Vuelve a adjuntar el archivo.', 404);
+    return meta;
 }
 
 /** Parts of uploads abandoned more than a day ago. */
@@ -31,7 +37,7 @@ async function removeStale(): Promise<void> {
     }));
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const body = await req.json().catch(() => ({})) as Record<string, unknown>;
         if (body.action === 'start') {
@@ -45,12 +51,12 @@ export async function POST(req: Request) {
             await removeStale();
             const uploadId = randomUUID();
             await fs.mkdir(uploadDirectory(uploadId), { recursive: true });
-            await fs.writeFile(path.join(uploadDirectory(uploadId), 'meta.json'), JSON.stringify({ name, mimeType, size, created: Date.now() } satisfies UploadMeta));
+            await fs.writeFile(path.join(uploadDirectory(uploadId), 'meta.json'), JSON.stringify({ name, mimeType, size, created: Date.now(), ownerId: currentOwnerId() } satisfies UploadMeta));
             return Response.json({ uploadId, partBytes: PART_BYTES, parts: Math.ceil(size / PART_BYTES) }, { status: 201 });
         }
         const uploadId = typeof body.uploadId === 'string' ? body.uploadId : '';
         if (body.action === 'abort') {
-            await fs.rm(uploadDirectory(uploadId), { recursive: true, force: true });
+            if (await readMeta(uploadId).catch(() => null)) await fs.rm(uploadDirectory(uploadId), { recursive: true, force: true });
             return Response.json({ aborted: true });
         }
         if (body.action === 'complete') {
@@ -75,7 +81,7 @@ export async function POST(req: Request) {
     } catch (error) { return mediaHttpError(error); }
 }
 
-export async function PUT(req: Request) {
+async function handlePUT(req: Request) {
     try {
         const url = new URL(req.url);
         const uploadId = url.searchParams.get('uploadId') ?? '';
@@ -102,3 +108,6 @@ export async function PUT(req: Request) {
         return Response.json({ received: index });
     } catch (error) { return mediaHttpError(error); }
 }
+
+export const POST = apiRoute(handlePOST, { requiresAccount: true });
+export const PUT = apiRoute(handlePUT, { requiresAccount: true });

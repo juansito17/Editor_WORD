@@ -1,7 +1,8 @@
 import { parseSessionFolders, sessionFolderStore } from '@/lib/storage/sessionFolderStore';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 /** GET /api/session-folders: the sidebar folders, in display order. */
-export async function GET() {
+async function handleGET() {
   try {
     return Response.json(await sessionFolderStore().list(), { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
@@ -14,7 +15,7 @@ export async function GET() {
  * Body: the whole folder list, in display order. Which chat lives in which folder is
  * the `folderId` of each session, saved through /api/sessions.
  */
-export async function PUT(req: Request) {
+async function handlePUT(req: Request) {
   let body: unknown;
   try {
     body = await req.json();
@@ -30,3 +31,6 @@ export async function PUT(req: Request) {
     return Response.json({ error: String(err) }, { status: 500 });
   }
 }
+
+export const GET = apiRoute(handleGET);
+export const PUT = apiRoute(handlePUT);

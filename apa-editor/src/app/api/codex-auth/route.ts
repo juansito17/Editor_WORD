@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getCodexAuthStatus } from '@/lib/llm/providers/codex/auth-file';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+async function handleGET() {
     try {
         const status = await getCodexAuthStatus();
         return NextResponse.json(status);
@@ -14,3 +15,5 @@ export async function GET() {
         );
     }
 }
+
+export const GET = apiRoute(handleGET, { personalOnly: true });

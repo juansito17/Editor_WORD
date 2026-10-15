@@ -1,3 +1,4 @@
+import { assertPersonalEdition } from '@/lib/edition';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { query, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -83,6 +84,8 @@ export async function* runClaudeQuery(params: {
     message: SDKUserMessage;
     options?: Partial<Options>;
 }): AsyncGenerator<SDKMessage> {
+    // Runs on the server owner's Claude subscription: personal edition only.
+    assertPersonalEdition('Claude (suscripción)');
     const abortController = new AbortController();
     const onAbort = () => abortController.abort();
     if (params.config.signal?.aborted) throw new Error('Claude cancelado antes de iniciar.');

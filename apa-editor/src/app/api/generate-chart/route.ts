@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { spawn } from 'child_process';
 import path from 'path';
 import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
+import { ChartBusyError, pythonEnvironment, withChartSlot } from '@/lib/chartProcess';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 const PYTHON_TIMEOUT_MS = 30_000;
 const PYTHON_SCRIPT = path.join(process.cwd(), 'src', 'lib', 'chart_generator.py');
@@ -15,8 +17,8 @@ function runPython(specJson: string): Promise<string> {
         const proc = spawn('python', [PYTHON_SCRIPT], {
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
-            // Error messages carry accents; on Windows Python would write them in the ANSI code page.
-            env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+            // Only what Python needs: the server's API keys and DATABASE_URL stay out of the child.
+            env: pythonEnvironment(),
         });
 
         let stdout = '';
@@ -66,7 +68,7 @@ function runPython(specJson: string): Promise<string> {
     });
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     let spec: Record<string, unknown>;
     try {
         spec = await readJsonBodyWithLimit<Record<string, unknown>>(req, MAX_CHART_REQUEST_BYTES);
@@ -88,13 +90,14 @@ export async function POST(req: Request) {
     }
 
     try {
-        const base64Png = await runPython(JSON.stringify(spec));
+        const base64Png = await withChartSlot(() => runPython(JSON.stringify(spec)));
         return NextResponse.json({
             src: `data:image/png;base64,${base64Png}`,
             title: spec.title ?? '',
             note: spec.note ?? null,
         });
     } catch (err: unknown) {
+        if (err instanceof ChartBusyError) return NextResponse.json({ error: err.message }, { status: 429 });
         const message = err instanceof Error ? err.message : 'Error desconocido al generar la gráfica';
         const isPythonMissing = message.includes('Python no está instalado') || message.includes('matplotlib');
         const isTimeout = message.includes('tardó demasiado');
@@ -102,3 +105,5 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: message }, { status });
     }
 }
+
+export const POST = apiRoute(handlePOST);

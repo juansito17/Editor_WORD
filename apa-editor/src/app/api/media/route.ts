@@ -1,7 +1,8 @@
 import { saveMedia, readMedia, deleteMedia, MAX_UPLOAD_BYTES, mediaHttpError, MediaError, attachmentReference as reference } from '@/lib/media/store';
+import { apiRoute } from '@/lib/auth/apiRoute';
 export const runtime = 'nodejs';
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         // Read with an actual streaming bound, including requests without Content-Length.
         const reader = req.body?.getReader();
@@ -19,7 +20,7 @@ export async function POST(req: Request) {
         return Response.json({ attachment: reference(attachment) }, { status: 201 });
     } catch (error) { return mediaHttpError(error); }
 }
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
     try {
         const url = new URL(req.url);
         const { attachment, bytes } = await readMedia(url.searchParams.get('id') ?? '');
@@ -39,7 +40,11 @@ export async function GET(req: Request) {
         } });
     } catch (error) { return mediaHttpError(error); }
 }
-export async function DELETE(req: Request) {
+async function handleDELETE(req: Request) {
     try { await deleteMedia(new URL(req.url).searchParams.get('id') ?? ''); return Response.json({ deleted: true }); }
     catch (error) { return mediaHttpError(error); }
 }
+
+export const POST = apiRoute(handlePOST);
+export const GET = apiRoute(handleGET);
+export const DELETE = apiRoute(handleDELETE);

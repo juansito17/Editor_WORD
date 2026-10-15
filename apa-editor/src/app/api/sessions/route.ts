@@ -3,12 +3,14 @@ import {
   InvalidSessionIdError,
   parseSessionDelta,
   SESSION_ID_RE,
+  SessionOwnedByAnotherUserError,
   SessionRevisionMismatchError,
   sessionStore,
   type StoredSession,
 } from '@/lib/storage/sessionStore';
 import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
 import { guardApiRequest, MAX_API_BODY_BYTES } from '@/proxy';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 /**
  * This route is outside src/proxy.ts (Next would buffer whole session saves in memory), so it
@@ -18,13 +20,19 @@ import { guardApiRequest, MAX_API_BODY_BYTES } from '@/proxy';
 const MAX_SESSION_PATCH_BODY_BYTES = 400 * 1024 * 1024;
 
 function guarded(maxBodyBytes: number, handler: (req: Request) => Promise<Response>) {
+  const owned = apiRoute(handler);
   return async (req: Request): Promise<Response> => {
     const blocked = guardApiRequest(req, maxBodyBytes);
     if (blocked) return blocked;
-    const response = await handler(req);
+    const response = await owned(req, undefined);
     response.headers.set('Cache-Control', 'no-store');
     return response;
   };
+}
+
+/** Another owner's session id answers like a missing one: ids must not reveal other accounts' chats. */
+function notFound() {
+  return Response.json({ error: 'Not found' }, { status: 404 });
 }
 
 async function readJson<T>(req: Request, maxBytes: number): Promise<T | Response> {
@@ -78,6 +86,7 @@ async function handlePut(req: Request) {
     await sessionStore().putMany(validSessions);
     return Response.json({ ok: true });
   } catch (err) {
+    if (err instanceof SessionOwnedByAnotherUserError) return notFound();
     return Response.json({ error: String(err) }, { status: 500 });
   }
 }
@@ -110,6 +119,7 @@ async function handlePatch(req: Request) {
     const revision = await sessionStore().patch(session as StoredSession);
     return Response.json({ ok: true, revision });
   } catch (err) {
+    if (err instanceof SessionOwnedByAnotherUserError) return notFound();
     return Response.json({ error: String(err) }, { status: 500 });
   }
 }

@@ -7,11 +7,12 @@ import {
   fetchUrlText,
   isSsrfBlocked,
 } from '@/lib/referenceTools';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const ct = req.headers.get('content-type') ?? '';
 
   // ── Caso 1: Upload de PDF ──────────────────────────────────────────────────
@@ -97,3 +98,5 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ error: 'Se requiere un campo "doi", "url" o un archivo PDF.' }, { status: 400 });
 }
+
+export const POST = apiRoute(handlePOST);

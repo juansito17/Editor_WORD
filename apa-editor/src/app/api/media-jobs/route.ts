@@ -1,6 +1,8 @@
 import { after } from 'next/server';
 import { cancelMediaJob, executeMediaJob, reserveMediaJob, validateMediaCredential, type MediaJobRequest } from '@/lib/media/jobs';
 import { mediaHttpError, MediaError, readJob } from '@/lib/media/store';
+import { apiRoute } from '@/lib/auth/apiRoute';
+import { bindToCurrentOwner } from '@/lib/auth/owner';
 export const runtime = 'nodejs';
 export const maxDuration = 600;
 async function boundedJson(req: Request) {
@@ -13,7 +15,7 @@ async function boundedJson(req: Request) {
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
     catch { throw new MediaError('JSON inválido.'); }
 }
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         if (Number(req.headers.get('content-length') ?? 0) > 100000) throw new MediaError('Solicitud demasiado grande.', 413);
         const body = await boundedJson(req);
@@ -23,20 +25,24 @@ export async function POST(req: Request) {
             if (!['pending', 'running'].includes(job.status)) return Response.json({ job });
             validateMediaCredential(job.provider, body.generationKey, job.accessProvider);
             // Only poll existing remote operations. A missing remote ID never retries generation.
-            after(async () => { await executeMediaJob(job.id, undefined, body.generationKey); });
+            after(bindToCurrentOwner(async () => { await executeMediaJob(job.id, undefined, body.generationKey); }));
             return Response.json({ job }, { status: 202 });
         }
         const input = body as MediaJobRequest;
         const { job, created } = await reserveMediaJob(input);
-        if (created) after(async () => { await executeMediaJob(job.id, input); });
+        if (created) after(bindToCurrentOwner(async () => { await executeMediaJob(job.id, input); }));
         return Response.json({ job }, { status: created ? 202 : 200 });
     } catch (error) { return mediaHttpError(error); }
 }
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
     try { return Response.json({ job: await readJob(new URL(req.url).searchParams.get('id') ?? '') }, { headers: { 'Cache-Control': 'no-store' } }); }
     catch (error) { return mediaHttpError(error); }
 }
-export async function DELETE(req: Request) {
+async function handleDELETE(req: Request) {
     try { const body = await boundedJson(req); return Response.json({ job: await cancelMediaJob(new URL(req.url).searchParams.get('id') ?? '', body.generationKey) }); }
     catch (error) { return mediaHttpError(error); }
 }
+
+export const POST = apiRoute(handlePOST, { requiresAccount: true });
+export const GET = apiRoute(handleGET, { requiresAccount: true });
+export const DELETE = apiRoute(handleDELETE, { requiresAccount: true });

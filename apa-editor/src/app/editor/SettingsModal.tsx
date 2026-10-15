@@ -5,6 +5,8 @@ import { SearchSettings } from './SearchSettings';
 import type { SearchEngine } from '@/lib/media/searchEngine';
 import { CheckCircle, ChevronDown, Loader2, RefreshCw, X } from 'lucide-react';
 import { type AiProviderId } from '@/lib/llm/registry';
+import { isCommercialEdition, isProviderAvailable } from '@/lib/edition';
+import { AccountSettings } from './AccountSettings';
 import { fetchOllamaModels } from '@/lib/llm/providers/ollama';
 import { OLLAMA_DEFAULT_BASE_URL, OLLAMA_DEFAULT_MODEL, OLLAMA_SUGGESTED_MODELS } from '@/lib/llm/types';
 import {
@@ -397,6 +399,7 @@ export function SettingsModal(props: SettingsModalProps) {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 space-y-3">
+            {isCommercialEdition() && <AccountSettings />}
             <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
               <button
                 onClick={() => toggleSettingsSection('provider')}
@@ -421,7 +424,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     ['deepseek', 'DeepSeek', 'DeepSeek Chat y Reasoner vía API oficial. OpenAI-compatible.'],
                     ['openai-api', 'OpenAI API oficial', 'Responses API, con una clave independiente del acceso Codex.'],
                     ['anthropic-api', 'Anthropic API oficial', 'Messages API, con una clave independiente de Claude Code.'],
-                  ].map(([value, title, description], index) => (
+                  ].filter(([value]) => isProviderAvailable(value)).map(([value, title, description], index) => (
                     <label key={value} className={`flex items-start gap-3 p-3 rounded-xl border border-neutral-200 cursor-pointer hover:bg-neutral-50 transition-all ${index === 0 ? 'mt-3' : ''}`}>
                       <input
                         type="radio"
@@ -889,10 +892,13 @@ export function SettingsModal(props: SettingsModalProps) {
               )}
             </div>
 
+            {/* The server cache is shared by every account: only the personal edition may clear it. */}
+            {!isCommercialEdition() && (
             <div className="shrink-0 rounded-xl border border-neutral-200 overflow-hidden">
               <button onClick={() => toggleSettingsSection('cache')} className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-neutral-50 transition-all"><div><p className="text-sm font-medium">Cache del servidor</p><p className="text-xs text-neutral-500">Limpieza manual de resultados guardados.</p></div><ChevronDown className={`w-4 h-4 text-neutral-500 transition-transform ${settingsSectionsOpen.cache ? 'rotate-180' : ''}`} /></button>
               {settingsSectionsOpen.cache && <div className="px-4 pb-4 border-t border-neutral-100"><div className="flex flex-col gap-2 p-3 mt-3 rounded-xl border border-neutral-200"><div><p className="text-sm font-medium">Cache del servidor</p><p className="text-xs text-neutral-500">Borra los resultados guardados de Auto-Estructurar y revisiones para forzar un reprocesado completo.</p></div><div className="flex items-center justify-between gap-3"><button onClick={handleClearCache} disabled={isClearingCache} className="px-3 py-2 rounded-lg border border-neutral-300 text-sm text-neutral-700 hover:bg-neutral-50 transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2">{isClearingCache ? <><Loader2 className="w-4 h-4 animate-spin" /> Limpiando...</> : 'Limpiar cache'}</button>{cacheActionMessage && <p className="text-xs text-neutral-500 text-right">{cacheActionMessage}</p>}</div></div></div>}
             </div>
+            )}
           </div>
 
           <div className="shrink-0 flex justify-end gap-2 pt-1">

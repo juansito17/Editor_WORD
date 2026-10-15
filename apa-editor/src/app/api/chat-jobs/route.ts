@@ -6,13 +6,14 @@ import {
     listAllChatJobs,
     subscribeAnyChatJob,
 } from '@/lib/chat-edit/chatJobs';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 /**
  * GET /api/chat-jobs: chat turns running (or finished but not yet saved by the client).
  * GET /api/chat-jobs?id=X&from=N: re-attach to a job's event stream from event N.
  * POST /api/chat-jobs { action: 'cancel' | 'ack', id }.
  */
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
     if (!id) return Response.json(await listAllChatJobs());
@@ -22,7 +23,7 @@ export async function GET(req: Request) {
     return chatJobStreamResponse(stream, id);
 }
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     let body: { action?: unknown; id?: unknown };
     try {
         body = await req.json();
@@ -35,3 +36,6 @@ export async function POST(req: Request) {
     if (body.action === 'ack') return Response.json({ ok: await acknowledgeAnyChatJob(id) });
     return Response.json({ error: 'Unknown action' }, { status: 400 });
 }
+
+export const GET = apiRoute(handleGET);
+export const POST = apiRoute(handlePOST);

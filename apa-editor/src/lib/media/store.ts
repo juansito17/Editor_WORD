@@ -1,16 +1,18 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { currentOwnerId, currentOwnerIsGuest, LOCAL_OWNER_ID } from '@/lib/auth/owner';
 import { getDb, isPostgresEnabled } from '@/lib/db/client';
 import { mediaAttachments, mediaJobs } from '@/lib/db/schema';
 import type { DocumentAttachmentImage, MediaAttachment, MediaKind, MediaJob } from './types';
 import type { DocxImage } from './docxMarkdown';
 import { MAX_PROJECT_ZIP_BYTES } from './projectFilter';
+import { blobStore, isS3MediaStorage, mediaRoot } from './blobStore';
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_GENERATED_BYTES = 100 * 1024 * 1024;
-// Folders of documents (PDF, slides) are large; the store holds a few of them.
+// Folders of documents (PDF, slides) are large; the store holds a few of them (per owner).
 const MAX_STORE_BYTES = 5 * 1024 * 1024 * 1024;
 export const MEDIA_MIME_TYPES: Record<string, MediaKind> = {
     'image/png': 'image', 'image/jpeg': 'image', 'image/webp': 'image', 'image/gif': 'image',
@@ -25,11 +27,27 @@ export const MEDIA_MIME_TYPES: Record<string, MediaKind> = {
 /** Other names browsers give the same format. */
 const MIME_ALIASES: Record<string, string> = { 'application/x-zip-compressed': 'application/zip', 'application/x-zip': 'application/zip' };
 export class MediaError extends Error {
-    constructor(message: string, public status = 400) { super(message); }
+    /** `requiresAccount`: a guest reached a feature for accounts; the client offers signing in. */
+    constructor(message: string, public status = 400, public requiresAccount = false) { super(message); }
 }
-function root() { return path.join(process.env.APA_EDITOR_STATE_DIR || path.join(process.cwd(), 'data'), 'media'); }
-// The bytes always stay on disk (streamed with Range support); with Postgres the attachment
-// metadata and the jobs live in the database instead of the sibling .json files.
+function root() { return mediaRoot(); }
+// The bytes go through `blobStore()` (disk or S3); with Postgres the attachment metadata and
+// the jobs live in the database instead of the sibling .json files. Upload parts stay on disk.
+/**
+ * Attachment ids are content hashes. Outside the personal edition the owner is part of the
+ * hash: two accounts uploading the same file get separate copies, so one deleting it never
+ * removes the other's, and an id does not reveal that someone else holds the same file.
+ * The local owner keeps the plain hash, so existing ids stay valid.
+ */
+export function mediaId(ownerId: string, mimeType: string, bytes: Buffer): string {
+    const hash = createHash('sha256');
+    if (ownerId !== LOCAL_OWNER_ID) hash.update(`owner:${ownerId}\0`);
+    return hash.update(mimeType).update(bytes).digest('hex');
+}
+/** S3 keeps no sidecar JSON files: attachment metadata must be in Postgres. */
+function assertStorageConfig() {
+    if (isS3MediaStorage() && !isPostgresEnabled()) throw new MediaError('MEDIA_STORAGE=s3 requiere PostgreSQL (DATABASE_URL).', 500);
+}
 /** Parts of an upload sent in several requests (folders larger than one request). */
 export function uploadDirectory(uploadId: string) {
     if (!/^[a-f0-9-]{36}$/.test(uploadId)) throw new MediaError('Referencia de subida inválida.');
@@ -40,8 +58,10 @@ export function uploadsRoot() { return path.join(root(), 'uploads'); }
 export function attachmentReference({ extractedText: _text, project, ...rest }: MediaAttachment) {
     return project ? { ...rest, projectFiles: project.files.length } : rest;
 }
-/** Extracted text of the documents of a folder upload, next to its ZIP. */
-export function projectTextPath(id: string) { validateId(id); return path.join(root(), `${id}.text.zip`); }
+/** Blob key of the extracted text of the documents of a folder upload, next to its ZIP. */
+function projectTextKey(id: string) { validateId(id); return `${id}.text.zip`; }
+/** The extracted texts of a folder upload; null when it has none. Call `readMedia` first: it checks the owner. */
+export async function readProjectTextBlob(id: string): Promise<Buffer | null> { return blobStore().get(projectTextKey(id)); }
 function validateId(id: string) { if (!/^[a-f0-9]{64}$/.test(id)) throw new MediaError('Referencia de archivo inválida.'); }
 function jobPath(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new MediaError('Referencia de tarea inválida.');
@@ -137,19 +157,19 @@ function audioDuration(bytes: Buffer, mime: string): number | undefined {
     }
     return undefined;
 }
-async function storedBytes(): Promise<number> {
+async function storedBytes(ownerId: string): Promise<number> {
     if (isPostgresEnabled()) {
         const db = await getDb();
-        const [{ total }] = await db.select({ total: sql<number>`coalesce(sum(${mediaAttachments.size}), 0)::bigint` }).from(mediaAttachments);
+        const [{ total }] = await db.select({ total: sql<number>`coalesce(sum(${mediaAttachments.size}), 0)::bigint` }).from(mediaAttachments).where(eq(mediaAttachments.ownerId, ownerId));
         return Number(total);
     }
-    const files = (await fs.readdir(root())).filter(file => file.endsWith('.bin'));
+    const files = (await fs.readdir(root()).catch(() => [] as string[])).filter(file => file.endsWith('.bin'));
     return (await Promise.all(files.map(file => fs.stat(path.join(root(), file))))).reduce((sum, item) => sum + item.size, 0);
 }
-async function readAttachment(id: string): Promise<MediaAttachment> {
+async function readAttachment(ownerId: string, id: string): Promise<MediaAttachment> {
     if (!isPostgresEnabled()) return JSON.parse(await fs.readFile(path.join(root(), `${id}.json`), 'utf8'));
     const db = await getDb();
-    const [row] = await db.select({ attachment: mediaAttachments.attachment }).from(mediaAttachments).where(eq(mediaAttachments.id, id));
+    const [row] = await db.select({ attachment: mediaAttachments.attachment }).from(mediaAttachments).where(and(eq(mediaAttachments.id, id), eq(mediaAttachments.ownerId, ownerId)));
     if (!row) throw new MediaError('Archivo no encontrado.', 404);
     return row.attachment as MediaAttachment;
 }
@@ -159,7 +179,7 @@ async function saveDocumentImage(image: DocxImage, documentName: string, images:
     const mimeType = image.contentType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : image.contentType.toLowerCase();
     if (MEDIA_MIME_TYPES[mimeType] !== 'image') return `[Imagen en formato ${mimeType || 'desconocido'}, no disponible${alt ? `: ${alt}` : ''}]`;
     // The same picture used twice keeps one number (ids are content hashes, as in saveMedia).
-    const id = createHash('sha256').update(mimeType).update(image.bytes).digest('hex');
+    const id = mediaId(currentOwnerId(), mimeType, image.bytes);
     const existing = images.find(item => item.id === id);
     if (existing) return `[Imagen ${existing.number}${alt ? `: ${alt}` : ''}]`;
     try {
@@ -173,13 +193,18 @@ async function saveDocumentImage(image: DocxImage, documentName: string, images:
     }
 }
 export async function saveMedia(bytes: Buffer, name: string, mimeType: string, generated = false): Promise<MediaAttachment> {
+    // Read now: the write below is queued behind others and may run outside the request scope.
+    const ownerId = currentOwnerId();
+    assertStorageConfig();
     mimeType = mimeType.split(';')[0].toLowerCase();
     mimeType = MIME_ALIASES[mimeType] ?? mimeType;
     const kind = MEDIA_MIME_TYPES[mimeType];
     if (!kind) throw new MediaError('Formato de archivo no compatible.', 415);
+    // Folders are indexed and searched by the agent: an account feature, not part of the trial.
+    if (kind === 'project' && currentOwnerIsGuest()) throw new MediaError('Inicia sesión para subir carpetas o proyectos.', 403, true);
     if (!bytes.length || bytes.length > (generated ? MAX_GENERATED_BYTES : kind === 'project' ? MAX_PROJECT_ZIP_BYTES : MAX_UPLOAD_BYTES)) throw new MediaError('El archivo excede el límite permitido o está vacío.', 413);
     assertSignature(bytes, mimeType);
-    const id = createHash('sha256').update(mimeType).update(bytes).digest('hex');
+    const id = mediaId(ownerId, mimeType, bytes);
     const attachment: MediaAttachment = { id, name: path.basename(name).slice(0, 200), mimeType, kind, size: bytes.length, durationSeconds: audioDuration(bytes, mimeType) };
     if (kind === 'text') {
         try { attachment.extractedText = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
@@ -212,17 +237,16 @@ export async function saveMedia(bytes: Buffer, name: string, mimeType: string, g
         }
     }
     return serialized(async () => {
-        await fs.mkdir(root(), { recursive: true });
-        const filename = path.join(root(), `${id}.bin`);
-        if (!await fs.stat(filename).catch(() => null)) {
-            if (await storedBytes() + bytes.length > MAX_STORE_BYTES) throw new MediaError('El almacén de archivos está lleno. Elimina archivos que ya no necesites.', 507);
-            await fs.writeFile(filename, bytes, { flag: 'wx', mode: 0o600 });
+        const blobs = blobStore();
+        if (!await blobs.exists(`${id}.bin`)) {
+            if (await storedBytes(ownerId) + bytes.length > MAX_STORE_BYTES) throw new MediaError('El almacén de archivos está lleno. Elimina archivos que ya no necesites.', 507);
+            await blobs.put(`${id}.bin`, bytes);
         }
-        if (projectText) await fs.writeFile(projectTextPath(id), projectText, { mode: 0o600 });
+        if (projectText) await blobs.put(projectTextKey(id), projectText);
         if (isPostgresEnabled()) {
             const db = await getDb();
-            await db.insert(mediaAttachments).values({ id, size: attachment.size, attachment })
-                .onConflictDoUpdate({ target: mediaAttachments.id, set: { size: attachment.size, attachment } });
+            await db.insert(mediaAttachments).values({ id, ownerId, size: attachment.size, attachment })
+                .onConflictDoUpdate({ target: mediaAttachments.id, set: { size: attachment.size, attachment }, where: eq(mediaAttachments.ownerId, ownerId) });
         } else {
             await atomicJson(path.join(root(), `${id}.json`), attachment);
         }
@@ -231,16 +255,26 @@ export async function saveMedia(bytes: Buffer, name: string, mimeType: string, g
 }
 export async function readMedia(id: string): Promise<{ attachment: MediaAttachment; bytes: Buffer }> {
     validateId(id);
-    try {
-        const [attachment, bytes] = await Promise.all([readAttachment(id), fs.readFile(path.join(root(), `${id}.bin`))]);
-        return { attachment, bytes };
-    } catch { throw new MediaError('Archivo no encontrado.', 404); }
+    const ownerId = currentOwnerId();
+    let attachment: MediaAttachment;
+    try { attachment = await readAttachment(ownerId, id); }
+    catch { throw new MediaError('Archivo no encontrado.', 404); }
+    // The metadata, where the owner is checked, comes first: bytes are only read for an attachment the owner holds.
+    const bytes = await blobStore().get(`${id}.bin`);
+    if (!bytes) throw new MediaError('Archivo no encontrado.', 404);
+    return { attachment, bytes };
 }
 export async function deleteMedia(id: string): Promise<void> {
     validateId(id);
+    const ownerId = currentOwnerId();
     await serialized(async () => {
-        if (isPostgresEnabled()) await (await getDb()).delete(mediaAttachments).where(eq(mediaAttachments.id, id));
-        await Promise.all([fs.rm(path.join(root(), `${id}.json`), { force: true }), fs.rm(path.join(root(), `${id}.bin`), { force: true }), fs.rm(projectTextPath(id), { force: true })]);
+        if (isPostgresEnabled()) {
+            const deleted = await (await getDb()).delete(mediaAttachments).where(and(eq(mediaAttachments.id, id), eq(mediaAttachments.ownerId, ownerId))).returning({ id: mediaAttachments.id });
+            // Another owner's id, or one already gone: none of their files are touched.
+            if (deleted.length === 0) return;
+        }
+        const blobs = blobStore();
+        await Promise.all([fs.rm(path.join(root(), `${id}.json`), { force: true }), blobs.delete(`${id}.bin`), blobs.delete(projectTextKey(id))]);
         // A folder read moments ago stays in memory; drop it so its files are no longer served.
         (await import('./projectArchive')).forgetLoadedProject(id);
     });
@@ -248,15 +282,18 @@ export async function deleteMedia(id: string): Promise<void> {
 export async function saveJob(job: MediaJob): Promise<void> {
     const filename = jobPath(job.id);
     if (!isPostgresEnabled()) return atomicJson(filename, job);
+    const ownerId = currentOwnerId();
     const db = await getDb();
     const row = { status: job.status, updatedAt: job.updatedAt, job };
-    await db.insert(mediaJobs).values({ id: job.id, ...row }).onConflictDoUpdate({ target: mediaJobs.id, set: row });
+    // Job ids come from the client: never overwrite another owner's job.
+    await db.insert(mediaJobs).values({ id: job.id, ownerId, ...row }).onConflictDoUpdate({ target: mediaJobs.id, set: row, where: eq(mediaJobs.ownerId, ownerId) });
 }
 export async function readJob(id: string): Promise<MediaJob> {
     const filename = jobPath(id);
     if (isPostgresEnabled()) {
+        const ownerId = currentOwnerId();
         const db = await getDb();
-        const [row] = await db.select({ job: mediaJobs.job }).from(mediaJobs).where(eq(mediaJobs.id, id));
+        const [row] = await db.select({ job: mediaJobs.job }).from(mediaJobs).where(and(eq(mediaJobs.id, id), eq(mediaJobs.ownerId, ownerId)));
         if (!row) throw new MediaError('Tarea no encontrada.', 404);
         return row.job as MediaJob;
     }
@@ -264,5 +301,9 @@ export async function readJob(id: string): Promise<MediaJob> {
     catch (e) { if (e instanceof MediaError) throw e; throw new MediaError('Tarea no encontrada.', 404); }
 }
 export function mediaHttpError(error: unknown): Response {
-    return Response.json({ error: error instanceof Error ? error.message : 'Error de medios.' }, { status: error instanceof MediaError ? error.status : 500 });
+    const requiresAccount = error instanceof MediaError && error.requiresAccount;
+    return Response.json(
+        { error: error instanceof Error ? error.message : 'Error de medios.', ...(requiresAccount ? { requiresAccount: true, login: '/login' } : {}) },
+        { status: error instanceof MediaError ? error.status : 500, headers: requiresAccount ? { 'X-Requires-Account': '1' } : undefined },
+    );
 }

@@ -2,10 +2,11 @@ import { NextResponse } from 'next/server';
 import { discoverCodexModels, resolveCodexToken } from '@/lib/llm/providers/openai-codex';
 import { ensureCodexAuthFileCredentials } from '@/lib/llm/providers/codex/auth-file';
 import { resolveCodexCredential } from '@/lib/llm/providers/codex/credentials';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 export const runtime = 'nodejs';
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const body = await req.json().catch(() => ({})) as { codexToken?: string };
         ensureCodexAuthFileCredentials();
@@ -23,3 +24,4 @@ export async function POST(req: Request) {
     }
 }
 
+export const POST = apiRoute(handlePOST, { personalOnly: true });

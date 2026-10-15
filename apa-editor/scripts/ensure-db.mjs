@@ -1,6 +1,8 @@
 // `predev` hook: makes sure Docker Desktop and the Postgres container are up before `next dev`.
 // Never blocks the dev server: on any failure it prints a warning and exits 0.
 // Skip with SKIP_DB=1, or set STORAGE_BACKEND=file to use the JSON files under data/.
+// `--database <name>` also creates that database in the container when it is missing
+// (`dev:commercial` keeps its accounts and documents apart from the personal edition's).
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -101,6 +103,28 @@ async function main() {
         return;
     }
     log('Postgres listo.');
+
+    const index = process.argv.indexOf('--database');
+    const database = index >= 0 ? process.argv[index + 1] : undefined;
+    if (database) ensureDatabase(database);
+}
+
+function ensureDatabase(name) {
+    if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
+        warn(`Nombre de base de datos inválido: ${name}`);
+        return;
+    }
+    const exists = spawnSync('docker', ['compose', 'exec', '-T', 'postgres', 'psql', '-U', 'apa', '-d', 'apa_editor', '-tAc', `select 1 from pg_database where datname = '${name}'`], { encoding: 'utf8' });
+    if (exists.status !== 0) {
+        warn(`No se pudo comprobar la base ${name}.`);
+        return;
+    }
+    if (exists.stdout.trim() === '1') return;
+    if (docker(['compose', 'exec', '-T', 'postgres', 'createdb', '-U', 'apa', name]).status !== 0) {
+        warn(`No se pudo crear la base ${name}.`);
+        return;
+    }
+    log(`Base de datos ${name} creada.`);
 }
 
 main().catch(error => warn(`Error inesperado: ${error?.message ?? error}`));

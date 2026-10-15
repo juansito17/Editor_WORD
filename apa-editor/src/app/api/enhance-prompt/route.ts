@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server';
 import type { AiProviderId } from '@/lib/llm';
 import { normalizeSpacing } from '@/lib/normalizeSpacing';
 import { isSrsFormat, normalizeDocumentFormat } from '@/lib/documentFormat';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const body = await req.json();
         const {
@@ -91,3 +92,5 @@ Reglas para la mejora:
         return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });
     }
 }
+
+export const POST = apiRoute(handlePOST, { aiRequest: true });

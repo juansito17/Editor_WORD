@@ -1,4 +1,5 @@
 import { listVersions, restoreVersion } from '@/lib/documentVersionStore';
+import { apiRoute } from '@/lib/auth/apiRoute';
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -10,7 +11,7 @@ function isValidSessionId(value: unknown): value is string {
  * GET /api/document-versions?sessionId=<id>
  * Lista las versiones guardadas para una sesión (sin bloques, solo metadata).
  */
-export async function GET(req: Request) {
+async function handleGET(req: Request) {
     const { searchParams } = new URL(req.url);
     const sessionId = searchParams.get('sessionId');
     if (!sessionId) {
@@ -32,7 +33,7 @@ export async function GET(req: Request) {
  * Body: { sessionId: string, versionId: string }
  * Retorna los bloques de la versión solicitada para restaurar el documento.
  */
-export async function POST(req: Request) {
+async function handlePOST(req: Request) {
     try {
         const body = await req.json();
         const { sessionId, versionId } = body ?? {};
@@ -51,3 +52,6 @@ export async function POST(req: Request) {
         return Response.json({ error: 'Error interno' }, { status: 500 });
     }
 }
+
+export const GET = apiRoute(handleGET);
+export const POST = apiRoute(handlePOST);

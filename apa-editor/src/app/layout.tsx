@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { isCommercialEdition } from "@/lib/edition";
+import { AccountPrompt } from "./AccountPrompt";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -13,7 +15,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="es">
-      <body>{children}</body>
+      <body>
+        {isCommercialEdition() && <AccountPrompt />}
+        {children}
+      </body>
     </html>
   );
 }

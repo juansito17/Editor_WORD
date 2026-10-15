@@ -2,6 +2,7 @@ import { buildGeminiThinkingConfig } from '../llm/geminiThinking'
 import { Readable } from "stream"
 import { warn } from '../logger'
 import { GeminiCliModelId, ModelInfo, ClineStorageMessage, ClineTool, ApiStreamChunk } from "./types"
+import { assertPersonalEdition } from "@/lib/edition"
 import {
 	OAuthManager,
 	CodeAssistClient,
@@ -147,6 +148,8 @@ export class GeminiCliClient {
 	private projectDiscovery: ProjectDiscovery
 
 	constructor(options: GeminiCliClientOptions = {}) {
+		// Signs in with the server owner's Gemini CLI account: personal edition only.
+		assertPersonalEdition("Gemini CLI")
 		this.options = options
 		this.oauthManager = new OAuthManager(options.geminiCliOAuthPath)
 		this.codeAssistClient = new CodeAssistClient(

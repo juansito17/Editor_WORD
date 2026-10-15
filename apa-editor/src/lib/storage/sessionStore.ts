@@ -3,7 +3,7 @@ import { fileSessionStore } from './fileSessionStore';
 import { pgSessionStore, SESSION_COLLECTION_KEYS, type CollectionDelta, type SessionDelta } from './pgSessionStore';
 
 export { InvalidSessionIdError, SESSION_ID_RE, type SessionSummary, type StoredSession } from './fileSessionStore';
-export { SessionRevisionMismatchError, type SessionDelta } from './pgSessionStore';
+export { SessionOwnedByAnotherUserError, SessionRevisionMismatchError, type SessionDelta } from './pgSessionStore';
 
 /** Session persistence: Postgres when configured, JSON files otherwise (see `isPostgresEnabled`). */
 export function sessionStore() {
