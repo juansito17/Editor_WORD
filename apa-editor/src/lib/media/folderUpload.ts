@@ -92,6 +92,46 @@ export async function zipFolderPlan(plan: FolderPlan, paths: Set<string>, onProg
     return new File([blob], `${plan.root}.zip`, { type: 'application/zip' });
 }
 
+/** Dependency and build folders (node_modules…) can hold thousands of files that are never sent. */
+function isSkippedDirectory(name: string): boolean {
+    return projectSkipReason(`${name}/x`, 0) === 'dependencias o compilados';
+}
+
+// ------------------------------------------------------ directory picker ---
+
+/** The parts of the File System Access API used here (not yet in TypeScript's DOM lib). */
+interface PickedDirectory { kind: 'directory'; name: string; values(): AsyncIterable<PickedDirectory | PickedFile> }
+interface PickedFile { kind: 'file'; name: string; getFile(): Promise<File> }
+type DirectoryPicker = (options?: { id?: string; mode?: 'read' }) => Promise<PickedDirectory>;
+
+/**
+ * Asks for a folder without listing it first. The webkitdirectory input enumerates every
+ * file, node_modules included, and the browser then asks to confirm "121.651 archivos";
+ * walking the handle lets ignored folders be skipped without opening them.
+ * Returns undefined when the browser lacks the picker (Firefox, Safari), null when the user cancels.
+ */
+export async function pickDirectory(): Promise<PickedDirectory | null | undefined> {
+    const picker = typeof window === 'undefined' ? undefined : (window as unknown as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
+    if (!picker) return undefined;
+    try { return await picker({ id: 'chat-project-folder', mode: 'read' }); }
+    catch (err) {
+        if ((err as Error).name === 'AbortError') return null;
+        throw err;
+    }
+}
+
+export async function readPickedDirectory(directory: PickedDirectory): Promise<FolderFile[]> {
+    const files: FolderFile[] = [];
+    const walk = async (entry: PickedDirectory, prefix: string): Promise<void> => {
+        for await (const child of entry.values()) {
+            if (child.kind === 'file') files.push({ file: await child.getFile(), path: `${prefix}${child.name}` });
+            else if (!isSkippedDirectory(child.name)) await walk(child, `${prefix}${child.name}/`);
+        }
+    };
+    await walk(directory, `${directory.name}/`);
+    return files;
+}
+
 // --------------------------------------------------------- drag and drop ---
 
 /**
@@ -112,8 +152,7 @@ export async function readDroppedDirectory(directory: FileSystemDirectoryEntry):
             files.push({ file, path: `${prefix}${entry.name}` });
             return;
         }
-        // Dependency and build folders (node_modules…) can hold thousands of files that are never sent.
-        if (prefix && projectSkipReason(`${entry.name}/x`, 0) === 'dependencias o compilados') return;
+        if (prefix && isSkippedDirectory(entry.name)) return;
         const reader = (entry as FileSystemDirectoryEntry).createReader();
         // readEntries returns the children in batches until it returns an empty one.
         for (;;) {

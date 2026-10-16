@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 import { saveMedia, deleteMedia, projectTextPath } from '@/lib/media/store';
 import { createIgnoreMatcher } from '@/lib/media/projectIgnore';
 import { findSecrets, redactSecrets } from '@/lib/media/projectSecrets';
-import { planFolderUpload, zipFolderPlan } from '@/lib/media/folderUpload';
+import { planFolderUpload, readPickedDirectory, zipFolderPlan } from '@/lib/media/folderUpload';
 import { parseNumber, queryTable, sheetsOf } from '@/lib/chat-edit/projectTables';
 import { runProjectTool, runViewProjectPdfPagesTool } from '@/lib/chat-edit/projectTools';
 import { summarizeProjectActivity } from '@/app/editor/ProjectCoverageCard';
@@ -171,6 +171,20 @@ describe('folder review in the browser', () => {
         const zipped = await zipFolderPlan(plan, new Set(['README.md', 'datos/ventas.csv']));
         const zip = await JSZip.loadAsync(Buffer.from(await zipped.arrayBuffer()));
         expect(Object.keys(zip.files).filter(name => !zip.files[name].dir).sort()).toEqual(['proyecto/README.md', 'proyecto/datos/ventas.csv']);
+    });
+
+    it('walks a picked folder without opening dependency folders', async () => {
+        type Node = { kind: 'file'; name: string; getFile(): Promise<File> } | { kind: 'directory'; name: string; values(): AsyncIterable<Node> };
+        const opened: string[] = [];
+        const fileNode = (name: string): Node => ({ kind: 'file', name, getFile: async () => new File(['x'], name) });
+        const dirNode = (name: string, children: Node[]): Node => ({
+            kind: 'directory', name,
+            values: async function* () { opened.push(name); yield* children; },
+        });
+        const root = dirNode('proyecto', [fileNode('README.md'), dirNode('src', [fileNode('app.ts')]), dirNode('node_modules', [fileNode('dep.js')]), dirNode('.git', [fileNode('HEAD')])]);
+        const files = await readPickedDirectory(root as Parameters<typeof readPickedDirectory>[0]);
+        expect(files.map(item => item.path).sort()).toEqual(['proyecto/README.md', 'proyecto/src/app.ts']);
+        expect(opened).toEqual(['proyecto', 'src']);
     });
 });
 
