@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { generateDocxBuffer } from '@/lib/docxGenerator';
-import { applyPageSetupToBlocks, readDocxPageSetup } from '@/lib/docxPageSetupImport';
+import { applyPageSetupToBlocks, applySectionOrientationsToBlocks, readDocxPageSetup } from '@/lib/docxPageSetupImport';
 import { POST } from '../src/app/api/parse-document/route';
 
 const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -111,5 +111,36 @@ describe('ida y vuelta de la página por Word (exportar → importar como Word �
     it('un documento Carta normal no recibe metadata de presentación al importarlo', async () => {
         const imported = await importThroughRoute(await plainWordFile(withLayout({})));
         expect(imported.blocks[0].metadata?.documentPresentation).toBeUndefined();
+    });
+});
+
+describe('importación de secciones horizontales de un .docx', () => {
+    const turned = { presentation: { orientation: 'landscape' } };
+    const mixed = [
+        { type: 'Heading1', text: 'Requisitos funcionales' },
+        { type: 'Paragraph', text: 'Descripción vertical del sistema.' },
+        { type: 'Heading2', text: 'Requisitos no funcionales', metadata: turned },
+        { type: 'Table', text: '| Identificador | Requisito |\n| --- | --- |\n| RNF-01 | Rendimiento medible |', metadata: turned },
+        { type: 'Paragraph', text: 'Conclusión otra vez en vertical.' },
+    ];
+
+    it('marca como horizontales solo los bloques de la sección apaisada', async () => {
+        const imported = await importThroughRoute(await plainWordFile(mixed));
+        const orientations = imported.blocks
+            .filter((block: any) => block.type !== 'HeaderImage')
+            .map((block: any) => block.metadata?.presentation?.orientation ?? null);
+        const landscapeTexts = imported.blocks
+            .filter((block: any) => block.metadata?.presentation?.orientation === 'landscape')
+            .map((block: any) => block.type);
+        expect(landscapeTexts).toEqual(['Heading2', 'Table']);
+        expect(orientations[0]).toBeNull();
+        expect(orientations.at(-1)).toBeNull();
+        // El documento conserva su página vertical: no se declara apaisado entero.
+        expect(imported.blocks[0].metadata?.documentPresentation?.layout?.orientation).toBeUndefined();
+    });
+
+    it('un documento con una sola orientación no marca bloques', () => {
+        const blocks = [{ type: 'Paragraph', text: 'Hola mundo' }];
+        expect(applySectionOrientationsToBlocks(blocks, [{ orientation: 'landscape', text: 'holamundo' }])).toBe(blocks);
     });
 });

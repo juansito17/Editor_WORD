@@ -1,6 +1,7 @@
 import { estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
 import { LETTER_PAGE_GEOMETRY, getDocumentFormatProfile, type PageGeometry } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { geometryForOrientation, geometryOrientation, resolveBlockOrientation, type PageOrientation } from '@/lib/pageLayout';
 import {
   CODEX_MODEL_OPTIONS,
   DEFAULT_CODEX_MODEL_ID,
@@ -341,15 +342,40 @@ export function paginateBlocksWithHeights(
   measuredHeights: number[],
   options: PaginationOptions = {},
 ): any[][] {
-  const geometry = options.geometry ?? LETTER_PAGE_GEOMETRY;
+  return paginateDocumentPages(blocks, measuredHeights, options).map(page => page.blocks);
+}
+
+export type PaginatedPage = { blocks: any[]; orientation: PageOrientation; geometry: PageGeometry };
+
+/**
+ * Pages of the Canvas with the orientation of each one. A block declaring another orientation
+ * than the page it would land on (metadata.presentation.orientation) starts a new page with the
+ * rotated page box, as the section break of the Word export does.
+ */
+export function paginateDocumentPages(
+  blocks: any[],
+  measuredHeights: number[],
+  options: PaginationOptions = {},
+): PaginatedPage[] {
+  const documentGeometry = options.geometry ?? LETTER_PAGE_GEOMETRY;
+  const documentOrientation = geometryOrientation(documentGeometry);
   const pageBreakBeforeReferences = options.pageBreakBeforeReferences !== false;
   const pageBreakBeforeAppendix = options.pageBreakBeforeAppendix !== false;
   const titlePageFillsPage = options.titlePageFillsPage !== false;
-  const pageHeight = geometry.contentHeightPx;
-  const lineH = geometry.lineHeightPx;
-  const cpl = geometry.charsPerLine;
+  let orientation = documentOrientation;
+  let geometry = documentGeometry;
+  let pageHeight = geometry.contentHeightPx;
+  let lineH = geometry.lineHeightPx;
+  let cpl = geometry.charsPerLine;
   const pages: any[][] = [[]];
+  const pageOrientations: PageOrientation[] = [orientation];
   let currentH = 0;
+  // Every new page takes the orientation in force when it is opened.
+  const pushPage = (page: any[]) => {
+    const index = pages.push(page) - 1;
+    pageOrientations[index] = orientation;
+    return index;
+  };
 
   const isHeadingBlock = (b: any): boolean =>
     ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading'].includes(b?.type);
@@ -522,10 +548,28 @@ export function paginateBlocksWithHeights(
 
     if (block?.type === 'HeaderImage') continue;
 
+    // A change of orientation is a section break: the stretch starts on a page of its own.
+    const blockOrientation = resolveBlockOrientation(blocks[originalIdx] ?? block) ?? documentOrientation;
+    if (blockOrientation !== orientation) {
+      orientation = blockOrientation;
+      geometry = geometryForOrientation(documentGeometry, orientation);
+      pageHeight = geometry.contentHeightPx;
+      lineH = geometry.lineHeightPx;
+      cpl = geometry.charsPerLine;
+      const currentPage = pages[pages.length - 1];
+      if (hasMeaningfulContent(currentPage)) {
+        pushPage([]);
+      } else {
+        // Nothing but a page break (or nothing) on it yet: the page itself turns.
+        pageOrientations[pages.length - 1] = orientation;
+      }
+      currentH = 0;
+    }
+
     if (block?.type === 'PageBreak') {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
       pages[pages.length - 1].push(block);
@@ -538,7 +582,7 @@ export function paginateBlocksWithHeights(
     if (block?.type === 'Appendix' && pageBreakBeforeAppendix) {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
     }
@@ -549,11 +593,11 @@ export function paginateBlocksWithHeights(
         b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()),
       );
       if (hasMeaningful) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
       pages[pages.length - 1].push(block);
-      pages.push([]);
+      pushPage([]);
       currentH = 0;
       continue;
     }
@@ -564,7 +608,7 @@ export function paginateBlocksWithHeights(
     if (pageBreakBeforeReferences && isReferencesHeading(block, originalIdx)) {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
     }
@@ -590,7 +634,7 @@ export function paginateBlocksWithHeights(
             pages[pages.length - 1].push(block);
             currentH += h;
             pages[pages.length - 1].push(compFirst);
-            pages.push([]);
+            pushPage([]);
             currentH = 0;
             queue.splice(qi, 1, { block: compSecond, originalIdx: nextItem.originalIdx });
             continue;
@@ -602,11 +646,11 @@ export function paginateBlocksWithHeights(
       if (split) {
         const [firstPart, secondPart] = split;
         pages[pages.length - 1].push(firstPart);
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
         queue.splice(qi, 0, { block: secondPart, originalIdx });
       } else {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
         pages[pages.length - 1].push(block);
         currentH += h;
@@ -617,7 +661,10 @@ export function paginateBlocksWithHeights(
     }
   }
 
-  return pages;
+  return pages.map((page, index) => {
+    const pageOrientation = pageOrientations[index] ?? documentOrientation;
+    return { blocks: page, orientation: pageOrientation, geometry: geometryForOrientation(documentGeometry, pageOrientation) };
+  });
 }
 
 export function getDocTitle(blocks: any[]): string {

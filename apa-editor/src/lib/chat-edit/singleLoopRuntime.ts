@@ -35,6 +35,7 @@ const REVIEW_ONLY_BLOCKED_TOOL_NAMES = new Set([
     'find_unused_references',
     'insert_srs_template',
     'add_srs_requirement',
+    'set_page_orientation',
 ]);
 
 const AGENT_EXCLUDED_TOOL_NAMES = new Set(['ask_clarification']);

@@ -22,7 +22,8 @@ import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupCont
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { describeDocumentPageMetrics } from '@/lib/documentPageMetrics';
-import type { DocumentFormat } from '@/lib/documentFormat';
+import { getDocumentFormatProfile, isSrsFormat, type DocumentFormat } from '@/lib/documentFormat';
+import { applyPageLayoutOverride, geometryOrientation, resolveBlockOrientation, resolvePageLayoutOverride, setBlocksOrientation, type PageOrientation } from '@/lib/pageLayout';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { resolveOpsAreSequential } from './opsContract';
 import { buildSrsSkeleton, insertMissingSrsSections, insertSrsRequirement, type SrsRequirementInput, type SrsSkeletonOptions } from '@/lib/srsTemplate';
@@ -206,6 +207,66 @@ export function handleSingleLoopAddSrsRequirement(params: {
         blocks: result.blocks,
         modified: true,
         message: `Requisito ${input.id.trim()} añadido en los bloques [${first}–${last}] (título, tabla de requisito y descripción), en su posición de 3.2. Los índices de los bloques posteriores se desplazaron ${last - first + 1}. No lo muevas ni lo reinsertes; si falta algo, ajústalo con edit_document (modify) sobre esos índices.`,
+    };
+}
+
+/** Orientation of the document's own page: the SRS template is portrait, the other formats follow their page setup. */
+function resolveDocumentOrientation(blocks: any[], documentFormat?: DocumentFormat): PageOrientation {
+    const profile = getDocumentFormatProfile(documentFormat);
+    if (isSrsFormat(profile.id)) return geometryOrientation(profile.page);
+    const presentation = resolveDocumentPresentation(blocks);
+    return geometryOrientation(applyPageLayoutOverride(profile.page, resolvePageLayoutOverride(presentation.layout, presentation.word)));
+}
+
+/**
+ * Turns blocks [from, to] to portrait or landscape (metadata.presentation.orientation). The Canvas
+ * and Word give the stretch pages of its own, with a section break before and after it.
+ */
+export function handleSingleLoopSetPageOrientation(params: {
+    callArgs: Record<string, any> | undefined;
+    blocks: any[];
+    sessionId: unknown;
+    snapshotMessage: string;
+    documentFormat?: DocumentFormat;
+    info: (message: string) => void;
+}): SingleLoopEditDocumentResult {
+    const args = params.callArgs ?? {};
+    const current = Array.isArray(params.blocks) ? params.blocks : [];
+    const fail = (reason: string): SingleLoopEditDocumentResult => ({ blocks: current, modified: false, message: `set_page_orientation no cambió nada: ${reason}` });
+    const orientation = args.orientation === 'landscape' || args.orientation === 'portrait' ? args.orientation as PageOrientation : undefined;
+    if (!orientation) return fail('orientation debe ser "landscape" o "portrait".');
+    if (current.length === 0) return fail('el documento está vacío.');
+
+    const indexOfId = (value: unknown) => (typeof value === 'string' && value.trim()
+        ? current.findIndex(block => block?.id === value.trim())
+        : undefined);
+    const fromId = indexOfId(args.fromId);
+    const toId = indexOfId(args.toId);
+    if (fromId === -1) return fail(`no existe un bloque con id "${args.fromId}".`);
+    if (toId === -1) return fail(`no existe un bloque con id "${args.toId}".`);
+    const asIndex = (value: unknown) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number.isInteger(Number(value))
+        ? Number(value)
+        : undefined;
+    const from = fromId ?? asIndex(args.from);
+    const to = toId ?? asIndex(args.to) ?? from;
+    if (from === undefined || to === undefined) return fail('indica el rango de bloques con from/to (índices) o fromId/toId.');
+    if (from < 0 || to >= current.length || from > to) return fail(`rango [${from}–${to}] fuera del documento (0–${current.length - 1}).`);
+
+    const documentOrientation = resolveDocumentOrientation(current, params.documentFormat);
+    const unchanged = current.slice(from, to + 1).every(block => (resolveBlockOrientation(block) ?? documentOrientation) === orientation);
+    const label = orientation === 'landscape' ? 'horizontal' : 'vertical';
+    if (unchanged) {
+        return { blocks: current, modified: false, message: `Los bloques [${from}–${to}] ya están en ${label}; no hay nada que cambiar.` };
+    }
+
+    const blocks = setBlocksOrientation(current, from, to, orientation, documentOrientation);
+    if (typeof params.sessionId === 'string') void snapshotVersion(params.sessionId, current, params.snapshotMessage);
+    params.info(`[single-loop set_page_orientation] bloques ${from}-${to} → ${orientation}`);
+    const turnedCount = blocks.filter(block => (resolveBlockOrientation(block) ?? documentOrientation) !== documentOrientation).length;
+    return {
+        blocks,
+        modified: true,
+        message: `Bloques [${from}–${to}] en orientación ${label}. El lienzo y Word los colocan en páginas propias con un salto de sección antes y después; el resto del documento conserva su orientación (${turnedCount} bloque(s) del documento quedan girados respecto a su página). No cambies el texto de esos bloques para esto.`,
     };
 }
 
@@ -621,6 +682,20 @@ export function createSingleLoopToolDispatcher(params: {
                 blocks: params.getBlocks() ?? [],
                 sessionId: params.sessionId,
                 snapshotMessage,
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'set_page_orientation') {
+            const result = handleSingleLoopSetPageOrientation({
+                callArgs: call.args,
+                blocks: params.getBlocks() ?? [],
+                sessionId: params.sessionId,
+                snapshotMessage,
+                documentFormat: params.documentFormat,
                 info: params.info,
             });
             params.setBlocks(result.blocks);

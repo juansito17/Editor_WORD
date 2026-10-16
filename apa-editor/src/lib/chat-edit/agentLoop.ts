@@ -64,7 +64,7 @@ export interface AgentLoopResult {
     interruption?: string;
 }
 
-const EDIT_TOOL_NAMES = new Set(['edit_document', 'correct_in_text_citations', 'correct_references', 'fix_merged_words', 'enforce_parenthetical_citations', 'insert_srs_template', 'add_srs_requirement']);
+const EDIT_TOOL_NAMES = new Set(['edit_document', 'correct_in_text_citations', 'correct_references', 'fix_merged_words', 'enforce_parenthetical_citations', 'insert_srs_template', 'add_srs_requirement', 'set_page_orientation']);
 
 function normalizeNativeToolCallPayload(payload: unknown): ToolCall | null {
     if (!payload || typeof payload !== 'object') return null;

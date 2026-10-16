@@ -113,7 +113,8 @@ type DirectoryPicker = (options?: { id?: string; mode?: 'read' }) => Promise<Pic
 export async function pickDirectory(): Promise<PickedDirectory | null | undefined> {
     const picker = typeof window === 'undefined' ? undefined : (window as unknown as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
     if (!picker) return undefined;
-    try { return await picker({ id: 'chat-project-folder', mode: 'read' }); }
+    // Called on window: the native picker throws "Illegal invocation" when detached.
+    try { return await picker.call(window, { id: 'chat-project-folder', mode: 'read' }); }
     catch (err) {
         if ((err as Error).name === 'AbortError') return null;
         throw err;

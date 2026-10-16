@@ -179,6 +179,8 @@ export type SrsHeaderFooterInput = {
     revision?: string;
     pageLabel?: string;
     footerText?: string;
+    /** Text width of the section (a landscape section is wider); the logo and page cells keep their size. */
+    textWidthTwips?: number;
 };
 
 function run(profile: DocxFormatProfile, text: string, options: { bold?: boolean; size?: number } = {}) {
@@ -190,7 +192,8 @@ export function buildSrsHeadersFooters(input: SrsHeaderFooterInput): {
     footers?: { default?: Footer; first?: Footer };
 } {
     const { profile } = input;
-    const columns = [1920, 5450, 1134];
+    const textWidth = input.textWidthTwips ?? SRS_TEXT_WIDTH_TWIPS;
+    const columns = [1920, textWidth - 1920 - 1134, 1134];
     const cellMargins = { top: 68, bottom: 68, left: 0, right: 0 };
 
     const logoChildren: any[] = [];
@@ -212,7 +215,7 @@ export function buildSrsHeadersFooters(input: SrsHeaderFooterInput): {
     ];
 
     const table = new Table({
-        width: { size: SRS_TEXT_WIDTH_TWIPS, type: WidthType.DXA },
+        width: { size: textWidth, type: WidthType.DXA },
         columnWidths: columns,
         layout: TableLayoutType.FIXED,
         borders: {
