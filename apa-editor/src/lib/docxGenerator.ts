@@ -10,6 +10,7 @@ import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type Do
 import { resolveDocxFormatProfile, type DocxFormatProfile } from './docxFormatProfile';
 import {
     SRS_BULLETS_NUMBERING_REFERENCE,
+    SRS_CAPTION_LIST_TOC_LEVEL,
     SRS_HEADINGS_NUMBERING_REFERENCE,
     SRS_PAGE_TWIPS,
     SRS_TEXT_WIDTH_TWIPS,
@@ -1035,7 +1036,7 @@ function buildSrsTableBlock(
             keepNext: !captionBelow,
             spacing: { before: captionBelow ? 60 : 120, after: captionBelow ? 120 : 60, line: 240, lineRule: 'auto' },
             children: [
-                ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'T')] : []),
+                ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'T', SRS_CAPTION_LIST_TOC_LEVEL)] : []),
                 ...(caption.text ? [new TextRun({ text: caption.text, font, size: profile.figure.runSize, bold: true })] : []),
                 ...(caption.title ? [new TextRun({ text: `${caption.text ? ' ' : ''}${caption.title}`, font, size: profile.figure.runSize })] : []),
             ],
@@ -1114,7 +1115,7 @@ async function buildFigureBlock(
             paragraphs.push(new Paragraph({
                 style: 'Caption',
                 children: [
-                    ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'F')] : []),
+                    ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'F', profile.isSrs ? SRS_CAPTION_LIST_TOC_LEVEL : undefined)] : []),
                     ...(caption.text ? [new TextRun({ text: caption.text, font: profile.font, size: runSize, bold: true })] : []),
                 ],
                 spacing: paragraphSpacing,
@@ -1217,9 +1218,9 @@ const TOC_PLACEHOLDER = 'TOC_FIELD_PLACEHOLDER_APA7_UNIQUE';
 const TOF_PLACEHOLDER = 'TOF_FIELD_PLACEHOLDER_APA7_UNIQUE';
 const TOT_PLACEHOLDER = 'TOT_FIELD_PLACEHOLDER_APA7_UNIQUE';
 
-function buildTcField(entry: string, fieldId: 'F' | 'T'): SimpleField {
+function buildTcField(entry: string, fieldId: 'F' | 'T', level?: number): SimpleField {
     const safeEntry = String(entry ?? '').replace(/"/g, "'");
-    return new SimpleField(`TC "${safeEntry}" \\f ${fieldId}`, '');
+    return new SimpleField(`TC "${safeEntry}" \\f ${fieldId}${level ? ` \\l ${level}` : ''}`, '');
 }
 
 function escapeWordXml(value: unknown): string {
@@ -2808,12 +2809,13 @@ export async function generateDocxBuffer(
                 ].join('');
             }
             if (unescapedInstr.startsWith('TC ')) {
-                const rPr = `<w:rPr><w:vanish/></w:rPr>`;
+                // No <w:vanish/>: Word skips hidden text when it collects TC
+                // entries, so a hidden TC field leaves the figure list empty.
                 return [
-                    `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>`,
-                    `<w:r>${rPr}<w:instrText xml:space="preserve">${unescapedInstr}</w:instrText></w:r>`,
-                    `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>`,
-                    `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`,
+                    `<w:r><w:fldChar w:fldCharType="begin"/></w:r>`,
+                    `<w:r><w:instrText xml:space="preserve">${unescapedInstr}</w:instrText></w:r>`,
+                    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`,
+                    `<w:r><w:fldChar w:fldCharType="end"/></w:r>`,
                 ].join('');
             }
             return match;
