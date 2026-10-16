@@ -158,7 +158,7 @@ export function runEditChartTool(call: ToolCallLike, blocks: any[]): string {
         '2. Realiza los cambios solicitados por el usuario sobre estos datos.',
         '3. Genera un NUEVO bloque de tipo "chart-request" con el "spec" actualizado.',
         `4. Aplica con edit_document una operación "modify" que sustituya el bloque en el índice ${index} por este nuevo "chart-request".`,
-        '5. El sistema detectará el cambio y regenerará la gráfica automáticamente.',
+        '5. El resultado de edit_document dirá si la gráfica se regeneró o por qué falló; si falló, corrige el spec y repite el modify.',
     ].join('\n');
 }
 
@@ -168,7 +168,12 @@ export async function runSkillTool(call: { name: string; args: Record<string, un
     const skill = skills.find(candidate => candidate.metadata.name === skillName);
     if (skill) {
         await send({ status: 'thinking', thought: `Preparando la habilidad: ${skillName}` });
-        return `CONOCIMIENTO/INSTRUCCIONES ADICIONALES PARA LA HABILIDAD "${skillName}":\n${skill.body}`;
+        const required = (skill.metadata.requires ?? [])
+            .map(name => skills.find(candidate => candidate.metadata.name === name))
+            .filter((candidate): candidate is NonNullable<typeof candidate> => Boolean(candidate) && candidate !== skill);
+        return [skill, ...required]
+            .map(item => `CONOCIMIENTO/INSTRUCCIONES ADICIONALES PARA LA HABILIDAD "${item.metadata.name}":\n${item.body}`)
+            .join('\n\n');
     }
     return `Error: La habilidad "${skillName}" no está instalada.`;
 }

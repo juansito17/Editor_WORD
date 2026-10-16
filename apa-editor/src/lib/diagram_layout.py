@@ -798,10 +798,19 @@ class LayeredGraph:
                 label = len(lines) * self.metrics.small_line + 0.2 if lines else 0.0
             else:
                 label = self.metrics.block_width(lines, small=True) + 0.3 if lines else 0.0
+            if lines:
+                # Sitio para la punta (flecha, pata de gallo, multiplicidad) sin que el rótulo la toque.
+                label += self._tip_room(self.edges[link['edge']], 'end') + 0.1
             entry = needs.setdefault(gap, [0.0, 0])
             entry[0] = max(entry[0], label)
             entry[1] += 1
         return needs
+
+    def _tip_room(self, edge, end):
+        """Largo que un rótulo deja libre junto a un extremo con punta o multiplicidad."""
+        marker = edge.get(end)
+        note = edge.get('end_text' if end == 'end' else 'start_text')
+        return 0.32 if (marker and marker != 'none') or note else 0.08
 
     def _separation(self, u, v):
         """Distancia mínima entre los centros de dos vecinos de capa."""
@@ -1093,7 +1102,8 @@ class LayeredGraph:
                 shape[key] = {'top': top, 'bottom': bottom, 'lo': min(xs), 'hi': max(xs)}
             keys = sorted(groups, key=lambda k: (shape[k]['lo'], shape[k]['hi']))
             keys = _channel_order(keys, shape)
-            low, high = (start + 0.16, start + (end - start) * 0.42) if labelled else (start + 0.18, end - 0.18)
+            # Con rótulos, los carriles se juntan cerca del origen y dejan el resto del hueco al texto.
+            low, high = (start + 0.16, min(start + 0.16 + 0.12 * (len(groups) - 1), start + (end - start) * 0.42)) if labelled else (start + 0.18, end - 0.18)
             for k, key in enumerate(keys):
                 position = (low + high) / 2 if len(keys) == 1 else low + (high - low) * k / (len(keys) - 1)
                 for j in groups[key]:
@@ -1136,12 +1146,17 @@ class LayeredGraph:
                 if len(pts) == 4:
                     mid = pts[1][1]
                     lo, hi = self._label_span(a, b, mid, pb[1])
+                    room = self._tip_room(edge, 'end')
+                    lo, hi = (lo + 0.04, hi - room) if pb[1] > mid else (lo + room, hi - 0.04)
                     if hi - lo >= need:
                         edge['label_at'] = (pb[0], (lo + hi) / 2)
                     else:
                         edge['label_at'] = ((pa[0] + pb[0]) / 2, mid)
                 else:
                     lo, hi = self._label_span(a, b, pa[1], pb[1])
+                    near_lo, near_hi = ('start', 'end') if pb[1] > pa[1] else ('end', 'start')
+                    if hi - lo - self._tip_room(edge, near_lo) - self._tip_room(edge, near_hi) >= need:
+                        lo, hi = lo + self._tip_room(edge, near_lo), hi - self._tip_room(edge, near_hi)
                     edge['label_at'] = ((pa[0] + pb[0]) / 2, (lo + hi) / 2)
             else:
                 pts = _simplify([p for link in paths[i] for p in link['points']])

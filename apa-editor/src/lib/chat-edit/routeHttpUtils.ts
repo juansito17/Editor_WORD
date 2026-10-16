@@ -14,6 +14,8 @@ export function sse(data: object): string {
 
 export function isStreamAbortError(error: unknown): boolean {
     const message = String((error as any)?.message ?? error ?? '').toLowerCase();
+    // A timeout also says "aborted", but it is a failure the user must see, not a cancellation.
+    if (String((error as any)?.name ?? '') === 'TimeoutError' || /time ?out|timed out/.test(message)) return false;
     return message.includes('responseaborted')
         || message.includes('aborted')
         || message.includes('invalid state: writablestream is closed');

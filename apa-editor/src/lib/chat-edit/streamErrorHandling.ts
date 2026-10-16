@@ -44,6 +44,14 @@ export async function sendChatEditStreamError(params: {
         };
     }
 
+    if (kind === 'context_overflow') {
+        return {
+            streamAborted: await safeSend({
+                error: 'La conversación superó el contexto máximo del modelo. Pide la tarea por partes (por ejemplo, una sección del documento a la vez), inicia un chat nuevo o elige un modelo con más contexto.',
+            }),
+        };
+    }
+
     return {
         streamAborted: await safeSend({ error: err?.message ?? 'Error interno del servidor.' }),
     };

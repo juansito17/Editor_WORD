@@ -11,6 +11,7 @@ import { formatToolDraftDetail, formatWebSearchAction, resultLooksLikeToolError,
 import { parseToolDraftChunk, TOOL_DRAFT_CHUNK_PREFIX, type ToolDraft } from '@/lib/llm/toolDrafts';
 import { promotePlainTextToolCalls } from '@/lib/chat-edit/plainTextToolCallCompat';
 import { createResearchLedger } from '@/lib/chat-edit/researchLedger';
+import { compactAgentMessages, contextCharBudget } from '@/lib/chat-edit/contextCompaction';
 
 /**
  * Agentic loop: the model alternates between calling tools and answering.
@@ -49,6 +50,8 @@ export interface AgentLoopParams {
     mode?: 'native' | 'text';
     citationStyle?: CitationStyle;
     maxTurns?: number;
+    /** The model's context window when known; long tasks cut old tool results to stay inside it. */
+    contextWindowTokens?: number;
 }
 
 export interface AgentLoopResult {
@@ -315,6 +318,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         mode = 'native',
     } = params;
     const maxTurns = Math.max(1, params.maxTurns ?? AGENT_MAX_TURNS);
+    const contextBudget = contextCharBudget(params.contextWindowTokens);
     const isTextMode = mode === 'text';
 
     // Progress events are best-effort: a closed stream must not stop the work.
@@ -461,6 +465,8 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         // Allow a couple of closing attempts past the cap, then stop for good.
         if (turns >= maxTurns + 2) break;
         turns++;
+        const compactedChars = compactAgentMessages(messages, contextBudget);
+        if (compactedChars) info(`[agent] turno ${turns}: ${compactedChars} caracteres de resultados antiguos recortados`);
 
         const streamOptions: LLMStreamOptions = {
             ...llmOptions,

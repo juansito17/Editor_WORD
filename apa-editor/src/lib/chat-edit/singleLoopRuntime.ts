@@ -163,9 +163,10 @@ export function buildSingleLoopRuntime(params: {
         parameters: { type: 'object', properties: { operation: { type: 'string', enum: access.operations }, prompt: { type: 'string', description: 'Instrucciones del usuario o texto para voz. Vacío para transcripción.' }, inputIds: { type: 'array', items: { type: 'string' }, description: 'Un ID de archivo para edición/transcripción; vacío para generación.' } }, required: ['operation', 'prompt'] },
     });
 
-    // Document images reach the prompt as tokens; a vision model can ask to see them.
+    // Document images reach the prompt as tokens; a vision model can ask to see them,
+    // including the charts it renders during this turn.
     const documentBlocks = Array.isArray(params.blocks) ? params.blocks : [];
-    if (access.capabilities.input.includes('image') && documentImageIndices(documentBlocks).length) {
+    if (access.capabilities.input.includes('image') && (documentImageIndices(documentBlocks).length || !params.reviewOnly)) {
         allToolDeclarations.push(viewDocumentImagesDeclaration(documentBlocks));
     }
 

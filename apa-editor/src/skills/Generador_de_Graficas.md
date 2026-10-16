@@ -436,25 +436,25 @@ Solo si después de todas estas búsquedas no hay datos numéricos, el editor pr
 
 Cuando el usuario pide "quita/elimina/reemplaza la figura X y rehazla" o "actualiza la figura":
 
-1. Usa `search_document(query="", type="Figure")` para localizar el índice exacto del bloque Figure a eliminar; el tipo semántico, no una palabra localizada, identifica la figura.
-2. Lee las tablas del documento para obtener los datos (ver sección anterior).
-3. Emite ops con `delete` primero, luego `insert`. El índice en `after` debe ser `INDEX_FIGURA - 1` (el bloque anterior a la figura eliminada):
+1. Usa `search_document(query="", type="Figure")` para localizar el bloque Figure; el tipo semántico, no una palabra localizada, identifica la figura. Anota su `id`.
+2. Si la figura la generó el sistema, `edit_chart` devuelve su `chartSpec` actual: parte de él en vez de rehacerlo desde cero.
+3. Obtén los datos o la estructura que faltan (tablas del documento, o el código del proyecto para un diagrama).
+4. Sustituye el bloque con un `modify` direccionado por `id`; así no dependes de índices que cambian al editar:
 
 ```json
 {
   "ops": [
-    { "op": "delete", "index": INDEX_DE_LA_FIGURA },
-    { "op": "insert", "after": INDEX_ANTERIOR, "block": {
+    { "op": "modify", "id": "ID_DE_LA_FIGURA", "expect_type": "Figure", "block": {
         "type": "chart-request",
-        "spec": { ... }
+        "spec": { ... },
+        "metadata": { "presentation": { "caption": { ... } } }
       }
     }
-  ],
-  "explanation": "He eliminado la Figura anterior e insertado la nueva con los datos actualizados."
+  ]
 }
 ```
 
-> **Nota de índices:** Al aplicar ops, `delete` se procesa antes que `insert`. Por eso `after` en el insert debe apuntar al bloque que estaba **justo antes** de la figura eliminada (es decir, `INDEX_DE_LA_FIGURA - 1`).
+El resultado de `edit_document` informa si el diagrama se generó o por qué falló; si falla, corrige el `spec` y vuelve a aplicarlo.
 
 ## Formato de respuesta
 

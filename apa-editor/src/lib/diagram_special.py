@@ -44,7 +44,9 @@ def render_sequence(spec, style, dpi):
         if shape == 'actor':
             w, h = max(0.7, tw + 0.1), 0.5 + 0.08 + len(lines) * metrics.line
         else:
-            w, h = max(1.0, tw + 0.4), len(lines) * metrics.line + 0.3 + (0.18 if shape == 'database' else 0)
+            # La cola y el componente pierden ancho útil en su extremo curvo o en su pestaña.
+            w = max(1.0, tw + 0.4) + {'queue': 0.3, 'component': 0.26}.get(shape, 0)
+            h = len(lines) * metrics.line + 0.3 + (0.18 if shape == 'database' else 0)
         participants.append({'id': pid, 'lines': lines, 'shape': {'database': 'cylinder'}.get(shape, shape), 'w': w, 'h': h,
                              'colors': theme.resolve_color(raw.get('color'), 0)})
 
@@ -104,22 +106,25 @@ def render_sequence(spec, style, dpi):
                       'w': metrics.block_width(lines, small=True) + 0.3, 'h': len(lines) * metrics.small_line + 0.22})
 
     # Columnas: cada hueco entre líneas de vida cabe el rótulo más largo que lo cruza.
-    gaps = [max(participants[i]['w'], participants[i + 1]['w']) / 2 + 0.4 for i in range(len(participants) - 1)]
+    # Base: las dos medias cajas vecinas más un margen, para que nunca queden pegadas.
+    gaps = [(participants[i]['w'] + participants[i + 1]['w']) / 2 + 0.35 for i in range(len(participants) - 1)]
     for m in messages:
-        lo, hi = sorted((m['from'], m['to']))
-        need = metrics.block_width(m['lines'], small=True) + 0.5
-        if lo == hi:
-            if lo < len(gaps):
-                gaps[lo] = max(gaps[lo], need + 0.45)
-            continue
-        share = need / (hi - lo)
-        for i in range(lo, hi):
-            gaps[i] = max(gaps[i], share)
+        if m['from'] == m['to'] and m['from'] < len(gaps):
+            gaps[m['from']] = max(gaps[m['from']], metrics.block_width(m['lines'], small=True) + 0.95)
     for n in notes:
         if n['mode'] == 'right' and n['cols'][0] < len(gaps):
             gaps[n['cols'][0]] = max(gaps[n['cols'][0]], n['w'] + 0.3)
         if n['mode'] == 'left' and n['cols'][0] > 0:
             gaps[n['cols'][0] - 1] = max(gaps[n['cols'][0] - 1], n['w'] + 0.3)
+    # Un rótulo que cruza varios huecos solo agranda lo que le falta, repartido entre ellos;
+    # primero los de un hueco, así los largos aprovechan el espacio ya ganado.
+    for m in sorted(messages, key=lambda m: abs(m['to'] - m['from'])):
+        lo, hi = sorted((m['from'], m['to']))
+        if lo == hi:
+            continue
+        missing = metrics.block_width(m['lines'], small=True) + 0.5 - sum(gaps[lo:hi])
+        for i in range(lo, hi):
+            gaps[i] += max(0.0, missing) / (hi - lo)
     xs = [0.0]
     for gap in gaps:
         xs.append(xs[-1] + gap)
@@ -171,6 +176,11 @@ def render_sequence(spec, style, dpi):
         tab_w = metrics.width(f['type'], bold=True, small=True) + 0.32
         cond_w = metrics.width(f'[{f["label"]}]', small=True) if f['label'] else 0
         right = max(right, left + tab_w + cond_w + 0.3)
+        # Una nota dentro del fragmento queda dentro del marco, sin cortar su borde.
+        for n in notes:
+            if f['start'] <= n['after'] < f['end']:
+                x, _ = _note_center(n, xs)
+                left, right = min(left, x - n['w'] / 2 - 0.12), max(right, x + n['w'] / 2 + 0.12)
         frame_x[id(f)] = (left, right, tab_w)
         bounds.add(left, frame_top[id(f)])
         bounds.add(right, frame_bottom[id(f)])
@@ -433,6 +443,30 @@ def render_usecase(spec, style, dpi):
     columns = len(column_lists)
     left = min(c['x'] - c['w'] / 2 for c in cases.values()) - 0.3
     right = max(c['x'] + c['w'] / 2 for c in cases.values()) + 0.3
+    linked = {s: sum(1 for l in actor_links if actors[actor_of(l)]['side'] == s) for s in ('left', 'right')}
+
+    def lane_side(case):
+        if columns > 1:
+            return 1 if case['col'] < columns - 1 else -1
+        return 1 if linked['right'] <= linked['left'] else -1
+
+    # Los carriles laterales y sus rótulos quedan dentro del marco del sistema.
+    planned = {}
+    for l in links:
+        if l['from'] not in cases or l['to'] not in cases:
+            continue
+        a, b = cases[l['from']], cases[l['to']]
+        if a['col'] != b['col'] or abs(a['row'] - b['row']) <= 1:
+            continue
+        outward = lane_side(a)
+        used = planned.get((a['col'], outward), 0)
+        planned[(a['col'], outward)] = used + 1
+        label = l['label'] or ('«include»' if l['type'] == 'include' else '«extend»' if l['type'] == 'extend' else '')
+        reach = a['w'] / 2 + 0.2 + used * 0.14 + (metrics.width(label, small=True) + 0.2 if label else 0) + 0.15
+        if outward > 0:
+            right = max(right, a['x'] + reach)
+        else:
+            left = min(left, a['x'] - reach)
     title = metrics.wrap(as_text(spec.get('system'), 'system'), right - left - 0.3, bold=True) if spec.get('system') else []
     case_top = max(c['y'] + c['h'] / 2 for c in cases.values())
     top = case_top + 0.2 + (len(title) * metrics.line + 0.15 if title else 0)
@@ -482,10 +516,7 @@ def render_usecase(spec, style, dpi):
             continue
         if a['shape'] != 'actor' and b['shape'] != 'actor' and a['col'] == b['col'] and abs(a['row'] - b['row']) > 1:
             # Entre casos no contiguos de una columna: por un carril al costado, sin cruzar otros casos.
-            linked = {s: sum(1 for l in actor_links if actors[actor_of(l)]['side'] == s) for s in ('left', 'right')}
-            outward = 1 if a['col'] < columns - 1 or columns == 1 and linked['right'] <= linked['left'] else -1
-            if columns > 1 and a['col'] == columns - 1:
-                outward = -1
+            outward = lane_side(a)
             used = lanes.get((a['col'], outward), 0)
             lanes[(a['col'], outward)] = used + 1
             lane = a['x'] + outward * (a['w'] / 2 + 0.2 + used * 0.14)

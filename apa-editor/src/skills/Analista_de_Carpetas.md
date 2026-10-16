@@ -2,6 +2,7 @@
 name: Analista_de_Carpetas
 role: folder_analyst
 description: Úsalo cuando el usuario adjuntó una carpeta de documentos o datos (tesis, curso, artículos, informes, políticas, hojas de cálculo) y pide resumirla, integrarla, compararla, redactar a partir de ella, sacar tablas o gráficas de sus datos o armar la bibliografía de sus PDF.
+requires: [Generador_de_Graficas]
 planner_hints: "Usar si hay una carpeta adjunta (Carpeta …; id=…) con PDF, Word, Excel, PowerPoint o CSV. Para carpetas de código usar Documentador_de_Proyectos."
 ---
 

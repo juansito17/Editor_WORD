@@ -26,6 +26,7 @@ import { getDocumentFormatProfile, isSrsFormat, type DocumentFormat } from '@/li
 import { applyPageLayoutOverride, geometryOrientation, resolveBlockOrientation, resolvePageLayoutOverride, setBlocksOrientation, type PageOrientation } from '@/lib/pageLayout';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { resolveOpsAreSequential } from './opsContract';
+import { renderChartRequestBlocks, type ChartRenderer } from '@/lib/chartRendering';
 import { buildSrsSkeleton, insertMissingSrsSections, insertSrsRequirement, type SrsRequirementInput, type SrsSkeletonOptions } from '@/lib/srsTemplate';
 
 export type SingleLoopEditDocumentResult = {
@@ -644,6 +645,8 @@ export function createSingleLoopToolDispatcher(params: {
     delegate: (call: ToolCall, blocks: any[], webSearchPrimaryModel: WebSearchModelId | undefined) => Promise<string>;
     warn: (message: string) => void;
     info: (message: string) => void;
+    /** Replaces the Python chart renderer in tests. */
+    renderChart?: ChartRenderer;
 }): (call: ToolCall) => Promise<string> {
     const snapshotMessage = params.intentMessage || String(params.originalMessage ?? '') || '';
 
@@ -658,9 +661,24 @@ export function createSingleLoopToolDispatcher(params: {
                 info: params.info,
                 documentFormat: params.documentFormat,
             });
-            params.setBlocks(result.blocks);
-            if (result.modified) params.markModified();
-            return result.message;
+            if (!result.modified) {
+                params.setBlocks(result.blocks);
+                return result.message;
+            }
+            // Charts render now, so a bad spec reaches the agent while it can still fix it.
+            const charts = await renderChartRequestBlocks(result.blocks, getDocumentFormatProfile(params.documentFormat).chartStyle, params.renderChart);
+            params.setBlocks(charts.blocks);
+            params.markModified();
+            if (!charts.report.length) return result.message;
+            const chartLines = [
+                '',
+                'GRÁFICAS Y DIAGRAMAS:',
+                ...charts.report.map(line => `- ${line}`),
+                charts.failed
+                    ? 'Corrige el spec de cada uno que falló y vuelve a aplicarlo con un modify por id con un nuevo "chart-request" (para uno muy grande, divídelo en varios). No declares la tarea terminada con diagramas fallidos.'
+                    : 'Si el modelo admite imágenes, revísalas con view_document_images antes de terminar.',
+            ];
+            return `${result.message}\n${chartLines.join('\n')}`;
         }
 
         if (call.name === 'insert_srs_template') {

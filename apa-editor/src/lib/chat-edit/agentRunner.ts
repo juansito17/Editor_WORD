@@ -8,6 +8,7 @@ import { EDIT_TOOL_NAMES, runAgentLoop, type AgentLoopResult } from './agentLoop
 import { buildResumeSummary, type ExecutedToolCall } from './resumeSummary';
 import { resultLooksLikeToolError } from './toolStepPresentation';
 import { isStreamAbortError } from './routeHttpUtils';
+import { selectedAccess } from '@/lib/media/selectedAccess';
 import { runClaudeAgentLoop } from './claudeAgentLoop';
 import { sendAgentFinalResponse } from './agentResponse';
 import { createAgentSessionOutputs, type PendingComment } from './agentSessionTools';
@@ -176,6 +177,7 @@ export async function runChatAgent(params: {
                 takeToolImages,
                 mode: runtime.loopMode,
                 citationStyle: params.citationStyle,
+                contextWindowTokens: selectedAccess(params.provider, params.providerGenerationConfig).capabilities.contextWindowTokens,
             });
     } catch (error) {
         // A provider error after tools changed the document must not discard

@@ -73,7 +73,7 @@ export function detectRiskyDeleteInsertRewrite(ops: any[]): string | null {
 }
 
 export function resultLooksLikeToolError(result: string): boolean {
-    return /^\s*(error|error de seguridad)\b/i.test(result);
+    return /^\s*(error|error de seguridad)\b/i.test(result) || /^\s*\{\s*"error"\s*:/.test(result);
 }
 
 export function toolStepInfo(name: string, args?: Record<string, unknown>): { label: string; detail: string } {
