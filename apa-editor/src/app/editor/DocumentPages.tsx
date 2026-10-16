@@ -61,6 +61,11 @@ interface DocumentPagesProps {
   onDeleteComment?: (comment: Comment) => void;
   /** Receives the number of pages the Canvas lays out. */
   onPageCountChange?: (count: number) => void;
+  /**
+   * Receives the visible pages container. The canvas zoom is applied to it directly (style.zoom and
+   * data-zoomed); the hidden measuring copy stays at 100 % so pagination is unaffected.
+   */
+  pagesRef?: React.Ref<HTMLDivElement>;
 }
 
 export function getCommentsForBlock(block: any, globalIndex: number, comments: Comment[]): Comment[] {
@@ -98,6 +103,7 @@ export function DocumentPages({
   citationStyleLabel = 'APA 7',
   format,
   apaPaperType = 'student',
+  pagesRef,
   onCreateTemplate,
   renderBlock,
   onSelectComment,
@@ -165,7 +171,7 @@ export function DocumentPages({
     : '';
   if (!result?.blocks) {
     return (
-      <div className="w-full max-w-204 pb-12" data-testid="empty-canvas">
+      <div ref={pagesRef} className="w-full max-w-204 pb-12" data-testid="empty-canvas">
         <div className="relative min-h-264 overflow-hidden border border-slate-200 bg-white shadow-[0_20px_60px_rgba(15,23,42,0.16)]">
           <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-slate-200 via-indigo-200 to-slate-200" />
           <div className="flex min-h-264 items-start justify-center p-24">
@@ -266,7 +272,14 @@ export function DocumentPages({
         ))}
       </div>
 
-      <div className="flex w-full flex-col items-center gap-10 pb-16" data-testid="document-pages" lang={documentLanguage}>
+      <div
+        ref={pagesRef}
+        // Above 100 % the pages outgrow the canvas: the column widens to fit and starts at the left edge
+        // so the overflow scrolls instead of being clipped on both sides by the centered layout.
+        className="flex w-full flex-col items-center gap-10 pb-16 data-[zoomed=true]:w-max data-[zoomed=true]:min-w-full data-[zoomed=true]:self-start"
+        data-testid="document-pages"
+        lang={documentLanguage}
+      >
       {pages.map(({ blocks: pageBlocks, orientation: pageOrientation, geometry: pageGeometry }, pageIndex: number) => {
         // A page turned against the document's orientation is drawn with its own box, like a custom page.
         const rotated = pageOrientation !== documentOrientation;

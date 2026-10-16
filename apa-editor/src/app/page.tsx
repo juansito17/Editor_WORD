@@ -15,7 +15,8 @@ import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react'
 import 'katex/dist/katex.min.css';
 import { FileText, CheckCircle, FolderPlus, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu } from 'lucide-react';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
-import { CanvasChangeBanner, CanvasHistoryPreviewBanner, CanvasProcessingOverlay, CanvasToolbar } from './editor/CanvasControls';
+import { CanvasChangeBanner, CanvasHistoryPreviewBanner, CanvasProcessingOverlay, CanvasToolbar, CanvasZoomControls } from './editor/CanvasControls';
+import { useCanvasZoom } from './editor/useCanvasZoom';
 import { DocumentPages } from './editor/DocumentPages';
 import { RestoreCheckpointDialog } from './editor/RestoreCheckpointDialog';
 import { SettingsModal } from './editor/SettingsModal';
@@ -521,6 +522,8 @@ export default function Home() {
   const [chatWidth, setChatWidth] = useState(384);
   const chatDragRef = useRef<{ startX: number; startWidth: number; lastWidth?: number } | null>(null);
   const chatSidebarRef = useRef<HTMLElement | null>(null);
+  const canvasScrollRef = useRef<HTMLElement | null>(null);
+  const canvasZoom = useCanvasZoom(canvasScrollRef);
   const [chatDropActive, setChatDropActive] = useState(false);
   const [chatThread, setChatthread] = useState<ChatMessage[]>([]);
   // Chat turns run as server jobs, one per session at most; they keep going while another chat is open.
@@ -4470,7 +4473,9 @@ ${baseMsg}` : ''}`
         )}
 
         {/* Main Content: The Canvas */}
+        <div className="relative flex min-w-0 flex-1">
         <section
+          ref={canvasScrollRef}
           className="flex flex-1 flex-col items-center overflow-y-auto bg-[linear-gradient(180deg,#eef2f7_0%,#f8fafc_100%)] px-6 py-8"
           onMouseUp={handleCanvasMouseUp}
           onClick={() => {
@@ -4605,9 +4610,12 @@ ${baseMsg}` : ''}`
             onCompleteComment={handleCompleteComment}
             onDeleteComment={handleDeleteComment}
             onPageCountChange={setCanvasPageCount}
+            pagesRef={canvasZoom.setPagesElement}
           />
           </div>
         </section>
+        <CanvasZoomControls controller={canvasZoom} />
+        </div>
 
         {/* Sidebar: Comentarios (Eliminado del sidebar fijo para pasarlo al layout de página) */}
         <AssistantSidebar

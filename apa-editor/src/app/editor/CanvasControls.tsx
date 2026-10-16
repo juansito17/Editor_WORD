@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Download, Eye, History, Loader2, Redo2, RotateCcw, Undo2, X } from 'lucide-react';
+import { Check, Download, Eye, History, Loader2, Minus, Plus, Redo2, RotateCcw, Undo2, X } from 'lucide-react';
+import { CANVAS_ZOOM_MAX, CANVAS_ZOOM_MIN, useCanvasZoomValue, type CanvasZoomController } from './useCanvasZoom';
 
 export interface CanvasHistoryEntry {
   source: 'import' | 'auto-structure' | 'chat';
@@ -417,6 +418,55 @@ export function CanvasProcessingOverlay({ visible, progressStatus }: CanvasProce
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+interface CanvasZoomControlsProps {
+  controller: CanvasZoomController;
+}
+
+// Control flotante anclado a la esquina del lienzo, fuera del área que se desplaza.
+export function CanvasZoomControls({ controller }: CanvasZoomControlsProps) {
+  const zoom = useCanvasZoomValue(controller);
+  const percent = Math.round(zoom * 100);
+  const { zoomIn: onZoomIn, zoomOut: onZoomOut, resetZoom: onReset } = controller;
+  return (
+    <div
+      className="absolute bottom-4 right-6 z-40 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white/95 p-1 text-slate-600 shadow-md backdrop-blur"
+      onClick={event => event.stopPropagation()}
+      role="group"
+      aria-label="Zoom del lienzo"
+    >
+      <button
+        type="button"
+        onClick={onZoomOut}
+        disabled={zoom <= CANVAS_ZOOM_MIN}
+        className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+        title="Alejar (Ctrl + -)"
+        aria-label="Alejar"
+      >
+        <Minus className="h-4 w-4" />
+      </button>
+      <button
+        type="button"
+        onClick={onReset}
+        className="h-8 min-w-14 rounded-md px-2 text-xs font-semibold tabular-nums transition hover:bg-slate-100"
+        title="Restablecer al 100 % (Ctrl + 0)"
+        aria-label={`Zoom ${percent} %, restablecer al 100 %`}
+      >
+        {percent} %
+      </button>
+      <button
+        type="button"
+        onClick={onZoomIn}
+        disabled={zoom >= CANVAS_ZOOM_MAX}
+        className="flex h-8 w-8 items-center justify-center rounded-md transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+        title="Acercar (Ctrl + +)"
+        aria-label="Acercar"
+      >
+        <Plus className="h-4 w-4" />
+      </button>
     </div>
   );
 }

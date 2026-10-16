@@ -4,6 +4,7 @@ Diagramas con disposición propia: secuencia, casos de uso, árbol, mapa mental,
 línea de tiempo y Gantt. Comparten tema, formas y conectores con diagram_layout.
 """
 import datetime
+import itertools
 import math
 import re
 
@@ -11,7 +12,7 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Polygon, Rectangle
 
-from diagram_layout import (Bounds, as_list, as_text, boundary_point, canonical_shape, draw_actor, draw_connector, draw_label,
+from diagram_layout import (Bounds, _pack_line, as_list, as_text, boundary_point, canonical_shape, draw_actor, draw_connector, draw_label,
                             draw_shape, make_canvas, text)
 from diagram_theme import Metrics, Theme, _blend
 
@@ -244,7 +245,9 @@ def render_sequence(spec, style, dpi):
                 text(ax, cx, cy, str(k), theme, size=-2.5, bold=True, color='white', z=7)
             if label:
                 ax.text(label_x, label_y, label, ha=ha, va=va, zorder=6, fontfamily=theme.font, fontsize=theme.font_size - 1,
-                        color=theme.text, linespacing=1.15, parse_math=False)
+                        color=theme.text, linespacing=1.15, parse_math=False,
+                        # Fondo bajo el texto: las líneas de vida que cruza no lo tachan.
+                        bbox={'boxstyle': 'square,pad=0.04', 'facecolor': theme.background, 'edgecolor': 'none'})
 
     for f in fragments:
         left, right, tab_w = frame_x[id(f)]
@@ -320,71 +323,132 @@ def render_usecase(spec, style, dpi):
                 raise ValueError(f'usecase: el enlace {i + 1} usa "{end}", que no está definido')
         links.append({'from': source, 'to': target, 'type': raw.get('type', 'association'), 'label': as_text(raw.get('label'), 'links.label')})
 
-    # Columnas: cada caso de uso va del lado de los actores que lo usan, así las líneas
-    # de los actores no cruzan el sistema; los casos incluidos siguen a quien los incluye.
-    side_of = {}
-    for case in cases.values():
-        sides = [actors[l['from'] if l['from'] in actors else l['to']]['side'] for l in links
-                 if case['id'] in (l['from'], l['to']) and (l['from'] in actors or l['to'] in actors)]
-        if sides:
-            side_of[case['id']] = 'right' if sides.count('right') > sides.count('left') else 'left'
-    for _ in range(len(cases)):
-        for l in links:
-            if l['from'] in cases and l['to'] in cases:
-                for a, b in ((l['from'], l['to']), (l['to'], l['from'])):
-                    if b not in side_of and a in side_of:
-                        side_of[b] = side_of[a]
-    two_sides = any(a['side'] == 'right' for a in actors.values()) and len({side_of.get(c, 'left') for c in cases}) == 2
-    if two_sides:
-        column_lists = [[c for c in cases.values() if side_of.get(c['id'], 'left') == side] for side in ('left', 'right')]
-    else:
-        count = 1 if len(cases) <= 6 else 2 if len(cases) <= 14 else 3
-        per = math.ceil(len(cases) / count)
-        ordered = list(cases.values())
-        column_lists = [ordered[i:i + per] for i in range(0, len(ordered), per)]
+    # Casos principales (con actor) en una columna central, con los actores a sus lados.
+    # Los incluidos o extendidos sin actor van en una columna aparte del lado sin actores,
+    # o justo debajo de quien los incluye si hay actores a ambos lados.
+    def actor_of(link):
+        return link['from'] if link['from'] in actors else link['to']
 
-    def first_actor(case):
-        indices = [actors[l['from'] if l['from'] in actors else l['to']]['index'] for l in links
-                   if case['id'] in (l['from'], l['to']) and (l['from'] in actors or l['to'] in actors)]
-        return min(indices) if indices else math.inf
-    for column in column_lists:
-        column.sort(key=lambda c: (first_actor(c), c['index']))
-        # Un caso incluido queda justo debajo del primero que lo incluye.
-        for l in links:
-            if l['type'] in ('include', 'extend') and l['from'] in cases and l['to'] in cases:
-                source_case, target = cases[l['from']], cases[l['to']]
-                if source_case in column and target in column and first_actor(target) == math.inf:
-                    column.remove(target)
-                    column.insert(column.index(source_case) + 1, target)
+    def case_of(link):
+        return link['to'] if link['from'] in actors else link['from']
+    actor_links = [l for l in links if (l['from'] in actors) != (l['to'] in actors)]
+    users = {cid: [actor_of(l) for l in actor_links if case_of(l) == cid] for cid in cases}
+    related = {cid: [] for cid in cases}
+    for l in links:
+        if l['from'] in cases and l['to'] in cases and l['from'] != l['to']:
+            related[l['from']].append(l['to'])
+            related[l['to']].append(l['from'])
+    primary = [c for c in cases.values() if users[c['id']]] or list(cases.values())
+    secondary = [c for c in cases.values() if c not in primary]
+    sides = {side: [a for a in actors.values() if a['side'] == side] for side in ('left', 'right')}
+    both = bool(sides['left']) and bool(sides['right'])
+
+    # Orden de actores y casos con menos cruces. Con pocos actores se prueban todos los
+    # órdenes de cada lado; los casos siguen el baricentro de sus actores.
+    generalizations = [(l['from'], l['to']) for l in links if l['from'] in actors and l['to'] in actors]
+
+    def arrange(left_order, right_order):
+        rank = {}
+        for group in (left_order, right_order):
+            spread = (len(primary) - 1) / max(1, len(group) - 1)
+            for k, a in enumerate(group):
+                rank[a['id']] = k * spread if len(group) > 1 else (len(primary) - 1) / 2
+        order = sorted(primary, key=lambda c: (sum(rank[a] for a in users[c['id']]) / max(1, len(users[c['id']])), c['index']))
+        row = {c['id']: i for i, c in enumerate(order)}
+        cost = 0
+        for group in (left_order, right_order):
+            position = {a['id']: k for k, a in enumerate(group)}
+            ends = [(position[actor_of(l)], row[case_of(l)]) for l in actor_links if actor_of(l) in position and case_of(l) in row]
+            cost += sum(1 for (a1, c1), (a2, c2) in itertools.combinations(ends, 2) if (a1 - a2) * (c1 - c2) < 0)
+            # Un actor y su generalización, mejor contiguos (flecha vertical corta).
+            cost += 0.5 * sum(1 for u, v in generalizations if u in position and v in position and abs(position[u] - position[v]) > 1)
+        return cost, order
+    base = [sorted(sides[s], key=lambda a: a['index']) for s in ('left', 'right')]
+    options = [list(itertools.permutations(group)) if math.factorial(len(group)) <= 720 else [tuple(group)] for group in base]
+    if len(options[0]) * len(options[1]) > 5040:
+        options[1] = [tuple(base[1])]
+    best = None
+    for left_order in options[0]:
+        for right_order in options[1]:
+            cost, order = arrange(list(left_order), list(right_order))
+            if best is None or cost < best[0]:
+                best = (cost, order, list(left_order), list(right_order))
+    _, order, sides['left'], sides['right'] = best
+
+    inline = both or not actors
+    if inline or len(order) > 12:
+        # Cada caso incluido va donde más relaciones entre casos quedan contiguas (sin carril);
+        # a igualdad, justo debajo del primero que lo incluye.
+        pairs = [(l['from'], l['to']) for l in links if l['from'] in cases and l['to'] in cases]
+
+        def separated(sequence):
+            row = {c['id']: i for i, c in enumerate(sequence)}
+            return sum(1 for u, v in pairs if u in row and v in row and abs(row[u] - row[v]) > 1)
+        for case in secondary:
+            anchors = [order.index(cases[r]) for r in related[case['id']] if cases[r] in order]
+            default = min(anchors) + 1 if anchors else len(order)
+            spots = sorted(range(len(order) + 1), key=lambda i: (separated(order[:i] + [case] + order[i:]), i != default, abs(i - default)))
+            order.insert(spots[0], case)
+        secondary = []
+    per = math.ceil(len(order) / math.ceil(len(order) / 12))
+    column_lists = [order[i:i + per] for i in range(0, len(order), per)]
+    if secondary:
+        column_lists.append(secondary)
+        if sides['right']:
+            column_lists.reverse()
+    secondary_ids = {c['id'] for c in secondary}
     internal = any(l['type'] in ('include', 'extend') for l in links)
-    col_w = max(c['w'] for c in cases.values()) + (1.0 if internal else 0.5)
+    gap = 1.0 if internal else 0.6
     row_h = max(c['h'] for c in cases.values()) + (0.42 if internal else 0.3)
-    rows = max(len(column) for column in column_lists)
+    rows = max(len(column) for column in column_lists if not {c['id'] for c in column} & secondary_ids)
+    x = 0.0
     for col, column in enumerate(column_lists):
+        width = max(c['w'] for c in column)
+        if col:
+            x += width / 2
+        for case in column:
+            case['w'], case['x'], case['col'] = width, x, col
+        x += width / 2 + gap
+        if column[0]['id'] in secondary_ids:
+            continue
         offset = (rows - len(column)) * row_h / 2
         for row, case in enumerate(column):
-            case['x'], case['y'], case['col'], case['row'] = col * col_w, -offset - row * row_h, col, row
+            case['y'], case['row'] = -offset - row * row_h, row
+    if secondary:
+        # Cada caso secundario a la altura de los casos con los que se relaciona.
+        placed = {c['id'] for c in cases.values() if 'y' in c}
+        for _ in range(len(secondary)):
+            for case in secondary:
+                around = [cases[r]['y'] for r in related[case['id']] if r in placed]
+                if around and case['id'] not in placed:
+                    case['desired'] = sum(around) / len(around)
+                    placed.add(case['id'])
+        lowest = min(c['y'] for c in cases.values() if 'y' in c)
+        for case in secondary:
+            case.setdefault('desired', lowest)
+        secondary.sort(key=lambda c: (-c['desired'], c['index']))
+        ys = _pack_line([-c['desired'] for c in secondary], [1.0] * len(secondary), [row_h] * (len(secondary) - 1))
+        for row, (case, y) in enumerate(zip(secondary, ys)):
+            case['y'], case['row'] = -y, row
     columns = len(column_lists)
-    left = -col_w / 2 + 0.15
-    right = (columns - 1) * col_w + col_w / 2 - 0.15
+    left = min(c['x'] - c['w'] / 2 for c in cases.values()) - 0.3
+    right = max(c['x'] + c['w'] / 2 for c in cases.values()) + 0.3
     title = metrics.wrap(as_text(spec.get('system'), 'system'), right - left - 0.3, bold=True) if spec.get('system') else []
-    top = row_h / 2 + 0.1 + (len(title) * metrics.line + 0.15 if title else 0)
-    bottom = -(rows - 1) * row_h - row_h / 2 + 0.05
-    for side in ('left', 'right'):
-        group = [a for a in actors.values() if a['side'] == side]
-
-        def target_y(actor):
-            ys = [cases[l['to'] if l['from'] == actor['id'] else l['from']]['y'] for l in links
-                  if actor['id'] in (l['from'], l['to']) and (l['to'] in cases or l['from'] in cases)]
-            return -sum(ys) / len(ys) if ys else 0
-        group.sort(key=target_y)
-        span = sum(a['h'] for a in group) + 0.45 * max(0, len(group) - 1)
-        y = (top + bottom) / 2 + span / 2
-        for actor in group:
+    case_top = max(c['y'] + c['h'] / 2 for c in cases.values())
+    top = case_top + 0.2 + (len(title) * metrics.line + 0.15 if title else 0)
+    bottom = min(c['y'] - c['h'] / 2 for c in cases.values()) - 0.2
+    for side, group in sides.items():
+        # Cada actor a la altura media de sus casos, sin solaparse con los vecinos.
+        def desired(actor):
+            ys = [cases[case_of(l)]['y'] for l in actor_links if actor_of(l) == actor['id']]
+            arm = actor['h'] / 2 - 0.55 * 0.45
+            return (sum(ys) / len(ys) if ys else (top + bottom) / 2) - arm
+        targets = [desired(a) for a in group]
+        seps = [(a['h'] + b['h']) / 2 + 0.45 for a, b in zip(group, group[1:])]
+        for actor, y in zip(group, _pack_line([-t for t in targets], [1.0] * len(group), seps)):
             actor['x'] = left - 0.8 - actor['w'] / 2 if side == 'left' else right + 0.8 + actor['w'] / 2
-            actor['y'] = y - actor['h'] / 2
+            actor['y'] = -y
             actor['figure_h'], actor['figure_w'] = 0.55, 0.5
-            y -= actor['h'] + 0.45
     nodes = {**actors, **cases}
     bounds = Bounds()
     bounds.add(left, bottom)
@@ -397,32 +461,51 @@ def render_usecase(spec, style, dpi):
     if title:
         text(ax, (left + right) / 2, top - 0.1 - len(title) * metrics.line / 2, '\n'.join(title), theme, bold=True)
     lanes = {}
+    stacked = {a['id']: (a['side'], k) for side in sides.values() for k, a in enumerate(side)}
     for link in links:
         a, b = nodes[link['from']], nodes[link['to']]
         line_style, head = USECASE_LINKS[link['type']]
         label = link['label'] or ('«include»' if link['type'] == 'include' else '«extend»' if link['type'] == 'extend' else '')
+        if a['shape'] == 'actor' and b['shape'] == 'actor' and a['side'] == b['side']:
+            # Entre actores de un mismo lado: vertical si son vecinos; si no, por fuera de la columna.
+            upper, lower = (a, b) if a['y'] > b['y'] else (b, a)
+            p_up, p_low = (upper['x'], upper['y'] - upper['h'] / 2 - 0.03), (lower['x'], lower['y'] + lower['h'] / 2 + 0.03)
+            if abs(stacked[a['id']][1] - stacked[b['id']][1]) == 1:
+                pts = [p_up, p_low]
+            else:
+                outward = -1 if a['side'] == 'left' else 1
+                lane = min(upper['x'], lower['x']) - max(upper['w'], lower['w']) / 2 - 0.15 if outward < 0 else \
+                    max(upper['x'], lower['x']) + max(upper['w'], lower['w']) / 2 + 0.15
+                ya, yb = upper['y'] + upper['h'] / 2 - 0.25, lower['y'] + lower['h'] / 2 - 0.25
+                pts = [(upper['x'] + outward * 0.3, ya), (lane, ya), (lane, yb), (lower['x'] + outward * 0.3, yb)]
+            draw_connector(ax, pts if upper is a else pts[::-1], theme, end=head, style=line_style)
+            continue
         if a['shape'] != 'actor' and b['shape'] != 'actor' and a['col'] == b['col'] and abs(a['row'] - b['row']) > 1:
             # Entre casos no contiguos de una columna: por un carril al costado, sin cruzar otros casos.
-            outward = 1 if a['col'] < columns - 1 or columns == 1 else -1
+            linked = {s: sum(1 for l in actor_links if actors[actor_of(l)]['side'] == s) for s in ('left', 'right')}
+            outward = 1 if a['col'] < columns - 1 or columns == 1 and linked['right'] <= linked['left'] else -1
             if columns > 1 and a['col'] == columns - 1:
                 outward = -1
             used = lanes.get((a['col'], outward), 0)
             lanes[(a['col'], outward)] = used + 1
-            lane = a['x'] + outward * (col_w / 2 - 0.3 + used * 0.14)
+            lane = a['x'] + outward * (a['w'] / 2 + 0.2 + used * 0.14)
             p1 = (a['x'] + outward * a['w'] / 2, a['y'])
             p2 = (b['x'] + outward * b['w'] / 2, b['y'])
             draw_connector(ax, [p1, (lane, p1[1]), (lane, p2[1]), p2], theme, end=head, style=line_style)
             if label:
-                draw_label(ax, lane, (p1[1] + p2[1]) / 2, [label], theme, metrics, small=True)
+                draw_label(ax, lane + outward * 0.06, (p1[1] + p2[1]) / 2, [label], theme, metrics, small=True, ha='left' if outward > 0 else 'right')
             continue
 
         def anchor(node, other):
             if node['shape'] == 'actor':
                 cy = node['y'] + node['h'] / 2 - node['figure_h'] * 0.45
                 return (node['x'] + (0.32 if other['x'] > node['x'] else -0.32), cy)
+            if other['shape'] == 'actor':
+                # A la punta del lado del actor: la línea nunca atraviesa otra elipse de la columna.
+                return (node['x'] + (node['w'] / 2 if other['x'] > node['x'] else -node['w'] / 2), node['y'])
             return boundary_point(node, (other['x'], other['y']))
         p1 = anchor(a, b)
-        p2 = anchor(b, {'x': p1[0], 'y': p1[1]})
+        p2 = anchor(b, a) if a['shape'] == 'actor' else anchor(b, {'x': p1[0], 'y': p1[1], 'shape': 'point'})
         draw_connector(ax, [p1, p2], theme, end=head, style=line_style)
         if label:
             draw_label(ax, (p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2, [label], theme, metrics, small=True)

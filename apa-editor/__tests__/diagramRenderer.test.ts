@@ -143,6 +143,52 @@ const UNTANGLED = [
     },
 ];
 
+/** Proper crossings between the straight segments a use case diagram draws. */
+const USECASE_CROSSINGS = `
+import sys, json, itertools
+sys.path.insert(0, sys.argv[1])
+import chart_generator as cg
+import diagram_special as ds
+drawn = []
+ds.draw_connector = lambda ax, points, *rest, **options: drawn.append(points)
+
+def side(p, q, r):
+    return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+def crosses(s, t):
+    if any(abs(a[0] - b[0]) < 0.02 and abs(a[1] - b[1]) < 0.02 for a in s for b in t):
+        return False
+    return side(*s, t[0]) * side(*s, t[1]) < 0 and side(*t, s[0]) * side(*t, s[1]) < 0
+
+out = []
+for spec in json.load(sys.stdin):
+    drawn.clear()
+    cg.STYLE.clear()
+    cg.STYLE.update(cg.resolve_style(spec))
+    ds.render_usecase(spec, cg.STYLE, 60)
+    segments = [list(zip(points, points[1:])) for points in drawn]
+    out.append(sum(crosses(s, t) for e, f in itertools.combinations(segments, 2) for s in e for t in f))
+print(json.dumps(out))
+`;
+
+const USECASES = [
+    {
+        chart_type: 'usecase', system: 'Tienda',
+        actors: ['cli', 'adm', 'inv'],
+        usecases: ['reg', 'log', 'bus', 'car', 'pag', 'ver', 'his', 'gp', 'rep', 'cup'],
+        links: [['inv', 'bus'], ['inv', 'reg'], ['cli', 'log'], ['cli', 'bus'], ['cli', 'car'], ['cli', 'pag'], ['cli', 'his'],
+            ['adm', 'log'], ['adm', 'gp'], ['adm', 'rep']].map(([from, to]) => ({ from, to })).concat([
+            { from: 'pag', to: 'ver', type: 'include' }, { from: 'cup', to: 'pag', type: 'extend' }, { from: 'cli', to: 'inv', type: 'generalization' }]),
+    },
+    {
+        chart_type: 'usecase', system: 'Banco',
+        actors: [{ id: 'c' }, { id: 'b', side: 'right' }, { id: 'e' }],
+        usecases: ['t', 's', 'a', 'v', 'r', 'ab'],
+        links: [['c', 't'], ['c', 's'], ['e', 'ab'], ['e', 's'], ['t', 'b'], ['r', 'b'], ['e', 'r']].map(([from, to]) => ({ from, to })).concat(
+            [['t', 'a'], ['s', 'a'], ['t', 'v']].map(([from, to]) => ({ from, to, type: 'include' }))),
+    },
+];
+
 describe.skipIf(!hasMatplotlib)('diagram renderer', () => {
     const examples = skillExamples();
     const valid = [
@@ -166,12 +212,17 @@ describe.skipIf(!hasMatplotlib)('diagram renderer', () => {
         INVALID.forEach(([, message], i) => expect(results[valid.length + i].error).toContain(message));
     });
 
-    it('routes layered diagrams without crossing or overlapping connectors', () => {
+    it('routes layered and use case diagrams without crossing or overlapping connectors', () => {
         const result = spawnSync('python', ['-c', CROSSINGS, LIB], {
             input: JSON.stringify(UNTANGLED), windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, timeout: 60_000,
         });
         expect(result.stderr.toString()).toBe('');
         expect(JSON.parse(result.stdout.toString())).toEqual(UNTANGLED.map(() => ({ crossings: 0, overlaps: 0 })));
+        const usecases = spawnSync('python', ['-c', USECASE_CROSSINGS, LIB], {
+            input: JSON.stringify(USECASES), windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, timeout: 60_000,
+        });
+        expect(usecases.stderr.toString()).toBe('');
+        expect(JSON.parse(usecases.stdout.toString())).toEqual(USECASES.map(() => 0));
     }, 60_000);
 
     it('works end to end through chart_generator.py', () => {
