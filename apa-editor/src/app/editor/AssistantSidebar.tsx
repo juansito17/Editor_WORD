@@ -664,53 +664,72 @@ export function AssistantSidebar({
                 <div ref={attachMenuRef} className="relative flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
-                    title="Adjuntar archivo o imagen"
+                    title="Adjuntar archivo o carpeta"
+                    aria-expanded={attachMenuOpen}
                     disabled={isChatting}
-                    onClick={() => mediaControls ? document.getElementById('chat-media-files')?.click() : setAttachMenuOpen(prev => !prev)}
+                    onClick={() => setAttachMenuOpen(prev => !prev)}
                     className="flex h-5 w-5 items-center justify-center rounded text-slate-500 transition-all hover:bg-white/70 hover:text-indigo-600 disabled:opacity-30"
                   >
                     {isLoadingAttachment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
                   </button>
-                  {mediaControls && (
-                    <button
-                      type="button"
-                      title="Adjuntar una carpeta (código, documentos, datos) para que el asistente la lea; también puedes arrastrarla al chat"
-                      aria-label="Adjuntar carpeta de proyecto"
-                      disabled={isChatting}
-                      onClick={() => document.getElementById('chat-project-folder')?.click()}
-                      className="flex h-5 w-5 items-center justify-center rounded text-slate-500 transition-all hover:bg-white/70 hover:text-indigo-600 disabled:opacity-30"
-                    >
-                      <FolderGit2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
                   {attachMenuOpen && (
                     <div
                       className="absolute bottom-full left-0 mb-1 w-44 bg-white border border-neutral-200 rounded-xl shadow-lg overflow-hidden z-50"
                       onMouseLeave={() => setAttachMenuOpen(false)}
                     >
-                      <button
-                        type="button"
-                        disabled={isLoadingAttachment}
-                        onClick={() => {
-                          setAttachMenuOpen(false);
-                          chatPdfRef.current?.click();
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
-                      >
-                        <Paperclip className="w-4 h-4 shrink-0" />
-                        Archivo / PDF
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAttachMenuOpen(false);
-                          chatImageRef.current?.click();
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
-                      >
-                        <ImagePlus className="w-4 h-4 shrink-0" />
-                        Imagen
-                      </button>
+                      {mediaControls ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              document.getElementById('chat-media-files')?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <Paperclip className="w-4 h-4 shrink-0" />
+                            Subir archivo
+                          </button>
+                          <button
+                            type="button"
+                            title="Código, documentos o datos para que el asistente los lea; también puedes arrastrar la carpeta al chat"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              document.getElementById('chat-project-folder')?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <FolderGit2 className="w-4 h-4 shrink-0" />
+                            Subir carpeta
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isLoadingAttachment}
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              chatPdfRef.current?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <Paperclip className="w-4 h-4 shrink-0" />
+                            Archivo / PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              chatImageRef.current?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <ImagePlus className="w-4 h-4 shrink-0" />
+                            Imagen
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
