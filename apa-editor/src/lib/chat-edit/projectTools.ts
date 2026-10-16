@@ -1,7 +1,7 @@
 import type { ToolCall, ToolDeclaration } from './plannerToolDeclarations';
 import type { DocumentImage } from './documentImagesTool';
 import { readProjectFile, readProjectManifest, readProjectText } from '@/lib/media/projectArchive';
-import { describeProjectFile, projectImageToken } from '@/lib/media/projectOverview';
+import { describeProjectFile, isProjectSvg, projectImageNumber, projectImageToken } from '@/lib/media/projectOverview';
 import { redactSecrets } from '@/lib/media/projectSecrets';
 import type { ProjectActivity, ProjectFileEntry, ProjectManifest } from '@/lib/media/types';
 import { queryTable, sheetsOf } from './projectTables';
@@ -32,6 +32,8 @@ const MAX_SEARCH_MATCHES = 150;
 const MAX_MATCHES_PER_FILE = 20;
 const MAX_IMAGES_PER_CALL = 4;
 const MAX_PDF_PAGES_PER_CALL = 4;
+/** Width an SVG is drawn at for the model: wide enough to read a diagram's labels. */
+const SVG_IMAGE_WIDTH = 1600;
 const TOKEN = /^__PROJECT_IMAGE_([a-f0-9]{8})_(\d+)__$/;
 
 const idProperty = { type: 'string', description: 'id de la carpeta adjunta (aparece en "Carpeta …; id=…").' };
@@ -119,7 +121,7 @@ export const projectToolDeclarations: ToolDeclaration[] = [
 
 export const viewProjectImagesDeclaration: ToolDeclaration = {
     name: VIEW_PROJECT_IMAGES_TOOL,
-    description: `Muestra el contenido visual de imágenes de la carpeta adjunta (capturas, fotos, logos, diagramas existentes). Máximo ${MAX_IMAGES_PER_CALL} por llamada; llegan en el siguiente mensaje junto con su token para colocarlas en el documento.`,
+    description: `Muestra el contenido visual de imágenes de la carpeta adjunta (capturas, fotos, logos, diagramas existentes). Máximo ${MAX_IMAGES_PER_CALL} por llamada; llegan en el siguiente mensaje junto con su token para colocarlas en el documento. Los SVG se muestran y se colocan convertidos a PNG.`,
     parameters: {
         type: 'object',
         properties: {
@@ -196,7 +198,10 @@ async function listFiles(id: string, manifest: ProjectManifest, args: Record<str
     const files = manifest.files.filter(fileFilter(args.path, args.pattern));
     report({ action: 'list', query: [args.path, args.pattern].filter(value => typeof value === 'string' && value).join(' ') || undefined, matches: files.length });
     if (!files.length) return `Ningún archivo de ${manifest.root} coincide con ese filtro.`;
-    const lines = files.slice(0, MAX_LISTED_FILES).map(file => `${file.path} (${describeProjectFile(file)})${file.image ? ` → ${projectImageToken(id, file.image)}` : ''}`);
+    const lines = files.slice(0, MAX_LISTED_FILES).map(file => {
+        const image = projectImageNumber(manifest, file);
+        return `${file.path} (${describeProjectFile(file)}${isProjectSvg(file) ? ', imagen SVG' : ''})${image ? ` → ${projectImageToken(id, image)}` : ''}`;
+    });
     const more = files.length > MAX_LISTED_FILES ? `\n… y ${files.length - MAX_LISTED_FILES} archivos más; filtra por carpeta o patrón.` : '';
     return `${files.length} archivo(s) en ${manifest.root}:\n${lines.join('\n')}${more}`;
 }
@@ -325,11 +330,28 @@ export async function runProjectTool(call: ToolCall, attachmentIds: string[], on
     } catch (error) { return errorMessage(error); }
 }
 
+/** An SVG drawn as PNG on white, scaled to SVG_IMAGE_WIDTH (never past 4× its own size). */
+export async function rasterizeSvg(svg: Buffer): Promise<Buffer> {
+    const { default: sharp } = await import('sharp');
+    let width: number | undefined;
+    try { width = (await sharp(svg).metadata()).width; }
+    catch { throw new Error('el SVG no es válido o no se pudo dibujar'); }
+    const density = Math.min(288, Math.max(72, Math.round(72 * SVG_IMAGE_WIDTH / (width || SVG_IMAGE_WIDTH))));
+    return sharp(svg, { density })
+        .resize({ width: SVG_IMAGE_WIDTH, withoutEnlargement: true })
+        .flatten({ background: '#ffffff' })
+        .png()
+        .toBuffer();
+}
+
 export async function runViewProjectImagesTool(call: ToolCall, attachmentIds: string[], maxInputBytes: number, onActivity?: (activity: ProjectActivity) => void): Promise<{ result: string; images: DocumentImage[] }> {
     const id = resolveProjectId(call.args?.id, attachmentIds);
     if (!id) return { result: 'Error: ese id no corresponde a una carpeta adjunta a esta conversación.', images: [] };
     const paths = Array.isArray(call.args?.paths) ? [...new Set(call.args.paths.filter((path): path is string => typeof path === 'string'))] : [];
     if (!paths.length) return { result: 'Error: indica en "paths" al menos una imagen.', images: [] };
+    let manifest: ProjectManifest;
+    try { manifest = await readProjectManifest(id); }
+    catch (error) { return { result: errorMessage(error), images: [] }; }
     const images: DocumentImage[] = [];
     const attached: string[] = [];
     const skipped: string[] = [];
@@ -338,15 +360,16 @@ export async function runViewProjectImagesTool(call: ToolCall, attachmentIds: st
         if (images.length >= MAX_IMAGES_PER_CALL) { skipped.push(`${path} supera el máximo de ${MAX_IMAGES_PER_CALL} por llamada`); continue; }
         try {
             const { entry, bytes } = await readProjectFile(id, path);
-            if (entry.kind !== 'image') { skipped.push(`${path} no es una imagen PNG, JPEG, GIF o WebP`); continue; }
-            if (bytes.length > budget) { skipped.push(`${path} es demasiado grande para enviarla`); continue; }
-            budget -= bytes.length;
-            images.push({ data: bytes.toString('base64'), mimeType: entry.mimeType! });
-            attached.push(`${entry.path} → ${projectImageToken(id, entry.image!)}`);
+            if (entry.kind !== 'image' && !isProjectSvg(entry)) { skipped.push(`${path} no es una imagen PNG, JPEG, GIF, WebP o SVG`); continue; }
+            // Models take raster images only; an SVG is sent drawn as PNG.
+            const image = entry.kind === 'image' ? bytes : await rasterizeSvg(bytes);
+            if (image.length > budget) { skipped.push(`${path} es demasiado grande para enviarla`); continue; }
+            budget -= image.length;
+            images.push({ data: image.toString('base64'), mimeType: entry.kind === 'image' ? entry.mimeType! : 'image/png' });
+            attached.push(`${entry.path} → ${projectImageToken(id, projectImageNumber(manifest, entry)!)}`);
         } catch (error) { skipped.push((error as Error).message); }
     }
     if (attached.length && onActivity) {
-        const manifest = await readProjectManifest(id);
         onActivity({ projectId: id, root: manifest.root, readable: manifest.files.filter(isReadable).length, action: 'images', paths: attached.map(line => line.split(' → ')[0]) });
     }
     const lines = [
@@ -413,8 +436,15 @@ export async function resolveProjectImageTokens(blocks: any[], attachmentIds: st
         const id = resolveProjectId(prefix, attachmentIds);
         let src: string | null = null;
         try {
-            const entry = id ? (await readProjectManifest(id)).files.find(file => file.image === Number(number)) : undefined;
-            if (id && entry) src = `data:${entry.mimeType};base64,${(await readProjectFile(id, entry.path)).bytes.toString('base64')}`;
+            const manifest = id ? await readProjectManifest(id) : undefined;
+            const entry = manifest?.files.find(file => projectImageNumber(manifest, file) === Number(number));
+            if (id && entry) {
+                const { bytes } = await readProjectFile(id, entry.path);
+                // An SVG goes in drawn as PNG, like any image the document already holds.
+                src = entry.kind === 'image'
+                    ? `data:${entry.mimeType};base64,${bytes.toString('base64')}`
+                    : `data:image/png;base64,${(await rasterizeSvg(bytes)).toString('base64')}`;
+            }
         } catch { src = null; }
         cache.set(token, src);
         return src;

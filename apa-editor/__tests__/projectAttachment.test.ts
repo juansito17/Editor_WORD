@@ -136,6 +136,24 @@ describe('code project attached to the chat', () => {
         expect((await resolveProjectImageTokens(blocks, []))[0].metadata.src).toBe(token);
     });
 
+    it('shows and places project SVG diagrams drawn as PNG', async () => {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect x="20" y="20" width="160" height="60" fill="none" stroke="#000"/><text x="40" y="55">Usuario</text><line x1="180" y1="50" x2="300" y2="50" stroke="#000"/></svg>';
+        const project = await saveMedia(await projectZip({ 'tienda/docs/flujo.svg': svg }), 'tienda.zip', 'application/zip');
+        const viewed = await runViewProjectImagesTool({ name: 'view_project_images', args: { id: project.id, paths: ['docs/flujo.svg'] } }, [project.id], 20 * 1024 * 1024);
+        // Its token follows the folder's one raster image (docs/captura.png is image 1).
+        const token = `__PROJECT_IMAGE_${project.id.slice(0, 8)}_2__`;
+        expect(viewed.result).toContain(`docs/flujo.svg → ${token}`);
+        const listed = await runProjectTool({ name: 'project_list_files', args: { id: project.id, path: 'docs' } }, [project.id]);
+        expect(listed).toContain(`docs/flujo.svg (1 línea, imagen SVG) → ${token}`);
+        const [placed] = await resolveProjectImageTokens([{ type: 'Figure', metadata: { src: token } }], [project.id]);
+        expect(placed.metadata.src).toMatch(/^data:image\/png;base64,/);
+        expect(viewed.images).toHaveLength(1);
+        expect(viewed.images[0].mimeType).toBe('image/png');
+        const png = Buffer.from(viewed.images[0].data, 'base64');
+        expect(png.subarray(0, 8).equals(PNG.subarray(0, 8))).toBe(true);
+        expect(png.readUInt32BE(16)).toBe(1600);
+    });
+
     it('summarizes large projects by folder', () => {
         const files = Array.from({ length: 300 }, (_, i) => ({ path: `src/modulo${i % 3}/archivo${i}.ts`, size: 10, kind: 'text' as const, lines: 5 }));
         const tree = projectTree({ root: 'grande', omitted: 0, files: [{ path: 'README.md', size: 10, kind: 'text', lines: 3 }, ...files] });
