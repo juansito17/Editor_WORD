@@ -1,3 +1,4 @@
+import { MERGED_WORDS_PROVIDERS } from '@/lib/normalizeSpacing';
 import fs from 'fs';
 import path from 'path';
 
@@ -17,11 +18,8 @@ const SRS_GUARDED_TOOLS = new Set([
     'find_unused_references',
     'fix_merged_words',
 ]);
-/**
- * Providers whose models tend to glue words together in their output (Z.ai/GLM,
- * DeepSeek). fix_merged_words exists for them; other models do not need it.
- */
-export const MERGED_WORDS_PROVIDERS = new Set(['zai', 'deepseek']);
+/** fix_merged_words exists only for the providers that glue words; other models do not need it. */
+export { MERGED_WORDS_PROVIDERS };
 
 const SRS_GUARD_NOTE = 'En una SRS IEEE 830 no alteres identificadores de requisito (RF-01), la numeración automática de los títulos ni la estructura de la plantilla (metadata.srsSection).';
 

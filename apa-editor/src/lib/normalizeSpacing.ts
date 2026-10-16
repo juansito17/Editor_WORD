@@ -1,3 +1,19 @@
+/**
+ * Providers whose models tend to glue words together in their output (Z.ai/GLM,
+ * DeepSeek). Only their text gets the spacing repair: on other models it would
+ * break correct tokens such as "mT5" or "GPT4o".
+ */
+export const MERGED_WORDS_PROVIDERS: ReadonlySet<string> = new Set(['zai', 'deepseek']);
+
+export function providerGluesWords(provider: unknown): boolean {
+    return MERGED_WORDS_PROVIDERS.has(String(provider ?? ''));
+}
+
+/** Repairs glued words only for the providers that produce them; other text is returned as is. */
+export function normalizeSpacingForProvider(text: string, provider: unknown): string {
+    return providerGluesWords(provider) ? normalizeSpacing(text) : text;
+}
+
 export function normalizeSpacing(text: string): string {
     const CODE_BLOCK_REGEX = /```[\s\S]*?```/g;
     const DISPLAY_MATH_REGEX = /\$\$[\s\S]*?\$\$/g;

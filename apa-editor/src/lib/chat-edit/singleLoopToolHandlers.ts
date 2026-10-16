@@ -6,8 +6,8 @@ import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle
 import {
     applyOps,
     formatApplyOpResults,
-    normalizeSpacing,
 } from '@/lib/document-ops/applyOps';
+import { normalizeSpacingForProvider } from '@/lib/normalizeSpacing';
 import { countAppliedOpsForDisplay } from '@/lib/chat-edit/responseFormatting';
 import {
     buildCitationAuditIssuePreview,
@@ -305,7 +305,7 @@ export async function handleSingleLoopCorrectInTextCitations(params: {
         message: [
             `━━━ HERRAMIENTA: correct_in_text_citations ━━━`,
             `Resultado: ${modCount > 0 ? `${modCount} bloques con citas ajustados` : 'Sin cambios pendientes en citas intratextuales'}.`,
-            `Explicacion: ${normalizeSpacing(result.explanation ?? 'Revision completada.')}`,
+            `Explicacion: ${normalizeSpacingForProvider(result.explanation ?? 'Revision completada.', params.providerInput.provider)}`,
             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         ].join('\n'),
     };
@@ -345,7 +345,7 @@ export async function handleSingleLoopCorrectReferences(params: {
         message: [
             `━━━ HERRAMIENTA: correct_references ━━━`,
             `Resultado: ${modCount > 0 ? `${modCount} referencias ajustadas` : 'Sin cambios pendientes en referencias'}.`,
-            `Explicacion: ${normalizeSpacing(result.explanation ?? 'Revision completada.')}`,
+            `Explicacion: ${normalizeSpacingForProvider(result.explanation ?? 'Revision completada.', params.providerInput.provider)}`,
             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         ].join('\n'),
     };

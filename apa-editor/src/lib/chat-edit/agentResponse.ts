@@ -1,7 +1,8 @@
 import { warn } from '@/lib/logger';
 import { jsonrepair } from 'jsonrepair';
 import { extractJsonObject, robustJsonParse } from '@/lib/jsonUtils';
-import { applyOps, normalizeBlocksSpacing, normalizeSpacing } from '@/lib/document-ops/applyOps';
+import { applyOps, normalizeBlocksSpacing } from '@/lib/document-ops/applyOps';
+import { normalizeSpacingForProvider } from '@/lib/normalizeSpacing';
 import { snapshotVersion } from '@/lib/documentVersionStore';
 import { ensureBlockIds } from '@/lib/blockIds';
 import { appendUnusedReferencesDetails } from './reviewReportUtils';
@@ -46,8 +47,8 @@ function isToolSeparatorLine(line: string): boolean {
     return line.length >= 8 && !line.includes(':') && !/[0-9A-Za-z]/.test(line);
 }
 
-export function cleanAnswerText(text: string): string {
-    return normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput(text)));
+export function cleanAnswerText(text: string, provider?: string): string {
+    return normalizeSpacingForProvider(fixMarkdownTablesInText(stripInternalToolOutput(text)), provider);
 }
 
 interface LegacyAnswer {
@@ -174,7 +175,7 @@ export async function sendAgentFinalResponse(params: {
         notes.push(`Hubo operaciones de edición que no se aplicaron:\n${params.result.unresolvedEditWarnings.map(w => `- ${w}`).join('\n')}`);
     }
 
-    let explanation = cleanAnswerText(answer);
+    let explanation = cleanAnswerText(answer, params.provider);
     if (!explanation) {
         explanation = blocks
             ? 'Apliqué los cambios en el documento.'

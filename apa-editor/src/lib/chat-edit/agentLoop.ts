@@ -198,6 +198,13 @@ export function createTurnNote(params: {
     };
 }
 
+/** Why a tool failed, short enough for its timeline row: the first line of its error. */
+export function toolErrorReason(result: string): string {
+    const reason = result.trim().split('\n', 1)[0].replace(/^error(?: de seguridad)?\s*:?\s*/i, '').trim();
+    if (!reason) return 'Error';
+    return `Error: ${reason.length > 200 ? `${reason.slice(0, 199).trimEnd()}…` : reason}`;
+}
+
 /**
  * Runs one tool call and reports it as a timeline step (running, then
  * completed with its outcome). The result is size-guarded for the model.
@@ -227,7 +234,7 @@ export function createToolRunner(params: {
                 phase: 'execute',
                 stepIndex,
                 label,
-                detail: [detail, failed ? 'Error' : '', formatDuration(elapsed)].filter(Boolean).join(' · '),
+                detail: [detail, failed ? toolErrorReason(result) : '', formatDuration(elapsed)].filter(Boolean).join(' · '),
                 toolName: call.name,
                 status: 'completed',
                 outcome: failed ? 'failed' : editResultIsPartial(call.name, result) ? 'partial' : 'ok',

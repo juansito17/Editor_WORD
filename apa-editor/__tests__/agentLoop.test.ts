@@ -264,3 +264,12 @@ describe('runAgentLoop', () => {
         expect(payloads.find(p => p.thinking_end)?.thinking_end).toBe('El usuario saluda.');
     });
 });
+
+describe('toolErrorReason', () => {
+    it('shows why a tool failed instead of a bare "Error"', async () => {
+        const { toolErrorReason } = await import('../src/lib/chat-edit/agentLoop');
+        expect(toolErrorReason('Error: No se adjuntó ninguna imagen. Omitidas: [129] la imagen no está incrustada en el documento.'))
+            .toBe('Error: No se adjuntó ninguna imagen. Omitidas: [129] la imagen no está incrustada en el documento.');
+        expect(toolErrorReason('Error')).toBe('Error');
+    });
+});
