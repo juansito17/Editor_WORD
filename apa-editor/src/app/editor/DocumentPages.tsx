@@ -5,6 +5,7 @@ import { CommentCard } from '../CommentSidebar';
 import {
   estimateBlockHeight,
   getPaginationOptions,
+  collectFigureFitScales,
   paginateDocumentPages,
   type Comment,
 } from './pageHelpers';
@@ -61,6 +62,10 @@ interface DocumentPagesProps {
   onDeleteComment?: (comment: Comment) => void;
   /** Receives the number of pages the Canvas lays out. */
   onPageCountChange?: (count: number) => void;
+  /** Measured height of each Figure's image (by block index). */
+  figureImageHeights?: number[];
+  /** Scale of each figure shrunk to fit its page, by block index. */
+  onFigureFitScalesChange?: (scales: Record<number, number>) => void;
   /**
    * Receives the visible pages container. The canvas zoom is applied to it directly (style.zoom and
    * data-zoomed); the hidden measuring copy stays at 100 % so pagination is unaffected.
@@ -111,6 +116,8 @@ export function DocumentPages({
   onCompleteComment,
   onDeleteComment,
   onPageCountChange,
+  figureImageHeights,
+  onFigureFitScalesChange,
 }: DocumentPagesProps) {
   const formatProfile = getDocumentFormatProfile(
     normalizeDocumentFormat(format, citationStyleLabel.toLowerCase() === 'ieee' ? 'ieee' : 'apa7'),
@@ -122,12 +129,17 @@ export function DocumentPages({
   const pageOverride = resolvePageLayoutOverride(documentPresentation.layout, documentPresentation.word);
   const customPage = !isSrs && hasPageLayoutOverride(pageOverride);
   const geometry = customPage ? applyPageLayoutOverride(formatProfile.page, pageOverride) : formatProfile.page;
-  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry };
+  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry, figureImageHeights };
   const pages = result?.blocks ? paginateDocumentPages(result.blocks, blockHeights, paginationOptions) : [];
   const pageCount = pages.length;
   React.useEffect(() => {
     onPageCountChange?.(pageCount);
   }, [pageCount, onPageCountChange]);
+  // The Word export shrinks the same figures the canvas shrinks to fit their page.
+  const figureFitScalesKey = JSON.stringify(collectFigureFitScales(pages));
+  React.useEffect(() => {
+    onFigureFitScalesChange?.(JSON.parse(figureFitScalesKey));
+  }, [figureFitScalesKey, onFigureFitScalesChange]);
   const documentLanguage = documentPresentation.locale || undefined;
   const declaredColumns = Number(documentPresentation.layout.columns ?? documentPresentation.word.columns);
   const columnCount = Number.isSafeInteger(declaredColumns) && declaredColumns >= 1 && declaredColumns <= 4

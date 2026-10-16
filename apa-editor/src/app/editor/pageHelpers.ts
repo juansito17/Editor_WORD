@@ -242,6 +242,7 @@ export function resolveDocumentChanges(blocks: any[], changes: DocumentChanges):
   return { changed, prevTexts };
 }
 import { splitTablePresentation } from '@/lib/tableModel';
+import { MIN_FIGURE_FIT_SCALE } from '@/lib/figureLayout';
 
 export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
 
@@ -322,6 +323,8 @@ export type PaginationOptions = {
   pageBreakBeforeAppendix?: boolean;
   /** APA and the SRS give the title page a page of its own; an IEEE paper continues on the same page. */
   titlePageFillsPage?: boolean;
+  /** Measured height of each Figure's image (by block index), used to shrink a figure into the space left on a page. */
+  figureImageHeights?: number[];
 };
 
 /** Pagination rules of a document format (geometry and format-specific page breaks). */
@@ -362,6 +365,7 @@ export function paginateDocumentPages(
   const pageBreakBeforeReferences = options.pageBreakBeforeReferences !== false;
   const pageBreakBeforeAppendix = options.pageBreakBeforeAppendix !== false;
   const titlePageFillsPage = options.titlePageFillsPage !== false;
+  const figureImageHeights = options.figureImageHeights ?? [];
   let orientation = documentOrientation;
   let geometry = documentGeometry;
   let pageHeight = geometry.contentHeightPx;
@@ -540,6 +544,19 @@ export function paginateDocumentPages(
     return [first, second];
   };
 
+  // A figure a little taller than the space left on the page is shrunk to fit there (keeping its
+  // proportions) rather than moved to the next page with the rest of this one left blank.
+  const tryFitFigure = (block: any, originalIdx: number, h: number, available: number): any | null => {
+    if (block?.type !== 'Figure' || !block.metadata?.src || block.metadata?.float) return null;
+    const imageH = figureImageHeights[originalIdx];
+    const excess = h - available;
+    if (!(imageH > 0) || excess <= 0) return null;
+    // One pixel of slack for the rounding of the rendered size.
+    const scale = Math.floor(((imageH - excess - 1) / imageH) * 1000) / 1000;
+    if (scale < MIN_FIGURE_FIT_SCALE) return null;
+    return { ...block, _globalIdx: originalIdx, _splitHeight: h - imageH * (1 - scale), _fitScale: scale };
+  };
+
   const queue: Array<{ block: any; originalIdx: number }> = blocks.map((block, i) => ({
     block,
     originalIdx: i,
@@ -645,8 +662,12 @@ export function paginateDocumentPages(
         }
       }
 
-      const split = trySplit(block, originalIdx, remaining);
-      if (split) {
+      const fitted = tryFitFigure(block, originalIdx, h, remaining);
+      const split = fitted ? null : trySplit(block, originalIdx, remaining);
+      if (fitted) {
+        pages[pages.length - 1].push(fitted);
+        currentH += fitted._splitHeight;
+      } else if (split) {
         const [firstPart, secondPart] = split;
         pages[pages.length - 1].push(firstPart);
         pushPage([]);
@@ -680,6 +701,29 @@ export function paginateDocumentPages(
   return pages.map((page, index) => {
     const pageOrientation = pageOrientations[index] ?? documentOrientation;
     return { blocks: page, orientation: pageOrientation, geometry: geometryForOrientation(documentGeometry, pageOrientation) };
+  });
+}
+
+/** Scale given to each figure shrunk to fit its page, by block index (absent: shown at full size). */
+export function collectFigureFitScales(pages: PaginatedPage[]): Record<number, number> {
+  const scales: Record<number, number> = {};
+  for (const page of pages) {
+    for (const block of page.blocks) {
+      if (typeof block?._fitScale === 'number' && typeof block._globalIdx === 'number') {
+        scales[block._globalIdx] = block._fitScale;
+      }
+    }
+  }
+  return scales;
+}
+
+/** Blocks for the Word export, each shrunk figure carrying its canvas scale as `metadata.fitScale`. */
+export function withFigureFitScales(blocks: any[], scales: Record<number, number>): any[] {
+  return blocks.map((block, index) => {
+    if (block?.type !== 'Figure') return block;
+    const scale = scales[index];
+    const { fitScale: _previous, ...metadata } = block.metadata ?? {};
+    return { ...block, metadata: typeof scale === 'number' ? { ...metadata, fitScale: scale } : metadata };
   });
 }
 

@@ -5,7 +5,7 @@ import { getHeaderRowCount, resolveTableLayout, type CellAlign } from '@/lib/tab
 import { DEFAULT_PAGE_MARGIN_TWIPS, LETTER_DOCX_PAGE_SIZE, resolveOrientationSections, resolvePageLayoutOverride, toDocxPageProperties, type PageOrientation } from '@/lib/pageLayout';
 import { parsePipeTableRows } from './pipeTable';
 import { getImageDimensions } from './imageDimensions';
-import { EMU_PER_PT, PX_PER_PT, TWIPS_PER_PT, parseLengthPt, resolveFigureLayout, resolveFigureSizePx } from './figureLayout';
+import { EMU_PER_PT, MIN_FIGURE_FIT_SCALE, PX_PER_PT, TWIPS_PER_PT, parseLengthPt, resolveFigureLayout, resolveFigureSizePx } from './figureLayout';
 import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
 import { resolveDocxFormatProfile, type DocxFormatProfile } from './docxFormatProfile';
 import {
@@ -1154,7 +1154,11 @@ async function buildFigureBlock(
             );
             const MAX_W = profile.figure.maxWidthPx; // APA/IEEE: 6.5in × 96dpi (carta, márgenes 1in, igual que canvas); SRS: ancho de texto A4
             const layout = resolveFigureLayout(m, MAX_W / PX_PER_PT);
-            const { width: w, height: h } = resolveFigureSizePx(getImageDimensions(buffer), layout, MAX_W, profile.figure.maxHeightPx);
+            const fullSize = resolveFigureSizePx(getImageDimensions(buffer), layout, MAX_W, profile.figure.maxHeightPx);
+            // The canvas shrinks a figure slightly taller than the space left on its page; Word gets the same size.
+            const fitScale = typeof m.fitScale === 'number' && m.fitScale >= MIN_FIGURE_FIT_SCALE && m.fitScale < 1 ? m.fitScale : 1;
+            const w = Math.max(1, Math.floor(fullSize.width * fitScale));
+            const h = Math.max(1, Math.floor(fullSize.height * fitScale));
             const floatOpt = layout.float;
 
             const imageRunOpts: any = {

@@ -86,6 +86,7 @@ import {
   diffBlocks,
   recordDocumentChanges,
   resolveDocumentChanges,
+  withFigureFitScales,
   type DocumentChanges,
   type DeepSeekModelId,
   type GeminiRestModelId,
@@ -544,6 +545,12 @@ export default function Home() {
   const [uploadEmbeddedStale, setUploadEmbeddedStale] = useState(false);
   // • Medición real de alturas para paginación fiel •
   const [blockHeights, setBlockHeights] = useState<number[]>([]);
+  const [figureImageHeights, setFigureImageHeights] = useState<number[]>([]);
+  // Figures the canvas shrank to fit their page; the Word export applies the same scale.
+  const figureFitScalesRef = useRef<Record<number, number>>({});
+  const handleFigureFitScalesChange = useCallback((scales: Record<number, number>) => {
+    figureFitScalesRef.current = scales;
+  }, []);
   const [canvasPageCount, setCanvasPageCount] = useState(0);
   const blockMeasureRefs = useRef<(HTMLDivElement | null)[]>([]);
   const relatedCommentsCacheRef = useRef<Comment[]>([]);
@@ -1284,14 +1291,15 @@ export default function Home() {
   // Double-RAF: primer frame garantiza que React commiteó el DOM,
   // segundo frame garantiza que el layout está estable antes de medir.
   useEffect(() => {
-    if (!result?.blocks?.length) { setBlockHeights([]); return; }
+    if (!result?.blocks?.length) { setBlockHeights([]); setFigureImageHeights([]); return; }
     let raf2: number;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        const heights = blockMeasureRefs.current
-          .slice(0, result.blocks.length)
+        const measureEls = blockMeasureRefs.current.slice(0, result.blocks.length);
+        const heights = measureEls
           .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
         setBlockHeights(heights);
+        setFigureImageHeights(measureEls.map(el => el?.querySelector('[data-figure-image]')?.getBoundingClientRect().height ?? 0));
       });
     });
     return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
@@ -3886,7 +3894,7 @@ ${baseMsg}` : ''}`
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle, documentFormat, apaPaperType }),
+        body: JSON.stringify({ blocks: withFigureFitScales(result.blocks, figureFitScalesRef.current), comments: comments.filter(c => c.status === 'pending'), citationStyle, documentFormat, apaPaperType }),
       });
 
       if (!response.ok) {
@@ -3942,6 +3950,7 @@ ${baseMsg}` : ''}`
       apaPaperType,
       allBlocks: result?.blocks ?? [],
       blockHeights,
+      figureImageHeights,
     });
 
   const hasGitHubCopilotSession = githubCopilotTokenInput.trim().length > 0 || githubCopilotAuthState?.status === 'authorized';
@@ -4592,6 +4601,8 @@ ${baseMsg}` : ''}`
             result={result}
             blockHeights={blockHeights}
             blockMeasureRefs={blockMeasureRefs}
+            figureImageHeights={figureImageHeights}
+            onFigureFitScalesChange={handleFigureFitScalesChange}
             comments={comments}
             selectedCommentId={selectedCommentId}
             highlightedBlocks={highlightedBlocks}

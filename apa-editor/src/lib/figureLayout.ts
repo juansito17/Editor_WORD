@@ -28,6 +28,12 @@ export type FigureLayout = {
 };
 
 export const PX_PER_PT = 96 / 72;
+
+/**
+ * Smallest scale a figure is shrunk to so it stays on the page where it falls instead of
+ * leaving the rest of that page blank; below it the image would lose legible detail.
+ */
+export const MIN_FIGURE_FIT_SCALE = 0.8;
 export const TWIPS_PER_PT = 20;
 export const EMU_PER_PT = 12700;
 
