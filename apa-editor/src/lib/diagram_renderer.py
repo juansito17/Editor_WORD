@@ -69,6 +69,7 @@ def _soft(color):
 
 
 def paint_edges(ax, graph, theme, metrics):
+    notes = []
     for edge in graph.edges:
         draw_connector(ax, edge['points'], theme, start=edge.get('start'), end=edge.get('end', 'arrow'), style=edge.get('style', 'solid'))
         if edge.get('label_lines'):
@@ -76,11 +77,11 @@ def paint_edges(ax, graph, theme, metrics):
             draw_label(ax, x, y, edge['label_lines'], theme, metrics, ha=ha)
         for key, index in (('start_text', 0), ('end_text', -1)):
             if edge.get(key):
-                _end_note(ax, edge['points'], index, edge[key], theme)
+                _end_note(ax, edge['points'], index, edge[key], theme, metrics, notes)
 
 
-def _end_note(ax, points, index, value, theme):
-    """Multiplicidad junto a un extremo del conector."""
+def _end_note(ax, points, index, value, theme, metrics, notes):
+    """Multiplicidad junto a un extremo del conector, sin pisar las ya colocadas en `notes`."""
     path = points if index == 0 else points[::-1]
     tip, other = path[0], path[1]
     dx, dy = other[0] - tip[0], other[1] - tip[1]
@@ -91,7 +92,17 @@ def _end_note(ax, points, index, value, theme):
     if len(path) > 2 and (path[2][0] - other[0]) * px + (path[2][1] - other[1]) * py > 0:
         px, py = -px, -py
     along = min(0.2, length / 2)
-    x, y = tip[0] + ux * along + px * 0.11, tip[1] + uy * along + py * 0.11
+    half_w, half_h = metrics.width(value, small=True) / 2 + 0.03, metrics.small_line / 2
+    for sign in (1, -1):
+        offset = max(0.11, half_w + 0.04) if abs(px) > 0.5 else 0.11
+        x, y = tip[0] + ux * along + px * sign * offset, tip[1] + uy * along + py * sign * offset
+        box = (x - half_w, y - half_h, x + half_w, y + half_h)
+        if not any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in notes):
+            break
+    else:
+        x, y = tip[0] + ux * along + px * 0.11, tip[1] + uy * along + py * 0.11
+        box = (x - half_w, y - half_h, x + half_w, y + half_h)
+    notes.append(box)
     text(ax, x, y, value, theme, size=-1.5, color=theme.muted, z=6)
 
 

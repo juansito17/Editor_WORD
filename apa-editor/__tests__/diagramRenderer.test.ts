@@ -72,6 +72,77 @@ const INVALID: Array<[object, string]> = [
     [{ chart_type: 'tree', nodes: [{ id: 'a' }, { id: 'b' }] }, 'exactamente una raíz'],
 ];
 
+/**
+ * Counts, per spec, the proper crossings between orthogonal connector segments and the
+ * collinear overlaps between connectors that share no node.
+ */
+const CROSSINGS = `
+import sys, json, itertools
+sys.path.insert(0, sys.argv[1])
+import chart_generator as cg
+import diagram_renderer as dr
+graphs = []
+dr.finish = lambda graph, *rest: graphs.append(graph)
+
+def crosses(s, t):
+    if abs(s[0][1] - s[1][1]) > 1e-6:
+        s, t = t, s
+    if abs(s[0][1] - s[1][1]) > 1e-6 or abs(t[0][0] - t[1][0]) > 1e-6:
+        return False
+    (x0, x1), (y0, y1) = sorted((s[0][0], s[1][0])), sorted((t[0][1], t[1][1]))
+    return x0 + 0.02 < t[0][0] < x1 - 0.02 and y0 + 0.02 < s[0][1] < y1 - 0.02
+
+def overlaps(s, t):
+    for k in (0, 1):
+        if all(abs(p[1 - k] - s[0][1 - k]) < 0.03 for p in (*s, *t)):
+            (a0, a1), (b0, b1) = sorted((s[0][k], s[1][k])), sorted((t[0][k], t[1][k]))
+            if min(a1, b1) - max(a0, b0) > 0.05:
+                return True
+    return False
+
+out = []
+for spec in json.load(sys.stdin):
+    cg.STYLE.clear()
+    cg.STYLE.update(cg.resolve_style(spec))
+    dr.DIAGRAM_RENDERERS[spec['chart_type']](spec, cg.STYLE, 60)
+    crossings = overlap = 0
+    for e, f in itertools.combinations(graphs[-1].edges, 2):
+        shared = {e['from'], e['to']} & {f['from'], f['to']}
+        for s, t in itertools.product(zip(e['points'], e['points'][1:]), zip(f['points'], f['points'][1:])):
+            crossings += crosses(s, t)
+            overlap += not shared and overlaps(s, t)
+    out.append({'crossings': crossings, 'overlaps': overlap})
+print(json.dumps(out))
+`;
+
+/** Class, flow and state diagrams with long, fan-in and back connectors that have a crossing-free layout. */
+const UNTANGLED = [
+    {
+        chart_type: 'class',
+        classes: ['usr', 'cli', 'adm', 'car', 'ped', 'det', 'pro', 'cat', 'pag', 'tar', 'pse', 'fac', 'est'].map(id => ({ id, attributes: ['- campo: string'] })),
+        relations: [
+            { from: 'cli', to: 'usr', type: 'inheritance' }, { from: 'adm', to: 'usr', type: 'inheritance' },
+            { from: 'cli', to: 'car', type: 'composition' }, { from: 'cli', to: 'ped', type: 'association', label: 'realiza' },
+            { from: 'ped', to: 'det', type: 'composition' }, { from: 'det', to: 'pro', type: 'association' },
+            { from: 'car', to: 'pro', type: 'aggregation' }, { from: 'pro', to: 'cat', type: 'association' },
+            { from: 'ped', to: 'pag', type: 'dependency' }, { from: 'tar', to: 'pag', type: 'implementation' },
+            { from: 'pse', to: 'pag', type: 'implementation' }, { from: 'ped', to: 'fac', type: 'association' },
+            { from: 'ped', to: 'est', type: 'dependency' }, { from: 'adm', to: 'pro', type: 'dependency', label: 'gestiona' },
+        ],
+    },
+    {
+        chart_type: 'diagram',
+        nodes: ['web', 'mob', 'gw', 'auth', 'ord', 'inv', 'pay', 'db1', 'db2', 'q'].map(id => ({ id })),
+        edges: [['web', 'gw'], ['mob', 'gw'], ['gw', 'auth'], ['gw', 'ord'], ['gw', 'inv'], ['ord', 'pay'], ['auth', 'db1'],
+            ['ord', 'db2'], ['inv', 'db2'], ['pay', 'q'], ['ord', 'q'], ['inv', 'auth']].map(([from, to]) => ({ from, to })),
+    },
+    {
+        chart_type: 'state', direction: 'LR',
+        states: [{ id: 'i', type: 'initial' }, { id: 'b' }, { id: 'r' }, { id: 'c', type: 'choice' }, { id: 'p' }, { id: 'f', type: 'final' }],
+        transitions: [['i', 'b'], ['b', 'r'], ['r', 'c'], ['c', 'p'], ['c', 'b'], ['p', 'f']].map(([from, to]) => ({ from, to })),
+    },
+];
+
 describe.skipIf(!hasMatplotlib)('diagram renderer', () => {
     const examples = skillExamples();
     const valid = [
@@ -94,6 +165,14 @@ describe.skipIf(!hasMatplotlib)('diagram renderer', () => {
     it('explains what to fix when a spec is wrong', () => {
         INVALID.forEach(([, message], i) => expect(results[valid.length + i].error).toContain(message));
     });
+
+    it('routes layered diagrams without crossing or overlapping connectors', () => {
+        const result = spawnSync('python', ['-c', CROSSINGS, LIB], {
+            input: JSON.stringify(UNTANGLED), windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, timeout: 60_000,
+        });
+        expect(result.stderr.toString()).toBe('');
+        expect(JSON.parse(result.stdout.toString())).toEqual(UNTANGLED.map(() => ({ crossings: 0, overlaps: 0 })));
+    }, 60_000);
 
     it('works end to end through chart_generator.py', () => {
         const result = spawnSync('python', [SCRIPT], {

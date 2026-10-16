@@ -7,7 +7,9 @@ Todas las medidas están en pulgadas. La disposición trabaja en coordenadas pro
 (a = a lo largo de la capa, c = a través de las capas, creciendo en el sentido del
 flujo) y las convierte a x/y al final, así TB y LR comparten el mismo código.
 """
+import itertools
 import math
+import random
 
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle, Ellipse, FancyBboxPatch, PathPatch, Polygon
@@ -446,36 +448,257 @@ def _layers(order, pairs):
     return rank
 
 
+def _group_key(node):
+    return node.get('group_order', 0) if node.get('group') is not None else -1
+
+
+def _cluster(layer, nodes):
+    """Junta en cada capa los nodos de un mismo grupo, conservando el orden relativo."""
+    first = {}
+    for i, n in enumerate(layer):
+        first.setdefault(_group_key(nodes[n]), i)
+    position = {n: i for i, n in enumerate(layer)}
+    layer.sort(key=lambda n: (first[_group_key(nodes[n])], position[n]))
+
+
+def _pair_crossings(upper, lower, links):
+    """Cruces entre dos capas vecinas: pares de conectores con los extremos en orden inverso."""
+    pu = {n: i for i, n in enumerate(upper)}
+    pl = {n: i for i, n in enumerate(lower)}
+    ends = sorted((pu[a], pl[b]) for a, b in links if a in pu and b in pl)
+    # Inversiones estrictas de la secuencia inferior (árbol de Fenwick).
+    tree = [0] * (len(lower) + 1)
+    count = 0
+    for seen, (_, b) in enumerate(ends):
+        i, below = b + 1, 0
+        while i > 0:
+            below += tree[i]
+            i -= i & -i
+        count += seen - below
+        i = b + 1
+        while i <= len(lower):
+            tree[i] += 1
+            i += i & -i
+    return count
+
+
 def _order_layers(nodes, order, pairs, rank):
+    """
+    Orden dentro de cada capa que minimiza los cruces: barridos de baricentro alternos,
+    trasposición de vecinos y se conserva el mejor orden visto. Todos los pares van entre
+    capas vecinas (los conectores largos ya pasan por nodos virtuales).
+    """
     count = max(rank.values()) + 1
     layers = [[n for n in order if rank[n] == r] for r in range(count)]
-    neighbours = {n: [] for n in order}
+    up = {n: [] for n in order}
+    down = {n: [] for n in order}
+    links = {r: [] for r in range(count)}
     for a, b in pairs:
-        if a != b:
-            neighbours[a].append(b)
-            neighbours[b].append(a)
+        if rank[a] > rank[b]:
+            a, b = b, a
+        if rank[b] - rank[a] == 1:
+            down[a].append(b)
+            up[b].append(a)
+            links[rank[a]].append((a, b))
 
-    def group_key(node_id):
-        group = nodes[node_id].get('group')
-        return nodes[node_id].get('group_order', 0) if group is not None else -1
+    def total(current):
+        return sum(_pair_crossings(current[r], current[r + 1], links[r]) for r in range(count - 1))
 
-    for sweep in range(10):
-        sequence = range(1, count) if sweep % 2 == 0 else range(count - 2, -1, -1)
-        for r in sequence:
-            ref = {n: i for i, n in enumerate(layers[r - 1 if sweep % 2 == 0 else r + 1])}
-            position = {n: i for i, n in enumerate(layers[r])}
+    def pair_cost(pos, u, v):
+        """Cruces entre los conectores de u y los de v cuando u queda a la izquierda de v."""
+        cost = 0
+        for linked in (up, down):
+            right = [pos[m] for m in linked[v]]
+            cost += sum(1 for m in linked[u] for y in right if pos[m] > y)
+        return cost
 
-            def barycenter(node_id):
-                linked = [ref[m] for m in neighbours[node_id] if m in ref]
-                return sum(linked) / len(linked) if linked else position[node_id]
-            layers[r].sort(key=lambda n: (barycenter(n), nodes[n]['index']))
-    for layer in layers:
-        first, position = {}, {}
-        for i, n in enumerate(layer):
-            first.setdefault(group_key(n), i)
-            position[n] = i
-        layer.sort(key=lambda n: (first[group_key(n)], position[n]))
+    def positions(current):
+        return {n: i for layer in current for i, n in enumerate(layer)}
+
+    def transpose(current):
+        pos = positions(current)
+        for _ in range(12):
+            improved = False
+            for layer in current:
+                for i in range(len(layer) - 1):
+                    u, v = layer[i], layer[i + 1]
+                    if _group_key(nodes[u]) == _group_key(nodes[v]) and pair_cost(pos, v, u) < pair_cost(pos, u, v):
+                        layer[i], layer[i + 1] = v, u
+                        pos[u], pos[v] = i + 1, i
+                        improved = True
+            if not improved:
+                break
+
+    def sift(current):
+        """Prueba cada nodo en cada posición de su bloque de grupo y se queda con la mejor."""
+        pos = positions(current)
+        for layer in current:
+            for n in list(layer):
+                key = _group_key(nodes[n])
+                original = layer.index(n)
+                layer.pop(original)
+                # Coste de cada hueco i: los de la izquierda quedan antes que n y los demás después.
+                cost = sum(pair_cost(pos, n, w) for w in layer)
+                costs = [cost]
+                for w in layer:
+                    cost += pair_cost(pos, w, n) - pair_cost(pos, n, w)
+                    costs.append(cost)
+                spots = [i for i in range(len(layer) + 1)
+                         if (i > 0 and _group_key(nodes[layer[i - 1]]) == key) or (i < len(layer) and _group_key(nodes[layer[i]]) == key)]
+                best = original
+                for i in spots:
+                    if costs[i] < costs[best]:
+                        best = i
+                layer.insert(best, n)
+                for i, m in enumerate(layer):
+                    pos[m] = i
+
+    def improve(layers):
+        for layer in layers:
+            _cluster(layer, nodes)
+        best, best_count = [list(layer) for layer in layers], total(layers)
+        stale = 0
+        for sweep in range(16):
+            if best_count == 0 or stale >= 4:
+                break
+            downward = sweep % 2 == 0
+            for r in (range(1, count) if downward else range(count - 2, -1, -1)):
+                ref = {n: i for i, n in enumerate(layers[r - 1 if downward else r + 1])}
+                position = {n: i for i, n in enumerate(layers[r])}
+                linked = up if downward else down
+
+                def barycenter(node_id):
+                    around = [ref[m] for m in linked[node_id] if m in ref]
+                    return sum(around) / len(around) if around else position[node_id]
+                layers[r].sort(key=lambda n: (barycenter(n), position[n]))
+                _cluster(layers[r], nodes)
+            transpose(layers)
+            if len(nodes) <= 80:
+                sift(layers)
+            current = total(layers)
+            stale += 1
+            if current < best_count:
+                best, best_count, stale = [list(layer) for layer in layers], current, 0
+        if len(nodes) > 80 and best_count:
+            # Grafos grandes: un único repaso fino al final.
+            sift(best)
+            transpose(best)
+            best_count = total(best)
+        return best, best_count
+
+    # Varios órdenes de partida (el del usuario primero) y se queda el de menos cruces.
+    best, best_count = improve(layers)
+    starts = [[list(reversed(layer)) for layer in layers], _dfs_layers(order, down, rank, count)]
+    shuffle = random.Random(7)
+    for _ in range(12 if len(order) <= 40 else 3 if len(order) <= 120 else 0):
+        starts.append([shuffle.sample(layer, len(layer)) for layer in layers])
+    for start in starts:
+        if best_count == 0:
+            break
+        candidate, candidate_count = improve(start)
+        if candidate_count < best_count:
+            best, best_count = candidate, candidate_count
+    return best
+
+
+def _dfs_layers(order, down, rank, count):
+    """Orden de partida en profundidad: cada subárbol queda contiguo."""
+    seen, layers = set(), [[] for _ in range(count)]
+
+    def visit(node_id):
+        stack = [node_id]
+        while stack:
+            n = stack.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            layers[rank[n]].append(n)
+            stack.extend(reversed(down[n]))
+    for n in order:
+        if not any(n in down[m] for m in order if rank[m] == rank[n] - 1):
+            visit(n)
+    for n in order:
+        visit(n)
     return layers
+
+
+def _pack_line(desired, weights, seps):
+    """
+    Posiciones lo más cerca posible de `desired` (mínimos cuadrados ponderados) que
+    respetan el orden y la separación mínima `seps` entre vecinos (regresión isotónica).
+    """
+    offsets = [0.0]
+    for sep in seps:
+        offsets.append(offsets[-1] + sep)
+    blocks = []
+    for d, w, o in zip(desired, weights, offsets):
+        blocks.append([(d - o) * w, w, 1])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1]:
+            s, w2, c = blocks.pop()
+            blocks[-1][0] += s
+            blocks[-1][1] += w2
+            blocks[-1][2] += c
+    values = []
+    for s, w, c in blocks:
+        values += [s / w] * c
+    return [v + o for v, o in zip(values, offsets)]
+
+
+def _simplify(points):
+    """Quita puntos repetidos y los intermedios de tramos rectos."""
+    out = []
+    for p in points:
+        if out and math.dist(out[-1], p) < 1e-6:
+            continue
+        if len(out) >= 2:
+            (x1, y1), (x2, y2) = out[-2], out[-1]
+            if (abs(x1 - x2) < 1e-6 and abs(x2 - p[0]) < 1e-6) or (abs(y1 - y2) < 1e-6 and abs(y2 - p[1]) < 1e-6):
+                out[-1] = p
+                continue
+        out.append(p)
+    return out
+
+
+def _channel_crossings(upper, lower):
+    """Cruces si el tramo horizontal `upper` va por encima de `lower` en el hueco entre capas."""
+    count = sum(1 for x in upper['bottom'] if lower['lo'] + 0.01 < x < lower['hi'] - 0.01)
+    return count + sum(1 for x in lower['top'] if upper['lo'] + 0.01 < x < upper['hi'] - 0.01)
+
+
+def _channel_order(keys, shape):
+    """Orden de arriba abajo de los tramos horizontales de un hueco con el mínimo de cruces."""
+    cost = {(p, q): _channel_crossings(shape[p], shape[q]) for p in keys for q in keys if p != q}
+
+    def score(sequence):
+        return sum(cost[(p, q)] for i, p in enumerate(sequence) for q in sequence[i + 1:])
+    if len(keys) <= 7:
+        best, best_score = list(keys), score(keys)
+        for sequence in itertools.permutations(keys):
+            if best_score == 0:
+                break
+            current = score(sequence)
+            if current < best_score:
+                best, best_score = list(sequence), current
+        return best
+    # Muchos tramos: inserción voraz y luego intercambio de vecinos.
+    best = []
+    for key in keys:
+        # Coste de insertar en el hueco i: los anteriores quedan encima de `key`, los demás debajo.
+        cost_at = sum(cost[(key, q)] for q in best)
+        spot, spot_cost = 0, cost_at
+        for i, q in enumerate(best, 1):
+            cost_at += cost[(q, key)] - cost[(key, q)]
+            if cost_at < spot_cost:
+                spot, spot_cost = i, cost_at
+        best.insert(spot, key)
+    improved = True
+    while improved:
+        improved = False
+        for i in range(len(best) - 1):
+            if cost[(best[i + 1], best[i])] < cost[(best[i], best[i + 1])]:
+                best[i], best[i + 1] = best[i + 1], best[i]
+                improved = True
+    return best
 
 
 class LayeredGraph:
@@ -486,6 +709,10 @@ class LayeredGraph:
     edges: [{'from','to','label_lines', 'rank_from','rank_to' opcionales}]; recibe 'points' y 'label_at'.
     ports: 'bus' comparte el punto de conexión de cada lado (flujos, árboles);
            'spread' reparte los conectores a lo largo del lado (clases, entidades).
+
+    Los conectores que saltan varias capas pasan por nodos virtuales (uno por capa
+    intermedia) que se ordenan y colocan como los demás, así nunca rodean el diagrama
+    ni atraviesan otros conectores para llegar a su destino.
     """
 
     def __init__(self, nodes, edges, groups, direction, metrics, ports='bus', along_gap=None, label_room=0.0):
@@ -497,13 +724,55 @@ class LayeredGraph:
         self.rank = _layers(order, pairs)
         for node_id, node in nodes.items():
             node['rank'] = self.rank[node_id]
-        self.layers = _order_layers(nodes, order, pairs, self.rank)
         self.along_gap = along_gap if along_gap is not None else (0.4 if self.tb else 0.32)
         self.label_room = label_room
         self.group_pad = 0.2 if groups else 0.0
         self.group_label = metrics.line + 0.06 if any(g.get('label') for g in groups.values()) else 0.0
+        self._split(pairs)
+        ranks = {n: node['rank'] for n, node in self.all.items()}
+        self.layers = _order_layers(self.all, list(self.all), [(l['from'], l['to']) for l in self.links], ranks)
         self._place()
         self._route()
+
+    def _split(self, pairs):
+        """
+        Parte cada conector hacia adelante en tramos entre capas vecinas, con un nodo virtual
+        por capa intermedia. Un nodo virtual dentro de las capas de un grupo de su extremo
+        se queda en ese grupo, para no salir del marco y volver a entrar. Los retornos largos
+        (contra el flujo) van por un carril lateral.
+        """
+        self.all = dict(self.nodes)
+        self.links = []
+        spans = {}
+        for node in self.nodes.values():
+            if node.get('group') is not None:
+                lo, hi = spans.get(node['group'], (node['rank'], node['rank']))
+                spans[node['group']] = (min(lo, node['rank']), max(hi, node['rank']))
+        for i, (edge, (upper, lower)) in enumerate(zip(self.edges, pairs)):
+            a, b = self.nodes[edge['from']], self.nodes[edge['to']]
+            edge['lane'] = False
+            if a is b:
+                continue
+            if self.rank[upper] > self.rank[lower] and abs(a['rank'] - b['rank']) > 1:
+                edge['lane'] = True
+                continue
+            step = 1 if b['rank'] > a['rank'] else -1
+            chain = [edge['from']]
+            for r in range(a['rank'] + step, b['rank'], step):
+                group = None
+                for end in sorted((a, b), key=lambda n: abs(n['rank'] - r)):
+                    lo, hi = spans.get(end.get('group'), (1, 0))
+                    if lo <= r <= hi:
+                        group = end['group']
+                        break
+                dummy_id = f'\0{i}:{r}'
+                self.all[dummy_id] = {'id': dummy_id, 'dummy': True, 'shape': 'dummy', 'w': 0.0, 'h': 0.0, 'rank': r, 'group': group,
+                                      'group_order': self.groups[group]['order'] if group is not None else -1, 'index': len(self.all)}
+                chain.append(dummy_id)
+            chain.append(edge['to'])
+            parts = len(chain) - 1
+            for k, (u, v) in enumerate(zip(chain, chain[1:])):
+                self.links.append({'from': u, 'to': v, 'edge': i, 'part': k, 'parts': parts})
 
     # Tamaños en coordenadas de disposición.
     def along_size(self, node):
@@ -521,12 +790,10 @@ class LayeredGraph:
     def _gap_needs(self):
         """Hueco entre capas: cabe el rótulo más grande que lo cruza y un carril por conector."""
         needs = {}
-        for edge in self.edges:
-            ra, rb = self.rank[edge['from']], self.rank[edge['to']]
-            if abs(ra - rb) != 1:
-                continue
+        for link in self.links:
+            ra, rb = self.all[link['from']]['rank'], self.all[link['to']]['rank']
             gap = min(ra, rb)
-            lines = edge.get('label_lines') or []
+            lines = (self.edges[link['edge']].get('label_lines') or []) if link['parts'] == 1 else []
             if self.tb:
                 label = len(lines) * self.metrics.small_line + 0.2 if lines else 0.0
             else:
@@ -536,38 +803,99 @@ class LayeredGraph:
             entry[1] += 1
         return needs
 
+    def _separation(self, u, v):
+        """Distancia mínima entre los centros de dos vecinos de capa."""
+        nu, nv = self.all[u], self.all[v]
+        virtual = nu.get('dummy', False) + nv.get('dummy', False)
+        gap = self.along_gap if not virtual else max(0.3, self.along_gap * 0.6) if virtual == 1 else 0.28
+        if nu.get('group') != nv.get('group'):
+            gap += 2 * self.group_pad
+        return (self.along_size(nu) + self.along_size(nv)) / 2 + gap
+
     def _place(self):
-        nodes = self.nodes
+        nodes = self.all
         needs = self._gap_needs()
         base = 0.55 if self.tb else 0.6
         along_extent = []
         for layer in self.layers:
-            sizes = [self.along_size(nodes[n]) for n in layer]
-            gaps = sum(self.along_gap + (2 * self.group_pad if nodes[a].get('group') != nodes[b].get('group') else 0) for a, b in zip(layer, layer[1:]))
-            along_extent.append(sum(sizes) + gaps)
+            along_extent.append(sum(self._separation(a, b) for a, b in zip(layer, layer[1:]))
+                                + (self.along_size(nodes[layer[0]]) + self.along_size(nodes[layer[-1]])) / 2 if layer else 0.0)
         total = max(along_extent)
         across = 0.0
         self.layer_span = []
         for r, layer in enumerate(self.layers):
-            depth = max(self.across_size(nodes[n]) for n in layer)
+            depth = max((self.across_size(nodes[n]) for n in layer), default=0.0)
             cursor = (total - along_extent[r]) / 2
             for i, n in enumerate(layer):
                 node = nodes[n]
-                if i and node.get('group') != nodes[layer[i - 1]].get('group'):
-                    cursor += 2 * self.group_pad
+                if i:
+                    cursor += self._separation(layer[i - 1], n) - self.along_size(nodes[layer[i - 1]]) / 2 - self.along_size(node) / 2
                 size = self.along_size(node)
                 node['a'], node['c'] = cursor + size / 2, across + depth / 2
-                node['slot'] = i / (len(layer) - 1) if len(layer) > 1 else None
-                cursor += size + self.along_gap
+                cursor += size
             self.layer_span.append((across, across + depth))
             label, count = needs.get(r, (0.0, 0))
-            channels = max(0, count - 1) * 0.07
+            channels = max(0, count - 1) * 0.1
             group_extra = self.group_label + 2 * self.group_pad if self.groups else 0.0
             across += depth + max(base, label + channels + 0.35) + group_extra + self.label_room
+        self._straighten()
         if self.groups:
             self._pack_groups()
         for node in nodes.values():
             node['x'], node['y'] = self.to_xy(node['a'], node['c'])
+
+    def _straighten(self, bounds=None):
+        """
+        Acerca cada nodo a la media de sus vecinos (barridos alternos) sin alterar el orden
+        ni la separación mínima: conectores rectos y conectores largos sin quiebres.
+        bounds: id → (columna, inicio, fin); cada tramo de capa de una columna se mueve sin salir de ella.
+        """
+        up = {n: [] for n in self.all}
+        down = {n: [] for n in self.all}
+        for link in self.links:
+            u, v = link['from'], link['to']
+            if self.all[u]['rank'] > self.all[v]['rank']:
+                u, v = v, u
+            down[u].append(v)
+            up[v].append(u)
+        plan = [up, down] * 4 + [None, None]
+        for sweep, linked in enumerate(plan):
+            layers = self.layers if sweep % 2 == 0 else self.layers[::-1]
+            for layer in layers:
+                if not layer:
+                    continue
+                desired, weights = [], []
+                for n in layer:
+                    node = self.all[n]
+                    around = (up[n] + down[n]) if linked is None else linked[n]
+                    if around:
+                        desired.append(sum(self.all[m]['a'] for m in around) / len(around))
+                        weights.append(len(around) * (4.0 if node.get('dummy') else 1.0))
+                    else:
+                        desired.append(node['a'])
+                        weights.append(0.3)
+                runs = [[0]]
+                for k in range(1, len(layer)):
+                    if bounds is not None and bounds[layer[k]][0] != bounds[layer[k - 1]][0]:
+                        runs.append([])
+                    runs[-1].append(k)
+                for run in runs:
+                    row = [layer[k] for k in run]
+                    seps = [self._separation(a, b) for a, b in zip(row, row[1:])]
+                    placed = _pack_line([desired[k] for k in run], [weights[k] for k in run], seps)
+                    if bounds is not None:
+                        _, lo, hi = bounds[row[0]]
+                        left = placed[0] - self.along_size(self.all[row[0]]) / 2
+                        right = placed[-1] + self.along_size(self.all[row[-1]]) / 2
+                        shift = lo - left if left < lo else hi - right if right > hi else 0.0
+                        placed = [a + shift for a in placed]
+                    for n, a in zip(row, placed):
+                        self.all[n]['a'] = a
+        if bounds is not None:
+            return
+        shift = min(node['a'] - self.along_size(node) / 2 for node in self.all.values())
+        for node in self.all.values():
+            node['a'] -= shift
 
     def _pack_groups(self):
         """
@@ -576,19 +904,23 @@ class LayeredGraph:
         Las columnas se colocan de izquierda a derecha cerca de su posición previa.
         """
         columns = {}
-        for node in self.nodes.values():
+        for node in self.all.values():
             key = ('group', node['group']) if node.get('group') is not None else ('node', node['id'])
             columns.setdefault(key, []).append(node)
         packed = []
         for key, members in columns.items():
             ranks = sorted({m['rank'] for m in members})
             pad = self.group_pad if key[0] == 'group' else 0.0
-            widths = {r: sum(self.along_size(m) for m in members if m['rank'] == r) + self.along_gap * (sum(1 for m in members if m['rank'] == r) - 1) for r in ranks}
+            widths = {}
+            for r in ranks:
+                row = sorted((m for m in members if m['rank'] == r), key=lambda m: m['a'])
+                widths[r] = sum(self.along_size(m) for m in row) + sum(self._separation(p['id'], q['id']) - (self.along_size(p) + self.along_size(q)) / 2
+                                                                       for p, q in zip(row, row[1:]))
             inner = max(widths.values())
             packed.append({'members': members, 'lo': ranks[0], 'hi': ranks[-1], 'pad': pad, 'inner': inner, 'widths': widths,
-                           'width': inner + 2 * pad, 'desired': sum(m['a'] for m in members) / len(members)})
+                           'width': inner + 2 * pad, 'desired': sum(m['a'] for m in members) / len(members),
+                           'virtual': all(m.get('dummy') for m in members)})
         packed.sort(key=lambda col: col['desired'])
-        gap = self.along_gap * 1.2
         placed = []
         for col in packed:
             start = col['desired'] - col['width'] / 2
@@ -596,6 +928,7 @@ class LayeredGraph:
             while moved:
                 moved = False
                 for other in placed:
+                    gap = self.along_gap * (0.5 if col['virtual'] or other['virtual'] else 1.2)
                     shares_ranks = other['lo'] <= col['hi'] and col['lo'] <= other['hi']
                     if shares_ranks and start < other['end'] + gap and start + col['width'] > other['start'] - gap:
                         start = other['end'] + gap
@@ -603,16 +936,22 @@ class LayeredGraph:
             col['start'], col['end'] = start, start + col['width']
             placed.append(col)
         offset = min(col['start'] for col in placed)
-        for col in placed:
+        bounds = {}
+        for number, col in enumerate(placed):
+            lo = col['start'] - offset + col['pad']
+            for m in col['members']:
+                bounds[m['id']] = (number, lo, lo + col['inner'])
             for r, width in col['widths'].items():
                 cursor = col['start'] - offset + col['pad'] + (col['inner'] - width) / 2
-                for m in sorted((m for m in col['members'] if m['rank'] == r), key=lambda m: m['a']):
+                row = sorted((m for m in col['members'] if m['rank'] == r), key=lambda m: m['a'])
+                for k, m in enumerate(row):
+                    if k:
+                        cursor += self._separation(row[k - 1]['id'], m['id']) - (self.along_size(row[k - 1]) + self.along_size(m)) / 2
                     m['a'] = cursor + self.along_size(m) / 2
-                    cursor += self.along_size(m) + self.along_gap
+                    cursor += self.along_size(m)
         for layer in self.layers:
-            layer.sort(key=lambda n: self.nodes[n]['a'])
-            for i, n in enumerate(layer):
-                self.nodes[n]['slot'] = i / (len(layer) - 1) if len(layer) > 1 else None
+            layer.sort(key=lambda n: self.all[n]['a'])
+        self._straighten(bounds)
 
     def _side(self, kind):
         """Lado en x/y de un lado lógico: down/up (en el sentido del flujo) o plus/minus (lateral)."""
@@ -625,73 +964,145 @@ class LayeredGraph:
         x, y = side_point(node, self._side(kind), offset if self.tb else -offset)
         return self.from_xy(x, y)
 
-    def _blocked(self, node, positive):
-        others = [n for n in self.layers[node['rank']] if self.nodes[n] is not node]
-        return any((self.nodes[n]['a'] > node['a']) if positive else (self.nodes[n]['a'] < node['a']) for n in others)
-
-    def _route(self):
-        nodes, edges = self.nodes, self.edges
-        pairs = {(e['from'], e['to']) for e in edges}
-        # Lados donde se conecta cada conector entre capas vecinas.
-        attach = {}
-        for i, edge in enumerate(edges):
-            a, b = nodes[edge['from']], nodes[edge['to']]
-            edge['kind'] = 'self' if a is b else 'adjacent' if abs(a['rank'] - b['rank']) == 1 else 'lane'
-            if edge['kind'] == 'adjacent':
-                down = b['rank'] > a['rank']
-                edge['sides'] = ('down', 'up') if down else ('up', 'down')
-                attach.setdefault((edge['from'], edge['sides'][0]), []).append((b['a'], i, 0))
-                attach.setdefault((edge['to'], edge['sides'][1]), []).append((a['a'], i, 1))
+    def _ports(self):
+        """Punto de conexión de cada tramo; en 'spread' las herencias hacia un mismo padre comparten punta."""
+        nodes, links = self.all, self.links
+        attach, trees = {}, {}
+        for j, link in enumerate(links):
+            a, b = nodes[link['from']], nodes[link['to']]
+            link['sides'] = ('down', 'up') if b['rank'] > a['rank'] else ('up', 'down')
+            edge = self.edges[link['edge']]
+            tree = self.ports == 'spread' and link['part'] == link['parts'] - 1 and edge.get('end') == 'triangle'
+            link['tree'] = ('tree', link['to'], link['sides'][1], edge.get('style')) if tree else None
+            attach.setdefault((link['from'], link['sides'][0]), []).append((b['a'], (j,), 0))
+            if tree:
+                trees.setdefault(link['tree'], []).append(j)
+            else:
+                attach.setdefault((link['to'], link['sides'][1]), []).append((a['a'], (j,), 1))
+        for key, members in trees.items():
+            centre = sum(nodes[links[j]['from']]['a'] for j in members) / len(members)
+            attach.setdefault((key[1], key[2]), []).append((centre, tuple(members), 1))
         offsets = {}
         for (node_id, side), items in attach.items():
             node = nodes[node_id]
             if self.ports == 'spread' and node.get('shape') not in CENTER_PORTS and len(items) > 1:
-                items.sort()
+                items.sort(key=lambda item: (item[0], item[1]))
                 span = self.along_size(node) * 0.7
-                for k, (_, i, end) in enumerate(items):
-                    offsets[(i, end)] = -span / 2 + span * (k + 0.5) / len(items)
+                for k, (_, members, end) in enumerate(items):
+                    for j in members:
+                        offsets[(j, end)] = -span / 2 + span * (k + 0.5) / len(items)
         if self.ports == 'bus':
+            # Llegadas de distinto estilo a un mismo lado no comparten trazo (el punteado quedaría oculto).
+            for (node_id, side), items in attach.items():
+                node = nodes[node_id]
+                styles = {}
+                for other, members, end in items:
+                    if end == 1:
+                        styles.setdefault(self.edges[links[members[0]]['edge']].get('style'), []).append((other, members))
+                if len(styles) < 2 or node.get('shape') in CENTER_PORTS or node.get('dummy'):
+                    continue
+                ordered = sorted(styles.values(), key=lambda group: sum(o for o, _ in group) / len(group))
+                span = self.along_size(node) * 0.5
+                for k, group in enumerate(ordered):
+                    for _, members in group:
+                        for j in members:
+                            offsets[(j, 1)] = -span / 2 + span * k / (len(ordered) - 1)
             # Un par ida/vuelta no puede compartir el mismo trazo.
-            for i, edge in enumerate(edges):
-                if edge['kind'] == 'adjacent' and (edge['to'], edge['from']) in pairs:
+            pairs = {(e['from'], e['to']) for e in self.edges}
+            for j, link in enumerate(links):
+                edge = self.edges[link['edge']]
+                if link['parts'] == 1 and (edge['to'], edge['from']) in pairs:
                     shift = min(self.along_size(nodes[edge['from']]), self.along_size(nodes[edge['to']])) / 5
-                    sign = -1 if self.rank[edge['to']] > self.rank[edge['from']] else 1
-                    offsets[(i, 0)] = offsets[(i, 1)] = sign * shift
+                    sign = -1 if nodes[edge['to']]['rank'] > nodes[edge['from']]['rank'] else 1
+                    offsets[(j, 0)] = offsets[(j, 1)] = sign * shift
+        # Un nodo virtual casi alineado con el punto de conexión real se corre hasta él: sin escalón.
+        for j, link in enumerate(links):
+            for end, other in ((0, 1), (1, 0)):
+                virtual, real = nodes[link[('from', 'to')[end]]], nodes[link[('from', 'to')[other]]]
+                if virtual.get('dummy') and not real.get('dummy'):
+                    target = self._port(real, link['sides'][other], offsets.get((j, other), 0.0))[0]
+                    if abs(target - virtual['a']) < 0.25 and self._room(virtual, target):
+                        virtual['a'] = target
+                        virtual['x'], virtual['y'] = self.to_xy(virtual['a'], virtual['c'])
+        sides = {}
+        for (node_id, side), items in attach.items():
+            sides[(node_id, side)] = len(items)
+        for j, link in enumerate(links):
+            a, b = nodes[link['from']], nodes[link['to']]
+            pa = self._port(a, link['sides'][0], offsets.get((j, 0), 0.0))
+            pb = self._port(b, link['sides'][1], offsets.get((j, 1), 0.0))
+            # Casi alineados: se mueve sobre su lado el extremo que no comparte ese lado con otros.
+            if 0.01 <= abs(pa[0] - pb[0]) < 0.2:
+                free_b = link['tree'] is None and (self.ports == 'spread' or sides[(link['to'], link['sides'][1])] == 1)
+                free_a = self.ports == 'spread' or sides[(link['from'], link['sides'][0])] == 1
+                if free_b and b.get('shape') not in CENTER_PORTS and abs(pa[0] - b['a']) < self.along_size(b) / 2 - 0.08:
+                    pb = (pa[0], pb[1])
+                elif free_a and a.get('shape') not in CENTER_PORTS and abs(pb[0] - a['a']) < self.along_size(a) / 2 - 0.08:
+                    pa = (pb[0], pa[1])
+            link['ports'] = (pa, pb)
 
-        # Carriles dentro de cada hueco entre capas.
+    def _room(self, node, a):
+        """¿Cabe `node` en la posición `a` de su capa sin acercarse demasiado a sus vecinos?"""
+        for n in self.layers[node['rank']]:
+            other = self.all[n]
+            if other is not node and abs(other['a'] - a) < self.along_size(other) / 2 + 0.15:
+                return False
+        return True
+
+    def _channels(self):
+        """Altura del tramo horizontal de cada tramo con quiebre, ordenados para no cruzarse."""
+        nodes, links = self.all, self.links
         channels = {}
-        for i, edge in enumerate(edges):
-            if edge['kind'] != 'adjacent':
-                continue
-            a, b = nodes[edge['from']], nodes[edge['to']]
-            pa = self._port(a, edge['sides'][0], offsets.get((i, 0), 0.0))
-            pb = self._port(b, edge['sides'][1], offsets.get((i, 1), 0.0))
-            # Casi alineados: se mueve el punto de llegada sobre su lado para evitar un escalón.
-            if 0.01 <= abs(pa[0] - pb[0]) < 0.2 and b.get('shape') not in CENTER_PORTS and abs(pa[0] - b['a']) < self.along_size(b) / 2 - 0.08:
-                pb = (pa[0], pb[1])
-            edge['ports'] = (pa, pb)
+        for j, link in enumerate(links):
+            pa, pb = link['ports']
             if abs(pa[0] - pb[0]) < 0.01:
                 continue
-            gap = min(a['rank'], b['rank'])
-            # Comparten tramo solo los conectores del mismo origen y estilo.
-            key = (edge['from'], edge['sides'][0], round(pa[0], 3), edge.get('style')) if self.ports == 'bus' else i
-            channels.setdefault(gap, {}).setdefault(key, []).append(i)
+            gap = min(nodes[link['from']]['rank'], nodes[link['to']]['rank'])
+            # Comparten tramo los conectores del mismo origen y estilo (bus) o de una misma herencia.
+            if link['tree'] is not None:
+                key = link['tree']
+            elif self.ports == 'bus':
+                key = (link['from'], link['sides'][0], round(pa[0], 3), self.edges[link['edge']].get('style'))
+            else:
+                key = j
+            channels.setdefault(gap, {}).setdefault(key, []).append(j)
         channel_of = {}
         for gap, groups in channels.items():
             start, end = self.layer_span[gap][1], self.layer_span[gap + 1][0]
-            labelled = any(edges[i].get('label_lines') for members in groups.values() for i in members)
-            keys = sorted(groups, key=lambda k: min(min(edges[i]['ports'][0][0], edges[i]['ports'][1][0]) for i in groups[k]))
+            labelled = any(self.edges[links[j]['edge']].get('label_lines') and links[j]['parts'] == 1 for members in groups.values() for j in members)
+            shape = {}
+            for key, members in groups.items():
+                top, bottom = set(), set()
+                for j in members:
+                    pa, pb = links[j]['ports']
+                    upper, lower = (pa, pb) if nodes[links[j]['from']]['rank'] == gap else (pb, pa)
+                    top.add(round(upper[0], 4))
+                    bottom.add(round(lower[0], 4))
+                xs = top | bottom
+                shape[key] = {'top': top, 'bottom': bottom, 'lo': min(xs), 'hi': max(xs)}
+            keys = sorted(groups, key=lambda k: (shape[k]['lo'], shape[k]['hi']))
+            keys = _channel_order(keys, shape)
             low, high = (start + 0.16, start + (end - start) * 0.42) if labelled else (start + 0.18, end - 0.18)
             for k, key in enumerate(keys):
                 position = (low + high) / 2 if len(keys) == 1 else low + (high - low) * k / (len(keys) - 1)
-                for i in groups[key]:
-                    channel_of[i] = position
+                for j in groups[key]:
+                    channel_of[j] = position
+        return channel_of
 
-        lanes = {True: 0, False: 0}
+    def _route(self):
+        nodes, edges, links = self.all, self.edges, self.links
+        self._ports()
+        channel_of = self._channels()
+        paths, lanes = {}, {True: 0, False: 0}
+        for j, link in enumerate(links):
+            pa, pb = link['ports']
+            mid = channel_of.get(j)
+            link['points'] = [pa, (pa[0], mid), (pb[0], mid), pb] if mid is not None else [pa, pb]
+            paths.setdefault(link['edge'], []).append(link)
         for i, edge in enumerate(edges):
             a, b = nodes[edge['from']], nodes[edge['to']]
             lines = edge.get('label_lines') or []
-            if edge['kind'] == 'self':
+            if a is b:
                 side = 'minus'
                 half = self.across_size(a) / 4
                 p1 = self._port(a, side)
@@ -700,39 +1111,70 @@ class LayeredGraph:
                 pts = [p1, (p1[0] - loop, p1[1]), (p2[0] - loop, p2[1]), p2]
                 edge['label_at'] = (p1[0] - loop - 0.08, a['c'])
                 edge['label_side'] = 'minus'
-            elif edge['kind'] == 'adjacent':
-                pa, pb = edge['ports']
+            elif edge['lane']:
+                pts, positive = self._lane(a, b, lanes)
+                segs = list(zip(pts, pts[1:]))
+                (x1, y1), (x2, y2) = max(segs, key=lambda s: math.dist(*s))
+                edge['label_at'] = ((x1 + x2) / 2, (y1 + y2) / 2)
+                edge['label_side'] = 'plus' if positive else 'minus'
+            elif len(paths[i]) == 1:
+                link = paths[i][0]
+                pts = link['points']
+                pa, pb = link['ports']
                 need = (len(lines) * self.metrics.small_line + 0.12) if self.tb else (self.metrics.block_width(lines, small=True) + 0.16)
-                if i in channel_of:
-                    mid = channel_of[i]
-                    pts = [pa, (pa[0], mid), (pb[0], mid), pb]
+                if len(pts) == 4:
+                    mid = pts[1][1]
                     lo, hi = self._label_span(a, b, mid, pb[1])
                     if hi - lo >= need:
                         edge['label_at'] = (pb[0], (lo + hi) / 2)
                     else:
                         edge['label_at'] = ((pa[0] + pb[0]) / 2, mid)
                 else:
-                    pts = [pa, pb]
                     lo, hi = self._label_span(a, b, pa[1], pb[1])
                     edge['label_at'] = ((pa[0] + pb[0]) / 2, (lo + hi) / 2)
             else:
-                slot = a['slot'] if a['slot'] is not None else b['slot']
-                reverse = b['rank'] < a['rank']
-                preferred = slot >= 0.5 if slot is not None else reverse
-                cost = {s: self._blocked(a, s) + self._blocked(b, s) for s in (True, False)}
-                positive = preferred if cost[preferred] <= cost[not preferred] else not preferred
-                lo, hi = sorted((a['rank'], b['rank']))
-                band = [n for n in nodes.values() if lo <= n['rank'] <= hi]
-                step = 0.32 + lanes[positive] * 0.2
-                lanes[positive] += 1
-                lane = (max(n['a'] + self.along_size(n) / 2 for n in band) + step) if positive else (min(n['a'] - self.along_size(n) / 2 for n in band) - step)
-                pts = self._lane_exit(a, positive, lane, True) + list(reversed(self._lane_exit(b, positive, lane, False)))
+                pts = _simplify([p for link in paths[i] for p in link['points']])
+                # El rótulo va en el tramo más largo que corre a través de las capas.
                 segs = list(zip(pts, pts[1:]))
-                (x1, y1), (x2, y2) = max(segs, key=lambda s: math.dist(*s))
+                through = [s for s in segs if abs(s[0][0] - s[1][0]) < 1e-6] or segs
+                (x1, y1), (x2, y2) = max(through, key=lambda s: math.dist(*s))
                 edge['label_at'] = ((x1 + x2) / 2, (y1 + y2) / 2)
-                edge['label_side'] = 'plus' if positive else 'minus'
-            edge['points'] = [self.to_xy(*p) for p in pts]
+            edge['points'] = [self.to_xy(*p) for p in _simplify(pts)]
             edge['label_xy'] = self.to_xy(*edge['label_at'])
+
+    def _blocked(self, node, positive):
+        others = [n for n in self.layers[node['rank']] if self.all[n] is not node]
+        return any((self.all[n]['a'] > node['a']) if positive else (self.all[n]['a'] < node['a']) for n in others)
+
+    def _lane(self, a, b, lanes):
+        """Retorno largo por un carril al costado de las capas que salta, del lado menos estorbado."""
+        def slot(node):
+            row = [n for n in self.layers[node['rank']] if not self.all[n].get('dummy')]
+            return row.index(node['id']) / (len(row) - 1) if len(row) > 1 else None
+        position = slot(a) if slot(a) is not None else slot(b)
+        preferred = position >= 0.5 if position is not None else True
+        cost = {s: self._blocked(a, s) + self._blocked(b, s) for s in (True, False)}
+        positive = preferred if cost[preferred] <= cost[not preferred] else not preferred
+        lo, hi = sorted((a['rank'], b['rank']))
+        band = [n for n in self.all.values() if lo <= n['rank'] <= hi]
+        step = 0.32 + lanes[positive] * 0.2
+        lanes[positive] += 1
+        lane = (max(n['a'] + self.along_size(n) / 2 for n in band) + step) if positive else (min(n['a'] - self.along_size(n) / 2 for n in band) - step)
+        return self._lane_exit(a, positive, lane, True) + list(reversed(self._lane_exit(b, positive, lane, False))), positive
+
+    def _lane_exit(self, node, positive, lane, outgoing):
+        """Del nodo al carril: por su lado si nada lo tapa en su capa; si no, por el hueco entre capas."""
+        if not self._blocked(node, positive):
+            p = self._port(node, 'plus' if positive else 'minus')
+            return [p, (lane, p[1])]
+        layer = self.layer_span[node['rank']]
+        if outgoing:
+            p = self._port(node, 'down')
+            gap = layer[1] + 0.16
+        else:
+            p = self._port(node, 'up')
+            gap = layer[0] - 0.16
+        return [p, (p[0], gap), (lane, gap)]
 
     def _frame_edges(self, group):
         """Bordes (inicio, fin) del marco de un grupo en la coordenada entre capas."""
@@ -754,20 +1196,6 @@ class LayeredGraph:
             else:
                 lo = max(lo, last + 0.03) if last < hi else lo
         return (lo, hi) if hi > lo else (min(start, end), max(start, end))
-
-    def _lane_exit(self, node, positive, lane, outgoing):
-        """Del nodo al carril: por su lado si nada lo tapa en su capa; si no, por el hueco entre capas."""
-        if not self._blocked(node, positive):
-            p = self._port(node, 'plus' if positive else 'minus')
-            return [p, (lane, p[1])]
-        layer = self.layer_span[node['rank']]
-        if outgoing:
-            p = self._port(node, 'down')
-            gap = layer[1] + 0.16
-        else:
-            p = self._port(node, 'up')
-            gap = layer[0] - 0.16
-        return [p, (p[0], gap), (lane, gap)]
 
     def group_frames(self):
         """Marco (left, bottom, right, top) de cada grupo en x/y."""
