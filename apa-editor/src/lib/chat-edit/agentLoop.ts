@@ -592,10 +592,11 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
             });
         } else {
             // Reasoning content goes back so thinking-mode providers (DeepSeek)
-            // accept the next request.
+            // accept the next request. The note goes back too: a model that
+            // does not see what it already announced announces it again.
             messages.push({
                 role: 'assistant',
-                content: '',
+                content: visibleText,
                 parts: [
                     ...(thought ? [{ reasoningContent: thought }] : []),
                     ...reasoningItems.map(item => ({ responsesItem: item })),

@@ -128,6 +128,18 @@ describe('runAgentLoop', () => {
         expect(result.text).toBe('Las referencias están bien.');
     });
 
+    it('returns the note to the model with its tool calls, so it does not announce it again', async () => {
+        const { provider, calls } = scriptedProvider([
+            ['Voy a revisar las referencias primero.', toolCall('read_blocks')],
+            ['Las referencias están bien.'],
+        ]);
+
+        await run({ llmProvider: provider as any });
+
+        const callTurn = calls[1].messages.find(message => message.role === 'assistant' && (message.parts as any[] | undefined)?.some(part => part.functionCall));
+        expect(callTurn?.content).toBe('Voy a revisar las referencias primero.');
+    });
+
     it('clears the answer area as soon as a tool call starts being written', async () => {
         const draft = (ops: number) => '\x00TOOL_DRAFT\x00' + JSON.stringify({ key: 'c1', name: 'edit_document', chars: ops * 100, ops });
         const { provider } = scriptedProvider([

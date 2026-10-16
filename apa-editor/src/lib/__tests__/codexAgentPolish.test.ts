@@ -87,6 +87,15 @@ describe('Codex en el agente', () => {
         expect(input[1]).toMatchObject({ type: 'function_call', call_id: 'c1' });
     });
 
+    it('buildResponsesInput reenvía la nota del asistente entre su razonamiento y sus llamadas', () => {
+        const item = { type: 'reasoning', id: 'rs_9', summary: [], encrypted_content: 'enc' };
+        const input = buildResponsesInput('', [{ role: 'assistant', content: 'Reviso la carpeta.', parts: [{ responsesItem: item }, { functionCall: { id: 'c1', name: 'x', args: {} } }, { functionCall: { id: 'c2', name: 'y', args: {} } }] }]);
+        expect(input).toHaveLength(4);
+        expect(input[0]).toEqual(item);
+        expect(input[1]).toEqual({ role: 'assistant', content: [{ type: 'output_text', text: 'Reviso la carpeta.' }] });
+        expect(input[2]).toMatchObject({ type: 'function_call', call_id: 'c1' });
+    });
+
     it('no reintenta cuando se agota el límite de uso del plan y lo informa sin reintento automático', async () => {
         const resetsAt = Math.round(Date.now() / 1000) + 45 * 60;
         (global.fetch as any).mockResolvedValue(errorResponse(429, { error: { code: 'usage_limit_reached', plan_type: 'PLUS', resets_at: resetsAt } }));

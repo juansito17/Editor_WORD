@@ -24,6 +24,8 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
 };
 
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
+/** A skill's instructions are read whole: paged, the model acts on its first part only. */
+const SKILL_TOOL_RESULT_LIMIT = 60_000;
 const AGGREGATE_TOOL_CONTEXT_LIMIT = 90_000;
 
 export const READ_TOOL_RESULT_TOOL = 'read_tool_result';
@@ -34,7 +36,7 @@ const STORED_RESULT_MAX_ENTRIES = 50;
 const storedResults = new Map<string, { toolName: string; text: string; storedAt: number }>();
 
 export function getToolResultLimit(toolName: string): number {
-    return TOOL_RESULT_LIMITS[toolName] ?? DEFAULT_TOOL_RESULT_LIMIT;
+    return TOOL_RESULT_LIMITS[toolName] ?? (toolName.startsWith('skill_') ? SKILL_TOOL_RESULT_LIMIT : DEFAULT_TOOL_RESULT_LIMIT);
 }
 
 /**

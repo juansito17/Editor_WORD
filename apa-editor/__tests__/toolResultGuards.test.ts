@@ -124,3 +124,11 @@ describe('runReadBlocksTool con presupuesto de tamaño', () => {
         expect(raw).toContain(JSON.stringify(longText));
     });
 });
+
+describe('guardToolResult con habilidades', () => {
+    it('entrega completas las instrucciones de una habilidad larga', () => {
+        const body = 'Instrucción de la habilidad.\n'.repeat(1_000);
+        expect(body.length).toBeGreaterThan(6_000);
+        expect(guardToolResult(body, 'skill_Generador_de_Graficas')).toBe(body);
+    });
+});
