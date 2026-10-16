@@ -30,6 +30,7 @@ import {
 import {
   getPaginationOptions,
   paginateBlocksWithHeights,
+  sliceTocEntries,
   parsePipeTableRows,
   renderTitlePageValue,
 } from './pageHelpers';
@@ -684,9 +685,10 @@ export function renderDocumentBlock({
           ? `${inlineHeading.heading}${inlineHeading.separator}${inlineHeading.text}`
           : String(entry?.text ?? '');
       };
-      const tocEntries = allBlocks
+      // A table of contents longer than a page is split: each part shows its own entries, the title only the first.
+      const tocEntries = sliceTocEntries(block, allBlocks
         .map((entry, entryIdx) => ({ block: entry, idx: entryIdx, text: getTocEntryText(entry) }))
-        .filter(({ block: entry, text: entryText }) => headingTypes.includes(entry?.type) && entryText.trim());
+        .filter(({ block: entry, text: entryText }) => headingTypes.includes(entry?.type) && entryText.trim()));
 
       const pages = paginateBlocksWithHeights(allBlocks, blockHeights, paginationOptions);
       const blockToPage: Record<number, number> = {};
@@ -707,7 +709,7 @@ export function renderDocumentBlock({
 
       return (
         <div key={index} style={{ width: '100%' }}>
-          {tocLabel ? <p
+          {tocLabel && !block._isContinuation ? <p
             style={{
               ...base,
               fontWeight: 'bold',

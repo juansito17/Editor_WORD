@@ -231,7 +231,6 @@ Reglas comunes:
   "metadata": {"presentation": {"caption": {"label": "Figura", "number": "auto", "title": "Arquitectura del sistema"}}},
   "spec": {
     "chart_type": "diagram",
-    "direction": "TB",
     "groups": [{"id": "fe", "label": "Cliente"}, {"id": "be", "label": "Backend"}, {"id": "data", "label": "Datos"}],
     "nodes": [
       {"id": "user", "label": "Usuario", "shape": "actor"},
@@ -256,7 +255,9 @@ Reglas comunes:
 - `detail`: segunda línea más pequeña bajo el nombre (tecnología, versión, responsabilidad).
 - `edges[].style`: `solid`, `dashed` (asíncrono, opcional, respuesta) o `dotted`; `arrow`: `none`, `both` o `start`; `head: "open"` para punta abierta.
 - `groups`: capas, módulos o zonas de red; cada grupo se enmarca y se colorea.
-- `direction`: `TB` (arriba-abajo, por defecto) o `LR` (izquierda-derecha, mejor para flujos largos y lineales).
+- `direction`: omítelo (o usa `"auto"`) y se elige solo según el espacio de la página: vertical, horizontal o horizontal en varias filas (un proceso largo y lineal se reparte en filas que se leen de izquierda a derecha, en lugar de una columna que ocupa la página entera). Fíjalo solo si el usuario lo pide o el tipo de diagrama lo exige: `TB` (arriba-abajo) o `LR` (izquierda-derecha).
+- `wrap`: con `direction: "LR"`, pasos por fila (p. ej. `"wrap": 3`) para repartir un flujo largo en varias filas; si el usuario dice «hazlo horizontal» en un flujo de muchos pasos, usa `LR` con `wrap` para que el texto no quede diminuto.
+- `state`, `class` y `er` aceptan también `direction: "auto"` y `wrap`; `state` es automático por defecto, `class` es `TB` y `er` es `LR`.
 
 ### Secuencia (`sequence`)
 
@@ -319,7 +320,7 @@ Reglas comunes:
 ### Estados (`state`)
 
 ```json
-{"chart_type": "state", "direction": "LR",
+{"chart_type": "state",
  "states": [{"id": "i", "type": "initial"}, {"id": "b", "label": "Borrador", "actions": ["entry / crear registro"]},
             {"id": "r", "label": "En revisión"}, {"id": "c", "type": "choice"}, {"id": "p", "label": "Publicado"}, {"id": "f", "type": "final"}],
  "transitions": [{"from": "i", "to": "b"}, {"from": "b", "to": "r", "label": "enviar"}, {"from": "r", "to": "c"},

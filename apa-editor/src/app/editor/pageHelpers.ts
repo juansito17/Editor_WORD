@@ -616,8 +616,25 @@ export function paginateDocumentPages(
         pushPage([]);
         currentH = 0;
       }
-      pages[pages.length - 1].push(block);
-      pushPage([]);
+      // A table of contents longer than a page continues on the next one, as Word's does: each
+      // part shows the share of entries its page holds (a line of slack for entries that wrap).
+      const measured = measuredHeights[originalIdx];
+      const capacity = pageHeight - lineH;
+      const parts = block?.type === 'TableOfContents' && measured > pageHeight && capacity > 0
+        ? Math.ceil(measured / capacity)
+        : 1;
+      for (let part = 0; part < parts; part += 1) {
+        pages[pages.length - 1].push(parts === 1 ? block : {
+          ...block,
+          _globalIdx: originalIdx,
+          _isContinuation: part > 0,
+          _entrySlice: {
+            start: (part * capacity) / measured,
+            end: part === parts - 1 ? 1 : ((part + 1) * capacity) / measured,
+          },
+        });
+        pushPage([]);
+      }
       currentH = 0;
       continue;
     }
@@ -680,9 +697,14 @@ export function paginateDocumentPages(
         queue.splice(qi, 0, { block, originalIdx });
       }
     } else if (h > pageHeight && pages[pages.length - 1].length === 0) {
-      // Alone on a page and still taller than it (the rest of a long table): split it again.
-      const split = trySplit(block, originalIdx, pageHeight);
-      if (split) {
+      // Alone on a page and still taller than it: a figure is shrunk to the page, the rest of a
+      // long table is split again.
+      const fitted = tryFitFigure(block, originalIdx, h, pageHeight);
+      const split = fitted ? null : trySplit(block, originalIdx, pageHeight);
+      if (fitted) {
+        pages[pages.length - 1].push(fitted);
+        currentH += fitted._splitHeight;
+      } else if (split) {
         const [firstPart, secondPart] = split;
         pages[pages.length - 1].push(firstPart);
         pushPage([]);
@@ -908,4 +930,12 @@ export function extractTextFromBlocks(blocks: any[]): string {
     })
     .filter(Boolean)
     .join('\n\n');
+}
+
+/** Entries a part of a table of contents split across pages shows (all of them when it is whole). */
+export function sliceTocEntries<T>(block: any, entries: T[]): T[] {
+  const slice = block?._entrySlice;
+  if (!slice) return entries;
+  const at = (fraction: number) => Math.min(entries.length, Math.max(0, Math.floor(entries.length * fraction)));
+  return entries.slice(at(slice.start), slice.end >= 1 ? entries.length : at(slice.end));
 }

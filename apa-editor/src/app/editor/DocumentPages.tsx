@@ -326,7 +326,8 @@ export function DocumentPages({
               <span>{pageGeometry.sizeLabel}{pageOrientation === 'landscape' ? ' horizontal' : ''} - {citationStyleLabel}</span>
             </div>
           <div
-            className={`relative shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)] ${isSrs || sizedPage ? '' : 'min-h-264 w-204'}`}
+            // An outline, not a border: a border would take 2 px off the writable box the blocks were measured in.
+            className={`relative shrink-0 outline-1 outline-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)] ${isSrs || sizedPage ? '' : 'min-h-264 w-204'}`}
             style={isSrs || sizedPage
               ? { padding: pagePadding, width: `${pageGeometry.widthPx}px`, minHeight: `${pageGeometry.heightPx}px` }
               : { padding: pagePadding }}

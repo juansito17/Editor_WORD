@@ -70,6 +70,7 @@ const INVALID: Array<[object, string]> = [
     [{ chart_type: 'sequence', participants: ['a'], messages: [{ from: 'a', to: 'b' }] }, '"b", que no está en "participants"'],
     [{ chart_type: 'gantt', tasks: [{ label: 'x', start: 'mañana' }] }, 'AAAA-MM-DD'],
     [{ chart_type: 'tree', nodes: [{ id: 'a' }, { id: 'b' }] }, 'exactamente una raíz'],
+    [{ chart_type: 'flowchart', direction: 'LR', wrap: 0, nodes: [{ id: 'a' }] }, '"wrap" debe ser un entero positivo'],
 ];
 
 /**
@@ -136,6 +137,14 @@ const UNTANGLED = [
         edges: [['web', 'gw'], ['mob', 'gw'], ['gw', 'auth'], ['gw', 'ord'], ['gw', 'inv'], ['ord', 'pay'], ['auth', 'db1'],
             ['ord', 'db2'], ['inv', 'db2'], ['pay', 'q'], ['ord', 'q'], ['inv', 'auth']].map(([from, to]) => ({ from, to })),
     },
+    // A long linear process: "auto" lays it out in rows read left to right.
+    {
+        chart_type: 'flowchart',
+        nodes: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'].map(id => ({ id, label: `Paso ${id}`, detail: 'Detalle de la etapa del proceso' })),
+        edges: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((id, i) => ({ from: id, to: 'bcdefghi'[i] })),
+    },
+    { chart_type: 'flowchart', direction: 'LR', wrap: 3, nodes: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(id => ({ id })),
+        edges: ['a', 'b', 'c', 'd', 'e', 'f'].map((id, i) => ({ from: id, to: 'bcdefg'[i], label: 'sigue' })) },
     {
         chart_type: 'state', direction: 'LR',
         states: [{ id: 'i', type: 'initial' }, { id: 'b' }, { id: 'r' }, { id: 'c', type: 'choice' }, { id: 'p' }, { id: 'f', type: 'final' }],

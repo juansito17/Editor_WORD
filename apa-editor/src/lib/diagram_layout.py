@@ -39,10 +39,11 @@ def as_list(spec, key, chart_type, required=True, limit=None):
     return value
 
 
-def as_direction(spec, chart_type, default):
+def as_direction(spec, chart_type, default, auto=False):
     direction = str(spec.get('direction', default)).upper()
-    if direction not in ('TB', 'LR'):
-        raise ValueError(f'{chart_type}: "direction" debe ser "TB" (arriba-abajo) o "LR" (izquierda-derecha)')
+    if direction not in (('TB', 'LR', 'AUTO') if auto else ('TB', 'LR')):
+        options = '"TB" (arriba-abajo), "LR" (izquierda-derecha)' + (' o "auto" (según el espacio de la página)' if auto else '')
+        raise ValueError(f'{chart_type}: "direction" debe ser {options}')
     return direction
 
 
@@ -715,8 +716,9 @@ class LayeredGraph:
     ni atraviesan otros conectores para llegar a su destino.
     """
 
-    def __init__(self, nodes, edges, groups, direction, metrics, ports='bus', along_gap=None, label_room=0.0):
+    def __init__(self, nodes, edges, groups, direction, metrics, ports='bus', along_gap=None, label_room=0.0, wrap=None):
         self.nodes, self.edges, self.groups = nodes, edges, groups
+        self.wrap = wrap
         self.direction, self.metrics, self.ports = direction, metrics, ports
         self.tb = direction == 'TB'
         order = list(nodes)
@@ -1120,6 +1122,8 @@ class LayeredGraph:
             mid = channel_of.get(j)
             link['points'] = [pa, (pa[0], mid), (pb[0], mid), pb] if mid is not None else [pa, pb]
             paths.setdefault(link['edge'], []).append(link)
+        if self.folds():
+            self._fold()
         for i, edge in enumerate(edges):
             a, b = nodes[edge['from']], nodes[edge['to']]
             lines = edge.get('label_lines') or []
@@ -1138,6 +1142,10 @@ class LayeredGraph:
                 (x1, y1), (x2, y2) = max(segs, key=lambda s: math.dist(*s))
                 edge['label_at'] = ((x1 + x2) / 2, (y1 + y2) / 2)
                 edge['label_side'] = 'plus' if positive else 'minus'
+            elif len(paths[i]) == 1 and paths[i][0].get('turn'):
+                pts = paths[i][0]['points']
+                (x1, y1), (x2, y2) = paths[i][0]['track']
+                edge['label_at'] = ((x1 + x2) / 2, (y1 + y2) / 2)
             elif len(paths[i]) == 1:
                 link = paths[i][0]
                 pts = link['points']
@@ -1167,6 +1175,99 @@ class LayeredGraph:
                 edge['label_at'] = ((x1 + x2) / 2, (y1 + y2) / 2)
             edge['points'] = [self.to_xy(*p) for p in _simplify(pts)]
             edge['label_xy'] = self.to_xy(*edge['label_at'])
+
+    # ----------------------------------------------------------- filas (wrap) ---
+
+    def folds(self):
+        """¿Se reparten las capas en varias filas? Solo en LR, sin grupos ni retornos por carril."""
+        return bool(self.wrap) and not self.tb and not self.groups and self.wrap < len(self.layers)             and not any(e.get('lane') for e in self.edges)
+
+    def _band_members(self, k, band):
+        return [self.all[n] for r in range(band * k, min(len(self.layers), (band + 1) * k)) for n in self.layers[r]]
+
+    def _turn_gap(self, count, labels):
+        return 0.55 + 0.14 * max(0, count - 1) + labels
+
+    def fold_extent(self, k):
+        """(ancho, alto) aproximados en pulgadas si las capas se reparten de a `k` por fila."""
+        bands = math.ceil(len(self.layers) / k)
+        width = height = 0.0
+        for band in range(bands):
+            members = self._band_members(k, band)
+            first, last = band * k, min(len(self.layers), (band + 1) * k) - 1
+            width = max(width, self.layer_span[last][1] - self.layer_span[first][0])
+            height += max(m['a'] + self.along_size(m) / 2 for m in members) - min(m['a'] - self.along_size(m) / 2 for m in members)
+            if band < bands - 1:
+                turns = [l for l in self.links if min(self.all[l['from']]['rank'], self.all[l['to']]['rank']) == last]
+                labels = max((len(self.edges[l['edge']].get('label_lines') or []) * self.metrics.small_line for l in turns), default=0.0)
+                height += self._turn_gap(len(turns), labels)
+        return width + 0.6, height
+
+    def _fold(self):
+        """
+        Reparte las capas en filas de `wrap` capas que se leen de izquierda a derecha, una
+        debajo de otra. Cada fila se traslada entera (sus conectores no cambian) y los que
+        pasan de una fila a la siguiente bajan por los costados y el hueco entre filas.
+        """
+        k, nodes = self.wrap, self.all
+        bands = math.ceil(len(self.layers) / k)
+        band_of = lambda rank: rank // k
+        turns = {}
+        for link in self.links:
+            ra, rb = nodes[link['from']]['rank'], nodes[link['to']]['rank']
+            if band_of(ra) != band_of(rb):
+                link['turn'] = True
+                turns.setdefault(band_of(min(ra, rb)), []).append(link)
+        offset, gaps = 0.0, {}
+        for band in range(bands):
+            members = self._band_members(k, band)
+            lo = min(m['a'] - self.along_size(m) / 2 for m in members)
+            hi = max(m['a'] + self.along_size(m) / 2 for m in members)
+            da, dc = offset - lo, -self.layer_span[band * k][0]
+            for m in members:
+                m['a'] += da
+                m['c'] += dc
+                m['x'], m['y'] = self.to_xy(m['a'], m['c'])
+            for link in self.links:
+                if not link.get('turn') and band_of(nodes[link['from']]['rank']) == band:
+                    link['points'] = [(a + da, c + dc) for a, c in link['points']]
+                    link['ports'] = tuple((a + da, c + dc) for a, c in link['ports'])
+            offset += hi - lo
+            if band < bands - 1:
+                crossing = turns.get(band, [])
+                labels = max((len(self.edges[l['edge']].get('label_lines') or []) * self.metrics.small_line for l in crossing), default=0.0)
+                gaps[band] = (offset, labels)
+                offset += self._turn_gap(len(crossing), labels)
+        for band, crossing in turns.items():
+            self._route_turns(band, crossing, *gaps[band])
+
+    def _route_turns(self, band, crossing, gap_start, labels):
+        nodes, k = self.all, self.wrap
+        upper_band, lower_band = self._band_members(k, band), self._band_members(k, band + 1)
+        right = max(m['c'] + self.across_size(m) / 2 for m in upper_band)
+        left = min(m['c'] - self.across_size(m) / 2 for m in lower_band)
+
+        def ends(link):
+            u, v = nodes[link['from']], nodes[link['to']]
+            return (u, v, False) if u['rank'] < v['rank'] else (v, u, True)
+        by_u = sorted(crossing, key=lambda l: ends(l)[0]['a'])
+        by_v = sorted(crossing, key=lambda l: ends(l)[1]['a'])
+        for link in crossing:
+            u, v, backwards = ends(link)
+            track = gap_start + 0.25 + labels + 0.14 * by_u[::-1].index(link)
+            below = any(nodes[n]['a'] > u['a'] for n in self.layers[u['rank']] if nodes[n] is not u)
+            above = any(nodes[n]['a'] < v['a'] for n in self.layers[v['rank']] if nodes[n] is not v)
+            if len(crossing) == 1 and not below and not above:
+                # Vía libre: del borde inferior del último paso al superior del primero de la fila siguiente.
+                pu, pv = self._port(u, 'plus'), self._port(v, 'minus')
+                pts = [pu, (track, pu[1]), (track, pv[1]), pv]
+            else:
+                pu, pv = self._port(u, 'down'), self._port(v, 'up')
+                xr = right + 0.22 + 0.12 * (len(crossing) - 1 - by_u.index(link))
+                xl = left - 0.22 - 0.12 * by_v.index(link)
+                pts = [pu, (pu[0], xr), (track, xr), (track, xl), (pv[0], xl), pv]
+            link['track'] = (pts[1], pts[2]) if len(pts) == 4 else (pts[2], pts[3])
+            link['points'] = pts[::-1] if backwards else pts
 
     def _blocked(self, node, positive):
         others = [n for n in self.layers[node['rank']] if self.all[n] is not node]
@@ -1266,3 +1367,56 @@ class LayeredGraph:
         if side and self.tb:
             return (x + 0.08, y, 'left') if side == 'plus' else (x - 0.08, y, 'right')
         return x, y, 'center'
+
+
+# ------------------------------------------------------------- dirección ---
+
+# Espacio de una figura en la página (pulgadas): el ancho de texto más estrecho de los
+# formatos (SRS en A4) y el alto de una página menos el título y la nota de la figura.
+FIT_WIDTH, FIT_HEIGHT = 5.8, 8.0
+
+
+def _fit(size):
+    """(escala a la que cabe en la página, alto de página que ocupa a esa escala)."""
+    width, height = size
+    scale = min(1.0, FIT_WIDTH / width, FIT_HEIGHT / height)
+    return scale, height * scale
+
+
+def _graph_size(graph):
+    bounds = graph.bounds()
+    return bounds.max_x - bounds.min_x + 0.4, bounds.max_y - bounds.min_y + 0.4
+
+
+def layout_graph(spec, chart_type, default, nodes, edges, groups, metrics, prefer='TB', **options):
+    """
+    LayeredGraph con la dirección del spec: "TB", "LR" (con "wrap": capas por fila) o
+    "auto", que prueba vertical, horizontal y horizontal en varias filas y se queda con la
+    que mantiene el texto legible ocupando menos alto de página (a igualdad, `prefer`).
+    """
+    direction = as_direction(spec, chart_type, default, auto=True)
+    wrap = spec.get('wrap')
+    if wrap is not None and (isinstance(wrap, bool) or not isinstance(wrap, int) or wrap < 1):
+        raise ValueError(f'{chart_type}: "wrap" debe ser un entero positivo (pasos por fila, solo con direction "LR")')
+    if direction != 'AUTO':
+        return LayeredGraph(nodes, edges, groups, direction, metrics, wrap=wrap if direction == 'LR' else None, **options)
+    tb = LayeredGraph(nodes, edges, groups, 'TB', metrics, **options)
+    candidates = {('TB', None): _graph_size(tb)}
+    lr = LayeredGraph(nodes, edges, groups, 'LR', metrics, **options)
+    candidates[('LR', None)] = _graph_size(lr)
+    lr.wrap = 2
+    if lr.folds() and len(lr.layers) > 3:
+        for k in range(len(lr.layers) - 1, 1, -1):
+            candidates[('LR', k)] = lr.fold_extent(k)
+    lr.wrap = None
+    order = [(prefer, None)] + [key for key in candidates if key != (prefer, None)]
+    best = order[0]
+    for key in order[1:]:
+        scale, used = _fit(candidates[key])
+        best_scale, best_used = _fit(candidates[best])
+        # Cambia si se lee mucho mejor, o si se lee casi igual ocupando bastante menos página.
+        if scale > best_scale * 1.15 or (scale >= best_scale * 0.92 and used <= best_used * 0.75):
+            best = key
+    if best == ('LR', None):
+        return lr
+    return LayeredGraph(nodes, edges, groups, best[0], metrics, wrap=best[1], **options)
