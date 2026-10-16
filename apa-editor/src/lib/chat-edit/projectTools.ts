@@ -25,7 +25,8 @@ export const PROJECT_TOOL_NAMES = new Set([PROJECT_LIST_FILES_TOOL, PROJECT_READ
 const MAX_LISTED_FILES = 300;
 const DEFAULT_READ_LINES = 400;
 const MAX_READ_LINES = 1000;
-const MAX_READ_CHARS = 60_000;
+/** Below the project_read_file limit in toolResultGuards, so a read ends on a line and says where to continue. */
+const MAX_READ_CHARS = 18_000;
 const MAX_LINE_CHARS = 2_000;
 const MAX_SEARCH_MATCHES = 150;
 const MAX_MATCHES_PER_FILE = 20;

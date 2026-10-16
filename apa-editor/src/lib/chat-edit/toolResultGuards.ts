@@ -15,6 +15,12 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
     web_fetch: 10_000,
     edit_document: 8_000,
     read_tool_result: 20_000,
+    // project_read_file pages itself by lines below this limit, so its results are never cut here.
+    project_read_file: 20_000,
+    project_search: 16_000,
+    project_list_files: 16_000,
+    project_query_table: 12_000,
+    project_references: 12_000,
 };
 
 const DEFAULT_TOOL_RESULT_LIMIT = 6_000;
