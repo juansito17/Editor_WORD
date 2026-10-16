@@ -1168,11 +1168,12 @@ class LayeredGraph:
                     edge['label_at'] = ((pa[0] + pb[0]) / 2, (lo + hi) / 2)
             else:
                 pts = _simplify([p for link in paths[i] for p in link['points']])
-                # El rótulo va en el tramo más largo que corre a través de las capas.
+                # El rótulo va en el tramo más largo que corre a través de las capas, en un punto
+                # donde no toque ninguna caja (normalmente el hueco entre dos capas).
                 segs = list(zip(pts, pts[1:]))
-                through = [s for s in segs if abs(s[0][0] - s[1][0]) < 1e-6] or segs
-                (x1, y1), (x2, y2) = max(through, key=lambda s: math.dist(*s))
-                edge['label_at'] = ((x1 + x2) / 2, (y1 + y2) / 2)
+                through = sorted([s for s in segs if abs(s[0][0] - s[1][0]) < 1e-6] or segs, key=lambda s: -math.dist(*s))
+                (x1, y1), (x2, y2) = through[0]
+                edge['label_at'] = self._free_spot(through, lines) or ((x1 + x2) / 2, (y1 + y2) / 2)
             edge['points'] = [self.to_xy(*p) for p in _simplify(pts)]
             edge['label_xy'] = self.to_xy(*edge['label_at'])
 
@@ -1187,6 +1188,14 @@ class LayeredGraph:
 
     def _turn_gap(self, count, labels):
         return 0.55 + 0.14 * max(0, count - 1) + labels
+
+    def clean_fold(self, k):
+        """¿Cada salto de fila es un único conector entre dos pasos reales? (proceso lineal)."""
+        for last in range(k - 1, len(self.layers) - 1, k):
+            turns = [l for l in self.links if min(self.all[l['from']]['rank'], self.all[l['to']]['rank']) == last]
+            if len(turns) != 1 or any(self.all[turns[0][end]].get('dummy') for end in ('from', 'to')):
+                return False
+        return True
 
     def fold_extent(self, k):
         """(ancho, alto) aproximados en pulgadas si las capas se reparten de a `k` por fila."""
@@ -1268,6 +1277,23 @@ class LayeredGraph:
                 pts = [pu, (pu[0], xr), (track, xr), (track, xl), (pv[0], xl), pv]
             link['track'] = (pts[1], pts[2]) if len(pts) == 4 else (pts[2], pts[3])
             link['points'] = pts[::-1] if backwards else pts
+
+    def _free_spot(self, segments, lines):
+        """Punto de los tramos, lo más centrado posible, donde el rótulo no pisa ninguna caja."""
+        if not lines:
+            return None
+        width = self.metrics.block_width(lines, small=True) + 0.2
+        height = len(lines) * self.metrics.small_line + 0.12
+        half_a, half_c = (width / 2, height / 2) if self.tb else (height / 2, width / 2)
+        boxes = [(n['a'] - self.along_size(n) / 2, n['a'] + self.along_size(n) / 2, n['c'] - self.across_size(n) / 2, n['c'] + self.across_size(n) / 2)
+                 for n in self.nodes.values()]
+        for (a1, c1), (a2, c2) in segments:
+            for t in (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.12, 0.88):
+                a, c = a1 + (a2 - a1) * t, c1 + (c2 - c1) * t
+                if not any(a - half_a < hi_a and lo_a < a + half_a and c - half_c < hi_c and lo_c < c + half_c
+                           for lo_a, hi_a, lo_c, hi_c in boxes):
+                    return a, c
+        return None
 
     def _blocked(self, node, positive):
         others = [n for n in self.layers[node['rank']] if self.all[n] is not node]
@@ -1407,7 +1433,8 @@ def layout_graph(spec, chart_type, default, nodes, edges, groups, metrics, prefe
     lr.wrap = 2
     if lr.folds() and len(lr.layers) > 3:
         for k in range(len(lr.layers) - 1, 1, -1):
-            candidates[('LR', k)] = lr.fold_extent(k)
+            if lr.clean_fold(k):
+                candidates[('LR', k)] = lr.fold_extent(k)
     lr.wrap = None
     order = [(prefer, None)] + [key for key in candidates if key != (prefer, None)]
     best = order[0]

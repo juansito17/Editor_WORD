@@ -49,6 +49,26 @@ export function isOnlySpaceInsertion(original: string, corrected: string): boole
     return sourceIndex === original.length;
 }
 
+/**
+ * Recovery advice for an edit_document call where nothing applied. It follows the kind of ops that
+ * failed: only text-addressed ops (search) fail because a phrase does not match; an index-addressed
+ * modify fails on its expect_type/expect_text guards or on the content-loss guard, and telling the
+ * model to "copy the exact search text" sends it rereading blocks it already has.
+ */
+function describeNoOpRecovery(rawOps: any[]): string {
+    const hints: string[] = [];
+    if (rawOps.some(op => typeof op?.search === 'string')) {
+        hints.push('Para las ops por texto (search): la frase no coincide con el texto real. Usa read_blocks, copia el texto EXACTO (puntuacion, acentos, mayusculas) y no lo fabriques de memoria.');
+    }
+    if (rawOps.some(op => op?.op === 'modify')) {
+        hints.push('Para las ops modify por indice: no hay frase de busqueda; corrige la causa indicada arriba. Si fue "riesgo de perdida de contenido", reenvia el bloque con TODO su texto (o usa patch_text para un cambio puntual). Si el tipo o el texto esperado no coinciden, ajusta o quita expect_type/expect_text segun el bloque actual mostrado; no hace falta volver a leerlo.');
+    }
+    if (hints.length === 0) {
+        hints.push('Corrige la causa indicada en cada op antes de reintentar.');
+    }
+    return hints.join(' ');
+}
+
 export function handleSingleLoopEditDocument(params: {
     callArgs: Record<string, any> | undefined;
     blocks: any[];
@@ -102,7 +122,7 @@ export function handleSingleLoopEditDocument(params: {
         return {
             blocks: applyResult.blocks,
             modified,
-            message: `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de busqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuacion, acentos, mayusculas) y usarlo como oldText/search. No fabriques el texto de busqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`,
+            message: `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Motivo de cada op: ${applyResult.warnings.join('; ')}${structuredResults}\n\n${describeNoOpRecovery(rawOps)}`,
         };
     }
     if (applyResult.warnings?.length > 0) {

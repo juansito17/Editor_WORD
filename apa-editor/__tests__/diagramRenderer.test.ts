@@ -112,7 +112,19 @@ for spec in json.load(sys.stdin):
         for s, t in itertools.product(zip(e['points'], e['points'][1:]), zip(f['points'], f['points'][1:])):
             crossings += crosses(s, t)
             overlap += not shared and overlaps(s, t)
-    out.append({'crossings': crossings, 'overlaps': overlap})
+    graph = graphs[-1]
+    # Connector labels must not touch any box.
+    touching = 0
+    for edge in graph.edges:
+        if not edge.get('label_lines'):
+            continue
+        x, y, ha = graph.label_position(edge)
+        w = graph.metrics.block_width(edge['label_lines'], small=True) + 0.1
+        h = len(edge['label_lines']) * graph.metrics.small_line
+        left = x if ha == 'left' else x - w if ha == 'right' else x - w / 2
+        touching += sum(1 for n in graph.nodes.values() if left < n['x'] + n['w'] / 2 and n['x'] - n['w'] / 2 < left + w
+                        and y - h / 2 < n['y'] + n['h'] / 2 and n['y'] - n['h'] / 2 < y + h / 2)
+    out.append({'crossings': crossings, 'overlaps': overlap, 'touching': touching})
 print(json.dumps(out))
 `;
 
@@ -136,6 +148,14 @@ const UNTANGLED = [
         nodes: ['web', 'mob', 'gw', 'auth', 'ord', 'inv', 'pay', 'db1', 'db2', 'q'].map(id => ({ id })),
         edges: [['web', 'gw'], ['mob', 'gw'], ['gw', 'auth'], ['gw', 'ord'], ['gw', 'inv'], ['ord', 'pay'], ['auth', 'db1'],
             ['ord', 'db2'], ['inv', 'db2'], ['pay', 'q'], ['ord', 'q'], ['inv', 'auth']].map(([from, to]) => ({ from, to })),
+    },
+    // A long connector with a label beside a box it passes.
+    {
+        chart_type: 'flowchart',
+        nodes: [{ id: 'm', label: 'Consolidar manifiestos' }, { id: 'p', label: 'Preparar y empaquetar' }, { id: 'c', label: 'Clasificar señas aisladas' },
+            { id: 't', label: 'Entrenar el traductor' }, { id: 'g', label: 'Generar y evaluar' }],
+        edges: [{ from: 'm', to: 'p' }, { from: 'p', to: 'c', label: 'Glosas' }, { from: 'p', to: 't', label: 'Pares continuos' },
+            { from: 'c', to: 't', label: 'Encoder opcional', style: 'dashed' }, { from: 't', to: 'g' }],
     },
     // A long linear process: "auto" lays it out in rows read left to right.
     {
@@ -221,12 +241,12 @@ describe.skipIf(!hasMatplotlib)('diagram renderer', () => {
         INVALID.forEach(([, message], i) => expect(results[valid.length + i].error).toContain(message));
     });
 
-    it('routes layered and use case diagrams without crossing or overlapping connectors', () => {
+    it('routes layered and use case diagrams without crossing connectors or labels on boxes', () => {
         const result = spawnSync('python', ['-c', CROSSINGS, LIB], {
             input: JSON.stringify(UNTANGLED), windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, timeout: 60_000,
         });
         expect(result.stderr.toString()).toBe('');
-        expect(JSON.parse(result.stdout.toString())).toEqual(UNTANGLED.map(() => ({ crossings: 0, overlaps: 0 })));
+        expect(JSON.parse(result.stdout.toString())).toEqual(UNTANGLED.map(() => ({ crossings: 0, overlaps: 0, touching: 0 })));
         const usecases = spawnSync('python', ['-c', USECASE_CROSSINGS, LIB], {
             input: JSON.stringify(USECASES), windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, timeout: 60_000,
         });
