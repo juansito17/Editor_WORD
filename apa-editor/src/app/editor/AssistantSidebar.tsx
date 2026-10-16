@@ -14,6 +14,7 @@ import {
   Plus,
   PlusCircle,
   Undo2,
+  StepForward,
   User,
   X,
   Check,
@@ -103,6 +104,8 @@ interface AssistantSidebarProps {
   emptyChatSuggestions: Array<{ title: string; description: string; prompt: string }>;
   handleChatSubmit: (message: string) => void | Promise<void>;
   onApprovePlan: (messageIndex: number) => void | Promise<void>;
+  /** Continues an answer that stopped before finishing (`msg.resume`). */
+  onContinueInterrupted: (messageIndex: number) => void;
   onRejectPlan: (messageIndex: number) => void;
   /** Marks again in the document the blocks a message changed; returns how many are still there. */
   onShowDocumentChanges: (changes: NonNullable<ChatMessage['documentChanges']>) => number;
@@ -177,6 +180,7 @@ export function AssistantSidebar({
   emptyChatSuggestions,
   handleChatSubmit,
   onApprovePlan,
+  onContinueInterrupted,
   onRejectPlan,
   onShowDocumentChanges,
   isChatting,
@@ -395,7 +399,9 @@ export function AssistantSidebar({
               </div>
             )}
 
-            {chatThread.map((msg, i) => {
+            {(() => {
+              const lastAssistantIndex = chatThread.findLastIndex(msg => msg.role === 'assistant' && msg.content !== '__checkpoint__');
+              return chatThread.map((msg, i) => {
               if (msg.content === '__checkpoint__') return null;
               const isPendingPlanningMessage = msg.role === 'assistant'
                 && (
@@ -506,6 +512,20 @@ export function AssistantSidebar({
                         Plan rechazado. No se modificó el documento.
                       </div>
                     )}
+                    {msg.role === 'assistant' && msg.resume && !msg.resume.continued && i === lastAssistantIndex && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => onContinueInterrupted(i)}
+                          disabled={isChatting}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          title="Retoma la tarea sin repetir los cambios ya aplicados"
+                        >
+                          <StepForward className="h-3.5 w-3.5" />
+                          Continuar
+                        </button>
+                      </div>
+                    )}
                     {msg.role === 'assistant' && msg.documentChanges && msg.documentChanges.keys.length > 0 && (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <button
@@ -553,7 +573,8 @@ export function AssistantSidebar({
                   </div>
                 </div>
               );
-            })}
+              });
+            })()}
 
             <div ref={chatEndRef} />
           </div>

@@ -69,7 +69,7 @@ import {
   type GitHubCopilotReasoningEffort,
 } from '@/lib/githubCopilotModels';
 import { DEFAULT_CLAUDE_CODE_MODEL, normalizeClaudeCodeModel, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
-import { repairVisibleText, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
+import { CONTINUE_PROMPT, repairVisibleText, toHistoryEntry, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
 import {
   DEFAULT_GEMINI_CLI_FALLBACK_MODELS,
   DEFAULT_GEMINI_REST_FALLBACK_MODELS,
@@ -3293,6 +3293,17 @@ export default function Home() {
         streamedText = '';
       }
 
+      // The turn stopped before finishing: keep what it did so «Continuar» can pick it up.
+      if (payload.resume && typeof payload.resume.summary === 'string') {
+        const resume = { summary: payload.resume.summary };
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === 'assistant') next[next.length - 1] = { ...last, resume };
+          return next;
+        });
+      }
+
       if (payload.claude_session_id) {
         if (isVisible()) setClaudeCodeSessionId(payload.claude_session_id);
         else updateBackgroundSession(sid, session => ({ ...session, claudeCodeSessionId: payload.claude_session_id }));
@@ -3584,7 +3595,7 @@ export default function Home() {
       }
       const preflight = await fetch('/api/media/validate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: aiProvider, ...readOfficialConfig(aiProvider), message, attachments: submittedAttachments, history: chatThread.map(({ role, content, attachments, images }) => ({ role, content, attachments, images })), zaiModels: [zaiModel], zaiEndpointId: localStorage.getItem('apa-zai-endpoint') || 'zai-global', deepseekModel, codexModel: codexModelInput, copilotModel: githubCopilotModel, ollamaModelId: ollamaModelInput, ollamaBaseUrl, fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : geminiApiFallbackModels }),
+        body: JSON.stringify({ provider: aiProvider, ...readOfficialConfig(aiProvider), message, attachments: submittedAttachments, history: chatThread.map(toHistoryEntry), zaiModels: [zaiModel], zaiEndpointId: localStorage.getItem('apa-zai-endpoint') || 'zai-global', deepseekModel, codexModel: codexModelInput, copilotModel: githubCopilotModel, ollamaModelId: ollamaModelInput, ollamaBaseUrl, fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : geminiApiFallbackModels }),
       });
       if (!preflight.ok) throw new Error((await preflight.json()).error);
     } catch (error) {
@@ -3687,7 +3698,7 @@ ${baseMsg}` : ''}`
         citationStyle,
         documentFormat,
         message: userMsg,
-        history: chatThread.map(m => ({ role: m.role, content: m.content, attachments: m.attachments, images: m.images })),
+        history: chatThread.map(toHistoryEntry),
         attachments: submittedAttachments,
         provider: aiProvider,
         ...readOfficialConfig(aiProvider),
@@ -3801,6 +3812,17 @@ ${baseMsg}` : ''}`
     });
   }, [chatThread, switchChatMode]);
 
+  /** Picks up an answer that stopped before finishing; its action summary travels in the history. */
+  const handleContinueInterrupted = useCallback((messageIndex: number) => {
+    const message = chatThread[messageIndex];
+    if (message?.role !== 'assistant' || !message.resume || message.resume.continued) return;
+    setChatthread(prev => prev.map((msg, idx) =>
+      idx === messageIndex && msg.resume ? { ...msg, resume: { ...msg.resume, continued: true } } : msg
+    ));
+    switchChatMode('edit');
+    handleSubmitRef.current(CONTINUE_PROMPT, 'edit');
+  }, [chatThread, switchChatMode]);
+
   const handleRejectPlan = useCallback((messageIndex: number) => {
     setChatthread(prev => prev.map((msg, idx) =>
       idx === messageIndex && msg.role === 'assistant'
@@ -3819,7 +3841,7 @@ ${baseMsg}` : ''}`
           prompt: currentValue,
           documentFormat,
           citationStyle,
-          history: chatThread.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '', attachments: m.attachments, images: m.images })),
+          history: chatThread.map(toHistoryEntry),
           provider: aiProvider,
           ...readOfficialConfig(aiProvider),
           zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
@@ -4618,6 +4640,7 @@ ${baseMsg}` : ''}`
           emptyChatSuggestions={emptyChatSuggestions}
           handleChatSubmit={handleChatSubmit}
           onApprovePlan={handleApprovePlan}
+          onContinueInterrupted={handleContinueInterrupted}
           onShowDocumentChanges={showDocumentChanges}
           onRejectPlan={handleRejectPlan}
           isChatting={isChatting}

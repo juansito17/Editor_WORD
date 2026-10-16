@@ -135,6 +135,8 @@ export async function sendAgentFinalResponse(params: {
     snapshotMessage: string;
     sessionOutputs: AgentSessionOutputs;
     furSummary?: { deletedCount: number; total: number; details: string[] } | null;
+    /** Set when the turn stopped before finishing: what it already did, for the turn that continues it. */
+    resumeSummary?: string;
     /** Replaces image tokens with the image data before the blocks leave the server. */
     resolveImages?: (blocks: any[]) => Promise<any[]>;
     send: (data: object) => Promise<void>;
@@ -163,7 +165,7 @@ export async function sendAgentFinalResponse(params: {
     }
 
     if (params.result.exitReason === 'interrupted') {
-        notes.push(`El modelo dejó de responder antes de terminar (${params.result.interruption ?? 'error del proveedor'}). Se conservaron los cambios que ya había aplicado; revísalos o pide que continúe.`);
+        notes.push(`El modelo dejó de responder antes de terminar (${params.result.interruption ?? 'error del proveedor'}). Se conservaron los cambios que ya había aplicado; revísalos y pulsa «Continuar» para retomar sin repetirlos.`);
     }
     if (params.result.exitReason === 'turn_limit') {
         notes.push('La tarea alcanzó el límite de pasos y puede haber quedado incompleta.');
@@ -192,5 +194,6 @@ export async function sendAgentFinalResponse(params: {
         ...(outputs.resolvedCommentIds.length > 0 ? { resolvedCommentIds: outputs.resolvedCommentIds } : {}),
         ...(outputs.newComments.length > 0 ? { newComments: outputs.newComments } : {}),
         ...(outputs.editedComments.length > 0 ? { editedComments: outputs.editedComments } : {}),
+        ...(params.resumeSummary ? { resume: { summary: params.resumeSummary } } : {}),
     });
 }
