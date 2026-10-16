@@ -26,13 +26,27 @@ async function collect(gen: AsyncGenerator<string>) {
     return out;
 }
 
+/**
+ * Backoff waits run on a fake clock that a real interval pushes 250 ms every 2 ms, so the
+ * retries keep their order without the test waiting seconds in real time.
+ */
+let clockPump: ReturnType<typeof setInterval> | undefined;
+function fastClock() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    clockPump = setInterval(() => vi.advanceTimersByTime(250), 2);
+}
+function realClock() {
+    clearInterval(clockPump);
+    vi.useRealTimers();
+}
+
 describe('Gemini API: reintentos y respaldo', () => {
     beforeEach(() => {
-        vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1000 });
+        fastClock();
         vi.stubGlobal('fetch', vi.fn());
     });
     afterEach(() => {
-        vi.useRealTimers();
+        realClock();
         vi.unstubAllGlobals();
     });
 
@@ -125,11 +139,11 @@ describe('Gemini API: reintentos y respaldo', () => {
 
 describe('DeepSeek: reintentos y errores claros', () => {
     beforeEach(() => {
-        vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1000 });
+        fastClock();
         vi.stubGlobal('fetch', vi.fn());
     });
     afterEach(() => {
-        vi.useRealTimers();
+        realClock();
         vi.unstubAllGlobals();
     });
 

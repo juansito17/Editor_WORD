@@ -53,9 +53,18 @@ function formatRevisionTime(timestamp: number): string {
     : date.toLocaleString('es', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+function pluralize(count: number, singular: string, plural: string): string {
+  return `${count.toLocaleString('es')} ${count === 1 ? singular : plural}`;
+}
+
 interface CanvasToolbarProps {
   citationStyleLabel?: string;
   citationStyleShortLabel?: string;
+  pageCount?: number;
+  wordCount?: number;
+  tableCount?: number;
+  figureCount?: number;
+  referenceCount?: number;
   blockCount: number;
   commentCount: number;
   pendingCommentCount: number;
@@ -76,6 +85,11 @@ interface CanvasToolbarProps {
 export function CanvasToolbar({
   citationStyleLabel = 'APA 7',
   citationStyleShortLabel = 'APA',
+  pageCount = 0,
+  wordCount = 0,
+  tableCount = 0,
+  figureCount = 0,
+  referenceCount = 0,
   blockCount,
   commentCount,
   pendingCommentCount,
@@ -92,19 +106,34 @@ export function CanvasToolbar({
   onPreviewRevision,
   onGoToLatest,
 }: CanvasToolbarProps) {
+  // Solo se muestran las cifras distintas de cero; las alertas y pendientes se resaltan.
+  const allStats: { key: string; count: number; label: string; tone?: 'warning' }[] = [
+    { key: 'pages', count: pageCount, label: pluralize(pageCount, 'página', 'páginas') },
+    { key: 'words', count: wordCount, label: pluralize(wordCount, 'palabra', 'palabras') },
+    { key: 'tables', count: tableCount, label: pluralize(tableCount, 'tabla', 'tablas') },
+    { key: 'figures', count: figureCount, label: pluralize(figureCount, 'figura', 'figuras') },
+    { key: 'references', count: referenceCount, label: pluralize(referenceCount, 'referencia', 'referencias') },
+    { key: 'comments', count: commentCount, label: pluralize(commentCount, 'comentario', 'comentarios') },
+    { key: 'pending', count: pendingCommentCount, label: pluralize(pendingCommentCount, 'pendiente', 'pendientes'), tone: 'warning' },
+    { key: 'alerts', count: referenceWarningCount, label: `${pluralize(referenceWarningCount, 'alerta', 'alertas')} ${citationStyleShortLabel}`, tone: 'warning' },
+    { key: 'blocks', count: blockCount, label: pluralize(blockCount, 'bloque', 'bloques') },
+  ];
+  const stats = allStats.filter(stat => stat.count > 0);
+
   return (
     <div className="mb-5 flex w-full max-w-204 flex-col gap-3">
       <div className="flex items-center justify-between gap-4 max-md:flex-col max-md:items-start">
         <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-indigo-400">Vista estructural {citationStyleLabel}</p>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-xs text-slate-500 max-md:justify-start">
-          <span>{blockCount} bloques</span>
-          <span className="h-1 w-1 rounded-full bg-slate-300" />
-          <span>{commentCount} comentarios</span>
-          <span className="h-1 w-1 rounded-full bg-slate-300" />
-          <span>{pendingCommentCount} pendientes</span>
-          <span className="h-1 w-1 rounded-full bg-slate-300" />
-          <span>{referenceWarningCount} alertas {citationStyleShortLabel}</span>
-        </div>
+        {stats.length > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-xs text-slate-500 max-md:justify-start">
+            {stats.map((stat, index) => (
+              <React.Fragment key={stat.key}>
+                {index > 0 && <span className="h-1 w-1 rounded-full bg-slate-300" />}
+                <span className={stat.tone === 'warning' ? 'font-medium text-amber-600' : undefined}>{stat.label}</span>
+              </React.Fragment>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-2">

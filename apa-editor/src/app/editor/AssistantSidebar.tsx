@@ -60,6 +60,7 @@ interface RestoreDialogState {
   pendingInput?: string;
   pendingImages?: ChatImageAttachment[];
   pendingAttachments?: MediaAttachment[];
+  anchor?: { top: number; bottom: number; left: number; right: number };
 }
 
 interface CanvasSelection {
@@ -416,13 +417,17 @@ export function AssistantSidebar({
                 <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} items-end gap-1`}>
                   {msg.role === 'user' && prevCheckpoint && (
                     <button
-                      onClick={() => setRestoreDialog({
+                      onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setRestoreDialog({
                         id: prevCheckpoint.id,
                         label: prevCheckpoint.label,
                         pendingInput: typeof msg.content === 'string' ? msg.content : '',
                         pendingImages: msg.images ?? [],
                         pendingAttachments: msg.attachments ?? [],
-                      })}
+                        anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
+                        });
+                      }}
                       className="shrink-0 w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center hover:bg-neutral-200 transition-colors mb-0.5"
                       title="Restaurar a este punto"
                     >

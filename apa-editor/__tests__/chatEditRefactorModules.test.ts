@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/logger', () => ({
     warn: vi.fn(),
     info: vi.fn(),
 }));
+
+// Tests import these after vi.resetModules(); loading them once here keeps the first cold
+// transform (slow while the suite runs in parallel) out of the test timeout.
+beforeAll(() => Promise.all([import('../src/lib/chat-edit/chatEditRequest'), import('../src/lib/chat-edit/providerGeneration'), import('../src/lib/chat-edit/routeHttpUtils'), import('../src/lib/chat-edit/singleLoopToolHandlers'), import('../src/lib/chat-edit/streamErrorHandling')]));
 
 describe('chat-edit refactor modules', () => {
     afterEach(() => {

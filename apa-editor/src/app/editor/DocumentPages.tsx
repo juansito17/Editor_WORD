@@ -59,6 +59,8 @@ interface DocumentPagesProps {
   onSolveComment: (comment: Comment) => void;
   onCompleteComment: (comment: Comment) => void;
   onDeleteComment?: (comment: Comment) => void;
+  /** Receives the number of pages the Canvas lays out. */
+  onPageCountChange?: (count: number) => void;
 }
 
 export function getCommentsForBlock(block: any, globalIndex: number, comments: Comment[]): Comment[] {
@@ -102,6 +104,7 @@ export function DocumentPages({
   onSolveComment,
   onCompleteComment,
   onDeleteComment,
+  onPageCountChange,
 }: DocumentPagesProps) {
   const formatProfile = getDocumentFormatProfile(
     normalizeDocumentFormat(format, citationStyleLabel.toLowerCase() === 'ieee' ? 'ieee' : 'apa7'),
@@ -114,6 +117,11 @@ export function DocumentPages({
   const customPage = !isSrs && hasPageLayoutOverride(pageOverride);
   const geometry = customPage ? applyPageLayoutOverride(formatProfile.page, pageOverride) : formatProfile.page;
   const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry };
+  const pages = result?.blocks ? paginateDocumentPages(result.blocks, blockHeights, paginationOptions) : [];
+  const pageCount = pages.length;
+  React.useEffect(() => {
+    onPageCountChange?.(pageCount);
+  }, [pageCount, onPageCountChange]);
   const documentLanguage = documentPresentation.locale || undefined;
   const declaredColumns = Number(documentPresentation.layout.columns ?? documentPresentation.word.columns);
   const columnCount = Number.isSafeInteger(declaredColumns) && declaredColumns >= 1 && declaredColumns <= 4
@@ -214,7 +222,6 @@ export function DocumentPages({
   // cover only when the document actually starts with a cover block.
   const hasSrsCover = isSrs && result.blocks.some((block: any) => block.type === 'TitlePage');
   const showSrsBands = (pageIndex: number) => isSrs && (!hasSrsCover || pageIndex > 0);
-  const pages = paginateDocumentPages(result.blocks, blockHeights, paginationOptions);
   const rotatedMeasureWidth = (block: any): React.CSSProperties => {
     const orientation = resolveBlockOrientation(block);
     return orientation && orientation !== documentOrientation

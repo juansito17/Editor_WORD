@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,9 @@ async function docxWithImages(): Promise<Buffer> {
 }
 
 let dir = '';
+// saveMedia loads the DOCX readers on first use; loading them here keeps that cold start
+// (slow while the whole suite runs in parallel) out of the 15 s test timeout.
+beforeAll(() => Promise.all([import('@/lib/media/docxMarkdown'), import('mammoth')]));
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'editor-docx-images-')); vi.stubEnv('APA_EDITOR_STATE_DIR', dir); });
 afterEach(async () => { vi.unstubAllEnvs(); await fs.rm(dir, { recursive: true, force: true }); });
 

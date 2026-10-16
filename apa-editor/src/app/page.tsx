@@ -36,6 +36,7 @@ import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { checkpointContext, createSessionBaseline, diffSession, isEmptyDelta, SESSION_COLLECTIONS, type SessionBaseline } from './editor/sessionDelta';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { countWords } from '@/lib/textSegmentation';
 import { normalizeMemoryCategory } from '@/lib/userMemory';
 import {
   CITATION_STYLE_STORAGE_KEY,
@@ -540,6 +541,7 @@ export default function Home() {
   const [uploadEmbeddedStale, setUploadEmbeddedStale] = useState(false);
   // • Medición real de alturas para paginación fiel •
   const [blockHeights, setBlockHeights] = useState<number[]>([]);
+  const [canvasPageCount, setCanvasPageCount] = useState(0);
   const blockMeasureRefs = useRef<(HTMLDivElement | null)[]>([]);
   const relatedCommentsCacheRef = useRef<Comment[]>([]);
   const [autoResolvedIds, setAutoResolvedIds] = useState<Set<string>>(new Set());
@@ -564,7 +566,7 @@ export default function Home() {
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [chatMode, setChatMode] = useState<'plan' | 'edit'>('edit');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
-  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[]; pendingAttachments?: MediaAttachment[] } | null>(null);
+  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[]; pendingAttachments?: MediaAttachment[]; anchor?: { top: number; bottom: number; left: number; right: number } } | null>(null);
   const [pendingRestoreInput, setPendingRestoreInput] = useState<string | null>(null);
   const [pendingRestoreImages, setPendingRestoreImages] = useState<{ name: string; data: string; mimeType: string }[] | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
@@ -3946,6 +3948,13 @@ ${baseMsg}` : ''}`
     return warnings.length > 0 ? [{ index, warnings }] : [];
   });
   const referenceWarningCount = referenceWarningBlocks.length;
+  const documentStats = { words: 0, tables: 0, figures: 0, references: 0 };
+  for (const block of result?.blocks ?? []) {
+    documentStats.words += countWords(block?.text) + countWords(block?.metadata?.title) + countWords(block?.metadata?.note);
+    if (block?.type === 'Table') documentStats.tables += 1;
+    else if (block?.type === 'Figure') documentStats.figures += 1;
+    if (isReferenceSemanticBlock(block)) documentStats.references += 1;
+  }
   const selectedReferenceWarningIndex = referenceWarningBlocks.findIndex(item => item.index === focusedReferenceWarningBlockIndex);
   // `[Completar: …]` markers: the Canvas shows them as badges and lists them here instead of as prose.
   const placeholderItems: { blockIndex: number; detail: string }[] = [];
@@ -4457,6 +4466,11 @@ ${baseMsg}` : ''}`
           <CanvasToolbar
             citationStyleLabel={documentFormatProfile.label}
             citationStyleShortLabel={citationStyleProfile.shortLabel}
+            pageCount={result?.blocks?.length ? canvasPageCount : 0}
+            wordCount={documentStats.words}
+            tableCount={documentStats.tables}
+            figureCount={documentStats.figures}
+            referenceCount={documentStats.references}
             blockCount={result?.blocks?.length ?? 0}
             commentCount={comments.length}
             pendingCommentCount={pendingCommentsCount}
@@ -4568,6 +4582,7 @@ ${baseMsg}` : ''}`
             onSolveComment={handleSolveComment}
             onCompleteComment={handleCompleteComment}
             onDeleteComment={handleDeleteComment}
+            onPageCountChange={setCanvasPageCount}
           />
           </div>
         </section>

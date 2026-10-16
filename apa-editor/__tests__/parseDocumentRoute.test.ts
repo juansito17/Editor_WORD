@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('mammoth', () => {
     const extractRawText = vi.fn();
@@ -21,6 +21,10 @@ vi.mock('jszip', () => ({
         }),
     },
 }));
+
+// Tests import these after vi.resetModules(); loading them once here keeps the first cold
+// transform (slow while the suite runs in parallel) out of the test timeout.
+beforeAll(() => Promise.all([import('../src/app/api/parse-document/route'), import('jszip'), import('mammoth')]));
 
 describe('parse-document route', () => {
     beforeEach(() => {

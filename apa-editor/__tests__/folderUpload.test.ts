@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,6 +98,9 @@ async function makePptx(): Promise<Buffer> {
 }
 
 let dir = '';
+// Indexing a folder loads the PDF, Word and spreadsheet readers on first use; loading them here
+// keeps that cold start out of the test timeout.
+beforeAll(() => Promise.all([import('@/lib/media/projectArchive'), import('@/lib/media/projectDocuments'), import('@/lib/media/docxMarkdown'), import('@/lib/referenceTools')]));
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'editor-folder-')); vi.stubEnv('APA_EDITOR_STATE_DIR', dir); });
 afterEach(async () => { vi.unstubAllEnvs(); await fs.rm(dir, { recursive: true, force: true }); });
 
