@@ -107,7 +107,7 @@ export function MediaPanel({ attachments, onChange, provider, model, endpoint, d
             const directory = await pickDirectory();
             if (!directory) return;
             setBusy(true); setStatus('Leyendo la carpeta…');
-            const files = await readPickedDirectory(directory);
+            const files = await readPickedDirectory(directory, count => setStatus(`Leyendo la carpeta… ${count} archivos`));
             setBusy(false);
             await reviewFolder(files);
         } catch (err) { setError((err as Error).message); setBusy(false); setStatus(''); }

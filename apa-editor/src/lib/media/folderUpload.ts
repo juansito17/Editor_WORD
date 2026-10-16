@@ -121,15 +121,29 @@ export async function pickDirectory(): Promise<PickedDirectory | null | undefine
     }
 }
 
-export async function readPickedDirectory(directory: PickedDirectory): Promise<FolderFile[]> {
-    const files: FolderFile[] = [];
+/** Files opened at once; each getFile is a round trip to the browser process. */
+const READ_CONCURRENCY = 32;
+
+/**
+ * Walks the folder: subfolders are listed in parallel and the files opened a few dozen at a
+ * time. Opening them one by one took minutes on folders with thousands of files.
+ */
+export async function readPickedDirectory(directory: PickedDirectory, onProgress?: (files: number) => void): Promise<FolderFile[]> {
+    const handles: { handle: PickedFile; path: string }[] = [];
     const walk = async (entry: PickedDirectory, prefix: string): Promise<void> => {
+        const subfolders: Promise<void>[] = [];
         for await (const child of entry.values()) {
-            if (child.kind === 'file') files.push({ file: await child.getFile(), path: `${prefix}${child.name}` });
-            else if (!isSkippedDirectory(child.name)) await walk(child, `${prefix}${child.name}/`);
+            if (child.kind === 'file') handles.push({ handle: child, path: `${prefix}${child.name}` });
+            else if (!isSkippedDirectory(child.name)) subfolders.push(walk(child, `${prefix}${child.name}/`));
         }
+        await Promise.all(subfolders);
     };
     await walk(directory, `${directory.name}/`);
+    const files: FolderFile[] = [];
+    await eachLimited(handles, READ_CONCURRENCY, async ({ handle, path }) => {
+        files.push({ file: await handle.getFile(), path });
+        if (files.length % 100 === 0) onProgress?.(files.length);
+    });
     return files;
 }
 
@@ -146,23 +160,26 @@ export function droppedDirectories(dataTransfer: DataTransfer): FileSystemDirect
 }
 
 export async function readDroppedDirectory(directory: FileSystemDirectoryEntry): Promise<FolderFile[]> {
-    const files: FolderFile[] = [];
-    const walk = async (entry: FileSystemEntry, prefix: string): Promise<void> => {
-        if (entry.isFile) {
-            const file = await new Promise<File>((ok, fail) => (entry as FileSystemFileEntry).file(ok, fail));
-            files.push({ file, path: `${prefix}${entry.name}` });
-            return;
-        }
-        if (prefix && isSkippedDirectory(entry.name)) return;
-        const reader = (entry as FileSystemDirectoryEntry).createReader();
+    const entries: { entry: FileSystemFileEntry; path: string }[] = [];
+    const walk = async (entry: FileSystemDirectoryEntry, prefix: string): Promise<void> => {
+        const reader = entry.createReader();
+        const subfolders: Promise<void>[] = [];
         // readEntries returns the children in batches until it returns an empty one.
         for (;;) {
             const batch = await new Promise<FileSystemEntry[]>((ok, fail) => reader.readEntries(ok, fail));
             if (!batch.length) break;
-            for (const child of batch) await walk(child, `${prefix}${entry.name}/`);
+            for (const child of batch) {
+                if (child.isFile) entries.push({ entry: child as FileSystemFileEntry, path: `${prefix}${child.name}` });
+                else if (!isSkippedDirectory(child.name)) subfolders.push(walk(child as FileSystemDirectoryEntry, `${prefix}${child.name}/`));
+            }
         }
+        await Promise.all(subfolders);
     };
-    await walk(directory, '');
+    await walk(directory, `${directory.name}/`);
+    const files: FolderFile[] = [];
+    await eachLimited(entries, READ_CONCURRENCY, async ({ entry, path }) => {
+        files.push({ file: await new Promise<File>((ok, fail) => entry.file(ok, fail)), path });
+    });
     return files;
 }
 
