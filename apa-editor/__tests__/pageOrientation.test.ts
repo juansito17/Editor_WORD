@@ -222,3 +222,26 @@ describe('set_page_orientation tool', () => {
     expect(toolStepInfo('set_page_orientation', { orientation: 'landscape', from: 2, to: 3 })).toEqual({ label: 'Cambiar orientación', detail: 'horizontal · bloques 2–3' });
   });
 });
+
+describe('Canvas pagination of long tables', () => {
+  const rows = Array.from({ length: 6 }, (_, i) => `| RNF-0${i} | a | b | c | d |`);
+  const tallTable = ['| A | B | C | D | E |', '| --- | --- | --- | --- | --- |', ...rows].join('\n');
+
+  it('splits again the rest of a table that is still taller than a page', () => {
+    const input = [
+      { type: 'Heading1', text: 'x' },
+      { type: 'Paragraph', text: 'y' },
+      { type: 'Table', text: tallTable },
+    ];
+    const pages = paginateDocumentPages(input, [60, 60, 1500], { geometry: LETTER_PAGE_GEOMETRY });
+    const tableParts = pages.flatMap(page => page.blocks.filter((block: any) => block.type === 'Table'));
+    expect(tableParts.length).toBeGreaterThanOrEqual(3);
+    for (const page of pages) {
+      const used = page.blocks.reduce((sum: number, block: any) => sum + (block._splitHeight ?? 60), 0);
+      expect(used).toBeLessThanOrEqual(LETTER_PAGE_GEOMETRY.contentHeightPx);
+    }
+    // Every data row appears exactly once across the parts.
+    const dataRows = tableParts.flatMap((part: any) => part.text.split('\n').filter((line: string) => line.startsWith('| RNF')));
+    expect(dataRows).toEqual(rows);
+  });
+});

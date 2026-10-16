@@ -430,7 +430,9 @@ export function paginateDocumentPages(
       const overhead = 80;
       const tableTotalH = getH(block, originalIdx);
       const dataHeight = Math.max(10, tableTotalH - overhead);
-      const spaceForData = availableHeight - overhead;
+      // A line of slack: rows estimated from the average height (the header row is usually taller)
+      // must not reach past the bottom margin.
+      const spaceForData = availableHeight - overhead - lineH;
       if (spaceForData < 20) return null;
 
       let sepIdx = -1;
@@ -469,7 +471,8 @@ export function paginateDocumentPages(
         ? [...lines.slice(0, headerLineCount), ...lines.slice(splitAt)]
         : [lines[splitAt], lines[sepIdx], ...lines.slice(splitAt + 1)];
       const firstH = availableHeight;
-      const secondH = Math.max(50, tableTotalH - spaceForData + overhead * 0.5);
+      // The rest keeps the rows that did not fit (rounding down leaves part of this page unused).
+      const secondH = Math.max(50, overhead + dataHeight * ((dataRowsCount - rowsWeCanFit) / dataRowsCount));
 
       // Merges and per-cell styles are anchored to row numbers: the second part repeats the header
       // and continues with the remaining rows, so its decorations move with them.
@@ -650,8 +653,21 @@ export function paginateDocumentPages(
         currentH = 0;
         queue.splice(qi, 0, { block: secondPart, originalIdx });
       } else {
+        // On the next page the block is laid out again: taller than a page, it is split there.
         pushPage([]);
         currentH = 0;
+        queue.splice(qi, 0, { block, originalIdx });
+      }
+    } else if (h > pageHeight && pages[pages.length - 1].length === 0) {
+      // Alone on a page and still taller than it (the rest of a long table): split it again.
+      const split = trySplit(block, originalIdx, pageHeight);
+      if (split) {
+        const [firstPart, secondPart] = split;
+        pages[pages.length - 1].push(firstPart);
+        pushPage([]);
+        currentH = 0;
+        queue.splice(qi, 0, { block: secondPart, originalIdx });
+      } else {
         pages[pages.length - 1].push(block);
         currentH += h;
       }
