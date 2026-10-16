@@ -1293,16 +1293,40 @@ export default function Home() {
   useEffect(() => {
     if (!result?.blocks?.length) { setBlockHeights([]); setFigureImageHeights([]); return; }
     let raf2: number;
+    let remeasureFrame = 0;
+    let observer: ResizeObserver | undefined;
+    const sameHeights = (a: number[], b: number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+    const measure = () => {
+      const measureEls = blockMeasureRefs.current.slice(0, result.blocks.length);
+      const heights = measureEls
+        .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
+      const imageHeights = measureEls.map(el => el?.querySelector('[data-figure-image]')?.getBoundingClientRect().height ?? 0);
+      setBlockHeights(previous => (sameHeights(previous, heights) ? previous : heights));
+      setFigureImageHeights(previous => (sameHeights(previous, imageHeights) ? previous : imageHeights));
+      return measureEls;
+    };
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        const measureEls = blockMeasureRefs.current.slice(0, result.blocks.length);
-        const heights = measureEls
-          .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
-        setBlockHeights(heights);
-        setFigureImageHeights(measureEls.map(el => el?.querySelector('[data-figure-image]')?.getBoundingClientRect().height ?? 0));
+        const measureEls = measure();
+        // Images and web fonts that finish loading later change the heights: measure again then,
+        // or the pages are cut with heights from before they loaded and overflow.
+        if (typeof ResizeObserver === 'undefined') return;
+        observer = new ResizeObserver(() => {
+          if (remeasureFrame) return;
+          remeasureFrame = requestAnimationFrame(() => {
+            remeasureFrame = 0;
+            measure();
+          });
+        });
+        measureEls.forEach(el => { if (el) observer!.observe(el); });
       });
     });
-    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      cancelAnimationFrame(remeasureFrame);
+      observer?.disconnect();
+    };
   }, [result?.blocks]);
 
   // Interceptar bloques chart-request y resolverlos via /api/generate-chart • Figure

@@ -183,7 +183,7 @@ export function DocumentPages({
     : '';
   if (!result?.blocks) {
     return (
-      <div ref={pagesRef} className="w-full max-w-204 pb-12" data-testid="empty-canvas">
+      <div key="empty-canvas" ref={pagesRef} className="w-full max-w-204 pb-12" data-testid="empty-canvas">
         <div className="relative min-h-264 overflow-hidden border border-slate-200 bg-white shadow-[0_20px_60px_rgba(15,23,42,0.16)]">
           <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-slate-200 via-indigo-200 to-slate-200" />
           <div className="flex min-h-264 items-start justify-center p-24">
@@ -249,7 +249,9 @@ export function DocumentPages({
 
   return (
     <>
+      {/* Keyed so React never reuses the empty canvas node (which carries the canvas zoom) to measure. */}
       <div
+        key="block-measure"
         style={{
           position: 'fixed',
           top: 0,
@@ -285,6 +287,7 @@ export function DocumentPages({
       </div>
 
       <div
+        key="document-pages"
         ref={pagesRef}
         // Above 100 % the pages outgrow the canvas: the column widens to fit and starts at the left edge
         // so the overflow scrolls instead of being clipped on both sides by the centered layout.

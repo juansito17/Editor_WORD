@@ -155,6 +155,15 @@ export function useCanvasZoom(scrollRef: React.RefObject<HTMLElement | null>): C
         if (element === pages) return;
         // Un gesto a medias se fija antes de cambiar de contenedor (p. ej. lienzo vacío → páginas).
         if (gesture) commit();
+        // React puede reutilizar el nodo anterior para otra cosa (el lienzo vacío pasa a ser el
+        // contenedor de medición): sin limpiarlo, mediría con el zoom y descuadraría la paginación.
+        if (pages) {
+          pages.style.zoom = '';
+          pages.style.transform = '';
+          pages.style.transformOrigin = '';
+          pages.style.willChange = '';
+          delete pages.dataset.zoomed;
+        }
         pages = element;
         applyCommitted();
       },
