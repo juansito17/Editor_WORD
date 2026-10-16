@@ -4142,7 +4142,7 @@ ${baseMsg}` : ''}`
   const emptyChatSuggestions = isSrsDocument ? srsChatSuggestions : standardChatSuggestions;
 
   return (
-    <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
+    <div className="flex h-screen flex-col overflow-hidden bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
 
       {/* • Restore Checkpoint Dialog • */}
       <RestoreCheckpointDialog
@@ -4302,7 +4302,7 @@ ${baseMsg}` : ''}`
         </div>
       </header>
 
-      <main className="flex h-[calc(100vh-4rem)] overflow-hidden bg-[#F3F4F6]">
+      <main className="flex min-h-0 flex-1 overflow-hidden bg-[#F3F4F6]">
         <aside
           className={`flex flex-col border-r border-slate-200 bg-slate-50 transition-all duration-300 ${isSidebarCollapsed ? 'w-16' : 'w-80'
             }`}

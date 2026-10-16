@@ -821,6 +821,14 @@ class LayeredGraph:
             along_extent.append(sum(self._separation(a, b) for a, b in zip(layer, layer[1:]))
                                 + (self.along_size(nodes[layer[0]]) + self.along_size(nodes[layer[-1]])) / 2 if layer else 0.0)
         total = max(along_extent)
+        # Lados de cada nodo con conectores: hacia la capa anterior (up) o la siguiente (down).
+        faces = {n: set() for n in nodes}
+        for link in self.links:
+            u, v = link['from'], link['to']
+            if nodes[u]['rank'] > nodes[v]['rank']:
+                u, v = v, u
+            faces[u].add('down')
+            faces[v].add('up')
         across = 0.0
         self.layer_span = []
         for r, layer in enumerate(self.layers):
@@ -831,7 +839,10 @@ class LayeredGraph:
                 if i:
                     cursor += self._separation(layer[i - 1], n) - self.along_size(nodes[layer[i - 1]]) / 2 - self.along_size(node) / 2
                 size = self.along_size(node)
-                node['a'], node['c'] = cursor + size / 2, across + depth / 2
+                # Un nodo más bajo que su capa se pega al lado de sus conectores: líneas cortas.
+                slack = depth - self.across_size(node)
+                offset = slack if faces[n] == {'down'} else 0.0 if faces[n] in ({'up'}, set()) else slack / 2
+                node['a'], node['c'] = cursor + size / 2, across + self.across_size(node) / 2 + offset
                 cursor += size
             self.layer_span.append((across, across + depth))
             label, count = needs.get(r, (0.0, 0))

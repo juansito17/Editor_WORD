@@ -335,7 +335,8 @@ def compartment_block(ax, node, theme, metrics, header_fill, header_text, sectio
     ax.add_patch(FancyBboxPatch((left, y - h / 2), w, h, boxstyle='round,pad=0,rounding_size=0.05', facecolor='white', edgecolor='none', zorder=3))
     header_h = node['header_h']
     ax.add_patch(FancyBboxPatch((left, top - header_h), w, header_h, boxstyle='round,pad=0,rounding_size=0.05', facecolor=header_fill, edgecolor='none', zorder=3.1))
-    ax.add_patch(FancyBboxPatch((left, top - header_h), w, min(0.06, header_h / 2), boxstyle='square,pad=0', facecolor=header_fill, edgecolor='none', zorder=3.15))
+    if sections:
+        ax.add_patch(FancyBboxPatch((left, top - header_h), w, min(0.06, header_h / 2), boxstyle='square,pad=0', facecolor=header_fill, edgecolor='none', zorder=3.15))
     cursor = top - 0.1
     for line, small, bold in header_lines:
         height = metrics.small_line if small else metrics.line
@@ -380,7 +381,8 @@ def render_class(spec, style, dpi):
         node['header_h'] = sum(metrics.small_line if small else metrics.line for _, small, _ in header) + 0.2
         rows = lambda items: max(1, len(items)) * metrics.small_line * 1.2 + 0.14 if items else 0.16
         node['w'] = max(1.4, tw + 0.36)
-        node['h'] = node['header_h'] + rows(attributes) + rows(methods)
+        # Sin atributos ni métodos (clase externa o de framework): solo el nombre, sin compartimentos vacíos.
+        node['h'] = node['header_h'] + (rows(attributes) + rows(methods) if attributes or methods else 0)
         nodes[node_id] = node
     edges = []
     for i, raw in enumerate(as_list(spec, 'relations', 'class', required=False, limit=MAX_EDGES)):
@@ -407,7 +409,7 @@ def render_class(spec, style, dpi):
     def paint(ax, node):
         def member(value):
             return lambda ax, y: text(ax, node['x'] - node['w'] / 2 + 0.14, y, value, theme, size=-1, ha='left', z=4)
-        sections = [[member(a) for a in node['attributes']], [member(m) for m in node['methods']]]
+        sections = [[member(a) for a in node['attributes']], [member(m) for m in node['methods']]] if node['attributes'] or node['methods'] else []
         compartment_block(ax, node, theme, metrics, node['header_fill'], node['header_text'], sections, node['header'], italic=node['abstract'])
     return finish(graph, theme, metrics, dpi, paint)
 
