@@ -64,3 +64,19 @@ describe('images inside a DOCX chat attachment', () => {
         expect((await resolveDocImageTokens(blocks, []))[1].metadata.src).toBe(token);
     });
 });
+
+describe('images attached directly to the chat', () => {
+    it('gives the model a token and places the original image in the document', async () => {
+        const image = await saveMedia(PNG, 'boceto.png', 'image/png');
+        const [message] = await prepareMediaMessages([{ role: 'user', content: 'Agrega el boceto', attachments: [{ ...image, data: undefined }] }], 'gemini-api', 'gemini-2.5-flash');
+        const token = `__CHAT_IMAGE_${image.id.slice(0, 8)}__`;
+        expect(message.content).toContain(token);
+        expect(message.attachments).toHaveLength(1);
+
+        const blocks = [{ type: 'Figure', metadata: { src: token, presentation: { caption: 'Boceto' } } }];
+        const [figure] = await resolveDocImageTokens(blocks, [image.id]);
+        expect(figure.metadata.src).toBe(`data:image/png;base64,${PNG.toString('base64')}`);
+        expect(figure.metadata.presentation).toEqual({ caption: 'Boceto' });
+        expect((await resolveDocImageTokens(blocks, []))[0].metadata.src).toBe(token);
+    });
+});

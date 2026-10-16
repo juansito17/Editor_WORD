@@ -59,6 +59,7 @@ interface RestoreDialogState {
   label: string;
   pendingInput?: string;
   pendingImages?: ChatImageAttachment[];
+  pendingAttachments?: MediaAttachment[];
 }
 
 interface CanvasSelection {
@@ -420,6 +421,7 @@ export function AssistantSidebar({
                         label: prevCheckpoint.label,
                         pendingInput: typeof msg.content === 'string' ? msg.content : '',
                         pendingImages: msg.images ?? [],
+                        pendingAttachments: msg.attachments ?? [],
                       })}
                       className="shrink-0 w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center hover:bg-neutral-200 transition-colors mb-0.5"
                       title="Restaurar a este punto"

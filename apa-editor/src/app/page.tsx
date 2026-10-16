@@ -564,7 +564,7 @@ export default function Home() {
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [chatMode, setChatMode] = useState<'plan' | 'edit'>('edit');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
-  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[] } | null>(null);
+  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[]; pendingAttachments?: MediaAttachment[] } | null>(null);
   const [pendingRestoreInput, setPendingRestoreInput] = useState<string | null>(null);
   const [pendingRestoreImages, setPendingRestoreImages] = useState<{ name: string; data: string; mimeType: string }[] | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
@@ -1007,6 +1007,7 @@ export default function Home() {
     if (!cp) return;
     const pendingInput = restoreDialog?.pendingInput ?? '';
     const pendingImages = restoreDialog?.pendingImages ?? [];
+    const pendingAttachments = restoreDialog?.pendingAttachments ?? [];
     // cp.chatThread already ends with the __checkpoint__ message • restore as-is
     setChatthread([...cp.chatThread]);
     if (!withChanges) {
@@ -1014,10 +1015,14 @@ export default function Home() {
       setComments(cp.comments);
       setDocumentFormat(normalizeDocumentFormat(cp.documentFormat, cp.citationStyle));
       setApaPaperType(normalizeApaPaperType(cp.apaPaperType));
+      // The highlighted changes belong to the discarded answers.
+      setHighlightedBlocks(new Set());
+      setChangedBlockTexts(new Map());
     }
     setRestoreDialog(null);
     if (pendingInput) setPendingRestoreInput(pendingInput);
     if (pendingImages.length > 0) setPendingRestoreImages(pendingImages);
+    if (pendingAttachments.length > 0) setMediaAttachments(prev => [...prev, ...pendingAttachments.filter(file => !prev.some(item => item.id === file.id))]);
   };
 
   const saveSettings = () => {
