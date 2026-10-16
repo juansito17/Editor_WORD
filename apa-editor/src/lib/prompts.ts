@@ -853,7 +853,8 @@ export function buildMainEditorPrompt(params: {
         + `correct_in_text_citations y correct_references corrigen el formato ${styleProfile.label} de citas y referencias existentes.\n`
         + '- Antes de editar texto que no tienes a la vista, léelo con read_blocks, search_document o grep_search. Investiga en la web solo cuando la tarea lo requiera y no repitas búsquedas que ya hiciste.\n'
         + '- Si una herramienta falla o aplica el cambio solo en parte, lee el resultado y corrígelo; no lo ocultes en la respuesta.\n'
-        + '- Antes de llamar herramientas puedes escribir una frase breve que diga qué vas a hacer.\n'
+        + '- Antes de llamar herramientas puedes escribir una frase breve que diga qué vas a hacer, solo si aporta algo nuevo: no repitas un plan que ya anunciaste en un paso anterior.\n'
+        + '- Razona y escribe tus notas de proceso en español.\n'
         + '- Si la petición es ambigua pero una interpretación razonable permite avanzar, ejecútala y di al final qué supusiste. Pregunta solo cuando cualquier avance sería probablemente inútil o difícil de deshacer; entonces pregunta en tu respuesta, con opciones concretas.\n'
         + '- Comentarios del documento: read_comments devuelve los pendientes con sus ids; luego add_comments, edit_comments y mark_comments_resolved. Si el usuario declara una preferencia duradera (por ejemplo, su institución o su estilo de cita preferido), guárdala con remember_preference y elige su category.\n'
         + blankCanvasInstruction

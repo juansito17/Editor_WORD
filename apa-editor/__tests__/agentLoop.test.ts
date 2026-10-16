@@ -128,6 +128,27 @@ describe('runAgentLoop', () => {
         expect(result.text).toBe('Las referencias están bien.');
     });
 
+    it('clears the answer area as soon as a tool call starts being written', async () => {
+        const draft = (ops: number) => '\x00TOOL_DRAFT\x00' + JSON.stringify({ key: 'c1', name: 'edit_document', chars: ops * 100, ops });
+        const { provider } = scriptedProvider([
+            ['Eliminaré las tablas repetidas.', draft(2), draft(6), toolCall('edit_document', { ops: [] })],
+            ['Eliminé las tablas repetidas.'],
+        ]);
+        const send = vi.fn();
+
+        await run({ llmProvider: provider as any, send });
+
+        const payloads = sentPayloads(send);
+        const firstDraft = payloads.findIndex(p => p.reasoning_step?.toolName === 'edit_document');
+        const reset = payloads.findIndex(p => p.delta_reset);
+        expect(reset).toBeGreaterThan(-1);
+        expect(reset).toBeLessThan(firstDraft);
+        const notes = payloads.map(p => p.reasoning_step).filter(step => step?.phase === 'message');
+        expect(notes).toHaveLength(1);
+        expect(notes[0].stepIndex).toBeLessThan(payloads[firstDraft].reasoning_step.stepIndex);
+        expect(payloads.filter(p => p.delta_reset)).toHaveLength(1);
+    });
+
     it('keeps working when progress events cannot be delivered', async () => {
         const { provider } = scriptedProvider([[toolCall('edit_document')], ['Hecho.']]);
         const send = vi.fn()

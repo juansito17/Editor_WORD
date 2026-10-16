@@ -10,6 +10,7 @@ import {
     AGENT_MAX_TURNS,
     createDraftSteps,
     createToolRunner,
+    createTurnNote,
     createTurnTextStreamer,
     nextEditWarnings,
     type AgentExitReason,
@@ -123,6 +124,7 @@ export async function runClaudeAgentLoop(params: {
     let lastTurnText = '';
     // State of the turn being streamed.
     let streamer = createTurnTextStreamer(send, true);
+    let note = createTurnNote({ send, allocateStep, streamer });
     let turnText = '';
     let thought = '';
     let thinkingOpen = false;
@@ -162,11 +164,13 @@ export async function runClaudeAgentLoop(params: {
             drafts = new ToolDraftTracker();
             turns++;
             streamer = createTurnTextStreamer(send, true);
+            note = createTurnNote({ send, allocateStep, streamer });
             turnText = '';
             stopReason = null;
         } else if (streamEvent.type === 'content_block_start' && streamEvent.content_block.type === 'tool_use') {
             const name = streamEvent.content_block.name;
             if (name.startsWith(MCP_TOOL_PREFIX)) {
+                if (!note.moved) await note.moveToTimeline(turnText);
                 drafts.update(String(streamEvent.index), { name: name.slice(MCP_TOOL_PREFIX.length) });
                 await flushDrafts();
             }
@@ -198,8 +202,7 @@ export async function runClaudeAgentLoop(params: {
             const text = turnText.trim();
             if (stopReason === 'tool_use') {
                 // Prose before the tool calls is a note in the timeline, not the answer.
-                if (text) await send({ reasoning_step: { phase: 'message', stepIndex: allocateStep(), label: '', detail: text, status: 'completed', outcome: 'ok' } });
-                if (streamer.streamedAny) await send({ delta_reset: true });
+                await note.moveToTimeline(text);
             } else if (text) {
                 lastTurnText = text;
             }
