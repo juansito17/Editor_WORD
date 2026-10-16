@@ -137,7 +137,12 @@ export function toolStepInfo(name: string, args?: Record<string, unknown>): { la
     if (name === 'remember_preference') return { label: 'Recordar preferencia', detail: typeof arg.key === 'string' ? arg.key : '' };
     if (name === 'fix_merged_words') return { label: 'Separar palabras pegadas', detail: formatReadBlocksRange(arg) };
     if (name === 'insert_srs_template') return { label: 'Insertar plantilla IEEE 830', detail: '' };
+    if (name === 'set_page_orientation') {
+        const range = Number.isInteger(arg.from) ? `bloques ${arg.from}${Number.isInteger(arg.to) && arg.to !== arg.from ? `–${arg.to}` : ''}` : '';
+        return { label: 'Cambiar orientación', detail: [arg.orientation === 'landscape' ? 'horizontal' : arg.orientation === 'portrait' ? 'vertical' : '', range].filter(Boolean).join(' · ') };
+    }
     if (name === 'add_srs_requirement') return { label: 'Agregar requisito', detail: typeof arg.title === 'string' ? arg.title.slice(0, 60) : '' };
+    if (name === 'read_tool_result') return { label: 'Leer resultado completo', detail: typeof arg.offset === 'number' ? `desde ${arg.offset}` : '' };
     if (name === 'read_attachment') return { label: 'Leer archivo adjunto', detail: '' };
     if (name === 'project_list_files') return { label: 'Explorar carpeta', detail: [arg.path, arg.pattern].filter(value => typeof value === 'string' && value).join(' · ') };
     if (name === 'project_read_file') {

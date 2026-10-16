@@ -282,12 +282,43 @@ export function getAvailableToolDeclarations(options: {
         }]
         : [];
 
+    // Applied by the single loop itself, like the SRS template tools.
+    const pageOrientationTool: ToolDeclaration[] = options.includeSrsTemplateTool
+        ? [{
+            name: 'set_page_orientation',
+            description: 'Pone un rango de bloques en orientación horizontal (landscape) o vertical (portrait). El lienzo y la exportación a Word colocan ese tramo en páginas propias con un salto de sección antes y después; el resto del documento no cambia. Úsala cuando el usuario pida voltear, girar o poner horizontal una página, sección o tabla, o cuando una tabla ancha (muchas columnas o celdas con texto largo) no quepa bien en vertical. Localiza antes los bloques (search_document / read_blocks) e incluye el título y la descripción de la tabla si pertenecen a ella; para devolverlos a su orientación normal usa orientation "portrait" sobre el mismo rango. No modifica el contenido de los bloques.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    orientation: { type: 'string', enum: ['landscape', 'portrait'], description: 'landscape = horizontal; portrait = vertical.' },
+                    from: { type: 'number', description: 'Índice del primer bloque del tramo (inclusivo).' },
+                    to: { type: 'number', description: 'Índice del último bloque del tramo (inclusivo). Por defecto igual a from.' },
+                    fromId: { type: 'string', description: 'Id del primer bloque (alternativa a from).' },
+                    toId: { type: 'string', description: 'Id del último bloque (alternativa a to).' },
+                },
+                required: ['orientation'],
+            },
+        }]
+        : [];
+
     const attachmentTool: ToolDeclaration = {
         name: 'read_attachment',
         description: 'Lee un fragmento de un archivo DOCX o de texto adjunto, usando el id y los números de fragmento indicados en el contexto. Declara los fragmentos leídos.',
         parameters: { type: 'object', properties: { id: { type: 'string' }, fragment: { type: 'integer' } }, required: ['id', 'fragment'] },
     };
-    return [...baseTools, ...skillTools, grepSearchTool, searchDocumentTool, readBlocksTool, attachmentTool, ...srsTemplateTool, ...versionTools];
+    const readToolResultTool: ToolDeclaration = {
+        name: 'read_tool_result',
+        description: 'Lee la siguiente parte de un resultado de herramienta que llegó paginado por tamaño (verás "[RESULTADO PAGINADO ...]" y "[CONTINÚA ...]" con el id y el offset). Úsala hasta ver "[FIN ...]" cuando necesites el contenido restante; no asumas lo que falta.',
+        parameters: {
+            type: 'object',
+            properties: {
+                id: { type: 'string', description: 'Id del resultado paginado (ej: "tr_1a2b3c4d").' },
+                offset: { type: 'number', description: 'Carácter desde el que continuar, tal como lo indica el aviso [CONTINÚA].' },
+            },
+            required: ['id'],
+        },
+    };
+    return [...baseTools, ...skillTools, grepSearchTool, searchDocumentTool, readBlocksTool, readToolResultTool, attachmentTool, ...srsTemplateTool, ...pageOrientationTool, ...versionTools];
 }
 
 export function normalizePlannerTextArg(value: unknown): string | null {

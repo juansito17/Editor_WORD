@@ -12,6 +12,7 @@ import { runWebFetchTool } from '@/lib/chat-edit/webFetchTool';
 import { runLinkConnectivityTool, runReferenceContentTool, runResolveDoiTool } from '@/lib/chat-edit/referenceTools';
 import { runWebSearchTool } from '@/lib/chat-edit/webSearchTool';
 import { sanitizeBlockSrcsForAI } from '@/lib/chat-edit/blockImageTokens';
+import { READ_TOOL_RESULT_TOOL, runReadToolResultTool } from '@/lib/chat-edit/toolResultGuards';
 import { detectClaimMismatch, extractRefUrls } from '@/lib/chat-edit/referenceUrlUtils';
 import { addStep, type ThinkingChain } from '@/lib/thinkingChain';
 /** Ejecuta una herramienta y devuelve su resultado como string listo para inyectar en el prompt. */
@@ -77,6 +78,10 @@ export async function executeTool(
 
     if (call.name === 'search_document') {
         return runSearchDocumentTool(call, blocks, sanitizeBlockSrcsForAI);
+    }
+
+    if (call.name === READ_TOOL_RESULT_TOOL) {
+        return runReadToolResultTool(call);
     }
 
     if (call.name === 'read_blocks') {
