@@ -65,6 +65,21 @@ describe('single-loop tool safety', () => {
         expect(result.blocks[0].metadata.direction).toBe('LR');
     });
 
+    it('regenerar una Figure con un chart-request sin texto no se rechaza', () => {
+        const hiddenText = 'Descripción interna de la figura que no se muestra en el lienzo ni en Word. '.repeat(15);
+        const result = handleSingleLoopEditDocument({
+            callArgs: { ops: [{ op: 'modify', index: 0, block: { type: 'chart-request', text: '', spec: { chart_type: 'flowchart', direction: 'LR' } } }] },
+            blocks: [{ type: 'Figure', text: hiddenText, metadata: { src: 'data:image/png;base64,AAAA' } }],
+            sessionId: undefined,
+            snapshotMessage: 'editar',
+            warn: () => {},
+            info: () => {},
+        });
+
+        expect(result.modified).toBe(true);
+        expect(result.blocks[0].type).toBe('chart-request');
+    });
+
     it('una op por texto fallida sigue pidiendo copiar el texto exacto', () => {
         const result = handleSingleLoopEditDocument({
             callArgs: { ops: [{ op: 'patch_text', search: 'texto inventado', replace: 'nuevo' }] },

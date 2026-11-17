@@ -26,6 +26,14 @@ describe('chart-request rendering during the turn', () => {
         expect(result.report[0]).toContain('[1] #c1 "Flujo": generada (flowchart)');
     });
 
+    it('drops the hidden text a chart-request carries, generated or failed', async () => {
+        const blocks = [{ type: 'chart-request', id: 'c1', text: 'Descripción que nunca se muestra.', spec: flowSpec }];
+        const generated = await renderChartRequestBlocks(blocks, 'apa', async () => png);
+        expect(generated.blocks[0]).not.toHaveProperty('text');
+        const failed = await renderChartRequestBlocks(blocks, 'apa', async () => { throw new Error('ValueError: x'); });
+        expect(failed.blocks[0]).not.toHaveProperty('text');
+    });
+
     it('reports the last line of a renderer error and keeps the spec for a retry', async () => {
         const blocks = [{ type: 'chart-request', id: 'c1', spec: flowSpec }];
         const result = await renderChartRequestBlocks(blocks, 'apa', async () => {
