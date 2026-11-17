@@ -21,7 +21,7 @@ import { resolveSrsLogoSrc } from '@/lib/srsLogoPlaceholder';
 import { SRS_COVER_LOGO, SRS_PALETTE, hasDeclaredCaption, resolveSrsTablePresentation } from '@/lib/srsStyle';
 import { isCustomListItem, lookupListMarker } from '@/lib/listMarkers';
 import { resolveTableLayout, type TableCell } from '@/lib/tableModel';
-import { paginateBlocksWithHeights, parsePipeTableRows, renderTitlePageValue, type PaginationOptions } from './pageHelpers';
+import { paginateBlocksWithHeights, parsePipeTableRows, renderTitlePageValue, sliceTocEntries, type PaginationOptions } from './pageHelpers';
 
 type SrsRenderArgs = {
   block: any;
@@ -283,7 +283,9 @@ function renderSrsToc({
 }: Pick<SrsRenderArgs, 'block' | 'index' | 'allBlocks' | 'blockHeights' | 'base' | 'presentationContext' | 'pagination'>): React.ReactNode {
   const title = resolveNavigationTitle(block, presentationContext, 'tableOfContents');
   const instruction = resolveNavigationInstruction(block, 'tableOfContents');
-  const entries = buildSrsTocEntries(allBlocks);
+  const allEntries = buildSrsTocEntries(allBlocks);
+  // A table of contents longer than a page is split: each part shows its own entries, the title only the first.
+  const entries = sliceTocEntries(block, allEntries);
 
   const blockToPage: Record<number, number> = {};
   paginateBlocksWithHeights(allBlocks, blockHeights, pagination).forEach((pageBlocks, pageIndex) => {
@@ -295,8 +297,8 @@ function renderSrsToc({
 
   return (
     <div key={index} data-srs-toc style={{ width: '100%' }}>
-      {title ? <p style={{ ...base, fontSize: '16pt', fontWeight: 'bold', marginBottom: '8pt' }}>{title}</p> : null}
-      {entries.length === 0 && instruction ? (
+      {title && !block._isContinuation ? <p style={{ ...base, fontSize: '16pt', fontWeight: 'bold', marginBottom: '8pt' }}>{title}</p> : null}
+      {allEntries.length === 0 && instruction ? (
         <p style={{ ...base, color: '#6b7280', fontStyle: 'italic' }}>{instruction}</p>
       ) : entries.map(entry => (
         <div

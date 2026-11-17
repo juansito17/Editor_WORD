@@ -200,3 +200,87 @@ export function toDocxPageProperties(override: PageLayoutOverride): {
     }
     return result;
 }
+
+/*
+ * Orientation of a stretch of the document. A block declares it in
+ * `metadata.presentation.orientation` ("portrait" | "landscape"); consecutive blocks with
+ * the same orientation form one section. The Canvas starts a new page with the rotated page
+ * box at each change and the Word exporter writes one section (w:sectPr with w:orient) per
+ * stretch. A block without the key follows the document's page.
+ */
+
+export type PageOrientation = 'portrait' | 'landscape';
+
+export function geometryOrientation(geometry: { widthPx: number; heightPx: number }): PageOrientation {
+    return geometry.widthPx > geometry.heightPx ? 'landscape' : 'portrait';
+}
+
+/** Orientation the block declares, or undefined when it follows the document's page. */
+export function resolveBlockOrientation(block: unknown): PageOrientation | undefined {
+    const value = asRecord(asRecord(asRecord(block).metadata).presentation).orientation;
+    return value === 'portrait' || value === 'landscape' ? value : undefined;
+}
+
+/** Page geometry rotated to `orientation`: same margins and header/footer allowance, swapped page box. */
+export function geometryForOrientation(base: PageGeometry, orientation: PageOrientation): PageGeometry {
+    if (geometryOrientation(base) === orientation) return base;
+    const widthPx = base.heightPx;
+    const heightPx = base.widthPx;
+    // Whatever the format reserves beyond the margins (the SRS header band) is kept.
+    const widthAllowance = base.widthPx - base.marginPx.left - base.marginPx.right - base.contentWidthPx;
+    const heightAllowance = base.heightPx - base.marginPx.top - base.marginPx.bottom - base.contentHeightPx;
+    const contentWidthPx = Math.max(120, widthPx - base.marginPx.left - base.marginPx.right - widthAllowance);
+    const contentHeightPx = Math.max(120, heightPx - base.marginPx.top - base.marginPx.bottom - heightAllowance);
+    const widthRatio = contentWidthPx / base.contentWidthPx;
+    const areaRatio = widthRatio * (contentHeightPx / base.contentHeightPx);
+    return {
+        ...base,
+        widthPx,
+        heightPx,
+        contentWidthPx,
+        contentHeightPx,
+        charsPerLine: Math.max(20, Math.round(base.charsPerLine * widthRatio)),
+        estimateCharsPerLine: Math.max(20, Math.round(base.estimateCharsPerLine * widthRatio)),
+        wordsPerBodyPage: Math.max(80, Math.round(base.wordsPerBodyPage * areaRatio)),
+    };
+}
+
+/** Contiguous stretches of blocks [start, end] sharing one orientation; HeaderImage blocks never start one. */
+export function resolveOrientationSections(
+    blocks: readonly unknown[],
+    documentOrientation: PageOrientation,
+): Array<{ start: number; end: number; orientation: PageOrientation }> {
+    const sections: Array<{ start: number; end: number; orientation: PageOrientation }> = [];
+    blocks.forEach((block, index) => {
+        const last = sections[sections.length - 1];
+        const orientation = asRecord(block).type === 'HeaderImage' && last
+            ? last.orientation
+            : resolveBlockOrientation(block) ?? documentOrientation;
+        if (last && last.orientation === orientation) last.end = index;
+        else sections.push({ start: index, end: index, orientation });
+    });
+    return sections;
+}
+
+/**
+ * Sets the orientation of blocks [from, to]. A block that ends up with the document's own
+ * orientation drops the key, so a document returned to portrait carries no trace of it.
+ */
+export function setBlocksOrientation<T>(
+    blocks: readonly T[],
+    from: number,
+    to: number,
+    orientation: PageOrientation,
+    documentOrientation: PageOrientation,
+): T[] {
+    return blocks.map((block, index) => {
+        if (index < from || index > to) return block;
+        const record = asRecord(block);
+        const metadata = asRecord(record.metadata);
+        const { orientation: _previous, ...presentation } = asRecord(metadata.presentation);
+        const nextPresentation = orientation === documentOrientation ? presentation : { ...presentation, orientation };
+        const { presentation: _old, ...rest } = metadata;
+        const nextMetadata = Object.keys(nextPresentation).length > 0 ? { ...rest, presentation: nextPresentation } : rest;
+        return { ...record, metadata: nextMetadata } as T;
+    });
+}

@@ -1,6 +1,7 @@
 import { estimateBlockPageHeight, isStandalonePageBlock } from '@/lib/documentPageMetrics';
 import { LETTER_PAGE_GEOMETRY, getDocumentFormatProfile, type PageGeometry } from '@/lib/documentFormat';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { geometryForOrientation, geometryOrientation, resolveBlockOrientation, type PageOrientation } from '@/lib/pageLayout';
 import {
   CODEX_MODEL_OPTIONS,
   DEFAULT_CODEX_MODEL_ID,
@@ -241,6 +242,7 @@ export function resolveDocumentChanges(blocks: any[], changes: DocumentChanges):
   return { changed, prevTexts };
 }
 import { splitTablePresentation } from '@/lib/tableModel';
+import { MIN_FIGURE_FIT_SCALE } from '@/lib/figureLayout';
 
 export { CODEX_MODEL_OPTIONS, DEFAULT_CODEX_MODEL_ID, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, WEB_SEARCH_MODEL_OPTIONS, ZAI_MODEL_OPTIONS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS, DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL, isWebSearchCompatibleModel, normalizeDeepSeekModelId, normalizeGeminiRestFallbackModels, normalizeZaiModelId };
 
@@ -321,6 +323,8 @@ export type PaginationOptions = {
   pageBreakBeforeAppendix?: boolean;
   /** APA and the SRS give the title page a page of its own; an IEEE paper continues on the same page. */
   titlePageFillsPage?: boolean;
+  /** Measured height of each Figure's image (by block index), used to shrink a figure into the space left on a page. */
+  figureImageHeights?: number[];
 };
 
 /** Pagination rules of a document format (geometry and format-specific page breaks). */
@@ -341,15 +345,41 @@ export function paginateBlocksWithHeights(
   measuredHeights: number[],
   options: PaginationOptions = {},
 ): any[][] {
-  const geometry = options.geometry ?? LETTER_PAGE_GEOMETRY;
+  return paginateDocumentPages(blocks, measuredHeights, options).map(page => page.blocks);
+}
+
+export type PaginatedPage = { blocks: any[]; orientation: PageOrientation; geometry: PageGeometry };
+
+/**
+ * Pages of the Canvas with the orientation of each one. A block declaring another orientation
+ * than the page it would land on (metadata.presentation.orientation) starts a new page with the
+ * rotated page box, as the section break of the Word export does.
+ */
+export function paginateDocumentPages(
+  blocks: any[],
+  measuredHeights: number[],
+  options: PaginationOptions = {},
+): PaginatedPage[] {
+  const documentGeometry = options.geometry ?? LETTER_PAGE_GEOMETRY;
+  const documentOrientation = geometryOrientation(documentGeometry);
   const pageBreakBeforeReferences = options.pageBreakBeforeReferences !== false;
   const pageBreakBeforeAppendix = options.pageBreakBeforeAppendix !== false;
   const titlePageFillsPage = options.titlePageFillsPage !== false;
-  const pageHeight = geometry.contentHeightPx;
-  const lineH = geometry.lineHeightPx;
-  const cpl = geometry.charsPerLine;
+  const figureImageHeights = options.figureImageHeights ?? [];
+  let orientation = documentOrientation;
+  let geometry = documentGeometry;
+  let pageHeight = geometry.contentHeightPx;
+  let lineH = geometry.lineHeightPx;
+  let cpl = geometry.charsPerLine;
   const pages: any[][] = [[]];
+  const pageOrientations: PageOrientation[] = [orientation];
   let currentH = 0;
+  // Every new page takes the orientation in force when it is opened.
+  const pushPage = (page: any[]) => {
+    const index = pages.push(page) - 1;
+    pageOrientations[index] = orientation;
+    return index;
+  };
 
   const isHeadingBlock = (b: any): boolean =>
     ['Title', 'Heading1', 'Heading2', 'Heading3', 'Heading4', 'Heading5', 'ReferenceHeading'].includes(b?.type);
@@ -404,7 +434,9 @@ export function paginateBlocksWithHeights(
       const overhead = 80;
       const tableTotalH = getH(block, originalIdx);
       const dataHeight = Math.max(10, tableTotalH - overhead);
-      const spaceForData = availableHeight - overhead;
+      // A line of slack: rows estimated from the average height (the header row is usually taller)
+      // must not reach past the bottom margin.
+      const spaceForData = availableHeight - overhead - lineH;
       if (spaceForData < 20) return null;
 
       let sepIdx = -1;
@@ -443,7 +475,8 @@ export function paginateBlocksWithHeights(
         ? [...lines.slice(0, headerLineCount), ...lines.slice(splitAt)]
         : [lines[splitAt], lines[sepIdx], ...lines.slice(splitAt + 1)];
       const firstH = availableHeight;
-      const secondH = Math.max(50, tableTotalH - spaceForData + overhead * 0.5);
+      // The rest keeps the rows that did not fit (rounding down leaves part of this page unused).
+      const secondH = Math.max(50, overhead + dataHeight * ((dataRowsCount - rowsWeCanFit) / dataRowsCount));
 
       // Merges and per-cell styles are anchored to row numbers: the second part repeats the header
       // and continues with the remaining rows, so its decorations move with them.
@@ -511,6 +544,19 @@ export function paginateBlocksWithHeights(
     return [first, second];
   };
 
+  // A figure a little taller than the space left on the page is shrunk to fit there (keeping its
+  // proportions) rather than moved to the next page with the rest of this one left blank.
+  const tryFitFigure = (block: any, originalIdx: number, h: number, available: number): any | null => {
+    if (block?.type !== 'Figure' || !block.metadata?.src || block.metadata?.float) return null;
+    const imageH = figureImageHeights[originalIdx];
+    const excess = h - available;
+    if (!(imageH > 0) || excess <= 0) return null;
+    // One pixel of slack for the rounding of the rendered size.
+    const scale = Math.floor(((imageH - excess - 1) / imageH) * 1000) / 1000;
+    if (scale < MIN_FIGURE_FIT_SCALE) return null;
+    return { ...block, _globalIdx: originalIdx, _splitHeight: h - imageH * (1 - scale), _fitScale: scale };
+  };
+
   const queue: Array<{ block: any; originalIdx: number }> = blocks.map((block, i) => ({
     block,
     originalIdx: i,
@@ -522,10 +568,28 @@ export function paginateBlocksWithHeights(
 
     if (block?.type === 'HeaderImage') continue;
 
+    // A change of orientation is a section break: the stretch starts on a page of its own.
+    const blockOrientation = resolveBlockOrientation(blocks[originalIdx] ?? block) ?? documentOrientation;
+    if (blockOrientation !== orientation) {
+      orientation = blockOrientation;
+      geometry = geometryForOrientation(documentGeometry, orientation);
+      pageHeight = geometry.contentHeightPx;
+      lineH = geometry.lineHeightPx;
+      cpl = geometry.charsPerLine;
+      const currentPage = pages[pages.length - 1];
+      if (hasMeaningfulContent(currentPage)) {
+        pushPage([]);
+      } else {
+        // Nothing but a page break (or nothing) on it yet: the page itself turns.
+        pageOrientations[pages.length - 1] = orientation;
+      }
+      currentH = 0;
+    }
+
     if (block?.type === 'PageBreak') {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
       pages[pages.length - 1].push(block);
@@ -538,7 +602,7 @@ export function paginateBlocksWithHeights(
     if (block?.type === 'Appendix' && pageBreakBeforeAppendix) {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
     }
@@ -549,11 +613,28 @@ export function paginateBlocksWithHeights(
         b => b.type !== 'PageBreak' && !(b.type === 'Paragraph' && !b.text?.trim()),
       );
       if (hasMeaningful) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
-      pages[pages.length - 1].push(block);
-      pages.push([]);
+      // A table of contents longer than a page continues on the next one, as Word's does: each
+      // part shows the share of entries its page holds (a line of slack for entries that wrap).
+      const measured = measuredHeights[originalIdx];
+      const capacity = pageHeight - lineH;
+      const parts = block?.type === 'TableOfContents' && measured > pageHeight && capacity > 0
+        ? Math.ceil(measured / capacity)
+        : 1;
+      for (let part = 0; part < parts; part += 1) {
+        pages[pages.length - 1].push(parts === 1 ? block : {
+          ...block,
+          _globalIdx: originalIdx,
+          _isContinuation: part > 0,
+          _entrySlice: {
+            start: (part * capacity) / measured,
+            end: part === parts - 1 ? 1 : ((part + 1) * capacity) / measured,
+          },
+        });
+        pushPage([]);
+      }
       currentH = 0;
       continue;
     }
@@ -564,7 +645,7 @@ export function paginateBlocksWithHeights(
     if (pageBreakBeforeReferences && isReferencesHeading(block, originalIdx)) {
       const currentPage = pages[pages.length - 1];
       if (hasMeaningfulContent(currentPage)) {
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
       }
     }
@@ -590,7 +671,7 @@ export function paginateBlocksWithHeights(
             pages[pages.length - 1].push(block);
             currentH += h;
             pages[pages.length - 1].push(compFirst);
-            pages.push([]);
+            pushPage([]);
             currentH = 0;
             queue.splice(qi, 1, { block: compSecond, originalIdx: nextItem.originalIdx });
             continue;
@@ -598,16 +679,38 @@ export function paginateBlocksWithHeights(
         }
       }
 
-      const split = trySplit(block, originalIdx, remaining);
-      if (split) {
+      const fitted = tryFitFigure(block, originalIdx, h, remaining);
+      const split = fitted ? null : trySplit(block, originalIdx, remaining);
+      if (fitted) {
+        pages[pages.length - 1].push(fitted);
+        currentH += fitted._splitHeight;
+      } else if (split) {
         const [firstPart, secondPart] = split;
         pages[pages.length - 1].push(firstPart);
-        pages.push([]);
+        pushPage([]);
         currentH = 0;
         queue.splice(qi, 0, { block: secondPart, originalIdx });
       } else {
-        pages.push([]);
+        // On the next page the block is laid out again: taller than a page, it is split there.
+        pushPage([]);
         currentH = 0;
+        queue.splice(qi, 0, { block, originalIdx });
+      }
+    } else if (h > pageHeight && pages[pages.length - 1].length === 0) {
+      // Alone on a page and still taller than it: a figure is shrunk to the page, the rest of a
+      // long table is split again.
+      const fitted = tryFitFigure(block, originalIdx, h, pageHeight);
+      const split = fitted ? null : trySplit(block, originalIdx, pageHeight);
+      if (fitted) {
+        pages[pages.length - 1].push(fitted);
+        currentH += fitted._splitHeight;
+      } else if (split) {
+        const [firstPart, secondPart] = split;
+        pages[pages.length - 1].push(firstPart);
+        pushPage([]);
+        currentH = 0;
+        queue.splice(qi, 0, { block: secondPart, originalIdx });
+      } else {
         pages[pages.length - 1].push(block);
         currentH += h;
       }
@@ -617,7 +720,33 @@ export function paginateBlocksWithHeights(
     }
   }
 
-  return pages;
+  return pages.map((page, index) => {
+    const pageOrientation = pageOrientations[index] ?? documentOrientation;
+    return { blocks: page, orientation: pageOrientation, geometry: geometryForOrientation(documentGeometry, pageOrientation) };
+  });
+}
+
+/** Scale given to each figure shrunk to fit its page, by block index (absent: shown at full size). */
+export function collectFigureFitScales(pages: PaginatedPage[]): Record<number, number> {
+  const scales: Record<number, number> = {};
+  for (const page of pages) {
+    for (const block of page.blocks) {
+      if (typeof block?._fitScale === 'number' && typeof block._globalIdx === 'number') {
+        scales[block._globalIdx] = block._fitScale;
+      }
+    }
+  }
+  return scales;
+}
+
+/** Blocks for the Word export, each shrunk figure carrying its canvas scale as `metadata.fitScale`. */
+export function withFigureFitScales(blocks: any[], scales: Record<number, number>): any[] {
+  return blocks.map((block, index) => {
+    if (block?.type !== 'Figure') return block;
+    const scale = scales[index];
+    const { fitScale: _previous, ...metadata } = block.metadata ?? {};
+    return { ...block, metadata: typeof scale === 'number' ? { ...metadata, fitScale: scale } : metadata };
+  });
 }
 
 export function getDocTitle(blocks: any[]): string {
@@ -801,4 +930,12 @@ export function extractTextFromBlocks(blocks: any[]): string {
     })
     .filter(Boolean)
     .join('\n\n');
+}
+
+/** Entries a part of a table of contents split across pages shows (all of them when it is whole). */
+export function sliceTocEntries<T>(block: any, entries: T[]): T[] {
+  const slice = block?._entrySlice;
+  if (!slice) return entries;
+  const at = (fraction: number) => Math.min(entries.length, Math.max(0, Math.floor(entries.length * fraction)));
+  return entries.slice(at(slice.start), slice.end >= 1 ? entries.length : at(slice.end));
 }

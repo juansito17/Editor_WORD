@@ -92,6 +92,61 @@ export async function zipFolderPlan(plan: FolderPlan, paths: Set<string>, onProg
     return new File([blob], `${plan.root}.zip`, { type: 'application/zip' });
 }
 
+/** Dependency and build folders (node_modules…) can hold thousands of files that are never sent. */
+function isSkippedDirectory(name: string): boolean {
+    return projectSkipReason(`${name}/x`, 0) === 'dependencias o compilados';
+}
+
+// ------------------------------------------------------ directory picker ---
+
+/** The parts of the File System Access API used here (not yet in TypeScript's DOM lib). */
+interface PickedDirectory { kind: 'directory'; name: string; values(): AsyncIterable<PickedDirectory | PickedFile> }
+interface PickedFile { kind: 'file'; name: string; getFile(): Promise<File> }
+type DirectoryPicker = (options?: { id?: string; mode?: 'read' }) => Promise<PickedDirectory>;
+
+/**
+ * Asks for a folder without listing it first. The webkitdirectory input enumerates every
+ * file, node_modules included, and the browser then asks to confirm "121.651 archivos";
+ * walking the handle lets ignored folders be skipped without opening them.
+ * Returns undefined when the browser lacks the picker (Firefox, Safari), null when the user cancels.
+ */
+export async function pickDirectory(): Promise<PickedDirectory | null | undefined> {
+    const picker = typeof window === 'undefined' ? undefined : (window as unknown as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
+    if (!picker) return undefined;
+    // Called on window: the native picker throws "Illegal invocation" when detached.
+    try { return await picker.call(window, { id: 'chat-project-folder', mode: 'read' }); }
+    catch (err) {
+        if ((err as Error).name === 'AbortError') return null;
+        throw err;
+    }
+}
+
+/** Files opened at once; each getFile is a round trip to the browser process. */
+const READ_CONCURRENCY = 32;
+
+/**
+ * Walks the folder: subfolders are listed in parallel and the files opened a few dozen at a
+ * time. Opening them one by one took minutes on folders with thousands of files.
+ */
+export async function readPickedDirectory(directory: PickedDirectory, onProgress?: (files: number) => void): Promise<FolderFile[]> {
+    const handles: { handle: PickedFile; path: string }[] = [];
+    const walk = async (entry: PickedDirectory, prefix: string): Promise<void> => {
+        const subfolders: Promise<void>[] = [];
+        for await (const child of entry.values()) {
+            if (child.kind === 'file') handles.push({ handle: child, path: `${prefix}${child.name}` });
+            else if (!isSkippedDirectory(child.name)) subfolders.push(walk(child, `${prefix}${child.name}/`));
+        }
+        await Promise.all(subfolders);
+    };
+    await walk(directory, `${directory.name}/`);
+    const files: FolderFile[] = [];
+    await eachLimited(handles, READ_CONCURRENCY, async ({ handle, path }) => {
+        files.push({ file: await handle.getFile(), path });
+        if (files.length % 100 === 0) onProgress?.(files.length);
+    });
+    return files;
+}
+
 // --------------------------------------------------------- drag and drop ---
 
 /**
@@ -105,24 +160,26 @@ export function droppedDirectories(dataTransfer: DataTransfer): FileSystemDirect
 }
 
 export async function readDroppedDirectory(directory: FileSystemDirectoryEntry): Promise<FolderFile[]> {
-    const files: FolderFile[] = [];
-    const walk = async (entry: FileSystemEntry, prefix: string): Promise<void> => {
-        if (entry.isFile) {
-            const file = await new Promise<File>((ok, fail) => (entry as FileSystemFileEntry).file(ok, fail));
-            files.push({ file, path: `${prefix}${entry.name}` });
-            return;
-        }
-        // Dependency and build folders (node_modules…) can hold thousands of files that are never sent.
-        if (prefix && projectSkipReason(`${entry.name}/x`, 0) === 'dependencias o compilados') return;
-        const reader = (entry as FileSystemDirectoryEntry).createReader();
+    const entries: { entry: FileSystemFileEntry; path: string }[] = [];
+    const walk = async (entry: FileSystemDirectoryEntry, prefix: string): Promise<void> => {
+        const reader = entry.createReader();
+        const subfolders: Promise<void>[] = [];
         // readEntries returns the children in batches until it returns an empty one.
         for (;;) {
             const batch = await new Promise<FileSystemEntry[]>((ok, fail) => reader.readEntries(ok, fail));
             if (!batch.length) break;
-            for (const child of batch) await walk(child, `${prefix}${entry.name}/`);
+            for (const child of batch) {
+                if (child.isFile) entries.push({ entry: child as FileSystemFileEntry, path: `${prefix}${child.name}` });
+                else if (!isSkippedDirectory(child.name)) subfolders.push(walk(child as FileSystemDirectoryEntry, `${prefix}${child.name}/`));
+            }
         }
+        await Promise.all(subfolders);
     };
-    await walk(directory, '');
+    await walk(directory, `${directory.name}/`);
+    const files: FolderFile[] = [];
+    await eachLimited(entries, READ_CONCURRENCY, async ({ entry, path }) => {
+        files.push({ file: await new Promise<File>((ok, fail) => entry.file(ok, fail)), path });
+    });
     return files;
 }
 

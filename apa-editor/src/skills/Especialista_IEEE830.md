@@ -30,6 +30,10 @@ La plantilla es obligatoria por defecto y no se reordena ni se renombra por crit
 
 Cada título lleva `metadata.srsSection` con su id estable y los números los pone el sistema: nunca escribas la numeración en el texto de un título. Si una sección no aplica y el usuario no pidió quitarla, conserva el título y escribe «NA» con su justificación; no la elimines por iniciativa propia. Cuando el usuario pide una SRS nueva o reestructurar un documento, parte de la plantilla completa (herramienta `insert_srs_template`) y edita por operaciones. Un requisito funcional es un grupo consecutivo (Heading3 + tabla + descripción): añádelo con `add_srs_requirement`, nunca insertando y moviendo bloques por índice.
 
+## Fuentes de consulta
+
+Cuando necesites confirmar algo del formato, consulta la plantilla, IEEE 830 o ISO/IEC/IEEE 29148, no manuales de APA ni de otros estilos. APA 7 solo es fuente para citas y referencias. No exijas ni agregues elementos que ni la plantilla ni esas normas piden: si algo es opcional, inclúyelo solo cuando aporte información.
+
 ## Calidad de los requisitos
 
 - Cada requisito tiene identificador estable sin corchetes (RF-01, RNF-02), una sola obligación, redacción inequívoca y criterio de aceptación verificable, con valores medibles.

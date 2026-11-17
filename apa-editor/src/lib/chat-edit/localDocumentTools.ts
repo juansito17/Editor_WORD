@@ -163,7 +163,7 @@ export function runReadBlocksTool(
         truncationNote = ` ⚠️ TRUNCADO: pediste hasta ${requestedTo}, pero el límite es 30 bloques por llamada. Llama read_blocks de nuevo con from=${to + 1} to=${Math.min(requestedTo, to + maxBlocksPerRead)} para continuar.`;
     }
     if (included.length === 1 && json.length > jsonBudget) {
-        truncationNote += ' ⚠️ El bloque es demasiado grande y puede llegar recortado; usa search_document o grep_search para localizar el fragmento exacto.';
+        truncationNote += ' ⚠️ El bloque es muy grande y llegará en varias partes; lee todas con read_tool_result antes de editarlo.';
     }
     return `BLOQUES [${from}–${lastIncluded}] (${included.length} bloques)${truncationNote}:\n${json}${metricsSection}`;
 }

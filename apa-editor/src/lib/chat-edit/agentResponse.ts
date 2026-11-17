@@ -1,7 +1,8 @@
 import { warn } from '@/lib/logger';
 import { jsonrepair } from 'jsonrepair';
 import { extractJsonObject, robustJsonParse } from '@/lib/jsonUtils';
-import { applyOps, normalizeBlocksSpacing, normalizeSpacing } from '@/lib/document-ops/applyOps';
+import { applyOps, normalizeBlocksSpacing } from '@/lib/document-ops/applyOps';
+import { normalizeSpacingForProvider } from '@/lib/normalizeSpacing';
 import { snapshotVersion } from '@/lib/documentVersionStore';
 import { ensureBlockIds } from '@/lib/blockIds';
 import { appendUnusedReferencesDetails } from './reviewReportUtils';
@@ -46,8 +47,8 @@ function isToolSeparatorLine(line: string): boolean {
     return line.length >= 8 && !line.includes(':') && !/[0-9A-Za-z]/.test(line);
 }
 
-export function cleanAnswerText(text: string): string {
-    return normalizeSpacing(fixMarkdownTablesInText(stripInternalToolOutput(text)));
+export function cleanAnswerText(text: string, provider?: string): string {
+    return normalizeSpacingForProvider(fixMarkdownTablesInText(stripInternalToolOutput(text)), provider);
 }
 
 interface LegacyAnswer {
@@ -135,6 +136,8 @@ export async function sendAgentFinalResponse(params: {
     snapshotMessage: string;
     sessionOutputs: AgentSessionOutputs;
     furSummary?: { deletedCount: number; total: number; details: string[] } | null;
+    /** Set when the turn stopped before finishing: what it already did, for the turn that continues it. */
+    resumeSummary?: string;
     /** Replaces image tokens with the image data before the blocks leave the server. */
     resolveImages?: (blocks: any[]) => Promise<any[]>;
     send: (data: object) => Promise<void>;
@@ -163,7 +166,7 @@ export async function sendAgentFinalResponse(params: {
     }
 
     if (params.result.exitReason === 'interrupted') {
-        notes.push(`El modelo dejó de responder antes de terminar (${params.result.interruption ?? 'error del proveedor'}). Se conservaron los cambios que ya había aplicado; revísalos o pide que continúe.`);
+        notes.push(`El modelo dejó de responder antes de terminar (${params.result.interruption ?? 'error del proveedor'}). Se conservaron los cambios que ya había aplicado; revísalos y pulsa «Continuar» para retomar sin repetirlos.`);
     }
     if (params.result.exitReason === 'turn_limit') {
         notes.push('La tarea alcanzó el límite de pasos y puede haber quedado incompleta.');
@@ -172,7 +175,7 @@ export async function sendAgentFinalResponse(params: {
         notes.push(`Hubo operaciones de edición que no se aplicaron:\n${params.result.unresolvedEditWarnings.map(w => `- ${w}`).join('\n')}`);
     }
 
-    let explanation = cleanAnswerText(answer);
+    let explanation = cleanAnswerText(answer, params.provider);
     if (!explanation) {
         explanation = blocks
             ? 'Apliqué los cambios en el documento.'
@@ -192,5 +195,6 @@ export async function sendAgentFinalResponse(params: {
         ...(outputs.resolvedCommentIds.length > 0 ? { resolvedCommentIds: outputs.resolvedCommentIds } : {}),
         ...(outputs.newComments.length > 0 ? { newComments: outputs.newComments } : {}),
         ...(outputs.editedComments.length > 0 ? { editedComments: outputs.editedComments } : {}),
+        ...(params.resumeSummary ? { resume: { summary: params.resumeSummary } } : {}),
     });
 }

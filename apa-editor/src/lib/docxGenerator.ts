@@ -2,19 +2,20 @@ import { Document, Packer, Paragraph, TextRun, AlignmentType, PageBreak, Header,
 import { parseInlineMarks, type InlineSegment } from '@/lib/inlineMarks';
 import { LIST_BULLETS, MAX_LIST_LEVEL, isCustomListItem, resolveListMarkers, type ListMarker, type ListStyle } from '@/lib/listMarkers';
 import { getHeaderRowCount, resolveTableLayout, type CellAlign } from '@/lib/tableModel';
-import { DEFAULT_PAGE_MARGIN_TWIPS, LETTER_DOCX_PAGE_SIZE, resolvePageLayoutOverride, toDocxPageProperties } from '@/lib/pageLayout';
+import { DEFAULT_PAGE_MARGIN_TWIPS, LETTER_DOCX_PAGE_SIZE, resolveOrientationSections, resolvePageLayoutOverride, toDocxPageProperties, type PageOrientation } from '@/lib/pageLayout';
 import { parsePipeTableRows } from './pipeTable';
 import { getImageDimensions } from './imageDimensions';
-import { EMU_PER_PT, PX_PER_PT, TWIPS_PER_PT, parseLengthPt, resolveFigureLayout, resolveFigureSizePx } from './figureLayout';
+import { EMU_PER_PT, MIN_FIGURE_FIT_SCALE, PX_PER_PT, TWIPS_PER_PT, parseLengthPt, resolveFigureLayout, resolveFigureSizePx } from './figureLayout';
 import { getDocumentFormatProfile, isSrsFormat, normalizeDocumentFormat, type DocumentFormat } from './documentFormat';
 import { resolveDocxFormatProfile, type DocxFormatProfile } from './docxFormatProfile';
 import {
     SRS_BULLETS_NUMBERING_REFERENCE,
+    SRS_CAPTION_LIST_TOC_LEVEL,
     SRS_HEADINGS_NUMBERING_REFERENCE,
+    SRS_PAGE_TWIPS,
     SRS_TEXT_WIDTH_TWIPS,
     buildSrsHeadersFooters,
     buildSrsNumbering,
-    buildSrsPageProperties,
     buildSrsStyles,
     buildSrsTitlePageParagraphs,
     buildSrsTocFieldXml,
@@ -760,6 +761,8 @@ function buildTableBlock(
     sourceTagMap: Map<string, string>,
     presentationContext: ReturnType<typeof resolveDocumentPresentation>,
     profile: DocxFormatProfile,
+    /** Text width of the section the table sits in (a landscape section is wider). */
+    textWidthTwips = APA_TABLE_TEXT_WIDTH_TWIPS,
 ): any[] {
     const text = block.text || '';
     const m = block.metadata || {};
@@ -807,8 +810,8 @@ function buildTableBlock(
     const columnWidthsTwips = layout.widths.length === layout.columnCount
         ? (() => {
             const total = layout.widths.reduce((sum, width) => sum + width, 0);
-            const scaled = layout.widths.map(width => Math.round((APA_TABLE_TEXT_WIDTH_TWIPS * width) / total));
-            scaled[scaled.length - 1] += APA_TABLE_TEXT_WIDTH_TWIPS - scaled.reduce((sum, width) => sum + width, 0);
+            const scaled = layout.widths.map(width => Math.round((textWidthTwips * width) / total));
+            scaled[scaled.length - 1] += textWidthTwips - scaled.reduce((sum, width) => sum + width, 0);
             return scaled;
         })()
         : undefined;
@@ -862,7 +865,7 @@ function buildTableBlock(
     const docxTable = new Table({
         rows: elementRows,
         ...(columnWidthsTwips
-            ? { width: { size: APA_TABLE_TEXT_WIDTH_TWIPS, type: WidthType.DXA }, columnWidths: columnWidthsTwips, layout: TableLayoutType.FIXED }
+            ? { width: { size: textWidthTwips, type: WidthType.DXA }, columnWidths: columnWidthsTwips, layout: TableLayoutType.FIXED }
             : { width: { size: 100, type: WidthType.PERCENTAGE } }),
         borders: {
             top: { style: BorderStyle.NONE },
@@ -940,6 +943,8 @@ function buildSrsTableBlock(
     presentationContext: ReturnType<typeof resolveDocumentPresentation>,
     profile: DocxFormatProfile,
     indentTwips = 0,
+    /** Text width of the section the table sits in (a landscape section is wider). */
+    textWidthTwips = SRS_TEXT_WIDTH_TWIPS,
 ): any[] {
     const text = block.text || '';
     const citationLcid = resolveWordCitationLcid(presentationContext);
@@ -965,7 +970,7 @@ function buildSrsTableBlock(
         : Array.from({ length: columnCount }, () => 1);
     const widthSum = rawWidths.reduce((sum, width) => sum + width, 0);
     // An indented table keeps its right edge at the margin, as in the template.
-    const tableWidth = SRS_TEXT_WIDTH_TWIPS - indentTwips;
+    const tableWidth = textWidthTwips - indentTwips;
     const columnWidths = rawWidths.map(width => Math.round((tableWidth * width) / widthSum));
     columnWidths[columnWidths.length - 1] += tableWidth - columnWidths.reduce((sum, width) => sum + width, 0);
 
@@ -1031,7 +1036,7 @@ function buildSrsTableBlock(
             keepNext: !captionBelow,
             spacing: { before: captionBelow ? 60 : 120, after: captionBelow ? 120 : 60, line: 240, lineRule: 'auto' },
             children: [
-                ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'T')] : []),
+                ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'T', SRS_CAPTION_LIST_TOC_LEVEL)] : []),
                 ...(caption.text ? [new TextRun({ text: caption.text, font, size: profile.figure.runSize, bold: true })] : []),
                 ...(caption.title ? [new TextRun({ text: `${caption.text ? ' ' : ''}${caption.title}`, font, size: profile.figure.runSize })] : []),
             ],
@@ -1110,7 +1115,7 @@ async function buildFigureBlock(
             paragraphs.push(new Paragraph({
                 style: 'Caption',
                 children: [
-                    ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'F')] : []),
+                    ...(caption.tocEntry ? [buildTcField(caption.tocEntry, 'F', profile.isSrs ? SRS_CAPTION_LIST_TOC_LEVEL : undefined)] : []),
                     ...(caption.text ? [new TextRun({ text: caption.text, font: profile.font, size: runSize, bold: true })] : []),
                 ],
                 spacing: paragraphSpacing,
@@ -1149,7 +1154,11 @@ async function buildFigureBlock(
             );
             const MAX_W = profile.figure.maxWidthPx; // APA/IEEE: 6.5in × 96dpi (carta, márgenes 1in, igual que canvas); SRS: ancho de texto A4
             const layout = resolveFigureLayout(m, MAX_W / PX_PER_PT);
-            const { width: w, height: h } = resolveFigureSizePx(getImageDimensions(buffer), layout, MAX_W, profile.figure.maxHeightPx);
+            const fullSize = resolveFigureSizePx(getImageDimensions(buffer), layout, MAX_W, profile.figure.maxHeightPx);
+            // The canvas shrinks a figure slightly taller than the space left on its page; Word gets the same size.
+            const fitScale = typeof m.fitScale === 'number' && m.fitScale >= MIN_FIGURE_FIT_SCALE && m.fitScale < 1 ? m.fitScale : 1;
+            const w = Math.max(1, Math.floor(fullSize.width * fitScale));
+            const h = Math.max(1, Math.floor(fullSize.height * fitScale));
             const floatOpt = layout.float;
 
             const imageRunOpts: any = {
@@ -1213,9 +1222,9 @@ const TOC_PLACEHOLDER = 'TOC_FIELD_PLACEHOLDER_APA7_UNIQUE';
 const TOF_PLACEHOLDER = 'TOF_FIELD_PLACEHOLDER_APA7_UNIQUE';
 const TOT_PLACEHOLDER = 'TOT_FIELD_PLACEHOLDER_APA7_UNIQUE';
 
-function buildTcField(entry: string, fieldId: 'F' | 'T'): SimpleField {
+function buildTcField(entry: string, fieldId: 'F' | 'T', level?: number): SimpleField {
     const safeEntry = String(entry ?? '').replace(/"/g, "'");
-    return new SimpleField(`TC "${safeEntry}" \\f ${fieldId}`, '');
+    return new SimpleField(`TC "${safeEntry}" \\f ${fieldId}${level ? ` \\l ${level}` : ''}`, '');
 }
 
 function escapeWordXml(value: unknown): string {
@@ -1439,6 +1448,14 @@ function injectIeeeTwoColumnSections(docXml: string): string {
     return nextXml.slice(0, finalSectPrOpenEnd + 1)
         + '<w:cols w:num="2" w:space="360"/>'
         + nextXml.slice(finalSectPrOpenEnd + 1);
+}
+
+/** Drops a paragraph holding only a page break when the next paragraph closes a section (Word starts the next one on a new page). */
+export function removePageBreaksBeforeSectionBreaks(docXml: string): string {
+    return docXml.replace(
+        /<w:p>(?:<w:pPr>(?:(?!<\/w:pPr>|<w:sectPr)[\s\S])*<\/w:pPr>)?<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>)[\s\S])*<\/w:rPr>)?<w:br w:type="page"\/><\/w:r><\/w:p>(?=<w:p><w:pPr><w:sectPr)/g,
+        '',
+    );
 }
 
 function getIeeeReferenceNumberForExport(block: any): number {
@@ -1692,9 +1709,12 @@ export async function generateDocxBuffer(
         const headerPresentation = presentationContext.header;
         const footerPresentation = presentationContext.footer;
         const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : undefined);
-        const headerFooter = buildSrsHeadersFooters({
+        // One header/footer set per section: the cover belongs to the first one, and a landscape
+        // section draws its header band over its own (wider) text width.
+        const headerFooterFor = (textWidthTwips: number, firstSection: boolean) => buildSrsHeadersFooters({
             profile: docxProfile,
-            hasCover: Boolean(titlePageBlock),
+            hasCover: firstSection && Boolean(titlePageBlock),
+            textWidthTwips,
             logo: srsLogo ? {
                 ...srsLogo,
                 ...(headerImageAlternativeText.name || headerImageAlternativeText.description || headerImageAlternativeText.title
@@ -1714,11 +1734,35 @@ export async function generateDocxBuffer(
         return {
             styles: buildSrsStyles(docxProfile),
             numbering: buildSrsNumbering(),
-            properties: buildSrsPageProperties(Boolean(titlePageBlock)),
-            headers: headerFooter.headers,
-            footers: headerFooter.footers,
+            headerFooterFor,
         };
     })() : null;
+
+    // Page of the whole document and the stretches that turn it (metadata.presentation.orientation).
+    // Each stretch is one Word section; Word starts it on a new page.
+    const formatMarginPx = getDocumentFormatProfile(documentFormat).page.marginPx;
+    const pxToTwips = (px: number) => Math.round(px * 15);
+    const declaredPage = isSrs ? {} : toDocxPageProperties(resolvePageLayoutOverride(presentationContext.layout, presentationContext.word));
+    const documentPageSize = isSrs
+        ? { width: SRS_PAGE_TWIPS.width, height: SRS_PAGE_TWIPS.height, orientation: 'portrait' as const }
+        : declaredPage.size ?? LETTER_DOCX_PAGE_SIZE;
+    const documentPageMargin = isSrs
+        ? { ...SRS_PAGE_TWIPS.margin }
+        : declaredPage.margin ?? (isIeee
+            ? { top: pxToTwips(formatMarginPx.top), right: pxToTwips(formatMarginPx.right), bottom: pxToTwips(formatMarginPx.bottom), left: pxToTwips(formatMarginPx.left) }
+            : { top: DEFAULT_PAGE_MARGIN_TWIPS, right: DEFAULT_PAGE_MARGIN_TWIPS, bottom: DEFAULT_PAGE_MARGIN_TWIPS, left: DEFAULT_PAGE_MARGIN_TWIPS });
+    const orientationSections = resolveOrientationSections(documentBlocks, documentPageSize.orientation);
+    const sectionPortraitBox = {
+        width: Math.min(documentPageSize.width, documentPageSize.height),
+        height: Math.max(documentPageSize.width, documentPageSize.height),
+    };
+    const textWidthTwipsFor = (orientation: PageOrientation) => {
+        const pageWidth = orientation === 'landscape' ? sectionPortraitBox.height : sectionPortraitBox.width;
+        return pageWidth - documentPageMargin.left - documentPageMargin.right;
+    };
+    const documentTextWidthTwips = isSrs ? SRS_TEXT_WIDTH_TWIPS : APA_TABLE_TEXT_WIDTH_TWIPS;
+    // Tables of a section span its text width; a section in the document's own orientation keeps the format's.
+    let sectionTextWidthTwips = documentTextWidthTwips;
 
     const doc = new Document({
         ...(srsDocxConfig
@@ -1851,9 +1895,17 @@ export async function generateDocxBuffer(
                 })),
             ],
         },
-        sections: [{
-            headers: srsDocxConfig ? srsDocxConfig.headers : (() => {
-                const excludeFirstPage = headerImageBlock?.metadata?.excludeFirstPage === true;
+        sections: orientationSections.map((section, sectionIndex) => {
+            const firstSection = sectionIndex === 0;
+            const lastSection = sectionIndex === orientationSections.length - 1;
+            const rotated = section.orientation !== documentPageSize.orientation;
+            sectionTextWidthTwips = rotated ? textWidthTwipsFor(section.orientation) : documentTextWidthTwips;
+            const headerTableWidthTwips = rotated ? textWidthTwipsFor(section.orientation) : 9360;
+            const srsChrome = srsDocxConfig?.headerFooterFor(rotated ? sectionTextWidthTwips : SRS_TEXT_WIDTH_TWIPS, firstSection);
+            return {
+            headers: srsChrome ? srsChrome.headers : (() => {
+                // The first page without the logo is the first page of the document only.
+                const excludeFirstPage = firstSection && headerImageBlock?.metadata?.excludeFirstPage === true;
 
                 // Word Web can wrap a tabbed page number under an inline header image.
                 // A borderless 2-cell table keeps the logo/text left and page number right.
@@ -1909,7 +1961,7 @@ export async function generateDocxBuffer(
                     }
 
                     return new Table({
-                        width: { size: 9360, type: WidthType.DXA },
+                        width: { size: headerTableWidthTwips, type: WidthType.DXA },
                         borders: {
                             top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
                             bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
@@ -1922,7 +1974,7 @@ export async function generateDocxBuffer(
                             new TableRow({
                                 children: [
                                     new TableCell({
-                                        width: { size: 7560, type: WidthType.DXA },
+                                        width: { size: headerTableWidthTwips - 1800, type: WidthType.DXA },
                                         verticalAlign: VerticalAlign.CENTER,
                                         margins: { top: 0, bottom: 0, left: 0, right: 0 },
                                         borders: {
@@ -1978,8 +2030,8 @@ export async function generateDocxBuffer(
 
                 return headers;
             })(),
-            ...(srsDocxConfig?.footers
-                ? { footers: srsDocxConfig.footers }
+            ...(srsChrome?.footers
+                ? { footers: srsChrome.footers }
                 // APA / IEEE: a footer exists only when the document declares its text (documentPresentation.footer.text).
                 : typeof presentationContext.footer.text === 'string' && presentationContext.footer.text.trim()
                     ? {
@@ -1994,25 +2046,20 @@ export async function generateDocxBuffer(
                         },
                     }
                     : {}),
-            properties: srsDocxConfig ? srsDocxConfig.properties : (() => {
-                // Page setup declared in the document wins; otherwise the format's own, the page the Canvas
-                // shows: Letter with 1 in margins (APA) or the IEEE template margins (the docx library would default to A4).
-                const declaredPage = toDocxPageProperties(resolvePageLayoutOverride(presentationContext.layout, presentationContext.word));
-                const formatMarginPx = getDocumentFormatProfile(documentFormat).page.marginPx;
-                const pxToTwips = (px: number) => Math.round(px * 15);
-                return {
-                    titlePage: headerImageBlock?.metadata?.excludeFirstPage === true,
-                    page: {
-                        size: LETTER_DOCX_PAGE_SIZE,
-                        margin: isIeee
-                            ? { top: pxToTwips(formatMarginPx.top), right: pxToTwips(formatMarginPx.right), bottom: pxToTwips(formatMarginPx.bottom), left: pxToTwips(formatMarginPx.left) }
-                            : { top: DEFAULT_PAGE_MARGIN_TWIPS, right: DEFAULT_PAGE_MARGIN_TWIPS, bottom: DEFAULT_PAGE_MARGIN_TWIPS, left: DEFAULT_PAGE_MARGIN_TWIPS },
-                        ...(declaredPage.margin ? { margin: declaredPage.margin } : {}),
-                        ...(declaredPage.size ? { size: declaredPage.size } : {}),
-                    },
-                };
-            })(),
-            children: documentBlocks.flatMap((block: any, index: number) => {
+            // Page setup declared in the document wins; otherwise the format's own, the page the Canvas
+            // shows: the SRS template page, Letter with 1 in margins (APA) or the IEEE template margins
+            // (the docx library would default to A4). The library swaps the portrait box of a landscape section.
+            properties: {
+                ...(isSrs
+                    ? (firstSection ? { titlePage: Boolean(titlePageBlock) } : {})
+                    : { titlePage: firstSection && headerImageBlock?.metadata?.excludeFirstPage === true }),
+                page: {
+                    size: { ...sectionPortraitBox, orientation: section.orientation },
+                    margin: documentPageMargin,
+                },
+            },
+            children: documentBlocks.slice(section.start, section.end + 1).flatMap((block: any, offset: number) => {
+                const index = section.start + offset;
                 // A block type is an explicit semantic decision.  Do not turn
                 // paragraph punctuation into a table behind the model's back.
                 const effectiveBlock = block;
@@ -2021,7 +2068,9 @@ export async function generateDocxBuffer(
                 // intentionally separate from format-specific page breaks so the
                 // canvas and Word represent the same semantic block sequence.
                 if (effectiveBlock.type === 'PageBreak') {
-                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    // The section break that follows already starts a new page.
+                    if (index === section.end && !lastSection) return [];
+                    const previousBlock = index > section.start ? documentBlocks[index - 1] : null;
                     const previousBlockAlreadyStartedANewPage = !previousBlock
                         || ['PageBreak', 'TitlePage', 'TableOfContents', 'TableOfFigures', 'TableOfTables'].includes(previousBlock.type);
                     if (previousBlockAlreadyStartedANewPage) return [];
@@ -2091,8 +2140,8 @@ export async function generateDocxBuffer(
                     tableCount++;
                     if (isSrs && hasDeclaredCaption(effectiveBlock)) srsCaptionedTableCount++;
                     return isSrs
-                        ? buildSrsTableBlock(effectiveBlock, srsCaptionedTableCount, tagMap, sourceTagMap, presentationContext, docxProfile, getSrsTableIndentTwips(srsStructure?.depths[effectiveBlock.__originalIndex] ?? 0))
-                        : buildTableBlock(effectiveBlock, tableCount, tagMap, sourceTagMap, presentationContext, docxProfile);
+                        ? buildSrsTableBlock(effectiveBlock, srsCaptionedTableCount, tagMap, sourceTagMap, presentationContext, docxProfile, getSrsTableIndentTwips(srsStructure?.depths[effectiveBlock.__originalIndex] ?? 0), sectionTextWidthTwips)
+                        : buildTableBlock(effectiveBlock, tableCount, tagMap, sourceTagMap, presentationContext, docxProfile, sectionTextWidthTwips);
                 }
 
                 if (effectiveBlock.type === 'Appendix') {
@@ -2101,7 +2150,7 @@ export async function generateDocxBuffer(
                     const appendix = resolveAppendixPresentation(effectiveBlock, presentationContext, appendixCount);
                     const citationPresentation = resolveCitationPresentation(effectiveBlock);
                     const appendixBody = String(effectiveBlock.text ?? m.content ?? '').trim();
-                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const previousBlock = index > section.start ? documentBlocks[index - 1] : null;
                     // APA starts each appendix on a new page; an IEEE appendix is an ordinary section.
                     const needsPageBreak = !isIeee && Boolean(previousBlock && previousBlock.type !== 'PageBreak');
 
@@ -2151,7 +2200,7 @@ export async function generateDocxBuffer(
                 }
 
                 if (effectiveBlock.type === 'TableOfFigures') {
-                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const previousBlock = index > section.start ? documentBlocks[index - 1] : null;
                     const needsPageBreakBefore = previousBlock && previousBlock.type !== 'TitlePage' && !['PageBreak', 'TableOfContents', 'TableOfFigures', 'TableOfTables'].includes(previousBlock.type);
                     return [
                         ...(needsPageBreakBefore ? [new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } })] : []),
@@ -2164,7 +2213,7 @@ export async function generateDocxBuffer(
                 }
 
                 if (effectiveBlock.type === 'TableOfTables') {
-                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const previousBlock = index > section.start ? documentBlocks[index - 1] : null;
                     const needsPageBreakBefore = previousBlock && previousBlock.type !== 'TitlePage' && !['PageBreak', 'TableOfContents', 'TableOfFigures', 'TableOfTables'].includes(previousBlock.type);
                     return [
                         ...(needsPageBreakBefore ? [new Paragraph({ children: [new PageBreak()], spacing: { line: 480, lineRule: 'auto', before: 0, after: 0 } })] : []),
@@ -2177,7 +2226,7 @@ export async function generateDocxBuffer(
                 }
 
                 if (effectiveBlock.type === 'TableOfContents') {
-                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const previousBlock = index > section.start ? documentBlocks[index - 1] : null;
                     const needsPageBreakBefore = previousBlock && previousBlock.type !== 'TitlePage' && !['PageBreak', 'TableOfContents', 'TableOfFigures', 'TableOfTables'].includes(previousBlock.type);
                     return [
                         // APA 7: la tabla de contenido ocupa su propia página
@@ -2503,7 +2552,7 @@ export async function generateDocxBuffer(
 
                 // APA starts the reference list on a new page; IEEE and the SRS keep it in the flow.
                 if (!isSrs && !isIeee && isReferenceHeadingBlock(effectiveBlock)) {
-                    const previousBlock = index > 0 ? documentBlocks[index - 1] : null;
+                    const previousBlock = index > section.start ? documentBlocks[index - 1] : null;
                     const needsPageBreak = previousBlock
                         && !['TitlePage', 'PageBreak', 'TableOfContents', 'TableOfFigures', 'TableOfTables'].includes(previousBlock.type);
 
@@ -2515,10 +2564,20 @@ export async function generateDocxBuffer(
 
                 return [new Paragraph(paragraphOptions)];
             }),
-        }],
+            };
+        }),
     });
 
-    const rawBuffer = await Packer.toBuffer(doc);
+    let rawBuffer = await Packer.toBuffer(doc);
+    if (orientationSections.length > 1) {
+        // A page break left right before a section break (after an index, say) would leave a blank page.
+        const zip = await JSZip.loadAsync(rawBuffer);
+        const docXmlFile = zip.file('word/document.xml');
+        if (docXmlFile) {
+            zip.file('word/document.xml', removePageBreaksBeforeSectionBreaks(await docXmlFile.async('string')));
+            rawBuffer = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }));
+        }
+    }
 
     const hasToc = blocks.some((b: any) => b.type === 'TableOfContents');
     const hasTof = blocks.some((b: any) => b.type === 'TableOfFigures');
@@ -2754,12 +2813,13 @@ export async function generateDocxBuffer(
                 ].join('');
             }
             if (unescapedInstr.startsWith('TC ')) {
-                const rPr = `<w:rPr><w:vanish/></w:rPr>`;
+                // No <w:vanish/>: Word skips hidden text when it collects TC
+                // entries, so a hidden TC field leaves the figure list empty.
                 return [
-                    `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>`,
-                    `<w:r>${rPr}<w:instrText xml:space="preserve">${unescapedInstr}</w:instrText></w:r>`,
-                    `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>`,
-                    `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`,
+                    `<w:r><w:fldChar w:fldCharType="begin"/></w:r>`,
+                    `<w:r><w:instrText xml:space="preserve">${unescapedInstr}</w:instrText></w:r>`,
+                    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`,
+                    `<w:r><w:fldChar w:fldCharType="end"/></w:r>`,
                 ].join('');
             }
             return match;

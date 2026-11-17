@@ -6,8 +6,8 @@ import { getCitationStyleProfile, type CitationStyle } from '@/lib/citationStyle
 import {
     applyOps,
     formatApplyOpResults,
-    normalizeSpacing,
 } from '@/lib/document-ops/applyOps';
+import { normalizeSpacingForProvider } from '@/lib/normalizeSpacing';
 import { countAppliedOpsForDisplay } from '@/lib/chat-edit/responseFormatting';
 import {
     buildCitationAuditIssuePreview,
@@ -22,9 +22,11 @@ import { buildReferenceLookupContext } from '@/lib/chat-edit/referenceLookupCont
 import type { ToolCall } from '@/lib/chat-edit/plannerToolDeclarations';
 import type { WebSearchModelId } from '@/lib/referenceTools';
 import { describeDocumentPageMetrics } from '@/lib/documentPageMetrics';
-import type { DocumentFormat } from '@/lib/documentFormat';
+import { getDocumentFormatProfile, isSrsFormat, type DocumentFormat } from '@/lib/documentFormat';
+import { applyPageLayoutOverride, geometryOrientation, resolveBlockOrientation, resolvePageLayoutOverride, setBlocksOrientation, type PageOrientation } from '@/lib/pageLayout';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { resolveOpsAreSequential } from './opsContract';
+import { renderChartRequestBlocks, type ChartRenderer } from '@/lib/chartRendering';
 import { buildSrsSkeleton, insertMissingSrsSections, insertSrsRequirement, type SrsRequirementInput, type SrsSkeletonOptions } from '@/lib/srsTemplate';
 
 export type SingleLoopEditDocumentResult = {
@@ -45,6 +47,26 @@ export function isOnlySpaceInsertion(original: string, corrected: string): boole
         if (corrected[outputIndex] !== ' ') return false;
     }
     return sourceIndex === original.length;
+}
+
+/**
+ * Recovery advice for an edit_document call where nothing applied. It follows the kind of ops that
+ * failed: only text-addressed ops (search) fail because a phrase does not match; an index-addressed
+ * modify fails on its expect_type/expect_text guards or on the content-loss guard, and telling the
+ * model to "copy the exact search text" sends it rereading blocks it already has.
+ */
+function describeNoOpRecovery(rawOps: any[]): string {
+    const hints: string[] = [];
+    if (rawOps.some(op => typeof op?.search === 'string')) {
+        hints.push('Para las ops por texto (search): la frase no coincide con el texto real. Usa read_blocks, copia el texto EXACTO (puntuacion, acentos, mayusculas) y no lo fabriques de memoria.');
+    }
+    if (rawOps.some(op => op?.op === 'modify')) {
+        hints.push('Para las ops modify por indice: no hay frase de busqueda; corrige la causa indicada arriba. Si fue "riesgo de perdida de contenido", reenvia el bloque con TODO su texto (o usa patch_text para un cambio puntual). Si el tipo o el texto esperado no coinciden, ajusta o quita expect_type/expect_text segun el bloque actual mostrado; no hace falta volver a leerlo.');
+    }
+    if (hints.length === 0) {
+        hints.push('Corrige la causa indicada en cada op antes de reintentar.');
+    }
+    return hints.join(' ');
 }
 
 export function handleSingleLoopEditDocument(params: {
@@ -100,7 +122,7 @@ export function handleSingleLoopEditDocument(params: {
         return {
             blocks: applyResult.blocks,
             modified,
-            message: `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Las frases de busqueda NO coinciden con el texto real del documento. DEBES usar read_blocks para leer los bloques que quieres editar, copiar el texto EXACTO (incluyendo puntuacion, acentos, mayusculas) y usarlo como oldText/search. No fabriques el texto de busqueda de memoria. Advertencias: ${applyResult.warnings.join('; ')}${structuredResults}`,
+            message: `ERROR: Ninguna de las ${rawOps.length} operaciones se pudo aplicar. Motivo de cada op: ${applyResult.warnings.join('; ')}${structuredResults}\n\n${describeNoOpRecovery(rawOps)}`,
         };
     }
     if (applyResult.warnings?.length > 0) {
@@ -209,6 +231,66 @@ export function handleSingleLoopAddSrsRequirement(params: {
     };
 }
 
+/** Orientation of the document's own page: the SRS template is portrait, the other formats follow their page setup. */
+function resolveDocumentOrientation(blocks: any[], documentFormat?: DocumentFormat): PageOrientation {
+    const profile = getDocumentFormatProfile(documentFormat);
+    if (isSrsFormat(profile.id)) return geometryOrientation(profile.page);
+    const presentation = resolveDocumentPresentation(blocks);
+    return geometryOrientation(applyPageLayoutOverride(profile.page, resolvePageLayoutOverride(presentation.layout, presentation.word)));
+}
+
+/**
+ * Turns blocks [from, to] to portrait or landscape (metadata.presentation.orientation). The Canvas
+ * and Word give the stretch pages of its own, with a section break before and after it.
+ */
+export function handleSingleLoopSetPageOrientation(params: {
+    callArgs: Record<string, any> | undefined;
+    blocks: any[];
+    sessionId: unknown;
+    snapshotMessage: string;
+    documentFormat?: DocumentFormat;
+    info: (message: string) => void;
+}): SingleLoopEditDocumentResult {
+    const args = params.callArgs ?? {};
+    const current = Array.isArray(params.blocks) ? params.blocks : [];
+    const fail = (reason: string): SingleLoopEditDocumentResult => ({ blocks: current, modified: false, message: `set_page_orientation no cambió nada: ${reason}` });
+    const orientation = args.orientation === 'landscape' || args.orientation === 'portrait' ? args.orientation as PageOrientation : undefined;
+    if (!orientation) return fail('orientation debe ser "landscape" o "portrait".');
+    if (current.length === 0) return fail('el documento está vacío.');
+
+    const indexOfId = (value: unknown) => (typeof value === 'string' && value.trim()
+        ? current.findIndex(block => block?.id === value.trim())
+        : undefined);
+    const fromId = indexOfId(args.fromId);
+    const toId = indexOfId(args.toId);
+    if (fromId === -1) return fail(`no existe un bloque con id "${args.fromId}".`);
+    if (toId === -1) return fail(`no existe un bloque con id "${args.toId}".`);
+    const asIndex = (value: unknown) => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number.isInteger(Number(value))
+        ? Number(value)
+        : undefined;
+    const from = fromId ?? asIndex(args.from);
+    const to = toId ?? asIndex(args.to) ?? from;
+    if (from === undefined || to === undefined) return fail('indica el rango de bloques con from/to (índices) o fromId/toId.');
+    if (from < 0 || to >= current.length || from > to) return fail(`rango [${from}–${to}] fuera del documento (0–${current.length - 1}).`);
+
+    const documentOrientation = resolveDocumentOrientation(current, params.documentFormat);
+    const unchanged = current.slice(from, to + 1).every(block => (resolveBlockOrientation(block) ?? documentOrientation) === orientation);
+    const label = orientation === 'landscape' ? 'horizontal' : 'vertical';
+    if (unchanged) {
+        return { blocks: current, modified: false, message: `Los bloques [${from}–${to}] ya están en ${label}; no hay nada que cambiar.` };
+    }
+
+    const blocks = setBlocksOrientation(current, from, to, orientation, documentOrientation);
+    if (typeof params.sessionId === 'string') void snapshotVersion(params.sessionId, current, params.snapshotMessage);
+    params.info(`[single-loop set_page_orientation] bloques ${from}-${to} → ${orientation}`);
+    const turnedCount = blocks.filter(block => (resolveBlockOrientation(block) ?? documentOrientation) !== documentOrientation).length;
+    return {
+        blocks,
+        modified: true,
+        message: `Bloques [${from}–${to}] en orientación ${label}. El lienzo y Word los colocan en páginas propias con un salto de sección antes y después; el resto del documento conserva su orientación (${turnedCount} bloque(s) del documento quedan girados respecto a su página). No cambies el texto de esos bloques para esto.`,
+    };
+}
+
 export async function handleSingleLoopCorrectInTextCitations(params: {
     blocks: any[];
     providerInput: Record<string, unknown>;
@@ -244,7 +326,7 @@ export async function handleSingleLoopCorrectInTextCitations(params: {
         message: [
             `━━━ HERRAMIENTA: correct_in_text_citations ━━━`,
             `Resultado: ${modCount > 0 ? `${modCount} bloques con citas ajustados` : 'Sin cambios pendientes en citas intratextuales'}.`,
-            `Explicacion: ${normalizeSpacing(result.explanation ?? 'Revision completada.')}`,
+            `Explicacion: ${normalizeSpacingForProvider(result.explanation ?? 'Revision completada.', params.providerInput.provider)}`,
             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         ].join('\n'),
     };
@@ -284,7 +366,7 @@ export async function handleSingleLoopCorrectReferences(params: {
         message: [
             `━━━ HERRAMIENTA: correct_references ━━━`,
             `Resultado: ${modCount > 0 ? `${modCount} referencias ajustadas` : 'Sin cambios pendientes en referencias'}.`,
-            `Explicacion: ${normalizeSpacing(result.explanation ?? 'Revision completada.')}`,
+            `Explicacion: ${normalizeSpacingForProvider(result.explanation ?? 'Revision completada.', params.providerInput.provider)}`,
             `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
         ].join('\n'),
     };
@@ -583,6 +665,8 @@ export function createSingleLoopToolDispatcher(params: {
     delegate: (call: ToolCall, blocks: any[], webSearchPrimaryModel: WebSearchModelId | undefined) => Promise<string>;
     warn: (message: string) => void;
     info: (message: string) => void;
+    /** Replaces the Python chart renderer in tests. */
+    renderChart?: ChartRenderer;
 }): (call: ToolCall) => Promise<string> {
     const snapshotMessage = params.intentMessage || String(params.originalMessage ?? '') || '';
 
@@ -597,9 +681,24 @@ export function createSingleLoopToolDispatcher(params: {
                 info: params.info,
                 documentFormat: params.documentFormat,
             });
-            params.setBlocks(result.blocks);
-            if (result.modified) params.markModified();
-            return result.message;
+            if (!result.modified) {
+                params.setBlocks(result.blocks);
+                return result.message;
+            }
+            // Charts render now, so a bad spec reaches the agent while it can still fix it.
+            const charts = await renderChartRequestBlocks(result.blocks, getDocumentFormatProfile(params.documentFormat).chartStyle, params.renderChart);
+            params.setBlocks(charts.blocks);
+            params.markModified();
+            if (!charts.report.length) return result.message;
+            const chartLines = [
+                '',
+                'GRÁFICAS Y DIAGRAMAS:',
+                ...charts.report.map(line => `- ${line}`),
+                charts.failed
+                    ? 'Corrige el spec de cada uno que falló y vuelve a aplicarlo con un modify por id con un nuevo "chart-request" (para uno muy grande, divídelo en varios). No declares la tarea terminada con diagramas fallidos.'
+                    : 'Si el modelo admite imágenes, revísalas con view_document_images antes de terminar.',
+            ];
+            return `${result.message}\n${chartLines.join('\n')}`;
         }
 
         if (call.name === 'insert_srs_template') {
@@ -621,6 +720,20 @@ export function createSingleLoopToolDispatcher(params: {
                 blocks: params.getBlocks() ?? [],
                 sessionId: params.sessionId,
                 snapshotMessage,
+                info: params.info,
+            });
+            params.setBlocks(result.blocks);
+            if (result.modified) params.markModified();
+            return result.message;
+        }
+
+        if (call.name === 'set_page_orientation') {
+            const result = handleSingleLoopSetPageOrientation({
+                callArgs: call.args,
+                blocks: params.getBlocks() ?? [],
+                sessionId: params.sessionId,
+                snapshotMessage,
+                documentFormat: params.documentFormat,
                 info: params.info,
             });
             params.setBlocks(result.blocks);

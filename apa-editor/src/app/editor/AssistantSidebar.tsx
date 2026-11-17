@@ -14,6 +14,7 @@ import {
   Plus,
   PlusCircle,
   Undo2,
+  StepForward,
   User,
   X,
   Check,
@@ -60,6 +61,8 @@ interface RestoreDialogState {
   label: string;
   pendingInput?: string;
   pendingImages?: ChatImageAttachment[];
+  pendingAttachments?: MediaAttachment[];
+  anchor?: { top: number; bottom: number; left: number; right: number };
 }
 
 interface CanvasSelection {
@@ -102,6 +105,8 @@ interface AssistantSidebarProps {
   emptyChatSuggestions: Array<{ title: string; description: string; prompt: string }>;
   handleChatSubmit: (message: string) => void | Promise<void>;
   onApprovePlan: (messageIndex: number) => void | Promise<void>;
+  /** Continues an answer that stopped before finishing (`msg.resume`). */
+  onContinueInterrupted: (messageIndex: number) => void;
   onRejectPlan: (messageIndex: number) => void;
   /** Marks again in the document the blocks a message changed; returns how many are still there. */
   onShowDocumentChanges: (changes: NonNullable<ChatMessage['documentChanges']>) => number;
@@ -176,6 +181,7 @@ export function AssistantSidebar({
   emptyChatSuggestions,
   handleChatSubmit,
   onApprovePlan,
+  onContinueInterrupted,
   onRejectPlan,
   onShowDocumentChanges,
   isChatting,
@@ -394,7 +400,9 @@ export function AssistantSidebar({
               </div>
             )}
 
-            {chatThread.map((msg, i) => {
+            {(() => {
+              const lastAssistantIndex = chatThread.findLastIndex(msg => msg.role === 'assistant' && msg.content !== '__checkpoint__');
+              return chatThread.map((msg, i) => {
               if (msg.content === '__checkpoint__') return null;
               const isPendingPlanningMessage = msg.role === 'assistant'
                 && (
@@ -416,12 +424,17 @@ export function AssistantSidebar({
                 <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} items-end gap-1`}>
                   {msg.role === 'user' && prevCheckpoint && (
                     <button
-                      onClick={() => setRestoreDialog({
+                      onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        setRestoreDialog({
                         id: prevCheckpoint.id,
                         label: prevCheckpoint.label,
                         pendingInput: typeof msg.content === 'string' ? msg.content : '',
                         pendingImages: msg.images ?? [],
-                      })}
+                        pendingAttachments: msg.attachments ?? [],
+                        anchor: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
+                        });
+                      }}
                       className="shrink-0 w-6 h-6 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center hover:bg-neutral-200 transition-colors mb-0.5"
                       title="Restaurar a este punto"
                     >
@@ -500,6 +513,20 @@ export function AssistantSidebar({
                         Plan rechazado. No se modificó el documento.
                       </div>
                     )}
+                    {msg.role === 'assistant' && msg.resume && !msg.resume.continued && i === lastAssistantIndex && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => onContinueInterrupted(i)}
+                          disabled={isChatting}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          title="Retoma la tarea sin repetir los cambios ya aplicados"
+                        >
+                          <StepForward className="h-3.5 w-3.5" />
+                          Continuar
+                        </button>
+                      </div>
+                    )}
                     {msg.role === 'assistant' && msg.documentChanges && msg.documentChanges.keys.length > 0 && (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <button
@@ -547,7 +574,8 @@ export function AssistantSidebar({
                   </div>
                 </div>
               );
-            })}
+              });
+            })()}
 
             <div ref={chatEndRef} />
           </div>
@@ -663,53 +691,72 @@ export function AssistantSidebar({
                 <div ref={attachMenuRef} className="relative flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
-                    title="Adjuntar archivo o imagen"
+                    title="Adjuntar archivo o carpeta"
+                    aria-expanded={attachMenuOpen}
                     disabled={isChatting}
-                    onClick={() => mediaControls ? document.getElementById('chat-media-files')?.click() : setAttachMenuOpen(prev => !prev)}
+                    onClick={() => setAttachMenuOpen(prev => !prev)}
                     className="flex h-5 w-5 items-center justify-center rounded text-slate-500 transition-all hover:bg-white/70 hover:text-indigo-600 disabled:opacity-30"
                   >
                     {isLoadingAttachment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
                   </button>
-                  {mediaControls && (
-                    <button
-                      type="button"
-                      title="Adjuntar una carpeta (código, documentos, datos) para que el asistente la lea; también puedes arrastrarla al chat"
-                      aria-label="Adjuntar carpeta de proyecto"
-                      disabled={isChatting}
-                      onClick={() => document.getElementById('chat-project-folder')?.click()}
-                      className="flex h-5 w-5 items-center justify-center rounded text-slate-500 transition-all hover:bg-white/70 hover:text-indigo-600 disabled:opacity-30"
-                    >
-                      <FolderGit2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
                   {attachMenuOpen && (
                     <div
                       className="absolute bottom-full left-0 mb-1 w-44 bg-white border border-neutral-200 rounded-xl shadow-lg overflow-hidden z-50"
                       onMouseLeave={() => setAttachMenuOpen(false)}
                     >
-                      <button
-                        type="button"
-                        disabled={isLoadingAttachment}
-                        onClick={() => {
-                          setAttachMenuOpen(false);
-                          chatPdfRef.current?.click();
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
-                      >
-                        <Paperclip className="w-4 h-4 shrink-0" />
-                        Archivo / PDF
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAttachMenuOpen(false);
-                          chatImageRef.current?.click();
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
-                      >
-                        <ImagePlus className="w-4 h-4 shrink-0" />
-                        Imagen
-                      </button>
+                      {mediaControls ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              document.getElementById('chat-media-files')?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <Paperclip className="w-4 h-4 shrink-0" />
+                            Subir archivo
+                          </button>
+                          <button
+                            type="button"
+                            title="Código, documentos o datos para que el asistente los lea; también puedes arrastrar la carpeta al chat"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              document.getElementById('chat-project-folder')?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <FolderGit2 className="w-4 h-4 shrink-0" />
+                            Subir carpeta
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isLoadingAttachment}
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              chatPdfRef.current?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <Paperclip className="w-4 h-4 shrink-0" />
+                            Archivo / PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachMenuOpen(false);
+                              chatImageRef.current?.click();
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-neutral-700 hover:bg-blue-50 hover:text-blue-700 transition-all disabled:opacity-40"
+                          >
+                            <ImagePlus className="w-4 h-4 shrink-0" />
+                            Imagen
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

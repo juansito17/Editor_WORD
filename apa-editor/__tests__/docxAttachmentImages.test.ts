@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,9 @@ async function docxWithImages(): Promise<Buffer> {
 }
 
 let dir = '';
+// saveMedia loads the DOCX readers on first use; loading them here keeps that cold start
+// (slow while the whole suite runs in parallel) out of the 15 s test timeout.
+beforeAll(() => Promise.all([import('@/lib/media/docxMarkdown'), import('mammoth')]));
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'editor-docx-images-')); vi.stubEnv('APA_EDITOR_STATE_DIR', dir); });
 afterEach(async () => { vi.unstubAllEnvs(); await fs.rm(dir, { recursive: true, force: true }); });
 
@@ -62,5 +65,21 @@ describe('images inside a DOCX chat attachment', () => {
         expect(resolved[1].metadata.src).toBe(`data:image/png;base64,${PNG.toString('base64')}`);
         // A document that is not part of the conversation never resolves.
         expect((await resolveDocImageTokens(blocks, []))[1].metadata.src).toBe(token);
+    });
+});
+
+describe('images attached directly to the chat', () => {
+    it('gives the model a token and places the original image in the document', async () => {
+        const image = await saveMedia(PNG, 'boceto.png', 'image/png');
+        const [message] = await prepareMediaMessages([{ role: 'user', content: 'Agrega el boceto', attachments: [{ ...image, data: undefined }] }], 'gemini-api', 'gemini-2.5-flash');
+        const token = `__CHAT_IMAGE_${image.id.slice(0, 8)}__`;
+        expect(message.content).toContain(token);
+        expect(message.attachments).toHaveLength(1);
+
+        const blocks = [{ type: 'Figure', metadata: { src: token, presentation: { caption: 'Boceto' } } }];
+        const [figure] = await resolveDocImageTokens(blocks, [image.id]);
+        expect(figure.metadata.src).toBe(`data:image/png;base64,${PNG.toString('base64')}`);
+        expect(figure.metadata.presentation).toEqual({ caption: 'Boceto' });
+        expect((await resolveDocImageTokens(blocks, []))[0].metadata.src).toBe(token);
     });
 });

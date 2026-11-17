@@ -44,6 +44,14 @@ export const SRS_TEXT_WIDTH_TWIPS = SRS_PAGE_TWIPS.width - SRS_PAGE_TWIPS.margin
 export const SRS_HEADINGS_NUMBERING_REFERENCE = 'srs-headings';
 export const SRS_BULLETS_NUMBERING_REFERENCE = 'srs-bullets';
 
+/**
+ * TC level of the figure/table list entries. The contents TOC (`\o "1-3"`)
+ * never collects TC fields, and Word lays out each entry with the "toc N"
+ * style of its level: level 1 would inherit the capitals of the chapter
+ * entries, so the lists use a level of their own with a level-1 layout.
+ */
+export const SRS_CAPTION_LIST_TOC_LEVEL = 9;
+
 const NAVY = srsWordColor(SRS_PALETTE.navy);
 const RULE = srsWordColor(SRS_PALETTE.rule);
 const COVER_GRAY = srsWordColor(SRS_PALETTE.coverGray);
@@ -61,12 +69,12 @@ export function buildSrsStyles(profile: DocxFormatProfile): IStylesOptions {
             keepLines: true,
         },
     });
-    const tocStyle = (id: string, name: string, level: number) => ({
+    const tocStyle = (id: string, name: string, level: number, allCaps = level === 1) => ({
         id,
         name,
         basedOn: 'Normal',
         quickFormat: true,
-        run: { font, size: bodyRunSize, allCaps: level === 1 },
+        run: { font, size: bodyRunSize, allCaps },
         paragraph: {
             spacing: { before: level === 1 ? 60 : 0, after: 0, line: 276, lineRule: 'auto' as const },
             indent: { left: (level - 1) * 240 },
@@ -115,6 +123,7 @@ export function buildSrsStyles(profile: DocxFormatProfile): IStylesOptions {
             ...(['TOC1', 'TDC1'] as const).map((id, i) => tocStyle(id, i === 0 ? 'toc 1' : 'TDC1', 1)),
             ...(['TOC2', 'TDC2'] as const).map((id, i) => tocStyle(id, i === 0 ? 'toc 2' : 'TDC2', 2)),
             ...(['TOC3', 'TDC3'] as const).map((id, i) => tocStyle(id, i === 0 ? 'toc 3' : 'TDC3', 3)),
+            ...([`TOC${SRS_CAPTION_LIST_TOC_LEVEL}`, `TDC${SRS_CAPTION_LIST_TOC_LEVEL}`] as const).map((id, i) => tocStyle(id, i === 0 ? `toc ${SRS_CAPTION_LIST_TOC_LEVEL}` : id, 1, false)),
             ...(['TOCHeading', 'TtuloTDC'] as const).map((id, i) => ({
                 id,
                 name: i === 0 ? 'TOC Heading' : 'Ttulo TDC',
@@ -179,6 +188,8 @@ export type SrsHeaderFooterInput = {
     revision?: string;
     pageLabel?: string;
     footerText?: string;
+    /** Text width of the section (a landscape section is wider); the logo and page cells keep their size. */
+    textWidthTwips?: number;
 };
 
 function run(profile: DocxFormatProfile, text: string, options: { bold?: boolean; size?: number } = {}) {
@@ -190,7 +201,8 @@ export function buildSrsHeadersFooters(input: SrsHeaderFooterInput): {
     footers?: { default?: Footer; first?: Footer };
 } {
     const { profile } = input;
-    const columns = [1920, 5450, 1134];
+    const textWidth = input.textWidthTwips ?? SRS_TEXT_WIDTH_TWIPS;
+    const columns = [1920, textWidth - 1920 - 1134, 1134];
     const cellMargins = { top: 68, bottom: 68, left: 0, right: 0 };
 
     const logoChildren: any[] = [];
@@ -212,7 +224,7 @@ export function buildSrsHeadersFooters(input: SrsHeaderFooterInput): {
     ];
 
     const table = new Table({
-        width: { size: SRS_TEXT_WIDTH_TWIPS, type: WidthType.DXA },
+        width: { size: textWidth, type: WidthType.DXA },
         columnWidths: columns,
         layout: TableLayoutType.FIXED,
         borders: {

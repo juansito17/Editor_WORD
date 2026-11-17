@@ -32,6 +32,54 @@ describe('single-loop tool safety', () => {
         expect(mocks.snapshotVersion.mock.calls[0][1][0].text).toBe('Antes');
     });
 
+    it('un modify rechazado no culpa a frases de búsqueda que no existen', () => {
+        const longText = 'Figura 7. Flujo del proceso de admisión, desde la inscripción hasta la matrícula, con cada etapa.';
+        const result = handleSingleLoopEditDocument({
+            callArgs: { ops: [{ op: 'modify', index: 0, block: { type: 'Paragraph', text: 'Figura 7.' } }] },
+            blocks: [{ type: 'Paragraph', text: `${longText} ${longText}` }],
+            sessionId: undefined,
+            snapshotMessage: 'editar',
+            warn: () => {},
+            info: () => {},
+        });
+
+        expect(result.modified).toBe(false);
+        expect(result.message).toContain('riesgo de pérdida de contenido');
+        expect(result.message).toContain('reenvia el bloque con TODO su texto');
+        expect(result.message).not.toContain('la frase no coincide');
+    });
+
+    it('un modify sin campo text conserva el texto original en vez de rechazarse', () => {
+        const longText = 'Figura 3. Flujo del proceso de admisión, desde la inscripción hasta la matrícula, con cada etapa.';
+        const result = handleSingleLoopEditDocument({
+            callArgs: { ops: [{ op: 'modify', index: 0, block: { metadata: { direction: 'LR' } } }] },
+            blocks: [{ type: 'Figure', text: `${longText} ${longText}` }],
+            sessionId: undefined,
+            snapshotMessage: 'editar',
+            warn: () => {},
+            info: () => {},
+        });
+
+        expect(result.modified).toBe(true);
+        expect(result.blocks[0].text).toBe(`${longText} ${longText}`);
+        expect(result.blocks[0].metadata.direction).toBe('LR');
+    });
+
+    it('una op por texto fallida sigue pidiendo copiar el texto exacto', () => {
+        const result = handleSingleLoopEditDocument({
+            callArgs: { ops: [{ op: 'patch_text', search: 'texto inventado', replace: 'nuevo' }] },
+            blocks: [{ type: 'Paragraph', text: 'Texto real del documento.' }],
+            sessionId: undefined,
+            snapshotMessage: 'editar',
+            warn: () => {},
+            info: () => {},
+        });
+
+        expect(result.modified).toBe(false);
+        expect(result.message).toContain('la frase no coincide');
+        expect(result.message).not.toContain('ops modify por indice');
+    });
+
     it('ejecuta parenthetical explícito también con estilo IEEE', () => {
         const result = handleSingleLoopEnforceParentheticalCitations({
             citationStyle: 'ieee',

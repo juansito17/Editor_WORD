@@ -35,7 +35,7 @@ export function viewDocumentImagesDeclaration(blocks: any[]): ToolDeclaration {
     return {
         name: VIEW_DOCUMENT_IMAGES_TOOL,
         description: 'Muestra el contenido visual de imágenes que ya están en el documento (bloques Figure o HeaderImage). En el contexto esas imágenes aparecen solo como __EXISTING_IMG_N__ con su leyenda; usa esta herramienta cuando el usuario pregunte qué muestra una imagen, figura, gráfica o logo, o cuando revises que la leyenda, la nota o el texto que la comenta correspondan a su contenido. '
-            + `Máximo ${MAX_IMAGES_PER_CALL} imágenes por llamada. Las imágenes llegan en el siguiente mensaje. Imágenes disponibles: ${listing || 'ninguna'}.`,
+            + `Máximo ${MAX_IMAGES_PER_CALL} imágenes por llamada. Las imágenes llegan en el siguiente mensaje. Imágenes disponibles al empezar: ${listing || 'ninguna'}. Las figuras que generes con chart-request en esta tarea también se pueden ver por su índice de bloque, que informa edit_document.`,
         parameters: {
             type: 'object',
             properties: {

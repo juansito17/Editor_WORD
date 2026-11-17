@@ -71,14 +71,25 @@ describe('verificación de referencias en internet', () => {
     });
 
     it('si CrossRef no responde, decide doi.org; sin respuesta de ninguno queda sin verificar', async () => {
-        const saturated = vi.fn(async () => { throw new Error('CrossRef 429 para DOI 10.1234/slr.2021'); });
-        const text = `${APA} https://doi.org/10.1234/slr.2021`;
-        expect((await verifyReference(0, text, deps({ resolveDoi: saturated, isDoiRegistered: async () => true }))).status).toBe('verified');
-        expect(saturated).toHaveBeenCalledTimes(2); // un reintento ante el límite de peticiones
-        expect((await verifyReference(0, text, deps({ resolveDoi: saturated, isDoiRegistered: async () => false }))).status).toBe('doi_not_found');
-        const offline = async () => { throw new Error('fetch failed'); };
-        expect((await verifyReference(0, text, deps({ resolveDoi: offline, isDoiRegistered: async () => null }))).status).toBe('unverifiable');
-    }, 10_000);
+        // The retry waits 1.5 s; a fake clock skips it.
+        vi.useFakeTimers({ toFake: ['setTimeout'] });
+        const verify = async (...args: Parameters<typeof verifyReference>) => {
+            const check = verifyReference(...args);
+            await vi.runAllTimersAsync();
+            return check;
+        };
+        try {
+            const saturated = vi.fn(async () => { throw new Error('CrossRef 429 para DOI 10.1234/slr.2021'); });
+            const text = `${APA} https://doi.org/10.1234/slr.2021`;
+            expect((await verify(0, text, deps({ resolveDoi: saturated, isDoiRegistered: async () => true }))).status).toBe('verified');
+            expect(saturated).toHaveBeenCalledTimes(2); // un reintento ante el límite de peticiones
+            expect((await verify(0, text, deps({ resolveDoi: saturated, isDoiRegistered: async () => false }))).status).toBe('doi_not_found');
+            const offline = async () => { throw new Error('fetch failed'); };
+            expect((await verify(0, text, deps({ resolveDoi: offline, isDoiRegistered: async () => null }))).status).toBe('unverifiable');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
     it('los dígitos del propio DOI no se confunden con el código de error', async () => {
         const resolveDoi = vi.fn(async (doi: string) => { throw new Error(`CrossRef 404 para DOI ${doi}`); });

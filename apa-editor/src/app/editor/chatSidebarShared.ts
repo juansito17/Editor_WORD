@@ -81,6 +81,26 @@ export interface ChatMessage {
     originalUserRequest?: string;
     noChangesNeeded?: boolean;
   };
+  /** The answer stopped before finishing (provider error, step limit); `summary` lists what it already did. */
+  resume?: { summary: string; continued?: boolean };
+}
+
+/** Prompt «Continuar» sends; the summary of the unfinished answer travels with it in the history. */
+export const CONTINUE_PROMPT = 'Continúa la tarea anterior desde donde quedó. Revisa el documento actual, no repitas los cambios ya aplicados y completa lo que falta.';
+
+/**
+ * A chat message as the server receives it in `history`. An unfinished answer
+ * carries the list of actions it already did, so the next turn knows them
+ * (the visible answer only says it was interrupted).
+ */
+export function toHistoryEntry(m: ChatMessage) {
+  const content = typeof m.content === 'string' ? m.content : '';
+  return {
+    role: m.role,
+    content: m.resume ? `${content}\n\n[Progreso de esta respuesta interrumpida]\n${m.resume.summary}` : content,
+    attachments: m.attachments,
+    images: m.images,
+  };
 }
 
 export function repairVisibleText(value: string | null | undefined): string {

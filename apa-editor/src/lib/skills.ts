@@ -16,6 +16,8 @@ export interface SkillMetadata {
      * Ej: "Usar cuando el usuario pide formato de citas, no cuando pide editar texto"
      */
     plannerHints?: string;
+    /** Skills whose instructions are delivered together with this one when it is activated. */
+    requires?: string[];
 }
 
 export interface Skill {
@@ -59,6 +61,8 @@ export function loadSkills(): Skill[] {
                     const maxLoopsMatch = yamlRaw.match(/maxLoops:\s*(\d+)/);
                     // planner_hints: extrae el valor de la línea (una sola línea, puede tener comillas)
                     const plannerHintsMatch = yamlRaw.match(/planner_hints:\s*["']?([^\n"']+?)["']?\s*(?:\n|$)/);
+                    const requiresMatch = yamlRaw.match(/requires:\s*\[?([^\n\]]*)\]?/);
+                    const requires = requiresMatch?.[1].split(',').map(name => name.trim()).filter(Boolean);
 
                     if (nameMatch && descMatch) {
                         const skill: Skill = {
@@ -69,6 +73,7 @@ export function loadSkills(): Skill[] {
                                 description: descMatch[1].trim(),
                                 maxLoops: maxLoopsMatch ? parseInt(maxLoopsMatch[1], 10) : undefined,
                                 plannerHints: plannerHintsMatch ? plannerHintsMatch[1].trim().replace(/\s+/g, ' ') : undefined,
+                                requires: requires?.length ? requires : undefined,
                             },
                             body,
                             path: fullPath

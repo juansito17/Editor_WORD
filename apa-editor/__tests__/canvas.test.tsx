@@ -154,6 +154,8 @@ describe('canvas workspace', () => {
   it('expone controles de canvas con estados y contadores', () => {
     const html = renderToStaticMarkup(
       <CanvasToolbar
+        pageCount={4}
+        wordCount={1250}
         blockCount={12}
         commentCount={3}
         pendingCommentCount={2}
@@ -172,8 +174,12 @@ describe('canvas workspace', () => {
       />,
     );
 
+    expect(html).toContain('4 páginas');
+    expect(html).toContain(`${(1250).toLocaleString('es')} palabras`);
     expect(html).toContain('12 bloques');
     expect(html).toContain('3 comentarios');
+    expect(html).not.toContain('tablas');
+    expect(html).not.toContain('figuras');
     expect(html).toContain('Exportar a Word');
     expect(html).toContain('disabled=""');
   });
@@ -203,6 +209,8 @@ describe('canvas workspace', () => {
 
     expect(html).toContain('Vista estructural IEEE');
     expect(html).toContain('2 alertas IEEE');
+    expect(html).not.toContain('comentarios');
+    expect(html).not.toContain('pendientes');
   });
 
   it('propaga el estilo activo al estado vacio y metadatos del canvas', () => {

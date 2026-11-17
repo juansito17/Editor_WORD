@@ -11,6 +11,7 @@ import { formatToolDraftDetail, formatWebSearchAction, resultLooksLikeToolError,
 import { parseToolDraftChunk, TOOL_DRAFT_CHUNK_PREFIX, type ToolDraft } from '@/lib/llm/toolDrafts';
 import { promotePlainTextToolCalls } from '@/lib/chat-edit/plainTextToolCallCompat';
 import { createResearchLedger } from '@/lib/chat-edit/researchLedger';
+import { compactAgentMessages, contextCharBudget } from '@/lib/chat-edit/contextCompaction';
 
 /**
  * Agentic loop: the model alternates between calling tools and answering.
@@ -49,6 +50,8 @@ export interface AgentLoopParams {
     mode?: 'native' | 'text';
     citationStyle?: CitationStyle;
     maxTurns?: number;
+    /** The model's context window when known; long tasks cut old tool results to stay inside it. */
+    contextWindowTokens?: number;
 }
 
 export interface AgentLoopResult {
@@ -64,7 +67,7 @@ export interface AgentLoopResult {
     interruption?: string;
 }
 
-const EDIT_TOOL_NAMES = new Set(['edit_document', 'correct_in_text_citations', 'correct_references', 'fix_merged_words', 'enforce_parenthetical_citations', 'insert_srs_template', 'add_srs_requirement']);
+export const EDIT_TOOL_NAMES: ReadonlySet<string> = new Set(['edit_document', 'correct_in_text_citations', 'correct_references', 'fix_merged_words', 'enforce_parenthetical_citations', 'insert_srs_template', 'add_srs_requirement', 'set_page_orientation']);
 
 function normalizeNativeToolCallPayload(payload: unknown): ToolCall | null {
     if (!payload || typeof payload !== 'object') return null;
@@ -155,8 +158,54 @@ export function createTurnTextStreamer(send: (data: object) => Promise<void>, en
             }
             decided = true;
         },
+        /** Nothing more of this turn reaches the answer area. */
+        stop() {
+            decided = true;
+            streaming = false;
+        },
         get streamedAny() { return streamedAny; },
     };
+}
+
+/**
+ * Prose a turn writes before its tool calls is a note for the timeline, not
+ * the answer. It moves there as soon as the first call starts being written,
+ * so the answer area never shows it as final while the call is still drafted;
+ * the end of the turn updates the same entry with the complete text.
+ */
+export function createTurnNote(params: {
+    send: (data: object) => Promise<void>;
+    allocateStep: () => number;
+    streamer: ReturnType<typeof createTurnTextStreamer>;
+}) {
+    let stepIndex: number | undefined;
+    let sentDetail = '';
+    let reset = false;
+    let moved = false;
+    return {
+        get moved() { return moved; },
+        async moveToTimeline(text: string) {
+            moved = true;
+            params.streamer.stop();
+            const note = text.trim();
+            if (note && note !== sentDetail) {
+                stepIndex ??= params.allocateStep();
+                sentDetail = note;
+                await params.send({ reasoning_step: { phase: 'message', stepIndex, label: '', detail: note, status: 'completed', outcome: 'ok' } });
+            }
+            if (params.streamer.streamedAny && !reset) {
+                reset = true;
+                await params.send({ delta_reset: true });
+            }
+        },
+    };
+}
+
+/** Why a tool failed, short enough for its timeline row: the first line of its error. */
+export function toolErrorReason(result: string): string {
+    const reason = result.trim().split('\n', 1)[0].replace(/^error(?: de seguridad)?\s*:?\s*/i, '').trim();
+    if (!reason) return 'Error';
+    return `Error: ${reason.length > 200 ? `${reason.slice(0, 199).trimEnd()}…` : reason}`;
 }
 
 /**
@@ -188,7 +237,7 @@ export function createToolRunner(params: {
                 phase: 'execute',
                 stepIndex,
                 label,
-                detail: [detail, failed ? 'Error' : '', formatDuration(elapsed)].filter(Boolean).join(' · '),
+                detail: [detail, failed ? toolErrorReason(result) : '', formatDuration(elapsed)].filter(Boolean).join(' · '),
                 toolName: call.name,
                 status: 'completed',
                 outcome: failed ? 'failed' : editResultIsPartial(call.name, result) ? 'partial' : 'ok',
@@ -269,6 +318,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         mode = 'native',
     } = params;
     const maxTurns = Math.max(1, params.maxTurns ?? AGENT_MAX_TURNS);
+    const contextBudget = contextCharBudget(params.contextWindowTokens);
     const isTextMode = mode === 'text';
 
     // Progress events are best-effort: a closed stream must not stop the work.
@@ -415,6 +465,8 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         // Allow a couple of closing attempts past the cap, then stop for good.
         if (turns >= maxTurns + 2) break;
         turns++;
+        const compactedChars = compactAgentMessages(messages, contextBudget);
+        if (compactedChars) info(`[agent] turno ${turns}: ${compactedChars} caracteres de resultados antiguos recortados`);
 
         const streamOptions: LLMStreamOptions = {
             ...llmOptions,
@@ -436,6 +488,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
         let thought = '';
         let thinkingOpen = false;
         const streamer = createTurnTextStreamer(send, !isTextMode);
+        const note = createTurnNote({ send, allocateStep, streamer });
         const startedAt = Date.now();
 
         for await (const chunk of llmProvider.stream(effectiveSystem, messages, streamOptions)) {
@@ -445,7 +498,10 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
                 else warn(`[agent] tool call malformado: ${chunk.slice(0, 200)}`);
             } else if (chunk.startsWith(TOOL_DRAFT_CHUNK_PREFIX)) {
                 const draft = parseToolDraftChunk(chunk);
-                if (draft) await draftSteps.update(draft);
+                if (draft) {
+                    if (!note.moved) await note.moveToTimeline(stripAllToolMarkers(text));
+                    await draftSteps.update(draft);
+                }
             } else if (chunk.startsWith('\x00THOUGHT\x00')) {
                 const piece = chunk.slice('\x00THOUGHT\x00'.length);
                 thought += piece;
@@ -519,10 +575,7 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
 
         // Prose written before the tool calls is an intermediate note: it is
         // kept in the timeline and removed from the answer area.
-        if (visibleText) {
-            await send({ reasoning_step: { phase: 'message', stepIndex: allocateStep(), label: '', detail: visibleText, status: 'completed', outcome: 'ok' } });
-        }
-        if (streamer.streamedAny) await send({ delta_reset: true });
+        await note.moveToTimeline(visibleText);
 
         allToolCalls.push(...toolCalls);
         emptyAnswerRetries = 0;
@@ -552,10 +605,11 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
             });
         } else {
             // Reasoning content goes back so thinking-mode providers (DeepSeek)
-            // accept the next request.
+            // accept the next request. The note goes back too: a model that
+            // does not see what it already announced announces it again.
             messages.push({
                 role: 'assistant',
-                content: '',
+                content: visibleText,
                 parts: [
                     ...(thought ? [{ reasoningContent: thought }] : []),
                     ...reasoningItems.map(item => ({ responsesItem: item })),

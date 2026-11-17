@@ -6,9 +6,15 @@ export function buildResponsesInput(system: string, messages: LLMMessage[]): unk
     const pending: Array<{ id: string; name: string }> = [];
     messages.forEach((message, index) => {
         const parts = (message.parts ?? []) as Array<{ responsesItem?: unknown; functionCall?: { id?: string; name: string; args?: unknown }; functionResponse?: { id?: string; name: string; response?: { result?: unknown } } }>;
+        // The note an assistant wrote before its calls goes between its reasoning and the calls.
+        let noteText = message.role === 'assistant' && parts.some(part => part.functionCall) ? message.content : '';
         for (const part of parts) {
             // An opaque Responses item (encrypted reasoning) goes back exactly as received.
             if (part.responsesItem) items.push(part.responsesItem);
+            if (part.functionCall && noteText) {
+                items.push({ role: 'assistant', content: [{ type: 'output_text', text: noteText }] });
+                noteText = '';
+            }
             if (part.functionCall) {
                 const call = part.functionCall;
                 const id = call.id || `call_${index}_${pending.length}`;

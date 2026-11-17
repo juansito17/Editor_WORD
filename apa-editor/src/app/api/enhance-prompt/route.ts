@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { AiProviderId } from '@/lib/llm';
-import { normalizeSpacing } from '@/lib/normalizeSpacing';
+import { normalizeSpacingForProvider } from '@/lib/normalizeSpacing';
 import { isSrsFormat, normalizeDocumentFormat } from '@/lib/documentFormat';
 import { apiRoute } from '@/lib/auth/apiRoute';
 
@@ -86,7 +86,7 @@ Reglas para la mejora:
 
         const result = await llm.complete(systemPrompt, [{ role: 'user', content: userPrompt }]);
 
-        return NextResponse.json({ enhancedPrompt: normalizeSpacing(result.trim()) });
+        return NextResponse.json({ enhancedPrompt: normalizeSpacingForProvider(result.trim(), provider) });
     } catch (error: any) {
         console.error('Error enhancing prompt:', error);
         return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });

@@ -1,5 +1,5 @@
 import type JSZip from 'jszip';
-import { parseLengthInches } from './pageLayout';
+import { parseLengthInches, setBlocksOrientation, type PageOrientation } from './pageLayout';
 
 /**
  * Page setup of a .docx, read back into the vocabulary the editor exports
@@ -92,6 +92,10 @@ export async function readDocxPageSetup(zip: JSZip): Promise<ImportedPageSetup |
     const layout: NonNullable<ImportedPageSetup['layout']> = {};
 
     const pageSize = section.match(/<w:pgSz [^>]*\/>/)?.[0];
+    // A file mixing orientations keeps the page of its first section; the turned stretches are
+    // marked on their blocks (readDocxSectionOrientations).
+    const orientations = sectionOrientations(documentXml);
+    const mixed = new Set(orientations).size > 1;
     if (pageSize) {
         const width = lengthInInches(attribute(pageSize, 'w:w'));
         const height = lengthInInches(attribute(pageSize, 'w:h'));
@@ -103,7 +107,8 @@ export async function readDocxPageSetup(zip: JSZip): Promise<ImportedPageSetup |
             if (preset?.name !== 'letter') {
                 layout.pageSize = preset ? preset.name : { widthIn: round4(portrait.widthIn), heightIn: round4(portrait.heightIn) };
             }
-            if (width > height || attribute(pageSize, 'w:orient') === 'landscape') layout.orientation = 'landscape';
+            const landscape = mixed ? orientations[0] === 'landscape' : width > height || attribute(pageSize, 'w:orient') === 'landscape';
+            if (landscape) layout.orientation = 'landscape';
         }
     }
 
@@ -133,6 +138,92 @@ export async function readDocxPageSetup(zip: JSZip): Promise<ImportedPageSetup |
         ...(footerText ? { footer: { text: footerText } } : {}),
     };
     return Object.keys(setup).length > 0 ? setup : undefined;
+}
+
+function sectionOrientation(sectPr: string): PageOrientation {
+    const pageSize = sectPr.match(/<w:pgSz [^>]*\/>/)?.[0];
+    if (!pageSize) return 'portrait';
+    const width = lengthInInches(attribute(pageSize, 'w:w'));
+    const height = lengthInInches(attribute(pageSize, 'w:h'));
+    const declared = attribute(pageSize, 'w:orient');
+    if (declared === 'landscape' || declared === 'portrait') return declared;
+    return width !== undefined && height !== undefined && width > height ? 'landscape' : 'portrait';
+}
+
+const SECTION_PROPERTIES = /<w:sectPr[\s>][\s\S]*?<\/w:sectPr>/g;
+
+function sectionOrientations(documentXml: string): PageOrientation[] {
+    return [...documentXml.matchAll(SECTION_PROPERTIES)].map(match => sectionOrientation(match[0]));
+}
+
+/** Letters and digits only: what survives both the Word runs and the editor's markdown and pipe tables. */
+function comparableText(value: string): string {
+    return value.normalize('NFD').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+export type DocxSection = { orientation: PageOrientation; text: string };
+
+/** Sections of the file in order, with their orientation and their comparable text. */
+export async function readDocxSectionOrientations(zip: JSZip): Promise<DocxSection[]> {
+    const documentFile = zip.file('word/document.xml');
+    if (!documentFile) return [];
+    const documentXml = await documentFile.async('string');
+    if (typeof documentXml !== 'string') return [];
+    const sections: DocxSection[] = [];
+    let cursor = 0;
+    for (const match of documentXml.matchAll(SECTION_PROPERTIES)) {
+        const chunk = documentXml.slice(cursor, match.index);
+        cursor = (match.index ?? 0) + match[0].length;
+        const text = [...chunk.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map(token => token[1]).join('');
+        sections.push({ orientation: sectionOrientation(match[0]), text: comparableText(text) });
+    }
+    return sections;
+}
+
+const MIN_MATCH_CHARS = 4;
+const MATCH_PREFIX_CHARS = 40;
+
+/**
+ * Marks the blocks that come from a section turned against the first one
+ * (metadata.presentation.orientation), finding each block's text in the sections in order.
+ * A block whose text is not found (an image, a cover) stays with the block before it.
+ */
+export function applySectionOrientationsToBlocks<T extends { text?: unknown; metadata?: Record<string, unknown> }>(
+    blocks: T[],
+    sections: DocxSection[],
+): T[] {
+    if (sections.length < 2 || new Set(sections.map(section => section.orientation)).size < 2) return blocks;
+    const documentOrientation = sections[0].orientation;
+    const starts: number[] = [];
+    let full = '';
+    for (const section of sections) {
+        starts.push(full.length);
+        full += section.text;
+    }
+    const sectionAt = (offset: number) => {
+        let index = 0;
+        while (index + 1 < starts.length && starts[index + 1] <= offset) index += 1;
+        return index;
+    };
+
+    let result = blocks;
+    let cursor = 0;
+    let current = 0;
+    blocks.forEach((block, index) => {
+        const key = comparableText(typeof block.text === 'string' ? block.text : '').slice(0, MATCH_PREFIX_CHARS);
+        if (key.length >= MIN_MATCH_CHARS) {
+            const found = full.indexOf(key, cursor);
+            if (found >= 0) {
+                current = sectionAt(found);
+                cursor = found + key.length;
+            }
+        }
+        const orientation = sections[current].orientation;
+        if (orientation !== documentOrientation) {
+            result = setBlocksOrientation(result, index, index, orientation, documentOrientation);
+        }
+    });
+    return result;
 }
 
 /**

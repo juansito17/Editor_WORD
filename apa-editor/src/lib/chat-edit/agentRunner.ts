@@ -4,8 +4,11 @@ import type { CitationStyle } from '@/lib/citationStyle';
 import type { DocumentFormat } from '@/lib/documentFormat';
 import { info } from '@/lib/logger';
 import { ensureBlockIds } from '@/lib/blockIds';
-import { runAgentLoop, type AgentLoopResult } from './agentLoop';
+import { EDIT_TOOL_NAMES, runAgentLoop, type AgentLoopResult } from './agentLoop';
+import { buildResumeSummary, type ExecutedToolCall } from './resumeSummary';
+import { resultLooksLikeToolError } from './toolStepPresentation';
 import { isStreamAbortError } from './routeHttpUtils';
+import { selectedAccess } from '@/lib/media/selectedAccess';
 import { runClaudeAgentLoop } from './claudeAgentLoop';
 import { sendAgentFinalResponse } from './agentResponse';
 import { createAgentSessionOutputs, type PendingComment } from './agentSessionTools';
@@ -122,9 +125,17 @@ export async function runChatAgent(params: {
     });
 
     const toolCalls: AgentLoopResult['toolCalls'] = [];
-    const trackedExecuteTool = (call: AgentLoopResult['toolCalls'][number]) => {
+    const executedCalls: ExecutedToolCall[] = [];
+    const trackedExecuteTool = async (call: AgentLoopResult['toolCalls'][number]) => {
         toolCalls.push(call);
-        return executeTool(call);
+        try {
+            const output = await executeTool(call);
+            executedCalls.push({ call, failed: resultLooksLikeToolError(output) });
+            return output;
+        } catch (error) {
+            executedCalls.push({ call, failed: true });
+            throw error;
+        }
     };
     let result: AgentLoopResult;
     try {
@@ -166,6 +177,7 @@ export async function runChatAgent(params: {
                 takeToolImages,
                 mode: runtime.loopMode,
                 citationStyle: params.citationStyle,
+                contextWindowTokens: selectedAccess(params.provider, params.providerGenerationConfig).capabilities.contextWindowTokens,
             });
     } catch (error) {
         // A provider error after tools changed the document must not discard
@@ -195,6 +207,8 @@ export async function runChatAgent(params: {
         snapshotMessage,
         sessionOutputs,
         furSummary,
+        // An unfinished turn tells the next one what it already did, so «Continuar» neither repeats nor skips work.
+        resumeSummary: result.exitReason !== 'completed' && !params.planOnly ? buildResumeSummary(executedCalls, EDIT_TOOL_NAMES) : undefined,
         // Images placed from a DOCX attachment or a code project travel as tokens until the document is returned.
         resolveImages: async next => resolveProjectImageTokens(await resolveDocImageTokens(next, attachmentIds), attachmentIds),
         send: params.send,

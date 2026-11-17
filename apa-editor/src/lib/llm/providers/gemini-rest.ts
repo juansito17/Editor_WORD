@@ -77,8 +77,10 @@ export function buildGeminiContents(
                     }
                 }
                 // Also include text content if present alongside parts
+                // A model turn's note precedes its calls, as the model wrote it.
                 const text = normalizeGeminiText(message.content);
-                if (text) parts.push({ text });
+                if (text && message.role === 'assistant') parts.unshift({ text });
+                else if (text) parts.push({ text });
 
                 return {
                     role: message.role === 'assistant' ? 'model' : 'user',

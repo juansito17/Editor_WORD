@@ -5,7 +5,7 @@
  *   - ask_clarification
  *   - get_document_stats
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Mocks necesarios para importar route.ts ───────────────────────────────────
 
@@ -56,6 +56,10 @@ vi.mock('@/lib/documentVersionStore', () => ({
 // ── Helper ────────────────────────────────────────────────────────────────────
 
 const noopSend = async () => {};
+
+// Tests import these after vi.resetModules(); loading them once here keeps the first cold
+// transform (slow while the suite runs in parallel) out of the test timeout.
+beforeAll(() => Promise.all([import('@/lib/chat-edit/toolExecutor'), import('@/lib/referenceTools'), import('@/lib/document-ops/applyOps'), import('@/lib/documentVersionStore'), import('../src/lib/searchService')]));
 
 describe('applyOps - text patches', () => {
     beforeEach(() => {

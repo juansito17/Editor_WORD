@@ -30,6 +30,7 @@ import {
 import {
   getPaginationOptions,
   paginateBlocksWithHeights,
+  sliceTocEntries,
   parsePipeTableRows,
   renderTitlePageValue,
 } from './pageHelpers';
@@ -40,6 +41,8 @@ interface RenderDocumentBlockArgs {
   index: number;
   allBlocks: any[];
   blockHeights: number[];
+  /** Measured height of each Figure's image, so page numbers follow the figures pagination shrinks to fit. */
+  figureImageHeights?: number[];
   tableNum?: number;
   figureNum?: number;
   diffPrevText?: string;
@@ -336,6 +339,7 @@ export function renderDocumentBlock({
   index,
   allBlocks,
   blockHeights,
+  figureImageHeights,
   tableNum,
   figureNum,
   diffPrevText,
@@ -352,7 +356,7 @@ export function renderDocumentBlock({
   const pageGeometry = isSrs
     ? formatProfile.page
     : applyPageLayoutOverride(formatProfile.page, resolvePageLayoutOverride(presentationContext.layout, presentationContext.word));
-  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry: pageGeometry };
+  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry: pageGeometry, figureImageHeights };
   const declaredFontFamily = presentationContext.typography.fontFamily ?? presentationContext.word.fontFamily;
   const fontFamily = typeof declaredFontFamily === 'string' && declaredFontFamily.trim().length > 0
     ? declaredFontFamily
@@ -681,9 +685,10 @@ export function renderDocumentBlock({
           ? `${inlineHeading.heading}${inlineHeading.separator}${inlineHeading.text}`
           : String(entry?.text ?? '');
       };
-      const tocEntries = allBlocks
+      // A table of contents longer than a page is split: each part shows its own entries, the title only the first.
+      const tocEntries = sliceTocEntries(block, allBlocks
         .map((entry, entryIdx) => ({ block: entry, idx: entryIdx, text: getTocEntryText(entry) }))
-        .filter(({ block: entry, text: entryText }) => headingTypes.includes(entry?.type) && entryText.trim());
+        .filter(({ block: entry, text: entryText }) => headingTypes.includes(entry?.type) && entryText.trim()));
 
       const pages = paginateBlocksWithHeights(allBlocks, blockHeights, paginationOptions);
       const blockToPage: Record<number, number> = {};
@@ -704,7 +709,7 @@ export function renderDocumentBlock({
 
       return (
         <div key={index} style={{ width: '100%' }}>
-          {tocLabel ? <p
+          {tocLabel && !block._isContinuation ? <p
             style={{
               ...base,
               fontWeight: 'bold',
@@ -1251,7 +1256,13 @@ export function renderDocumentBlock({
       const figureLimits = resolveDocxFormatProfile(formatProfile.id, citationStyle, presentationContext).figure;
       const figureMaxWidthPx = Math.min(pageGeometry.contentWidthPx, figureLimits.maxWidthPx);
       const figureLayout = resolveFigureLayout(metadata, figureMaxWidthPx / PX_PER_PT);
-      const figureSize = resolveFigureSizePx(intrinsicSize, figureLayout, figureMaxWidthPx, figureLimits.maxHeightPx);
+      const fullFigureSize = resolveFigureSizePx(intrinsicSize, figureLayout, figureMaxWidthPx, figureLimits.maxHeightPx);
+      // Pagination shrinks a figure slightly taller than the space left on its page (_fitScale).
+      const fitScale = typeof block._fitScale === 'number' && block._fitScale > 0 && block._fitScale < 1 ? block._fitScale : 1;
+      const figureSize = {
+        width: Math.max(1, Math.floor(fullFigureSize.width * fitScale)),
+        height: Math.max(1, Math.floor(fullFigureSize.height * fitScale)),
+      };
       // The canvas shows a floating image at its horizontal position; text wrapping and the
       // vertical position only exist in Word, where the image is anchored to the page.
       const figureFloat = figureLayout.float;
@@ -1285,6 +1296,7 @@ export function renderDocumentBlock({
               width={intrinsicSize?.width ?? figureSize.width}
               height={intrinsicSize?.height ?? figureSize.height}
               unoptimized
+              data-figure-image=""
               style={{
                 width: `${figureSize.width}px`,
                 maxWidth: '100%',

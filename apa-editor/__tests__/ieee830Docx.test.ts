@@ -180,7 +180,23 @@ describe('IEEE 830 Word export', () => {
     expect(document).not.toContain('Tabla 3');
     expect(textOf(paragraphOf(document, 'Resultados'))).toContain('Tabla 1 Resultados');
     expect(textOf(paragraphOf(document, 'Otros'))).toContain('Tabla 2 Otros');
-    expect(document).toContain('TC "Tabla 1. Resultados" \\f T');
+    expect(document).toContain('TC "Tabla 1. Resultados" \\f T \\l 9');
+  });
+
+  it('lists figures through visible TC fields at a level without the chapter capitals', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+    const blocks = [
+      { type: 'TableOfFigures', metadata: { presentation: { tableOfFigures: { title: 'Tabla de figuras' } } } },
+      { type: 'Figure', metadata: { src: png, presentation: { caption: { label: 'Figura', number: 'auto', title: 'Flujo', position: 'below' } } } },
+    ];
+    const { document, styles } = await exportSrs(blocks);
+    expect(document).toContain('TOC \\f F \\h \\z');
+    expect(document).toContain('TC "Figura 1 Flujo" \\f F \\l 9');
+    // Word leaves hidden TC fields out of the list ("no se encontraron entradas").
+    expect(document).not.toContain('<w:vanish/>');
+    const toc9 = styles.match(/<w:style [^>]*w:styleId="TOC9"[\s\S]*?<\/w:style>/)![0];
+    expect(toc9).toContain('<w:caps w:val="false"/>');
+    expect(toc9).toContain('<w:ind w:left="0"/>');
   });
 
   it('renders bullet lists, body paragraphs indented by section depth and comments on them', async () => {

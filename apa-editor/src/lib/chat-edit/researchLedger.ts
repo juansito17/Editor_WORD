@@ -15,8 +15,12 @@ import { segmentWords, UNSPACED_SCRIPT_RE } from '@/lib/textSegmentation';
 export const EXHAUSTED_TOPIC_SEARCHES = 3;
 /** Research actions without an edit before the memo asks to apply findings. */
 export const RESEARCH_WITHOUT_EDIT_NUDGE = 8;
+/** Opening of every memo; a newer memo makes the older ones redundant. */
+export const RESEARCH_MEMO_HEADER = '[Sistema] MEMORIA DE INVESTIGACIÓN';
 const MEMO_MAX_QUERIES = 12;
 const MEMO_MAX_SOURCES = 10;
+const MEMO_MAX_PROJECT_FILES = 40;
+const MEMO_MAX_PROJECT_SEARCHES = 12;
 
 type Topic = { label: string; queries: string[]; tokens: Set<string>; identifiers: Set<string> };
 type Source = { url: string; parts: Set<number>; totalParts?: number };
@@ -62,6 +66,9 @@ export function createResearchLedger() {
     const topics: Topic[] = [];
     const sources = new Map<string, Source>();
     const unreadable = new Set<string>();
+    // Files of an attached project already read, with the line ranges seen.
+    const projectFiles = new Map<string, { ranges: string[]; total?: number }>();
+    const projectSearches: string[] = [];
     let researchActions = 0;
     let researchSinceEdit = 0;
     let changedSinceMemo = false;
@@ -116,6 +123,25 @@ export function createResearchLedger() {
                 const total = result.match(/\(parte \d+ de (\d+)/);
                 recordRead(args.url, Math.max(1, Number(args.part) || 1), total ? Number(total[1]) : undefined);
             }
+            // Reading a project is the work itself, so it does not count toward the edit nudge.
+            if (name === 'project_read_file' && !failed && typeof args.path === 'string') {
+                const shown = result.match(/l[ií]neas (\d+)-(\d+) de (\d+)/);
+                const path = result.split('\n', 1)[0].replace(/ \(texto extraído del [^)]+\)$/, '').trim() || args.path;
+                const file = projectFiles.get(path) ?? { ranges: [] };
+                if (shown) {
+                    const range = `${shown[1]}-${shown[2]}`;
+                    if (!file.ranges.includes(range)) file.ranges.push(range);
+                    file.total = Number(shown[3]);
+                }
+                projectFiles.delete(path);
+                projectFiles.set(path, file);
+                changedSinceMemo = true;
+            }
+            if (name === 'project_search' && !failed && typeof args.query === 'string' && args.query.trim()) {
+                const label = `${args.query.trim()}${typeof args.pattern === 'string' && args.pattern ? ` en ${args.pattern}` : ''}`;
+                if (!projectSearches.includes(label)) projectSearches.push(label);
+                changedSinceMemo = true;
+            }
             if (name === 'edit_document' && !failed) {
                 researchSinceEdit = 0;
                 changedSinceMemo = true;
@@ -135,14 +161,14 @@ export function createResearchLedger() {
             if (!changedSinceMemo) return '';
             changedSinceMemo = false;
             const searchCount = topics.reduce((sum, topic) => sum + topic.queries.length, 0);
-            if (researchActions < 3) return '';
+            if (researchActions + projectFiles.size + projectSearches.length < 3) return '';
 
             const exhausted = topics.filter(topic => topic.queries.length >= EXHAUSTED_TOPIC_SEARCHES);
             const recentTopics = topics.slice(-MEMO_MAX_QUERIES);
             const recentSources = [...sources.values()].slice(-MEMO_MAX_SOURCES);
             const lines = [
-                '[Sistema] MEMORIA DE INVESTIGACIÓN de esta tarea. No repitas lo que ya hiciste.',
-                `Búsquedas hechas (${searchCount}), por tema:`,
+                `${RESEARCH_MEMO_HEADER} de esta tarea. No repitas lo que ya hiciste.`,
+                searchCount ? `Búsquedas hechas (${searchCount}), por tema:` : '',
                 ...recentTopics.map(topic => `- "${topic.label}"${topic.queries.length > 1 ? ` (${topic.queries.length} búsquedas)` : ''}`),
                 topics.length > recentTopics.length ? `- … y ${topics.length - recentTopics.length} temas anteriores` : '',
                 recentSources.length ? 'Fuentes ya leídas:' : '',
@@ -160,6 +186,11 @@ export function createResearchLedger() {
                 researchSinceEdit >= RESEARCH_WITHOUT_EDIT_NUDGE
                     ? `Llevas ${researchSinceEdit} búsquedas o lecturas sin editar. Si la tarea pide cambiar el documento, aplica ya con edit_document lo que tienes y luego continúa con lo que falte.`
                     : '',
+                projectFiles.size ? `Archivos del proyecto ya leídos (${projectFiles.size}); no los releas salvo que necesites otras líneas:` : '',
+                ...[...projectFiles].slice(-MEMO_MAX_PROJECT_FILES).map(([path, file]) =>
+                    `- ${path}${file.ranges.length ? ` (líneas ${file.ranges.join(', ')}${file.total ? ` de ${file.total}` : ''})` : ''}`),
+                projectFiles.size > MEMO_MAX_PROJECT_FILES ? `- … y ${projectFiles.size - MEMO_MAX_PROJECT_FILES} archivos leídos antes` : '',
+                projectSearches.length ? `Búsquedas en el proyecto ya hechas: ${projectSearches.slice(-MEMO_MAX_PROJECT_SEARCHES).map(query => `"${query}"`).join(', ')}.` : '',
                 'Sigue con lo que aún no has investigado.',
             ].filter(Boolean);
             const memo = lines.join('\n');

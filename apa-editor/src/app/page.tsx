@@ -15,7 +15,8 @@ import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react'
 import 'katex/dist/katex.min.css';
 import { FileText, CheckCircle, FolderPlus, Loader2, Upload, MessageSquare, X, Settings, SquarePen, Menu } from 'lucide-react';
 import { type ChatInputAreaHandle } from './editor/ChatInputArea';
-import { CanvasChangeBanner, CanvasHistoryPreviewBanner, CanvasProcessingOverlay, CanvasToolbar } from './editor/CanvasControls';
+import { CanvasChangeBanner, CanvasHistoryPreviewBanner, CanvasProcessingOverlay, CanvasToolbar, CanvasZoomControls } from './editor/CanvasControls';
+import { useCanvasZoom } from './editor/useCanvasZoom';
 import { DocumentPages } from './editor/DocumentPages';
 import { RestoreCheckpointDialog } from './editor/RestoreCheckpointDialog';
 import { SettingsModal } from './editor/SettingsModal';
@@ -36,6 +37,7 @@ import { renderDocumentBlock } from './editor/renderDocumentBlock';
 import { checkpointContext, createSessionBaseline, diffSession, isEmptyDelta, SESSION_COLLECTIONS, type SessionBaseline } from './editor/sessionDelta';
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
+import { countWords } from '@/lib/textSegmentation';
 import { normalizeMemoryCategory } from '@/lib/userMemory';
 import {
   CITATION_STYLE_STORAGE_KEY,
@@ -70,7 +72,7 @@ import {
 import { DEFAULT_CLAUDE_CODE_MODEL, normalizeClaudeCodeModel, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 import { DEFAULT_PROVIDER_ID, isCommercialEdition, isProviderAvailable } from '@/lib/edition';
 import { GuestSignInButton } from './editor/GuestSignInButton';
-import { repairVisibleText, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
+import { CONTINUE_PROMPT, repairVisibleText, toHistoryEntry, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
 import {
   DEFAULT_GEMINI_CLI_FALLBACK_MODELS,
   DEFAULT_GEMINI_REST_FALLBACK_MODELS,
@@ -86,6 +88,7 @@ import {
   diffBlocks,
   recordDocumentChanges,
   resolveDocumentChanges,
+  withFigureFitScales,
   type DocumentChanges,
   type DeepSeekModelId,
   type GeminiRestModelId,
@@ -522,6 +525,8 @@ export default function Home() {
   const [chatWidth, setChatWidth] = useState(384);
   const chatDragRef = useRef<{ startX: number; startWidth: number; lastWidth?: number } | null>(null);
   const chatSidebarRef = useRef<HTMLElement | null>(null);
+  const canvasScrollRef = useRef<HTMLElement | null>(null);
+  const canvasZoom = useCanvasZoom(canvasScrollRef);
   const [chatDropActive, setChatDropActive] = useState(false);
   const [chatThread, setChatthread] = useState<ChatMessage[]>([]);
   // Chat turns run as server jobs, one per session at most; they keep going while another chat is open.
@@ -542,6 +547,13 @@ export default function Home() {
   const [uploadEmbeddedStale, setUploadEmbeddedStale] = useState(false);
   // • Medición real de alturas para paginación fiel •
   const [blockHeights, setBlockHeights] = useState<number[]>([]);
+  const [figureImageHeights, setFigureImageHeights] = useState<number[]>([]);
+  // Figures the canvas shrank to fit their page; the Word export applies the same scale.
+  const figureFitScalesRef = useRef<Record<number, number>>({});
+  const handleFigureFitScalesChange = useCallback((scales: Record<number, number>) => {
+    figureFitScalesRef.current = scales;
+  }, []);
+  const [canvasPageCount, setCanvasPageCount] = useState(0);
   const blockMeasureRefs = useRef<(HTMLDivElement | null)[]>([]);
   const relatedCommentsCacheRef = useRef<Comment[]>([]);
   const [autoResolvedIds, setAutoResolvedIds] = useState<Set<string>>(new Set());
@@ -566,7 +578,7 @@ export default function Home() {
   const [chatView, setChatView] = useState<'chat' | 'history'>('chat');
   const [chatMode, setChatMode] = useState<'plan' | 'edit'>('edit');
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
-  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[] } | null>(null);
+  const [restoreDialog, setRestoreDialog] = useState<{ id: string; label: string; pendingInput?: string; pendingImages?: { name: string; data: string; mimeType: string }[]; pendingAttachments?: MediaAttachment[]; anchor?: { top: number; bottom: number; left: number; right: number } } | null>(null);
   const [pendingRestoreInput, setPendingRestoreInput] = useState<string | null>(null);
   const [pendingRestoreImages, setPendingRestoreImages] = useState<{ name: string; data: string; mimeType: string }[] | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Set<number>>(new Set());
@@ -1010,6 +1022,7 @@ export default function Home() {
     if (!cp) return;
     const pendingInput = restoreDialog?.pendingInput ?? '';
     const pendingImages = restoreDialog?.pendingImages ?? [];
+    const pendingAttachments = restoreDialog?.pendingAttachments ?? [];
     // cp.chatThread already ends with the __checkpoint__ message • restore as-is
     setChatthread([...cp.chatThread]);
     if (!withChanges) {
@@ -1017,10 +1030,14 @@ export default function Home() {
       setComments(cp.comments);
       setDocumentFormat(normalizeDocumentFormat(cp.documentFormat, cp.citationStyle));
       setApaPaperType(normalizeApaPaperType(cp.apaPaperType));
+      // The highlighted changes belong to the discarded answers.
+      setHighlightedBlocks(new Set());
+      setChangedBlockTexts(new Map());
     }
     setRestoreDialog(null);
     if (pendingInput) setPendingRestoreInput(pendingInput);
     if (pendingImages.length > 0) setPendingRestoreImages(pendingImages);
+    if (pendingAttachments.length > 0) setMediaAttachments(prev => [...prev, ...pendingAttachments.filter(file => !prev.some(item => item.id === file.id))]);
   };
 
   const saveSettings = () => {
@@ -1277,17 +1294,42 @@ export default function Home() {
   // Double-RAF: primer frame garantiza que React commiteó el DOM,
   // segundo frame garantiza que el layout está estable antes de medir.
   useEffect(() => {
-    if (!result?.blocks?.length) { setBlockHeights([]); return; }
+    if (!result?.blocks?.length) { setBlockHeights([]); setFigureImageHeights([]); return; }
     let raf2: number;
+    let remeasureFrame = 0;
+    let observer: ResizeObserver | undefined;
+    const sameHeights = (a: number[], b: number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+    const measure = () => {
+      const measureEls = blockMeasureRefs.current.slice(0, result.blocks.length);
+      const heights = measureEls
+        .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
+      const imageHeights = measureEls.map(el => el?.querySelector('[data-figure-image]')?.getBoundingClientRect().height ?? 0);
+      setBlockHeights(previous => (sameHeights(previous, heights) ? previous : heights));
+      setFigureImageHeights(previous => (sameHeights(previous, imageHeights) ? previous : imageHeights));
+      return measureEls;
+    };
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        const heights = blockMeasureRefs.current
-          .slice(0, result.blocks.length)
-          .map(el => (el ? (el.getBoundingClientRect().height || el.offsetHeight || 0) : 0));
-        setBlockHeights(heights);
+        const measureEls = measure();
+        // Images and web fonts that finish loading later change the heights: measure again then,
+        // or the pages are cut with heights from before they loaded and overflow.
+        if (typeof ResizeObserver === 'undefined') return;
+        observer = new ResizeObserver(() => {
+          if (remeasureFrame) return;
+          remeasureFrame = requestAnimationFrame(() => {
+            remeasureFrame = 0;
+            measure();
+          });
+        });
+        measureEls.forEach(el => { if (el) observer!.observe(el); });
       });
     });
-    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      cancelAnimationFrame(remeasureFrame);
+      observer?.disconnect();
+    };
   }, [result?.blocks]);
 
   // Interceptar bloques chart-request y resolverlos via /api/generate-chart • Figure
@@ -3289,6 +3331,17 @@ export default function Home() {
         streamedText = '';
       }
 
+      // The turn stopped before finishing: keep what it did so «Continuar» can pick it up.
+      if (payload.resume && typeof payload.resume.summary === 'string') {
+        const resume = { summary: payload.resume.summary };
+        updateThread(prev => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === 'assistant') next[next.length - 1] = { ...last, resume };
+          return next;
+        });
+      }
+
       if (payload.claude_session_id) {
         if (isVisible()) setClaudeCodeSessionId(payload.claude_session_id);
         else updateBackgroundSession(sid, session => ({ ...session, claudeCodeSessionId: payload.claude_session_id }));
@@ -3580,7 +3633,7 @@ export default function Home() {
       }
       const preflight = await fetch('/api/media/validate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: aiProvider, ...readOfficialConfig(aiProvider), message, attachments: submittedAttachments, history: chatThread.map(({ role, content, attachments, images }) => ({ role, content, attachments, images })), zaiModels: [zaiModel], zaiEndpointId: localStorage.getItem('apa-zai-endpoint') || 'zai-global', deepseekModel, codexModel: codexModelInput, copilotModel: githubCopilotModel, ollamaModelId: ollamaModelInput, ollamaBaseUrl, fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : geminiApiFallbackModels }),
+        body: JSON.stringify({ provider: aiProvider, ...readOfficialConfig(aiProvider), message, attachments: submittedAttachments, history: chatThread.map(toHistoryEntry), zaiModels: [zaiModel], zaiEndpointId: localStorage.getItem('apa-zai-endpoint') || 'zai-global', deepseekModel, codexModel: codexModelInput, copilotModel: githubCopilotModel, ollamaModelId: ollamaModelInput, ollamaBaseUrl, fallbackModels: aiProvider === 'gemini-cli' ? geminiCliFallbackModels : geminiApiFallbackModels }),
       });
       if (!preflight.ok) throw new Error((await preflight.json()).error);
     } catch (error) {
@@ -3683,7 +3736,7 @@ ${baseMsg}` : ''}`
         citationStyle,
         documentFormat,
         message: userMsg,
-        history: chatThread.map(m => ({ role: m.role, content: m.content, attachments: m.attachments, images: m.images })),
+        history: chatThread.map(toHistoryEntry),
         attachments: submittedAttachments,
         provider: aiProvider,
         ...readOfficialConfig(aiProvider),
@@ -3797,6 +3850,17 @@ ${baseMsg}` : ''}`
     });
   }, [chatThread, switchChatMode]);
 
+  /** Picks up an answer that stopped before finishing; its action summary travels in the history. */
+  const handleContinueInterrupted = useCallback((messageIndex: number) => {
+    const message = chatThread[messageIndex];
+    if (message?.role !== 'assistant' || !message.resume || message.resume.continued) return;
+    setChatthread(prev => prev.map((msg, idx) =>
+      idx === messageIndex && msg.resume ? { ...msg, resume: { ...msg.resume, continued: true } } : msg
+    ));
+    switchChatMode('edit');
+    handleSubmitRef.current(CONTINUE_PROMPT, 'edit');
+  }, [chatThread, switchChatMode]);
+
   const handleRejectPlan = useCallback((messageIndex: number) => {
     setChatthread(prev => prev.map((msg, idx) =>
       idx === messageIndex && msg.role === 'assistant'
@@ -3815,7 +3879,7 @@ ${baseMsg}` : ''}`
           prompt: currentValue,
           documentFormat,
           citationStyle,
-          history: chatThread.map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : '', attachments: m.attachments, images: m.images })),
+          history: chatThread.map(toHistoryEntry),
           provider: aiProvider,
           ...readOfficialConfig(aiProvider),
           zaiEndpointId: aiProvider === 'zai' ? localStorage.getItem('apa-zai-endpoint') || 'zai-global' : undefined,
@@ -3857,7 +3921,7 @@ ${baseMsg}` : ''}`
       const response = await fetch('/api/generate-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ blocks: result.blocks, comments: comments.filter(c => c.status === 'pending'), citationStyle, documentFormat, apaPaperType }),
+        body: JSON.stringify({ blocks: withFigureFitScales(result.blocks, figureFitScalesRef.current), comments: comments.filter(c => c.status === 'pending'), citationStyle, documentFormat, apaPaperType }),
       });
 
       if (!response.ok) {
@@ -3913,6 +3977,7 @@ ${baseMsg}` : ''}`
       apaPaperType,
       allBlocks: result?.blocks ?? [],
       blockHeights,
+      figureImageHeights,
     });
 
   const hasGitHubCopilotSession = githubCopilotTokenInput.trim().length > 0 || githubCopilotAuthState?.status === 'authorized';
@@ -3944,6 +4009,13 @@ ${baseMsg}` : ''}`
     return warnings.length > 0 ? [{ index, warnings }] : [];
   });
   const referenceWarningCount = referenceWarningBlocks.length;
+  const documentStats = { words: 0, tables: 0, figures: 0, references: 0 };
+  for (const block of result?.blocks ?? []) {
+    documentStats.words += countWords(block?.text) + countWords(block?.metadata?.title) + countWords(block?.metadata?.note);
+    if (block?.type === 'Table') documentStats.tables += 1;
+    else if (block?.type === 'Figure') documentStats.figures += 1;
+    if (isReferenceSemanticBlock(block)) documentStats.references += 1;
+  }
   const selectedReferenceWarningIndex = referenceWarningBlocks.findIndex(item => item.index === focusedReferenceWarningBlockIndex);
   // `[Completar: …]` markers: the Canvas shows them as badges and lists them here instead of as prose.
   const placeholderItems: { blockIndex: number; detail: string }[] = [];
@@ -4106,7 +4178,7 @@ ${baseMsg}` : ''}`
   const emptyChatSuggestions = isSrsDocument ? srsChatSuggestions : standardChatSuggestions;
 
   return (
-    <div className="min-h-screen bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
+    <div className="flex h-screen flex-col overflow-hidden bg-neutral-50 text-neutral-900 font-sans selection:bg-blue-200">
 
       {/* • Restore Checkpoint Dialog • */}
       <RestoreCheckpointDialog
@@ -4267,7 +4339,7 @@ ${baseMsg}` : ''}`
         </div>
       </header>
 
-      <main className="flex h-[calc(100vh-4rem)] overflow-hidden bg-[#F3F4F6]">
+      <main className="flex min-h-0 flex-1 overflow-hidden bg-[#F3F4F6]">
         <aside
           className={`flex flex-col border-r border-slate-200 bg-slate-50 transition-all duration-300 ${isSidebarCollapsed ? 'w-16' : 'w-80'
             }`}
@@ -4438,7 +4510,9 @@ ${baseMsg}` : ''}`
         )}
 
         {/* Main Content: The Canvas */}
+        <div className="relative flex min-w-0 flex-1">
         <section
+          ref={canvasScrollRef}
           className="flex flex-1 flex-col items-center overflow-y-auto bg-[linear-gradient(180deg,#eef2f7_0%,#f8fafc_100%)] px-6 py-8"
           onMouseUp={handleCanvasMouseUp}
           onClick={() => {
@@ -4456,6 +4530,11 @@ ${baseMsg}` : ''}`
           <CanvasToolbar
             citationStyleLabel={documentFormatProfile.label}
             citationStyleShortLabel={citationStyleProfile.shortLabel}
+            pageCount={result?.blocks?.length ? canvasPageCount : 0}
+            wordCount={documentStats.words}
+            tableCount={documentStats.tables}
+            figureCount={documentStats.figures}
+            referenceCount={documentStats.references}
             blockCount={result?.blocks?.length ?? 0}
             commentCount={comments.length}
             pendingCommentCount={pendingCommentsCount}
@@ -4550,6 +4629,8 @@ ${baseMsg}` : ''}`
             result={result}
             blockHeights={blockHeights}
             blockMeasureRefs={blockMeasureRefs}
+            figureImageHeights={figureImageHeights}
+            onFigureFitScalesChange={handleFigureFitScalesChange}
             comments={comments}
             selectedCommentId={selectedCommentId}
             highlightedBlocks={highlightedBlocks}
@@ -4567,9 +4648,13 @@ ${baseMsg}` : ''}`
             onSolveComment={handleSolveComment}
             onCompleteComment={handleCompleteComment}
             onDeleteComment={handleDeleteComment}
+            onPageCountChange={setCanvasPageCount}
+            pagesRef={canvasZoom.setPagesElement}
           />
           </div>
         </section>
+        <CanvasZoomControls controller={canvasZoom} />
+        </div>
 
         {/* Sidebar: Comentarios (Eliminado del sidebar fijo para pasarlo al layout de página) */}
         <AssistantSidebar
@@ -4602,6 +4687,7 @@ ${baseMsg}` : ''}`
           emptyChatSuggestions={emptyChatSuggestions}
           handleChatSubmit={handleChatSubmit}
           onApprovePlan={handleApprovePlan}
+          onContinueInterrupted={handleContinueInterrupted}
           onShowDocumentChanges={showDocumentChanges}
           onRejectPlan={handleRejectPlan}
           isChatting={isChatting}

@@ -3,7 +3,7 @@ import mammoth from 'mammoth';
 import JSZip from 'jszip';
 import { isEmbeddedStateStale, readEmbeddedEditorState } from '@/lib/docxEmbeddedState';
 import { parseMammothHtmlToBlocks, repairMojibake, type ParsedBlock } from '@/lib/docxHtmlImport';
-import { applyPageSetupToBlocks, readDocxPageSetup } from '@/lib/docxPageSetupImport';
+import { applyPageSetupToBlocks, applySectionOrientationsToBlocks, readDocxPageSetup, readDocxSectionOrientations } from '@/lib/docxPageSetupImport';
 import { applyEquationsToBlocks, extractEquations, replaceEquationPlaceholders } from '@/lib/docxEquations';
 import { apiRoute } from '@/lib/auth/apiRoute';
 
@@ -322,6 +322,8 @@ async function handlePOST(req: Request) {
 
             // ── Step 8: Page setup and footer of the file (paper size, orientation, margins) ──
             blocks = applyPageSetupToBlocks(blocks, await readDocxPageSetup(zip));
+            // Stretches in another orientation (a landscape table in a portrait document).
+            blocks = applySectionOrientationsToBlocks(blocks, await readDocxSectionOrientations(zip));
         }
         const rawText = repairMojibake((await mammoth.extractRawText({ buffer })).value)
             .replace(/\r\n/g, '\n')

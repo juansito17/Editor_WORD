@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +23,9 @@ export const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMA
 function sse(events: unknown[]) { return new Response(events.map(event => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } }); }
 async function chunks(stream: AsyncGenerator<string>) { const result = []; for await (const item of stream) result.push(item); return result; }
 let dir: string;
+// saveMedia loads the DOCX readers on first use; loading them here keeps that cold start
+// (slow while the whole suite runs in parallel) out of the 15 s test timeout.
+beforeAll(() => Promise.all([import('../src/lib/media/docxMarkdown'), import('mammoth')]));
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'editor-multimodal-')); vi.stubEnv('APA_EDITOR_STATE_DIR', dir); });
 afterEach(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await fs.rm(dir, { recursive: true, force: true }); });
 

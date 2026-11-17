@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeBlocksSpacingForTest, normalizeDocumentSpacingBlocksForTest, normalizeDocumentSpacingTextForTest, normalizeSpacingForTest } from '@/lib/document-ops/applyOps';
+import { normalizeSpacingForProvider } from '@/lib/normalizeSpacing';
+import { cleanAnswerText } from '@/lib/chat-edit/agentResponse';
 
 describe('normalizeSpacing', () => {
   it('adds missing spaces between letters and numbers', () => {
@@ -221,5 +223,19 @@ describe('normalizeSpacing', () => {
   it('normalizes spacing after markdown link closing parenthesis', () => {
     expect(normalizeSpacingForTest('[DANE 2025](https://www.dane.gov.co)final')).toBe('[DANE 2025](https://www.dane.gov.co) final');
   });
+});
 
+describe('normalizeSpacingForProvider', () => {
+  it('repairs glued words only for the providers that produce them', () => {
+    expect(normalizeSpacingForProvider('para2026', 'zai')).toBe('para 2026');
+    expect(normalizeSpacingForProvider('para2026', 'deepseek')).toBe('para 2026');
+  });
+
+  it('leaves the text of other providers untouched', () => {
+    const text = 'El documento identifica mT5 como encoder,y GPT4o.';
+    expect(normalizeSpacingForProvider(text, 'openai-codex')).toBe(text);
+    expect(normalizeSpacingForProvider(text, 'anthropic')).toBe(text);
+    expect(normalizeSpacingForProvider(text, undefined)).toBe(text);
+    expect(cleanAnswerText(text, 'openai-codex')).toBe(text);
+  });
 });

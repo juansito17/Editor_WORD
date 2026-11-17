@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const generateContentMock = vi.fn();
 const clientOptionsMock: any[] = [];
@@ -47,6 +47,10 @@ function extractSsePayloads(raw: string): any[] {
         .filter(line => line.startsWith('data: '))
         .map(line => JSON.parse(line.slice(6)));
 }
+
+// Tests import these after vi.resetModules(); loading them once here keeps the first cold
+// transform (slow while the suite runs in parallel) out of the test timeout.
+beforeAll(() => Promise.all([import('../src/app/api/format-apa/route')]));
 
 describe('format-apa route', () => {
     beforeEach(() => {

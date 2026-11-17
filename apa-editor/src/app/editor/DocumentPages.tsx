@@ -5,13 +5,21 @@ import { CommentCard } from '../CommentSidebar';
 import {
   estimateBlockHeight,
   getPaginationOptions,
-  paginateBlocksWithHeights,
+  collectFigureFitScales,
+  paginateDocumentPages,
   type Comment,
 } from './pageHelpers';
 import type { ApaPaperType } from '@/lib/citationStyle';
 import { getDocumentFormatProfile, normalizeDocumentFormat, type DocumentFormat } from '@/lib/documentFormat';
 import { resolveDocumentPresentation, resolveImageAlternativeText } from '@/lib/modelPresentation';
-import { applyPageLayoutOverride, hasPageLayoutOverride, resolvePageLayoutOverride } from '@/lib/pageLayout';
+import {
+  applyPageLayoutOverride,
+  geometryForOrientation,
+  geometryOrientation,
+  hasPageLayoutOverride,
+  resolveBlockOrientation,
+  resolvePageLayoutOverride,
+} from '@/lib/pageLayout';
 import { SrsPageFooter, SrsPageHeader } from './SrsPageChrome';
 import { resolveSrsLogoSrc } from '@/lib/srsLogoPlaceholder';
 import { PX_PER_PT, parseLengthPt } from '@/lib/figureLayout';
@@ -52,6 +60,17 @@ interface DocumentPagesProps {
   onSolveComment: (comment: Comment) => void;
   onCompleteComment: (comment: Comment) => void;
   onDeleteComment?: (comment: Comment) => void;
+  /** Receives the number of pages the Canvas lays out. */
+  onPageCountChange?: (count: number) => void;
+  /** Measured height of each Figure's image (by block index). */
+  figureImageHeights?: number[];
+  /** Scale of each figure shrunk to fit its page, by block index. */
+  onFigureFitScalesChange?: (scales: Record<number, number>) => void;
+  /**
+   * Receives the visible pages container. The canvas zoom is applied to it directly (style.zoom and
+   * data-zoomed); the hidden measuring copy stays at 100 % so pagination is unaffected.
+   */
+  pagesRef?: React.Ref<HTMLDivElement>;
 }
 
 export function getCommentsForBlock(block: any, globalIndex: number, comments: Comment[]): Comment[] {
@@ -89,12 +108,16 @@ export function DocumentPages({
   citationStyleLabel = 'APA 7',
   format,
   apaPaperType = 'student',
+  pagesRef,
   onCreateTemplate,
   renderBlock,
   onSelectComment,
   onSolveComment,
   onCompleteComment,
   onDeleteComment,
+  onPageCountChange,
+  figureImageHeights,
+  onFigureFitScalesChange,
 }: DocumentPagesProps) {
   const formatProfile = getDocumentFormatProfile(
     normalizeDocumentFormat(format, citationStyleLabel.toLowerCase() === 'ieee' ? 'ieee' : 'apa7'),
@@ -106,7 +129,17 @@ export function DocumentPages({
   const pageOverride = resolvePageLayoutOverride(documentPresentation.layout, documentPresentation.word);
   const customPage = !isSrs && hasPageLayoutOverride(pageOverride);
   const geometry = customPage ? applyPageLayoutOverride(formatProfile.page, pageOverride) : formatProfile.page;
-  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry };
+  const paginationOptions = { ...getPaginationOptions(formatProfile.id), geometry, figureImageHeights };
+  const pages = result?.blocks ? paginateDocumentPages(result.blocks, blockHeights, paginationOptions) : [];
+  const pageCount = pages.length;
+  React.useEffect(() => {
+    onPageCountChange?.(pageCount);
+  }, [pageCount, onPageCountChange]);
+  // The Word export shrinks the same figures the canvas shrinks to fit their page.
+  const figureFitScalesKey = JSON.stringify(collectFigureFitScales(pages));
+  React.useEffect(() => {
+    onFigureFitScalesChange?.(JSON.parse(figureFitScalesKey));
+  }, [figureFitScalesKey, onFigureFitScalesChange]);
   const documentLanguage = documentPresentation.locale || undefined;
   const declaredColumns = Number(documentPresentation.layout.columns ?? documentPresentation.word.columns);
   const columnCount = Number.isSafeInteger(declaredColumns) && declaredColumns >= 1 && declaredColumns <= 4
@@ -131,7 +164,7 @@ export function DocumentPages({
   const pagePadding = isSrs
     ? `${geometry.marginPx.top + SRS_HEADER_ALLOWANCE_PX}px ${geometry.marginPx.right}px ${geometry.marginPx.bottom}px ${geometry.marginPx.left}px`
     : `${pageMargins.top}in ${pageMargins.right}in ${pageMargins.bottom}in ${pageMargins.left}in`;
-  const customPageWidth = `${geometry.widthPx}px`;
+  const documentOrientation = geometryOrientation(geometry);
   const declaredFontSize = Number(documentPresentation.typography.fontSizePt ?? documentPresentation.word.fontSizePt);
   const fontSizePt = Number.isFinite(declaredFontSize) && declaredFontSize >= 6 && declaredFontSize <= 72
     ? declaredFontSize
@@ -150,7 +183,7 @@ export function DocumentPages({
     : '';
   if (!result?.blocks) {
     return (
-      <div className="w-full max-w-204 pb-12" data-testid="empty-canvas">
+      <div key="empty-canvas" ref={pagesRef} className="w-full max-w-204 pb-12" data-testid="empty-canvas">
         <div className="relative min-h-264 overflow-hidden border border-slate-200 bg-white shadow-[0_20px_60px_rgba(15,23,42,0.16)]">
           <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-slate-200 via-indigo-200 to-slate-200" />
           <div className="flex min-h-264 items-start justify-center p-24">
@@ -207,11 +240,18 @@ export function DocumentPages({
   // cover only when the document actually starts with a cover block.
   const hasSrsCover = isSrs && result.blocks.some((block: any) => block.type === 'TitlePage');
   const showSrsBands = (pageIndex: number) => isSrs && (!hasSrsCover || pageIndex > 0);
-  const pages = paginateBlocksWithHeights(result.blocks, blockHeights, paginationOptions);
+  const rotatedMeasureWidth = (block: any): React.CSSProperties => {
+    const orientation = resolveBlockOrientation(block);
+    return orientation && orientation !== documentOrientation
+      ? { width: `${geometryForOrientation(geometry, orientation).contentWidthPx}px` }
+      : {};
+  };
 
   return (
     <>
+      {/* Keyed so React never reuses the empty canvas node (which carries the canvas zoom) to measure. */}
       <div
+        key="block-measure"
         style={{
           position: 'fixed',
           top: 0,
@@ -235,51 +275,69 @@ export function DocumentPages({
             }}
             // SRS blocks carry vertical margins; without a block formatting context
             // they collapse through the wrapper and the measured height misses them.
-            style={isSrs ? { display: 'flow-root' } : undefined}
+            // A block on a rotated page (metadata.presentation.orientation) is measured at that page's width.
+            style={{
+              ...(isSrs ? { display: 'flow-root' } : {}),
+              ...rotatedMeasureWidth(block),
+            }}
           >
             {renderBlock(block, index, undefined)}
           </div>
         ))}
       </div>
 
-      <div className="flex w-full flex-col items-center gap-10 pb-16" data-testid="document-pages" lang={documentLanguage}>
-      {pages.map((pageBlocks: any[], pageIndex: number) => (
+      <div
+        key="document-pages"
+        ref={pagesRef}
+        // Above 100 % the pages outgrow the canvas: the column widens to fit and starts at the left edge
+        // so the overflow scrolls instead of being clipped on both sides by the centered layout.
+        className="flex w-full flex-col items-center gap-10 pb-16 data-[zoomed=true]:w-max data-[zoomed=true]:min-w-full data-[zoomed=true]:self-start"
+        data-testid="document-pages"
+        lang={documentLanguage}
+      >
+      {pages.map(({ blocks: pageBlocks, orientation: pageOrientation, geometry: pageGeometry }, pageIndex: number) => {
+        // A page turned against the document's orientation is drawn with its own box, like a custom page.
+        const rotated = pageOrientation !== documentOrientation;
+        const sizedPage = customPage || rotated;
+        return (
         <div
           key={pageIndex}
           className={`grid w-full items-start gap-8 animate-in fade-in duration-500 max-xl:grid-cols-1 ${
-            customPage
+            sizedPage
               ? (comments.length > 0 ? '' : 'grid-cols-1 justify-items-center')
               : comments.length > 0
                 ? (isSrs ? 'max-w-[1158px] grid-cols-[minmax(0,794px)_minmax(0,320px)]' : 'max-w-[1180px] grid-cols-[minmax(0,816px)_minmax(0,320px)]')
                 : (isSrs ? 'max-w-[794px] grid-cols-1 justify-items-center' : 'max-w-204 grid-cols-1 justify-items-center')
           }`}
-          style={customPage
+          style={sizedPage
             ? (comments.length > 0
-              ? { maxWidth: `${geometry.widthPx + 320 + 32}px`, gridTemplateColumns: `minmax(0, ${geometry.widthPx}px) minmax(0, 320px)` }
-              : { maxWidth: customPageWidth })
+              ? { maxWidth: `${pageGeometry.widthPx + 320 + 32}px`, gridTemplateColumns: `minmax(0, ${pageGeometry.widthPx}px) minmax(0, 320px)` }
+              : { maxWidth: `${pageGeometry.widthPx}px` })
             : undefined}
           data-testid={`document-page-${pageIndex + 1}`}
+          data-page-orientation={pageOrientation}
         >
           <div className="flex flex-col items-center gap-3">
             <div
-              className={`flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 ${isSrs || customPage ? '' : 'w-204'}`}
-              style={isSrs || customPage ? { width: `${geometry.widthPx}px` } : undefined}
+              className={`flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400 ${isSrs || sizedPage ? '' : 'w-204'}`}
+              style={isSrs || sizedPage ? { width: `${pageGeometry.widthPx}px` } : undefined}
             >
               <span>Página {pageIndex + 1}</span>
-              <span>{geometry.sizeLabel} - {citationStyleLabel}</span>
+              <span>{pageGeometry.sizeLabel}{pageOrientation === 'landscape' ? ' horizontal' : ''} - {citationStyleLabel}</span>
             </div>
           <div
-            className={`relative shrink-0 border border-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)] ${isSrs || customPage ? '' : 'min-h-264 w-204'}`}
-            style={isSrs || customPage
-              ? { padding: pagePadding, width: `${geometry.widthPx}px`, minHeight: `${geometry.heightPx}px` }
+            // An outline, not a border: a border would take 2 px off the writable box the blocks were measured in.
+            className={`relative shrink-0 outline-1 outline-slate-200 bg-white shadow-[0_24px_70px_rgba(15,23,42,0.18)] ${isSrs || sizedPage ? '' : 'min-h-264 w-204'}`}
+            style={isSrs || sizedPage
+              ? { padding: pagePadding, width: `${pageGeometry.widthPx}px`, minHeight: `${pageGeometry.heightPx}px` }
               : { padding: pagePadding }}
             data-page-format={formatProfile.id}
           >
             {showSrsBands(pageIndex) ? (
               <SrsPageHeader
                 top={SRS_HEADER_FOOTER_DISTANCE_PX}
-                left={geometry.marginPx.left}
-                width={geometry.contentWidthPx}
+                left={pageGeometry.marginPx.left}
+                width={pageGeometry.contentWidthPx}
                 logoSrc={!(pageIndex === 0 && headerBlock?.metadata?.excludeFirstPage) ? resolveSrsLogoSrc(result.blocks) : undefined}
                 logoAlt={headerBlock ? headerAlternativeText.description : 'Logo'}
                 title={typeof documentPresentation.header.title === 'string' ? documentPresentation.header.title : undefined}
@@ -293,8 +351,8 @@ export function DocumentPages({
             {showSrsBands(pageIndex) ? (
               <SrsPageFooter
                 bottom={SRS_HEADER_FOOTER_DISTANCE_PX}
-                left={geometry.marginPx.left}
-                width={geometry.contentWidthPx}
+                left={pageGeometry.marginPx.left}
+                width={pageGeometry.contentWidthPx}
                 text={typeof documentPresentation.footer.text === 'string' ? documentPresentation.footer.text : undefined}
                 fontFamily={fontFamily}
               />
@@ -507,7 +565,7 @@ export function DocumentPages({
                     ? block._splitHeight
                     : blockHeights[globalIdx] && blockHeights[globalIdx] > 0
                       ? blockHeights[globalIdx]
-                      : estimateBlockHeight(block, geometry, paginationOptions);
+                      : estimateBlockHeight(block, pageGeometry, paginationOptions);
 
                 return (
                   <div
@@ -534,7 +592,8 @@ export function DocumentPages({
           </aside>
           )}
         </div>
-      ))}
+        );
+      })}
       </div>
     </>
   );

@@ -67,7 +67,8 @@ describe('media jobs: persistence, credentials, retries, cancellation and limits
     it('aborts an active generation and cancellation wins over execution cleanup', async () => {
         const fetch = vi.fn().mockImplementation((_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true }))); vi.stubGlobal('fetch', fetch);
         const input = request(); const { job } = await reserveMediaJob(input); const execution = executeMediaJob(job.id, input);
-        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+        // The job reads and writes its state before calling the provider; under load that exceeds waitFor's 1 s default.
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1), { timeout: 10_000 });
         await cancelMediaJob(job.id); expect((await execution).status).toBe('cancelled'); expect((await readJob(job.id)).status).toBe('cancelled');
     });
     it('completes a Gemini background video by polling its existing interaction', async () => {

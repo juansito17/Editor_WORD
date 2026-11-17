@@ -10,6 +10,16 @@ export function docImageToken(documentId: string, number: number): string {
     return `__DOC_IMAGE_${documentId.slice(0, 8)}_${number}__`;
 }
 
+/** Token a Figure/HeaderImage src uses to place an image attached directly to the chat. */
+export function chatImageToken(imageId: string): string {
+    return `__CHAT_IMAGE_${imageId.slice(0, 8)}__`;
+}
+
+function chatImageNote(attachment: MediaAttachment): string {
+    const token = chatImageToken(attachment.id);
+    return `\n[Imagen adjunta ${attachment.name}; token ${token}. Para colocarla en el documento crea un bloque Figure (o HeaderImage para el encabezado) con metadata.src igual a ese token, que el sistema reemplaza por la imagen real: {"type":"Figure","metadata":{"src":"${token}"}}. Sin ese src la figura queda vacía.]\n`;
+}
+
 function documentImagesNote(attachment: MediaAttachment): string {
     const images = attachment.images ?? [];
     const first = docImageToken(attachment.id, images[0].number);
@@ -47,6 +57,7 @@ export async function prepareMediaMessages(messages: LLMMessage[], provider: str
             } else {
                 if (!capabilities.input.includes(attachment.kind as 'image' | 'pdf' | 'audio' | 'video')) throw new MediaError(`${provider}/${model} no admite ${attachment.kind}. Cambia de proveedor/modelo manualmente.`, 422);
                 if (attachment.size > 20 * 1024 * 1024) throw new MediaError('El adjunto supera el límite de entrada del editor.', 413);
+                if (attachment.kind === 'image' && attachment.id) content += chatImageNote(attachment);
                 native.push(attachment);
                 nativeBytes += attachment.data ? Math.ceil(attachment.data.length * 0.75) : attachment.size;
             }

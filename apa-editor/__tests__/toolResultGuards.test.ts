@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guardToolResult, packJsonItemsWithinBudget } from '../src/lib/chat-edit/toolResultGuards';
+import { getToolResultLimit, guardToolResult, packJsonItemsWithinBudget, runReadToolResultTool } from '../src/lib/chat-edit/toolResultGuards';
 import { runReadBlocksTool } from '../src/lib/chat-edit/localDocumentTools';
 
 const identity = (blocks: any[]) => blocks;
@@ -10,6 +10,19 @@ function makeBlocks(count: number, textLength: number) {
         type: 'Paragraph',
         text: `P${i} ` + 'x'.repeat(textLength),
     }));
+}
+
+/** Sigue los avisos [CONTINÚA] con read_tool_result y une el contenido de todas las páginas. */
+function readAllPages(first: string): string {
+    const pages: string[] = [];
+    let current = first;
+    for (let i = 0; i < 50; i++) {
+        pages.push(current.replace(/^\[RESULTADO PAGINADO[^\n]*\n/, '').replace(/\n\n\[(CONTINÚA|FIN)[^\n]*\]$/, ''));
+        const next = current.match(/read_tool_result\(id="([^"]+)", offset=(\d+)\)/);
+        if (!next) break;
+        current = runReadToolResultTool({ args: { id: next[1], offset: Number(next[2]) } });
+    }
+    return pages.join('');
 }
 
 function extractJsonArray(result: string): any[] {
@@ -25,13 +38,18 @@ describe('toolResultGuards', () => {
         expect(guardToolResult(result, 'grep_search')).toHaveLength(12_000);
     });
 
-    it('trunca grep_search usando el limite especifico ampliado', () => {
-        const result = 'x'.repeat(18_000);
+    it('pagina grep_search al superar su limite sin perder contenido', () => {
+        const result = Array.from({ length: 2_000 }, (_, i) => `linea ${i} 😀`).join('\n');
         const guarded = guardToolResult(result, 'grep_search');
 
-        expect(guarded).toContain('caracteres omitidos');
-        expect(guarded.length).toBeGreaterThan(16_000);
-        expect(guarded.length).toBeLessThan(result.length);
+        expect(guarded.length).toBeLessThanOrEqual(getToolResultLimit('grep_search'));
+        expect(guarded).toContain('[CONTINÚA');
+        expect(guarded).not.toContain('caracteres omitidos');
+        expect(readAllPages(guarded)).toBe(result);
+    });
+
+    it('read_tool_result informa un id inexistente o expirado', () => {
+        expect(runReadToolResultTool({ args: { id: 'tr_nada' } })).toMatch(/^Error/);
     });
 
     it('packJsonItemsWithinBudget solo incluye elementos completos dentro del presupuesto', () => {
@@ -93,5 +111,24 @@ describe('runReadBlocksTool con presupuesto de tamaño', () => {
 
         expect(raw).not.toContain('TRUNCADO');
         expect(extractJsonArray(raw)).toHaveLength(10);
+    });
+
+    it('un bloque gigante llega completo en varias partes', () => {
+        const longText = 'Contenido importante. '.repeat(1_500);
+        const raw = runReadBlocksTool({ args: { from: 0, to: 0 } }, [{ id: 'b0', type: 'Paragraph', text: longText }], identity);
+        const guarded = guardToolResult(raw, 'read_blocks');
+
+        expect(guarded.length).toBeLessThanOrEqual(getToolResultLimit('read_blocks'));
+        expect(guarded).toContain('read_tool_result');
+        expect(readAllPages(guarded)).toBe(raw);
+        expect(raw).toContain(JSON.stringify(longText));
+    });
+});
+
+describe('guardToolResult con habilidades', () => {
+    it('entrega completas las instrucciones de una habilidad larga', () => {
+        const body = 'Instrucción de la habilidad.\n'.repeat(1_000);
+        expect(body.length).toBeGreaterThan(6_000);
+        expect(guardToolResult(body, 'skill_Generador_de_Graficas')).toBe(body);
     });
 });

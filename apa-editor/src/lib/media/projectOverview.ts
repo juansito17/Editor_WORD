@@ -5,6 +5,22 @@ export function projectImageToken(projectId: string, number: number): string {
     return `__PROJECT_IMAGE_${projectId.slice(0, 8)}_${number}__`;
 }
 
+/** An SVG is indexed as text (its source is readable) but is also an image the document can show. */
+export function isProjectSvg(file: ProjectFileEntry): boolean {
+    return file.kind === 'text' && /\.svg$/i.test(file.path);
+}
+
+/**
+ * Number in the image token of a file the document can show: a raster image's own,
+ * or for an SVG one past every raster image, in manifest order (the manifest never changes).
+ */
+export function projectImageNumber(manifest: ProjectManifest, file: ProjectFileEntry): number | undefined {
+    if (file.image) return file.image;
+    if (!isProjectSvg(file)) return undefined;
+    const rasters = manifest.files.reduce((max, entry) => Math.max(max, entry.image ?? 0), 0);
+    return rasters + manifest.files.filter(isProjectSvg).findIndex(entry => entry.path === file.path) + 1;
+}
+
 const TREE_FILE_LIMIT = 250;
 const TREE_LINE_LIMIT = 300;
 
@@ -59,7 +75,7 @@ export function projectAttachmentNote(attachment: MediaAttachment): string {
     const manifest = attachment.project!;
     const count = (kind: ProjectFileEntry['kind']) => manifest.files.filter(file => file.kind === kind).length;
     const documents = count('document');
-    const images = count('image');
+    const images = count('image') + manifest.files.filter(isProjectSvg).length;
     const tables = manifest.files.filter(file => file.table).length;
     const papers = manifest.files.filter(file => file.format === 'pdf').length;
     const scans = manifest.files.filter(file => file.meta?.scanned || file.meta?.textlessPages?.length).length;

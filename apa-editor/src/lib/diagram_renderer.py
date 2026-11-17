@@ -13,7 +13,7 @@ mindmap, timeline, gantt). Las cadenas visibles salen solo del spec.
 """
 from matplotlib.patches import FancyBboxPatch
 
-from diagram_layout import (LayeredGraph, as_direction, as_list, as_text, canonical_shape, draw_connector, draw_label, draw_shape,
+from diagram_layout import (as_direction, as_list, as_text, canonical_shape, draw_connector, draw_label, draw_shape, layout_graph,
                             make_canvas, text)
 from diagram_special import SPECIAL_RENDERERS
 from diagram_theme import Metrics, Theme
@@ -69,6 +69,7 @@ def _soft(color):
 
 
 def paint_edges(ax, graph, theme, metrics):
+    notes = []
     for edge in graph.edges:
         draw_connector(ax, edge['points'], theme, start=edge.get('start'), end=edge.get('end', 'arrow'), style=edge.get('style', 'solid'))
         if edge.get('label_lines'):
@@ -76,11 +77,11 @@ def paint_edges(ax, graph, theme, metrics):
             draw_label(ax, x, y, edge['label_lines'], theme, metrics, ha=ha)
         for key, index in (('start_text', 0), ('end_text', -1)):
             if edge.get(key):
-                _end_note(ax, edge['points'], index, edge[key], theme)
+                _end_note(ax, edge['points'], index, edge[key], theme, metrics, notes)
 
 
-def _end_note(ax, points, index, value, theme):
-    """Multiplicidad junto a un extremo del conector."""
+def _end_note(ax, points, index, value, theme, metrics, notes):
+    """Multiplicidad junto a un extremo del conector, sin pisar las ya colocadas en `notes`."""
     path = points if index == 0 else points[::-1]
     tip, other = path[0], path[1]
     dx, dy = other[0] - tip[0], other[1] - tip[1]
@@ -91,7 +92,17 @@ def _end_note(ax, points, index, value, theme):
     if len(path) > 2 and (path[2][0] - other[0]) * px + (path[2][1] - other[1]) * py > 0:
         px, py = -px, -py
     along = min(0.2, length / 2)
-    x, y = tip[0] + ux * along + px * 0.11, tip[1] + uy * along + py * 0.11
+    half_w, half_h = metrics.width(value, small=True) / 2 + 0.03, metrics.small_line / 2
+    for sign in (1, -1):
+        offset = max(0.11, half_w + 0.04) if abs(px) > 0.5 else 0.11
+        x, y = tip[0] + ux * along + px * sign * offset, tip[1] + uy * along + py * sign * offset
+        box = (x - half_w, y - half_h, x + half_w, y + half_h)
+        if not any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in notes):
+            break
+    else:
+        x, y = tip[0] + ux * along + px * 0.11, tip[1] + uy * along + py * 0.11
+        box = (x - half_w, y - half_h, x + half_w, y + half_h)
+    notes.append(box)
     text(ax, x, y, value, theme, size=-1.5, color=theme.muted, z=6)
 
 
@@ -182,9 +193,9 @@ def paint_flow_node(ax, node, theme, metrics):
 def render_flow(spec, style, dpi, chart_type='diagram'):
     theme = Theme(style, spec)
     metrics = Metrics(theme)
-    direction = as_direction(spec, chart_type, 'TB')
+    direction = as_direction(spec, chart_type, 'AUTO', auto=True)
     groups = parse_groups(spec, chart_type)
-    max_text = 1.75 if direction == 'TB' else 1.9
+    max_text = 1.9 if direction == 'LR' else 1.75
     nodes = {}
     for i, raw in enumerate(as_list(spec, 'nodes', chart_type, limit=MAX_NODES)):
         if isinstance(raw, str):
@@ -215,7 +226,7 @@ def render_flow(spec, style, dpi, chart_type='diagram'):
         edges.append({'from': as_text(raw.get('from'), 'edges.from'), 'to': as_text(raw.get('to'), 'edges.to'), 'style': style_name,
                       'start': start, 'end': end, 'label_lines': metrics.wrap(label, 1.5, small=True) if label else []})
     check_endpoints(edges, nodes, chart_type, 'edges')
-    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='bus')
+    graph = layout_graph(spec, chart_type, 'AUTO', nodes, edges, groups, metrics, prefer='TB', ports='bus')
     return finish(graph, theme, metrics, dpi, lambda ax, node: paint_flow_node(ax, node, theme, metrics))
 
 
@@ -232,7 +243,6 @@ def render_flowchart(spec, style, dpi):
 def render_state(spec, style, dpi):
     theme = Theme(style, spec)
     metrics = Metrics(theme)
-    direction = as_direction(spec, 'state', 'LR')
     groups = parse_groups(spec, 'state')
     nodes = {}
     for i, raw in enumerate(as_list(spec, 'states', 'state', limit=MAX_NODES)):
@@ -275,7 +285,7 @@ def render_state(spec, style, dpi):
                       'style': 'dashed' if raw.get('style') == 'dashed' else 'solid', 'end': 'arrow',
                       'label_lines': metrics.wrap(label, 1.6, small=True) if label else []})
     check_endpoints(edges, nodes, 'state', 'transitions')
-    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='bus')
+    graph = layout_graph(spec, 'state', 'AUTO', nodes, edges, groups, metrics, prefer='LR', ports='bus')
 
     def paint(ax, node):
         fill, edge = node['colors']
@@ -324,7 +334,8 @@ def compartment_block(ax, node, theme, metrics, header_fill, header_text, sectio
     ax.add_patch(FancyBboxPatch((left, y - h / 2), w, h, boxstyle='round,pad=0,rounding_size=0.05', facecolor='white', edgecolor='none', zorder=3))
     header_h = node['header_h']
     ax.add_patch(FancyBboxPatch((left, top - header_h), w, header_h, boxstyle='round,pad=0,rounding_size=0.05', facecolor=header_fill, edgecolor='none', zorder=3.1))
-    ax.add_patch(FancyBboxPatch((left, top - header_h), w, min(0.06, header_h / 2), boxstyle='square,pad=0', facecolor=header_fill, edgecolor='none', zorder=3.15))
+    if sections:
+        ax.add_patch(FancyBboxPatch((left, top - header_h), w, min(0.06, header_h / 2), boxstyle='square,pad=0', facecolor=header_fill, edgecolor='none', zorder=3.15))
     cursor = top - 0.1
     for line, small, bold in header_lines:
         height = metrics.small_line if small else metrics.line
@@ -344,7 +355,6 @@ def compartment_block(ax, node, theme, metrics, header_fill, header_text, sectio
 def render_class(spec, style, dpi):
     theme = Theme(style, spec)
     metrics = Metrics(theme)
-    direction = as_direction(spec, 'class', 'TB')
     groups = parse_groups(spec, 'class')
     nodes = {}
     for i, raw in enumerate(as_list(spec, 'classes', 'class', limit=60)):
@@ -369,7 +379,8 @@ def render_class(spec, style, dpi):
         node['header_h'] = sum(metrics.small_line if small else metrics.line for _, small, _ in header) + 0.2
         rows = lambda items: max(1, len(items)) * metrics.small_line * 1.2 + 0.14 if items else 0.16
         node['w'] = max(1.4, tw + 0.36)
-        node['h'] = node['header_h'] + rows(attributes) + rows(methods)
+        # Sin atributos ni métodos (clase externa o de framework): solo el nombre, sin compartimentos vacíos.
+        node['h'] = node['header_h'] + (rows(attributes) + rows(methods) if attributes or methods else 0)
         nodes[node_id] = node
     edges = []
     for i, raw in enumerate(as_list(spec, 'relations', 'class', required=False, limit=MAX_EDGES)):
@@ -391,12 +402,12 @@ def render_class(spec, style, dpi):
             edge['rank_from'], edge['rank_to'] = target, source
         edges.append(edge)
     check_endpoints(edges, nodes, 'class', 'relations')
-    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='spread', along_gap=0.6, label_room=0.15)
+    graph = layout_graph(spec, 'class', 'TB', nodes, edges, groups, metrics, prefer='TB', ports='spread', along_gap=0.6, label_room=0.15)
 
     def paint(ax, node):
         def member(value):
             return lambda ax, y: text(ax, node['x'] - node['w'] / 2 + 0.14, y, value, theme, size=-1, ha='left', z=4)
-        sections = [[member(a) for a in node['attributes']], [member(m) for m in node['methods']]]
+        sections = [[member(a) for a in node['attributes']], [member(m) for m in node['methods']]] if node['attributes'] or node['methods'] else []
         compartment_block(ax, node, theme, metrics, node['header_fill'], node['header_text'], sections, node['header'], italic=node['abstract'])
     return finish(graph, theme, metrics, dpi, paint)
 
@@ -423,7 +434,6 @@ def _cardinality(raw, i):
 def render_er(spec, style, dpi):
     theme = Theme(style, spec)
     metrics = Metrics(theme)
-    direction = as_direction(spec, 'er', 'LR')
     groups = parse_groups(spec, 'er')
     nodes = {}
     for i, raw in enumerate(as_list(spec, 'entities', 'er', limit=50)):
@@ -465,7 +475,7 @@ def render_er(spec, style, dpi):
                       'style': 'dashed' if raw.get('identifying') is False else 'solid', 'start': start, 'end': end,
                       'label_lines': metrics.wrap(label, 1.4, small=True) if label else []})
     check_endpoints(edges, nodes, 'er', 'relationships')
-    graph = LayeredGraph(nodes, edges, groups, direction, metrics, ports='spread', along_gap=0.5, label_room=0.25)
+    graph = layout_graph(spec, 'er', 'LR', nodes, edges, groups, metrics, prefer='LR', ports='spread', along_gap=0.5, label_room=0.25)
 
     def paint(ax, node):
         left = node['x'] - node['w'] / 2

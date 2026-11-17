@@ -850,9 +850,10 @@ export function applyOps(originalBlocks: any[], ops: any[], opsAreSequential?: b
                     warnAndRecord(op, expectation.message, [op.index]);
                 } else {
                     const original = result[op.index];
-                    // Guard: evitar reemplazo destructivo de contenido textual
+                    // Guard: evitar reemplazo destructivo de contenido textual. Un block sin `text`
+                    // conserva el del original (se mezcla encima), así que no pierde nada.
                     const origText = typeof original?.text === 'string' ? original.text : '';
-                    const newText = typeof op.block?.text === 'string' ? op.block.text : '';
+                    const newText = typeof op.block?.text === 'string' ? op.block.text : origText;
                     if (wouldRemoveReferenceLocator(original, op.block)) {
                         const w = `Op modify[${op.index}]: la referencia perderá una URL o DOI verificable; se aplica según la decisión del modelo.`;
                         warnings.push(w);
