@@ -8,10 +8,13 @@ coverage/
 *.tsbuildinfo
 next-env.d.ts
 
-# Local configuration and credentials
+# Local configuration and credentials (Wompi, OpenAI Ads, Google, LEGAL_OPERATOR_* only live in .env.local)
 .env*
 !.env.example
 *.pem
+*.key
+*.p12
+*.pfx
 .vercel/
 .claude/
 
@@ -23,10 +26,17 @@ scratch/
 *.log
 __pycache__/
 *.py[cod]
+.venv/
+venv/
+# Database dumps (drizzle/*.sql are migrations and stay versioned)
+*.dump
+*.backup
+*.sql.gz
 
 # Operating systems and editors
 .DS_Store
 Thumbs.db
+.idea/
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
