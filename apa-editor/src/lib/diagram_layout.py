@@ -233,10 +233,13 @@ def side_point(node, side, offset=0.0):
         return x + offset, y + h / 2
     if side == 'bottom':
         return x + offset, y - h / 2
-    inset = min(0.22, h * 0.4) / 2 if shape == 'parallelogram' else 0.0
+    # El paralelogramo tiene los lados inclinados: el punto sigue la inclinación a esa altura.
+    if shape != 'parallelogram':
+        return (x + w / 2 if side == 'right' else x - w / 2), y + offset
+    skew = min(0.22, h * 0.4)
     if side == 'right':
-        return x + w / 2 - inset, y + offset
-    return x - w / 2 + inset, y + offset
+        return x + w / 2 - skew * (0.5 - offset / h), y + offset
+    return x - w / 2 + skew * (0.5 + offset / h), y + offset
 
 
 # -------------------------------------------------------------- markers ---
@@ -1014,13 +1017,16 @@ class LayeredGraph:
                     for j in members:
                         offsets[(j, end)] = -span / 2 + span * (k + 0.5) / len(items)
         if self.ports == 'bus':
-            # Llegadas de distinto estilo a un mismo lado no comparten trazo (el punteado quedaría oculto).
+            # Llegadas a un mismo lado que no comparten trazo: las de distinto estilo (el punteado
+            # quedaría oculto) y las que llevan rótulo (dos «No» fundidos no dicen de dónde vienen).
             for (node_id, side), items in attach.items():
                 node = nodes[node_id]
                 styles = {}
                 for other, members, end in items:
                     if end == 1:
-                        styles.setdefault(self.edges[links[members[0]]['edge']].get('style'), []).append((other, members))
+                        edge = self.edges[links[members[0]]['edge']]
+                        key = ('label', links[members[0]]['edge']) if edge.get('label_lines') else edge.get('style')
+                        styles.setdefault(key, []).append((other, members))
                 if len(styles) < 2 or node.get('shape') in CENTER_PORTS or node.get('dummy'):
                     continue
                 ordered = sorted(styles.values(), key=lambda group: sum(o for o, _ in group) / len(group))
