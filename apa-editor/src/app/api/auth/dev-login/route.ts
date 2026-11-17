@@ -3,6 +3,7 @@ import { createLoginSession, SESSION_TTL_MS, upsertUser } from '@/lib/auth/accou
 import { finishGuestLogin } from '@/lib/auth/guests';
 import { assertCommercialStorage, serializeCookie, sessionCookieName } from '@/lib/auth/session';
 import { isCommercialEdition } from '@/lib/edition';
+import { recordSignUp } from '@/lib/marketing/conversions';
 import { isLoopbackHost } from '@/proxy';
 
 export const runtime = 'nodejs';
@@ -24,8 +25,10 @@ export const POST = apiRoute(async (req: Request) => {
     const user = await upsertUser({ subject: `dev:${email}`, email, name: email.split('@')[0] });
     const { token } = await createLoginSession(user.id);
     const clearGuest = await finishGuestLogin(req, user.id);
+    if (user.created) await recordSignUp(req, user.id);
     const headers = new Headers({ 'Cache-Control': 'no-store' });
     headers.append('Set-Cookie', serializeCookie(sessionCookieName(), token, SESSION_TTL_MS / 1000));
     if (clearGuest) headers.append('Set-Cookie', clearGuest);
-    return Response.json({ user }, { headers });
+    const { created: _created, ...account } = user;
+    return Response.json({ user: account }, { headers });
 }, { public: true });

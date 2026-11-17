@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isCommercialEdition } from '@/lib/edition';
+import type { BillingMeter } from '@/lib/billing/meter';
 
 /**
  * Whose data a request reads and writes. API routes run their handler inside `runAsOwner`
@@ -16,6 +17,8 @@ interface OwnerScope {
     id: string;
     /** A guest trying the editor without an account (commercial edition). */
     guest: boolean;
+    /** Commercial edition, AI routes: the credit this request may spend on the server's API keys. */
+    billing?: BillingMeter;
 }
 
 // Next.js may load a module once per route: the storage lives on globalThis like the db pool.
@@ -27,8 +30,8 @@ export class MissingOwnerError extends Error {
     }
 }
 
-export function runAsOwner<T>(ownerId: string, fn: () => T, options: { guest?: boolean } = {}): T {
-    return storage.run({ id: ownerId, guest: options.guest === true }, fn);
+export function runAsOwner<T>(ownerId: string, fn: () => T, options: { guest?: boolean; billing?: BillingMeter } = {}): T {
+    return storage.run({ id: ownerId, guest: options.guest === true, billing: options.billing }, fn);
 }
 
 /**
@@ -47,9 +50,15 @@ export function currentOwnerIsGuest(): boolean {
     return storage.getStore()?.guest === true;
 }
 
+/** The billing meter of the running request (see src/lib/billing/meter.ts), if it has one. */
+export function currentBillingMeter(): BillingMeter | undefined {
+    return storage.getStore()?.billing;
+}
+
 /** Binds `fn` to the current owner, for work that runs after the request (e.g. `after()` in Next). */
 export function bindToCurrentOwner<A extends unknown[], T>(fn: (...args: A) => T): (...args: A) => T {
     const owner = currentOwnerId();
     const guest = currentOwnerIsGuest();
-    return (...args) => runAsOwner(owner, () => fn(...args), { guest });
+    const billing = currentBillingMeter();
+    return (...args) => runAsOwner(owner, () => fn(...args), { guest, billing });
 }

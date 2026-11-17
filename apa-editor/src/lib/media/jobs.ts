@@ -1,3 +1,5 @@
+import { isServerKey, serverApiKey } from '@/lib/billing/meter';
+import { isCommercialEdition } from '@/lib/edition';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertMediaOperation, type MediaJob, type MediaOperation, type MediaProvider } from './types';
 import { MAX_GENERATED_BYTES, MediaError, readJob, readMedia, saveJob, saveMedia } from './store';
@@ -20,7 +22,10 @@ const ZAI = 'https://api.z.ai/api/paas/v4';
 function credential(provider: MediaProvider, explicit?: string, accessProvider?: string): string {
     if (explicit !== undefined && typeof explicit !== 'string') throw new MediaError('Clave de generación inválida.');
     if (accessProvider !== undefined && accessProvider !== provider) throw new MediaError('El acceso seleccionado no admite generación mediante este proveedor.', 422);
-    const key = explicit?.trim() || process.env[accessProvider === provider ? provider === 'openai-api' ? 'OPENAI_API_KEY' : provider === 'gemini-api' ? 'GEMINI_API_KEY' : 'ZAI_API_KEY' : provider === 'openai-api' ? 'OPENAI_MEDIA_API_KEY' : provider === 'gemini-api' ? 'GEMINI_MEDIA_API_KEY' : 'ZAI_MEDIA_API_KEY'];
+    // Images, audio and video are priced per item, not per token: credits do not cover them, so the
+    // commercial edition generates them only with the user's own key.
+    if (isCommercialEdition() && (!explicit?.trim() || isServerKey(explicit))) throw new MediaError('Para generar imágenes, audio o video agrega tu propia clave de API del proveedor en Configuración.', 402);
+    const key = explicit?.trim() || serverApiKey(accessProvider === provider ? provider === 'openai-api' ? 'OPENAI_API_KEY' : provider === 'gemini-api' ? 'GEMINI_API_KEY' : 'ZAI_API_KEY' : provider === 'openai-api' ? 'OPENAI_MEDIA_API_KEY' : provider === 'gemini-api' ? 'GEMINI_MEDIA_API_KEY' : 'ZAI_MEDIA_API_KEY');
     if (!key) throw new MediaError('Configura una clave de generación para este proveedor.', 401);
     return key;
 }

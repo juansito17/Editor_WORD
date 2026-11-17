@@ -10,6 +10,7 @@
  *  4. CrossRefProvider      — Fallback bibliográfico público (sin clave)
  */
 
+import { chargeSearch, hasServerApiKey, isServerKey, serverApiKey } from '@/lib/billing/meter';
 import { info } from './logger';
 
 export interface WebSearchNormalizedResult {
@@ -31,11 +32,11 @@ const SerperProvider: SearchProvider = {
     name: 'serper',
 
     isAvailable(userApiKey?: string): boolean {
-        return !!(userApiKey?.trim() || process.env.SERPER_API_KEY?.trim());
+        return !!(userApiKey?.trim() || hasServerApiKey('SERPER_API_KEY'));
     },
 
     async search(query: string, userApiKey?: string): Promise<WebSearchNormalizedResult> {
-        const apiKey = (userApiKey || process.env.SERPER_API_KEY)?.trim();
+        const apiKey = userApiKey?.trim() || serverApiKey('SERPER_API_KEY');
         if (!apiKey) throw new Error('SERPER_API_KEY no configurada.');
 
         const res = await fetch('https://google.serper.dev/search', {
@@ -49,6 +50,7 @@ const SerperProvider: SearchProvider = {
         });
 
         if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
+        if (isServerKey(apiKey)) chargeSearch('serper');
         const data = await res.json();
 
         const organic: Array<{ title: string; link: string; snippet?: string }> = data.organic ?? [];
@@ -75,11 +77,11 @@ const BraveProvider: SearchProvider = {
     name: 'brave',
 
     isAvailable(userApiKey?: string): boolean {
-        return !!(userApiKey?.trim() || process.env.BRAVE_SEARCH_API_KEY?.trim());
+        return !!(userApiKey?.trim() || hasServerApiKey('BRAVE_SEARCH_API_KEY'));
     },
 
     async search(query: string, userApiKey?: string): Promise<WebSearchNormalizedResult> {
-        const apiKey = userApiKey?.trim() || process.env.BRAVE_SEARCH_API_KEY?.trim();
+        const apiKey = userApiKey?.trim() || serverApiKey('BRAVE_SEARCH_API_KEY');
         if (!apiKey) throw new Error('BRAVE_SEARCH_API_KEY no configurada.');
 
         const url = new URL('https://api.search.brave.com/res/v1/web/search');

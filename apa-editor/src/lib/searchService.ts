@@ -1,3 +1,4 @@
+import { chargeRawUsage, hasServerApiKey, isServerKey, serverApiKey } from '@/lib/billing/meter';
 import { isCommercialEdition } from '@/lib/edition';
 import { generateHash, getFromCache, setToCache } from './cacheManager';
 import { warn, info } from './logger';
@@ -175,6 +176,7 @@ Responde ÚNICAMENTE con un JSON array de strings.`;
 
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
+        if (isServerKey(apiKey)) chargeRawUsage(model, json.usageMetadata);
         const text: string = json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
         const match = text.match(/\[[\s\S]*\]/);
         if (match) {
@@ -345,7 +347,7 @@ export async function performWebSearch(
     const queries = dedupeSearchQueries(Array.isArray(queryOrQueries) ? queryOrQueries : [queryOrQueries]);
     if (queries.length === 0) throw new Error('La consulta de búsqueda no puede estar vacía.');
     const fallbackOrigin = backend === 'zai' ? 'zai' : 'gemini';
-    const hasGeminiKey = backend !== 'zai' && !!(apiKey?.trim() || process.env.GEMINI_SEARCH_API_KEY?.trim());
+    const hasGeminiKey = backend !== 'zai' && !!(apiKey?.trim() || hasServerApiKey('GEMINI_SEARCH_API_KEY'));
     const alternativeProvider = getAvailableAlternativeProvider();
 
     if (['serper', 'brave', 'crossref'].includes(backend)) {
@@ -356,7 +358,7 @@ export async function performWebSearch(
 
     if (backend === 'zai') {
         try {
-            const searchKey = apiKey?.trim() || process.env.ZAI_SEARCH_API_KEY?.trim();
+            const searchKey = apiKey?.trim() || serverApiKey('ZAI_SEARCH_API_KEY');
             if (!searchKey) throw new Error('ZAI_SEARCH_API_KEY no configurada para búsqueda.');
             const zaiProvider = new ZaiProvider(searchKey);
             const settled = await Promise.allSettled(queries.map(async (query, i) => {

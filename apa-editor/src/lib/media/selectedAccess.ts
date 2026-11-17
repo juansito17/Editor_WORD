@@ -47,14 +47,3 @@ export function automaticAccessConfig(body: Record<string, any>): Record<string,
         embeddingsApiKey: undefined,
     };
 }
-
-/** Explicit engines use their search credential, never the selected chat account. */
-export function searchRuntimeCredentials(body: Record<string, any>) {
-    const automatic = body.automaticCapabilities === true;
-    const ownAccess = automatic && normalizeSearchEngine(body.searchEngine) === 'auto';
-    const gemini = !automatic || body.webSearchBackend === 'gemini-api';
-    return {
-        effectiveApiKey: gemini ? body.webSearchApiKey?.trim() || process.env[ownAccess ? 'GEMINI_API_KEY' : 'GEMINI_SEARCH_API_KEY'] : undefined,
-        zaiSearchApiKey: body.webSearchBackend === 'zai' ? body.zaiSearchApiKey?.trim() || process.env[ownAccess ? 'ZAI_API_KEY' : 'ZAI_SEARCH_API_KEY'] : undefined,
-    };
-}

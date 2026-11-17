@@ -1,3 +1,4 @@
+import { serverApiKey } from '@/lib/billing/meter';
 import { NextResponse } from 'next/server';
 import { GEMINI_REST_MODEL_OPTIONS } from '@/lib/llm/modelCatalog';
 import { apiRoute } from '@/lib/auth/apiRoute';
@@ -16,7 +17,7 @@ function isChatModel(item: GeminiModelRecord): boolean {
 async function handlePOST(req: Request) {
     try {
         const body = await req.json().catch(() => ({})) as { apiKey?: string };
-        const apiKey = (body.apiKey?.trim() || process.env.GEMINI_API_KEY || '').trim();
+        const apiKey = (body.apiKey?.trim() || serverApiKey('GEMINI_API_KEY', { free: true }) || '').trim();
         if (!apiKey) return NextResponse.json({ models: [...GEMINI_REST_MODEL_OPTIONS] });
 
         const discovered = new Set<string>();

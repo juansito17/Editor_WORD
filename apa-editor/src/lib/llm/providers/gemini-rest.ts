@@ -1,3 +1,5 @@
+import { isServerKey, serverKeyEnvironment } from '@/lib/billing/meter';
+import { isCommercialEdition } from '@/lib/edition';
 import { buildGeminiThinkingConfig, isGemini3Model } from '../geminiThinking';
 export { buildGeminiThinkingConfig } from '../geminiThinking';
 import { collectGeminiApiKeys, parseGeminiAuth } from '@/lib/geminiAuth';
@@ -162,7 +164,9 @@ export class GeminiRestProvider implements LLMProvider {
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
         const includeThoughts = options?.includeThoughts !== false;
-        const apiKeys = collectGeminiApiKeys(this.apiKey).slice(0, 1);
+        // The user's own key when given; otherwise the server's (billed: see src/lib/billing/meter.ts).
+        const ownKeys = collectGeminiApiKeys(this.apiKey, {} as NodeJS.ProcessEnv).slice(0, 1);
+        const apiKeys = ownKeys.length > 0 ? ownKeys : collectGeminiApiKeys(undefined, serverKeyEnvironment()).slice(0, 1);
         if (apiKeys.length === 0) {
             throw new Error('GEMINI_API_KEY/GOOGLE_API_KEY no configurada. Añade una API key en Configuración.');
         }
@@ -236,7 +240,9 @@ export class GeminiRestProvider implements LLMProvider {
         const hasTools = Array.isArray(options?.tools) && options.tools.length > 0;
         // Tools and toolConfig must be part of the cache itself. Our
         // explicit cache contains only system instructions.
-        const cachedContent = hasTools ? undefined : await ensureGeminiPromptCache({
+        // Explicit caches are billed per hour of storage, which credits do not cover: the server's
+        // key in the commercial edition relies on Gemini's implicit caching instead.
+        const cachedContent = hasTools || (isCommercialEdition() && isServerKey(authKey)) ? undefined : await ensureGeminiPromptCache({
             model,
             authKey,
             headers: authHeaders,

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { CreditsExhaustedError } from '@/lib/billing/meter';
 import type { AiProviderId } from '@/lib/llm';
 import { normalizeSpacingForProvider } from '@/lib/normalizeSpacing';
 import { isSrsFormat, normalizeDocumentFormat } from '@/lib/documentFormat';
@@ -88,6 +89,8 @@ Reglas para la mejora:
 
         return NextResponse.json({ enhancedPrompt: normalizeSpacingForProvider(result.trim(), provider) });
     } catch (error: any) {
+        // Out of AI credit: `apiRoute` answers 402, which the client turns into the plans offer.
+        if (error instanceof CreditsExhaustedError) throw error;
         console.error('Error enhancing prompt:', error);
         return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });
     }

@@ -1,3 +1,5 @@
+import { chargeModelUsage, chargeSearch, isServerKey, serverApiKey } from '@/lib/billing/meter';
+import { estimateTokens } from '@/lib/billing/pricing';
 import type { LLMMessage, LLMProvider, LLMStreamOptions, ZaiEndpointId, ZaiModelId } from '../types';
 import { collectStream, DEFAULT_ZAI_MODELS } from '../types';
 import { readSseData } from '../streaming';
@@ -287,7 +289,7 @@ export class ZaiProvider implements LLMProvider {
         messages: LLMMessage[],
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
-        const apiKey = this.apiKey?.trim() || process.env.ZAI_API_KEY;
+        const apiKey = this.apiKey?.trim() || serverApiKey('ZAI_API_KEY');
         if (!apiKey) {
             throw new Error('ZAI_API_KEY no configurada. AÃ±ade tu API key de Z.AI en ConfiguraciÃ³n o .env.local.');
         }
@@ -387,7 +389,7 @@ export class ZaiProvider implements LLMProvider {
     }
 
     async translate(text: string, options: ZaiTranslationOptions): Promise<string> {
-        const apiKey = this.apiKey?.trim() || process.env.ZAI_API_KEY;
+        const apiKey = this.apiKey?.trim() || serverApiKey('ZAI_API_KEY');
         if (!apiKey) {
             throw new Error('ZAI_API_KEY no configurada. AÃ±ade tu API key de Z.AI en ConfiguraciÃ³n o .env.local.');
         }
@@ -447,6 +449,7 @@ export class ZaiProvider implements LLMProvider {
             .filter(isNonEmptyString);
 
         const translatedText = textParts.join('\n').trim();
+        if (isServerKey(apiKey)) chargeModelUsage('zai-translation-agent', { inputTokens: estimateTokens(trimmedText), outputTokens: estimateTokens(translatedText), cachedTokens: 0 });
         if (!translatedText) {
             throw new Error('ZAI: Translation Agent devolviÃ³ una respuesta vacÃ­a.');
         }
@@ -455,7 +458,7 @@ export class ZaiProvider implements LLMProvider {
     }
 
     async webSearch(query: string, options?: ZaiWebSearchOptions): Promise<ZaiWebSearchResult> {
-        const apiKey = this.apiKey?.trim() || process.env.ZAI_API_KEY;
+        const apiKey = this.apiKey?.trim() || serverApiKey('ZAI_API_KEY');
         if (!apiKey) {
             throw new Error('ZAI_API_KEY no configurada. AÃ±ade tu API key de Z.AI en ConfiguraciÃ³n o .env.local.');
         }
@@ -488,6 +491,7 @@ export class ZaiProvider implements LLMProvider {
             throw new Error(`ZAI Web Search error ${response.status}: ${detail}`);
         }
 
+        if (isServerKey(apiKey)) chargeSearch('zai-search');
         const payload = await response.json() as {
             id?: string;
             created?: number;

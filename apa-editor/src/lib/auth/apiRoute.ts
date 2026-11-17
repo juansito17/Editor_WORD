@@ -3,6 +3,7 @@ import { LOCAL_OWNER_ID, runAsOwner } from './owner';
 import { assertCommercialStorage, authenticate, clientIp } from './session';
 import { GuestLimitError } from './guests';
 import { consumeAiRequest } from './usage';
+import { CreditsExhaustedError, openBillingMeter } from '@/lib/billing/meter';
 
 /**
  * Every API route handler is wrapped by `apiRoute`: it decides whose data the request touches.
@@ -10,7 +11,9 @@ import { consumeAiRequest } from './usage';
  * - Personal edition: the single local owner (access is limited to loopback by src/proxy.ts).
  * - Commercial edition: the signed-in user, or the browser's guest (people try the editor
  *   without an account). No session and no guest cookie means 401. Routes marked
- *   `requiresAccount` answer 403 to guests; `aiRequest` routes spend the daily AI allowance.
+ *   `requiresAccount` answer 403 to guests; `aiRequest` routes spend the daily AI allowance
+ *   and get a billing meter: only they may use the server's API keys, and what those calls cost
+ *   is debited from the owner's credit (src/lib/billing/meter.ts).
  *
  * `__tests__/apiRouteCoverage.test.ts` fails when a route exports a handler without it.
  */
@@ -25,9 +28,12 @@ export interface ApiRouteOptions {
     public?: boolean;
     /** Features guests do not get (expensive or meant for regular use): sign in first. */
     requiresAccount?: boolean;
-    /** Runs a model: counts against the daily AI limit (see `consumeAiRequest`). */
+    /** Runs a model: counts against the daily AI limit (see `consumeAiRequest`) and may spend AI credit. */
     aiRequest?: boolean;
 }
+
+/** Header the client looks for to offer the plans page (see src/app/AccountPrompt.tsx). */
+export const CREDITS_EXHAUSTED_HEADER = 'X-Credits-Exhausted';
 
 /** Header the client looks for to offer signing in (see src/app/AccountPrompt.tsx). */
 export const REQUIRES_ACCOUNT_HEADER = 'X-Requires-Account';
@@ -73,8 +79,21 @@ export function apiRoute<R extends Request = Request, C = unknown>(handler: Rout
                 return Response.json({ error: quota.message }, { status: 429, headers: { 'Cache-Control': 'no-store' } });
             }
         }
-        return runAsOwner(user.id, () => handler(request, context), { guest: user.isGuest });
+        const billing = options.aiRequest ? await openBillingMeter(user) : undefined;
+        try {
+            return await runAsOwner(user.id, () => handler(request, context), { guest: user.isGuest, billing });
+        } catch (error) {
+            if (error instanceof CreditsExhaustedError) return creditsExhaustedResponse(error);
+            throw error;
+        }
     };
+}
+
+/** No AI credit left for a call that needed the server's keys (402; guests are offered to sign in). */
+export function creditsExhaustedResponse(error: CreditsExhaustedError): Response {
+    const headers: Record<string, string> = { 'Cache-Control': 'no-store', [CREDITS_EXHAUSTED_HEADER]: '1' };
+    if (error.guest) headers[REQUIRES_ACCOUNT_HEADER] = '1';
+    return Response.json({ error: error.message, creditsExhausted: true, ...(error.guest ? { requiresAccount: true, login: '/login' } : { plans: '/planes' }) }, { status: 402, headers });
 }
 
 /** Local login without Google, for development and tests only. Never on in production. */

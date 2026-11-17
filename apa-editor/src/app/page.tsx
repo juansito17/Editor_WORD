@@ -38,6 +38,7 @@ import { checkpointContext, createSessionBaseline, diffSession, isEmptyDelta, SE
 import { getReferenceCanvasWarnings } from '@/lib/referenceReview';
 import { isReferenceSemanticBlock } from '@/lib/semanticBlockType';
 import { countWords } from '@/lib/textSegmentation';
+import { notifyCreditsExhausted } from './AccountPrompt';
 import { normalizeMemoryCategory } from '@/lib/userMemory';
 import {
   CITATION_STYLE_STORAGE_KEY,
@@ -71,7 +72,9 @@ import {
 } from '@/lib/githubCopilotModels';
 import { DEFAULT_CLAUDE_CODE_MODEL, normalizeClaudeCodeModel, type ClaudeCodeModelId } from '@/lib/claudeCodeModels';
 import { DEFAULT_PROVIDER_ID, isCommercialEdition, isProviderAvailable } from '@/lib/edition';
+import { BRAND } from '@/lib/brand';
 import { GuestSignInButton } from './editor/GuestSignInButton';
+import { useSampleDocument } from './editor/sampleDocuments';
 import { CONTINUE_PROMPT, repairVisibleText, toHistoryEntry, type ChatMessage, type ReasoningStep } from './editor/chatSidebarShared';
 import {
   DEFAULT_GEMINI_CLI_FALLBACK_MODELS,
@@ -95,6 +98,9 @@ import {
   type WebSearchModelId,
   type ZaiModelId,
 } from './editor/pageHelpers';
+
+/** The commercial edition shows its brand (src/lib/brand.ts). */
+const APP_NAME = isCommercialEdition() ? BRAND.name : 'APA Editor';
 
 type CodexReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh';
 type CodexTextVerbosity = 'low' | 'medium' | 'high';
@@ -869,6 +875,13 @@ export default function Home() {
       setChatMode(storedChatMode);
     }
   }, []);
+
+  // `?ejemplo=apa|ieee|srs` (the landing pages' "Probar con un ejemplo"): after the stored format above.
+  useSampleDocument(sample => {
+    setDocumentFormat(sample.format);
+    setContent(sample.text);
+    setIsEditorOpen(true);
+  });
 
   useEffect(() => {
     if (!result?.blocks?.length) {
@@ -2594,7 +2607,9 @@ export default function Home() {
           if (!line.startsWith('data: ')) continue;
           try {
             const payload = JSON.parse(line.slice(6));
-            if (payload.error) {
+            if (payload.creditsExhausted) {
+              notifyCreditsExhausted(payload);
+            } else if (payload.error) {
               alert('Error del agente: ' + payload.error);
             } else if (payload.status) {
               setProgressStatus(payload.status);
@@ -2971,6 +2986,7 @@ export default function Home() {
       }
 
       if (payload.error) {
+        if (payload.creditsExhausted && live) notifyCreditsExhausted(payload);
         updateThread(prev => {
           const next = [...prev];
           const last = next[next.length - 1];
@@ -4270,7 +4286,7 @@ ${baseMsg}` : ''}`
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="flex h-16 items-center justify-between px-6">
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-slate-800">{getDocTitle(result?.blocks ?? []) || 'APA Editor'}</div>
+            <div className="truncate text-sm font-semibold text-slate-800">{getDocTitle(result?.blocks ?? []) || APP_NAME}</div>
             <div className="text-[11px] text-slate-400">Documento activo</div>
           </div>
           <div className="flex items-center gap-3">
@@ -4354,7 +4370,7 @@ ${baseMsg}` : ''}`
             </button>
             {!isSidebarCollapsed && (
               <div className="min-w-0">
-                <div className="truncate text-sm font-bold tracking-tight text-slate-950">APA Editor</div>
+                <div className="truncate text-sm font-bold tracking-tight text-slate-950">{APP_NAME}</div>
                 <div className="text-[11px] font-medium text-slate-400">Asistente académico</div>
               </div>
             )}

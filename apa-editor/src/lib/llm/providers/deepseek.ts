@@ -1,3 +1,4 @@
+import { serverApiKey } from '@/lib/billing/meter';
 import {
     jsonSchema,
     streamText,
@@ -663,7 +664,7 @@ export class DeepSeekProvider implements LLMProvider {
         messages: LLMMessage[],
         options?: LLMStreamOptions,
     ): AsyncGenerator<string> {
-        const apiKey = this.apiKey?.trim() || process.env.DEEPSEEK_API_KEY;
+        const apiKey = this.apiKey?.trim() || serverApiKey('DEEPSEEK_API_KEY');
         if (!apiKey) {
             throw new Error(
                 'DEEPSEEK_API_KEY no configurada. Añade tu API key de DeepSeek en Configuración o .env.local.',

@@ -1,3 +1,4 @@
+import { serverApiKey, type ServerKeyName } from '@/lib/billing/meter';
 import { createHash } from 'node:crypto';
 import { ANTHROPIC_API_MODEL_OPTIONS, CODEX_MODEL_OPTIONS, DEEPSEEK_MODEL_OPTIONS, GEMINI_CLI_MODEL_OPTIONS, GEMINI_REST_MODEL_OPTIONS, MODEL_CATALOG_VERIFIED_AT, OPENAI_API_MODEL_OPTIONS, ZAI_MODEL_OPTIONS } from './modelCatalog';
 import { CLAUDE_CODE_MODEL_OPTIONS } from '../claudeCodeModels';
@@ -38,8 +39,9 @@ export async function discoverModelCatalog(provider: string, config: Record<stri
     const endpoint = provider === 'ollama' ? resolveAllowedOllamaBaseUrl(String(config.ollamaBaseUrl || OLLAMA_DEFAULT_BASE_URL)) : provider === 'zai' ? endpointId : provider;
     const credentialField = provider === 'openai-api' ? 'openaiApiKey' : provider === 'anthropic-api' ? 'anthropicApiKey' : provider === 'github-copilot' ? 'githubToken' : provider === 'openai-codex' ? 'codexToken' : 'apiKey';
     let key = String(config[credentialField] || '').trim();
-    const envNames: Record<string, string> = { 'openai-api': 'OPENAI_API_KEY', 'anthropic-api': 'ANTHROPIC_API_KEY', 'gemini-api': 'GEMINI_API_KEY', deepseek: 'DEEPSEEK_API_KEY', zai: 'ZAI_API_KEY' };
-    key ||= process.env[envNames[provider]] || '';
+    const envNames: Record<string, ServerKeyName> = { 'openai-api': 'OPENAI_API_KEY', 'anthropic-api': 'ANTHROPIC_API_KEY', 'gemini-api': 'GEMINI_API_KEY', deepseek: 'DEEPSEEK_API_KEY', zai: 'ZAI_API_KEY' };
+    // Listing models costs nothing, so any signed-in request may use the server's key for it.
+    key ||= (envNames[provider] ? serverApiKey(envNames[provider], { free: true }) : '') || '';
     const cacheKey = createHash('sha256').update(JSON.stringify([provider, endpoint, key])).digest('hex');
     const existing = cache.get(cacheKey);
     const canCache = provider !== 'github-copilot' || !!key;

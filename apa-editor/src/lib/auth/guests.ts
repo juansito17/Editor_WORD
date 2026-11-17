@@ -5,6 +5,8 @@ import { chatJobs, documentVersions, mediaAttachments, mediaJobs, sessionFolders
 import { warn } from '@/lib/logger';
 import { reassignChatJobs } from '@/lib/chat-edit/chatJobs';
 import { hashToken, type AccountUser } from './accounts';
+import { purgeExpiredFreeGrants } from '@/lib/billing/credits';
+import { adoptGuestConversions } from '@/lib/marketing/conversions';
 import { clearCookie, guestCookieName, isGuestToken, readCookie } from './cookies';
 
 /**
@@ -109,6 +111,7 @@ export async function purgeStaleGuests(now = Date.now(), force = false): Promise
     const db = await getDb();
     // Usage counters only matter for the current day.
     await db.delete(usageCounters).where(lt(usageCounters.day, new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)));
+    await purgeExpiredFreeGrants(now);
     const stale = (await db.select({ id: users.id }).from(users)
         .where(and(eq(users.isGuest, true), lt(users.lastLoginAt, now - guestRetentionMs())))
         .limit(500)).map(row => row.id);
@@ -142,7 +145,11 @@ export async function finishGuestLogin(request: Request, accountId: string): Pro
     if (!isGuestToken(token)) return null;
     try {
         const guestId = await adoptGuestData(token, accountId);
-        if (guestId) reassignChatJobs(guestId, accountId);
+        if (guestId) {
+            reassignChatJobs(guestId, accountId);
+            // The trial's conversions (its first export) now count for the account.
+            await adoptGuestConversions(guestId, accountId).catch(error => warn(`[guests] conversions of ${guestId}: ${String(error)}`));
+        }
     } catch (error) {
         // Signing in must not fail because of the trial data; it stays with the guest.
         warn(`[guests] could not move guest data to ${accountId}: ${String(error)}`);

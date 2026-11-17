@@ -85,7 +85,8 @@ La edición comercial excluye Codex, Copilot, Claude Code, Gemini CLI y Ollama. 
 | | Invitado | Cuenta |
 |---|---|---|
 | Editor, formatos APA/IEEE/SRS, exportar a Word, gráficas, adjuntar archivos | Sí | Sí |
-| Consultas de IA (chat, Auto-Estructurar, análisis, mejorar instrucción) | `GUEST_AI_DAILY_LIMIT` al día (10 por defecto; `0` las desactiva) | Sin límite, salvo que se defina `ACCOUNT_AI_DAILY_LIMIT` |
+| Consultas de IA (chat, Auto-Estructurar, análisis, mejorar instrucción) | `GUEST_AI_DAILY_LIMIT` al día (10 por defecto; `0` las desactiva) | Sin límite de consultas, salvo que se defina `ACCOUNT_AI_DAILY_LIMIT` |
+| Créditos de IA con las claves del servidor | `GUEST_AI_DAILY_CREDITS` al día (150 por defecto: alcanza para dar formato a un documento corto con Gemini Flash; calíbralo con el consumo real) | `ACCOUNT_FREE_MONTHLY_CREDITS` al mes (500 por defecto), más los planes que pague |
 | Carpetas o proyectos ZIP, subidas por partes, generar imágenes, audio o video | No: se le invita a iniciar sesión | Sí |
 
 Las rutas declaran estas reglas en `apiRoute` (`requiresAccount`, `aiRequest`). Cuando un invitado llega a una de ellas, la API responde con la cabecera `X-Requires-Account` y la interfaz muestra la invitación a crear cuenta. El cupo de IA también se cuenta por IP (el triple del de invitado), y cada IP puede crear como máximo 30 invitados por hora. Detrás de un proxy inverso, define `TRUST_PROXY_HEADERS=true` para que se use `X-Forwarded-For`.
@@ -104,10 +105,42 @@ En Google Cloud, crea un cliente OAuth de tipo «Aplicación web» y autoriza `<
 
 **Archivos adjuntos.** Con `MEDIA_STORAGE=s3` y las variables `S3_*`, los bytes van a un bucket compatible con S3 (AWS S3, Cloudflare R2, MinIO), así que el servidor no necesita disco persistente. Los metadatos siguen en PostgreSQL. Las partes de una subida en curso se guardan temporalmente en disco local.
 
+**Créditos de IA.** Toda llamada a un modelo o a un buscador hecha con una clave del servidor se cobra al dueño de la petición según lo que cobra el proveedor: 1 crédito = 0,001 USD. El costo sale de los tokens que informa el proveedor (`src/lib/billing/pricing.ts`: precios de Gemini incluidos, `BILLING_MODEL_PRICES` para los demás modelos y, sin precio conocido, una tarifa alta de respaldo, `BILLING_FALLBACK_INPUT_USD_PER_MTOK`/`..._OUTPUT_...`). Las búsquedas web tienen tarifa fija (`BILLING_*_SEARCH_USD`, `BILLING_GEMINI_GROUNDING_USD`). Con la clave propia del usuario no se descuenta nada. Las claves del servidor solo se leen a través de `serverApiKey` (`src/lib/billing/meter.ts`), y solo en rutas `aiRequest` con crédito disponible; `__tests__/billingServerKeys.test.ts` falla si otro módulo las lee. Sin crédito, la API responde 402 con la cabecera `X-Credits-Exhausted` (o un evento con `creditsExhausted` en las respuestas por streaming) y la interfaz ofrece los planes, o iniciar sesión a un invitado. En la edición comercial, generar imágenes, audio o video exige la clave propia del usuario. El crédito vive en `credit_grants`: un cupo por periodo (gratis, compra o suscripción), y cada consumo se descuenta del que vence primero.
+
+**Planes y pagos (Wompi).** `/planes` muestra el saldo y los planes; `BILLING_PLANS` (JSON) reemplaza los de `src/lib/billing/plans.ts` (mensual: 19.900 COP, 30 días, 3.000 créditos; semestral: 99.900 COP, 180 días, 18.000 créditos). Cada plan se puede pagar una vez con el Web Checkout de Wompi (tarjeta, PSE, Nequi, Bancolombia…), y los marcados `renewable` también como suscripción con tarjeta o Nequi guardados. La tarjeta la tokeniza el navegador directamente con Wompi: su número nunca pasa por este servidor. Wompi devuelve al cliente a `/pago`, que consulta la transacción; el servidor siempre la verifica con la API de Wompi antes de sumar créditos, y cada pago se acredita una sola vez aunque lleguen el evento y el retorno a la vez.
+
+```bash
+WOMPI_PUBLIC_KEY=pub_test_...      # pub_prod_... activa producción; cualquier otra, el sandbox
+WOMPI_PRIVATE_KEY=prv_test_...
+WOMPI_INTEGRITY_SECRET=test_integrity_...
+WOMPI_EVENTS_SECRET=test_events_...
+BILLING_CRON_SECRET=<cadena aleatoria larga>
+```
+
+En el panel de Wompi, registra `<APP_BASE_URL>/api/billing/wompi/events` como URL de eventos. Las renovaciones necesitan un programador que llame cada hora a `POST <APP_BASE_URL>/api/billing/cron` con `Authorization: Bearer <BILLING_CRON_SECRET>`: cobra las suscripciones que vencen en la próxima hora; si el cobro falla, reintenta al día siguiente, y tras tres fallos cancela la suscripción. La misma llamada reenvía las conversiones que no llegaron a OpenAI Ads (ver «Medición»). Los precios incluyen IVA; ajusta precios y créditos a tus costos reales y a la comisión de Wompi.
+
+**Sitio público y marca.** En la edición comercial, `/` es la página de inicio y el editor vive en `/editor` (el reparto lo hacen los `rewrites` de `next.config.ts`, `src/lib/marketing/routes.ts`; el proxy no puede hacerlo porque Next lo vuelve a ejecutar sobre la ruta reescrita). Las páginas públicas están en `src/app/(marketing)/`: inicio, `/apa`, `/ieee` y `/srs` (una por intención de búsqueda, con un botón «Ver un ejemplo» que abre el editor con un borrador de muestra mediante `/editor?ejemplo=apa|ieee|srs`), y `/terminos`, `/privacidad`, `/reembolsos` y `/contacto`. Sus textos están en `src/app/(marketing)/content.ts`. El nombre, el lema y los colores están en un solo lugar, `src/lib/brand.ts`, y el logo en `public/brand/icon.svg`; la imagen para redes (`opengraph-image.tsx`), los títulos y el pie de página salen de ahí. `robots.txt` y `sitemap.xml` se generan solos (la edición personal no se indexa) y necesitan `APP_BASE_URL`. En un celular, las páginas ofrecen enviarse el enlace para abrirlo en el computador, porque el editor está hecho para pantalla grande.
+
+**Páginas legales.** Son un borrador para Colombia (Ley 1581 de 2012 y Decreto 1377 de 2013 para datos personales; Estatuto del Consumidor para retracto y reversión) y muestran un aviso de borrador hasta que se definan `LEGAL_OPERATOR_NAME`, `LEGAL_OPERATOR_ID`, `LEGAL_OPERATOR_ADDRESS`, `LEGAL_OPERATOR_CITY`, `CONTACT_EMAIL` y `LEGAL_PAGES_REVIEWED=true`. Esa última solo debe activarse después de que un abogado revise los textos. Los datos del responsable van en variables de entorno para que nunca queden en el repositorio.
+
+**Medición (anuncios en ChatGPT).** Una visita con parámetros `utm_*` o con el `oppref` de los anuncios de ChatGPT queda guardada 30 días en una cookie de atribución (`src/lib/marketing/attribution.ts`). El servidor registra en `conversion_events` cuatro momentos del embudo: registro (`sign_up`), primera exportación a Word (`first_export`, una vez por dueño), inicio de pago (`checkout`) y pago aprobado (`purchase`; una suscripción cuenta una sola vez). Los de un invitado pasan a su cuenta al iniciar sesión. `npm run report:funnel -- --days=30` muestra el embudo por fuente y campaña.
+
+Con `NEXT_PUBLIC_OPENAI_ADS_PIXEL_ID` (se lee al compilar) y `OPENAI_ADS_CAPI_KEY`, que se crean en el Ads Manager de OpenAI, la página carga el píxel de OpenAI y el servidor envía las conversiones a su Conversions API (`src/lib/marketing/openaiAds.ts`), con el mismo `id` para que OpenAI no las cuente dos veces. Por la Ley 1581, nada se comparte con OpenAI hasta que el visitante acepta en el aviso de medición; `OPENAI_ADS_CONSENT=implicit` toma el silencio como aceptación (un rechazo siempre se respeta); decide eso con quien revise la política de privacidad. Los envíos fallidos se reintentan en cada llamada al cron, hasta 5 veces y mientras el evento tenga menos de 7 días. `OPENAI_ADS_CAPI_VALIDATE_ONLY=true` hace que OpenAI solo valide los eventos, sin contarlos, para probar la integración.
+
+```bash
+NEXT_PUBLIC_OPENAI_ADS_PIXEL_ID=...
+OPENAI_ADS_CAPI_KEY=...
+LEGAL_OPERATOR_NAME=...
+CONTACT_EMAIL=...
+```
+
 **Gráficas.** Python recibe solo variables de entorno inocuas (`PATH`, carpetas temporales, etc.), nunca las claves ni `DATABASE_URL`. Como máximo `CHART_MAX_CONCURRENCY` procesos corren a la vez, y en la edición comercial cada cuenta genera una gráfica a la vez. Los scripts solo leen una especificación JSON; no ejecutan código.
 
 **Pendiente antes de abrir al público:**
-- Las variables `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY` y `ZAI_API_KEY` del servidor sirven de respaldo cuando el usuario no envía su clave, así que el operador paga ese consumo. Los invitados tienen cupo diario; las cuentas no, salvo que se defina `ACCOUNT_AI_DAILY_LIMIT`. Fija ese límite antes de abrir el registro al público, o hasta tener planes de pago.
+- Prueba el flujo de pago completo en el sandbox de Wompi (pago único, suscripción con tarjeta y con Nequi, evento y renovación) antes de pasar a las llaves de producción.
+- Haz revisar por un abogado los términos, la política de privacidad y la de reembolsos, define los datos del responsable y solo entonces `LEGAL_PAGES_REVIEWED=true`.
+- Elige el nombre definitivo (`src/lib/brand.ts`) y verifica que esté libre como marca y dominio. Los textos dicen que el servicio no está afiliado a la APA ni al IEEE; no uses sus logos en anuncios.
+- Calibra `GUEST_AI_DAILY_CREDITS` y los créditos de los planes con lo que de verdad cuesta cada documento (`used_micros` de `credit_grants`).
 - La caché de respuestas (`cache_entries`) y las imágenes extraídas de sesiones (`images`, direccionadas por hash) son compartidas. Solo coinciden con una entrada idéntica, pero no están separadas por cuenta.
 - Revisa la licencia de los manuales y plantillas de `docs/references/` antes de distribuirlos.
 

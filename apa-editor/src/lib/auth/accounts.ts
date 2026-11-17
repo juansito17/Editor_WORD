@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gt, lt } from 'drizzle-orm';
+import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { getDb } from '@/lib/db/client';
 import { authSessions, users } from '@/lib/db/schema';
 
@@ -28,15 +28,19 @@ export function hashToken(token: string): string {
     return createHash('sha256').update(token).digest('hex');
 }
 
-/** Creates the account on first login and refreshes its profile on the next ones. */
-export async function upsertUser(identity: VerifiedIdentity, now = Date.now()): Promise<AccountUser> {
+/**
+ * Creates the account on first login and refreshes its profile on the next ones. `created`
+ * tells the first login apart (a sign-up, for the conversion funnel).
+ */
+export async function upsertUser(identity: VerifiedIdentity, now = Date.now()): Promise<AccountUser & { created: boolean }> {
     const db = await getDb();
     const profile = { email: identity.email, name: identity.name ?? null, picture: identity.picture ?? null, lastLoginAt: now };
     const [row] = await db.insert(users)
         .values({ id: randomUUID(), googleSub: identity.subject, createdAt: now, ...profile })
         .onConflictDoUpdate({ target: users.googleSub, set: profile })
-        .returning({ id: users.id, email: users.email, name: users.name, picture: users.picture, isGuest: users.isGuest });
-    return row;
+        // xmax is 0 only on a row this statement inserted (an update sets it).
+        .returning({ id: users.id, email: users.email, name: users.name, picture: users.picture, isGuest: users.isGuest, created: sql<boolean>`(xmax = 0)` });
+    return { ...row, created: Boolean(row.created) };
 }
 
 /** Returns the cookie token. Only its hash is stored, so a database leak does not leak sessions. */

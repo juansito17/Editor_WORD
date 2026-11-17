@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { commercialRewrites } from "./src/lib/marketing/routes";
 
 const nextConfig: NextConfig = {
   // The Agent SDK launches its bundled Claude Code binary from node_modules.
@@ -19,6 +20,10 @@ const nextConfig: NextConfig = {
         { key: "X-Frame-Options", value: "DENY" },
       ],
     }];
+  },
+  // Commercial edition: the landing page at /, the editor at /editor (see the module).
+  async rewrites() {
+    return commercialRewrites();
   },
 };
 

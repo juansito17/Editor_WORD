@@ -45,7 +45,8 @@ export {
 } from './providers/openai-codex';
 
 export type { DeepSeekModelId } from './providers/deepseek';
-export { DEEPSEEK_DEFAULT_MODEL } from './providers/deepseek';
+// From the catalog, not the provider module: this file is also loaded by the browser.
+export { DEEPSEEK_DEFAULT_MODEL } from './modelCatalog';
 
 /** Independent official chat credentials and the explicitly selected Z.ai access. */
 export interface ProviderAccessConfig {

@@ -1,3 +1,4 @@
+import { serverApiKey } from '@/lib/billing/meter';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 import { normalizeFunctionTools, FunctionCallAccumulator } from '../toolPayloads';
@@ -61,7 +62,7 @@ export class GeminiInteractionsProvider implements LLMProvider {
             yield* this.restFallback.stream(system, messages, options);
             return;
         }
-        const key = this.apiKey?.trim() || process.env.GEMINI_API_KEY;
+        const key = this.apiKey?.trim() || serverApiKey('GEMINI_API_KEY');
         if (!key) throw new Error('GEMINI_API_KEY no configurada para chat.');
         if (!/^gemini-3\./.test(this.model) && !/^gemini-3-/.test(this.model)) throw new Error('La combinación de búsqueda nativa y herramientas del editor requiere Gemini 3. Cambia el modelo manualmente.');
         const continuation = !!this.previousId && messages.length >= this.consumedMessages;

@@ -1,4 +1,5 @@
 import { warn } from '@/lib/logger';
+import { creditsExhaustedPayload } from '@/lib/billing/meter';
 import { classifyError, isStreamAbortError } from './routeHttpUtils';
 
 export async function sendChatEditStreamError(params: {
@@ -6,13 +7,6 @@ export async function sendChatEditStreamError(params: {
     send: (data: object) => Promise<void>;
 }): Promise<{ streamAborted: boolean }> {
     const err = params.error;
-    const kind = classifyError(err);
-    if (kind === 'timeout') {
-        warn('Timeout in chat-edit:', err);
-    } else {
-        console.error('Error in chat-edit:', err);
-    }
-
     const safeSend = async (payload: object): Promise<boolean> => {
         try {
             await params.send(payload);
@@ -22,6 +16,17 @@ export async function sendChatEditStreamError(params: {
             return true;
         }
     };
+
+    // No AI credit left (commercial edition): expected, and never retried.
+    const credits = creditsExhaustedPayload(err);
+    if (credits) return { streamAborted: await safeSend(credits) };
+
+    const kind = classifyError(err);
+    if (kind === 'timeout') {
+        warn('Timeout in chat-edit:', err);
+    } else {
+        console.error('Error in chat-edit:', err);
+    }
 
     if (kind === 'rate_limit' && err?.usageLimit) {
         // The plan's limit resets in minutes or hours: say so, without an automatic retry.

@@ -1,4 +1,5 @@
-import type { LLMProvider } from './types';
+import type { LLMMessage, LLMProvider, LLMStreamOptions } from './types';
+import { providerUsesServerKey, StreamCharge } from '@/lib/billing/meter';
 import { getProvider, PROVIDER_IDS } from './registry';
 import { ensureCodexAuthFileCredentials } from './providers/codex/auth-file';
 import { prepareMediaMessages, attachLegacyImages } from '@/lib/media/messages';
@@ -7,7 +8,7 @@ import { TOOL_DRAFT_CHUNK_PREFIX } from './toolDrafts';
 import { DEFAULT_GEMINI_REST_FALLBACK_MODELS, DEFAULT_GEMINI_CLI_FALLBACK_MODELS } from './modelCatalog';
 import { selectedProviderModel } from './modelSelection';
 import { getModelCapabilities } from './capabilities';
-import { EditionFeatureUnavailableError, isProviderAvailable } from '@/lib/edition';
+import { EditionFeatureUnavailableError, isCommercialEdition, isProviderAvailable } from '@/lib/edition';
 
 function manualSelectionConfig(type: string, config: Record<string, unknown>): Record<string, unknown> {
     // Model and transport changes require a user selection, including CLI → API.
@@ -18,7 +19,17 @@ function manualSelectionConfig(type: string, config: Record<string, unknown>): R
 function withMedia(provider: LLMProvider, type: string, config: Record<string, unknown>): LLMProvider {
     const stream = provider.stream.bind(provider);
     const model = selectedProviderModel(type, config);
+    // Commercial edition: a call made with the server's key is charged to the request's credit.
+    const billed = isCommercialEdition() && providerUsesServerKey(type, config);
     provider.stream = async function* (system, messages, options) {
+        const charge = billed ? new StreamCharge(model, () => system + messages.map(message => typeof message.content === 'string' ? message.content : '').join('\n')) : null;
+        try {
+            yield* streamWithEvents(system, messages, options, charge);
+        } finally {
+            charge?.finish();
+        }
+    };
+    async function* streamWithEvents(system: string, messages: LLMMessage[], options: LLMStreamOptions | undefined, charge: StreamCharge | null): AsyncGenerator<string> {
         let input = attachLegacyImages(messages, options?.images);
         if (options?.attachments?.length) {
             const index = input.findLastIndex(message => message.role === 'user' && !message.parts?.some(part => !!(part as { functionResponse?: unknown }).functionResponse));
@@ -32,12 +43,16 @@ function withMedia(provider: LLMProvider, type: string, config: Record<string, u
             if (chunk.startsWith('\x00THOUGHT\x00')) await options?.onEvent?.({ type: 'thought', text: chunk.slice(9) });
             else if (chunk.startsWith('\x00TOOL_CALL\x00')) await options?.onEvent?.({ type: 'tool-call', call: JSON.parse(chunk.slice(11)) });
             else if (chunk.startsWith(TOOL_DRAFT_CHUNK_PREFIX)) { /* progress for the agent loop only */ }
-            else if (chunk.startsWith('\x00USAGE\x00')) await options?.onEvent?.({ type: 'usage', usage: JSON.parse(chunk.slice(7)) });
+            else if (chunk.startsWith('\x00USAGE\x00')) {
+                const usage = JSON.parse(chunk.slice(7));
+                charge?.add(usage);
+                await options?.onEvent?.({ type: 'usage', usage });
+            }
             else await options?.onEvent?.({ type: 'text', text: chunk });
             yield chunk;
         }
         if (!['openai-api', 'anthropic-api'].includes(type)) await options?.onEvent?.({ type: 'finish', reason: 'completed' });
-    };
+    }
     provider.complete = (system, messages, options) => collectStream(provider.stream(system, messages, options));
     return provider;
 }

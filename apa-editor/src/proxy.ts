@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isCommercialEdition } from '@/lib/edition';
 import { GUEST_COOKIE_MAX_AGE_SECONDS, guestCookieName, isGuestToken, newGuestToken, readCookie, serializeCookie, sessionCookieName } from '@/lib/auth/cookies';
+import { ATTRIBUTION_MAX_AGE_SECONDS, attributionCookieName, attributionFromUrl, encodeAttribution } from '@/lib/marketing/attribution';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -46,15 +47,19 @@ function hasUnsafeCrossOrigin(request: Request): boolean {
     }
 }
 
-/** Login routes run before there is a session. */
-function isAuthApiPath(pathname: string): boolean {
-    return pathname === '/api/auth' || pathname.startsWith('/api/auth/');
+/**
+ * Routes reached without a session: login, and the server-to-server billing calls (Wompi's
+ * events, checked by their checksum, and the renewal scheduler, by its bearer secret).
+ */
+function isPublicApiPath(pathname: string): boolean {
+    return pathname === '/api/auth' || pathname.startsWith('/api/auth/')
+        || pathname === '/api/billing/wompi/events' || pathname === '/api/billing/cron';
 }
 
 /**
  * Access rules of every API route: no cross-site writes and a bounded declared body; then
  * - personal edition: loopback or bearer token (the app is meant for one machine);
- * - commercial edition: a session or guest cookie, except on the login routes. Cookies are only
+ * - commercial edition: a session or guest cookie, except on the public routes. Cookies are only
  *   checked against the database by `apiRoute`, which every handler is wrapped in.
  * Returns the error response, or null when the request may go on. Routes the proxy does not
  * cover (see `config.matcher`) call it themselves.
@@ -63,7 +68,7 @@ export function guardApiRequest(request: Request, maxBodyBytes = MAX_API_BODY_BY
     const tokenAuthorized = !isCommercialEdition() && hasValidApiToken(request);
     if (isCommercialEdition()) {
         const hasIdentity = Boolean(readCookie(request, sessionCookieName())) || isGuestToken(readCookie(request, guestCookieName()));
-        if (!isAuthApiPath(new URL(request.url).pathname) && !hasIdentity) {
+        if (!isPublicApiPath(new URL(request.url).pathname) && !hasIdentity) {
             return Response.json(
                 { error: 'Inicia sesión para continuar.', login: '/login' },
                 { status: 401, headers: { 'Cache-Control': 'no-store' } },
@@ -86,17 +91,28 @@ export function guardApiRequest(request: Request, maxBodyBytes = MAX_API_BODY_BY
 }
 
 /**
- * Commercial edition: anyone can open the editor. A browser without a session gets a guest
- * cookie here, before the page's first API call, so those calls all share one guest (the row is
- * created lazily by `resolveGuest`; visitors that never call the API leave nothing behind).
- * Each visit renews the cookie, so an active guest keeps its work.
+ * Pages of the commercial edition (where the landing page and the editor are served from is
+ * next.config.ts `rewrites`, not here: Next runs the proxy again on a path the proxy rewrote):
+ * - anyone can open the editor. A browser without a session gets a guest cookie here, before
+ *   the page's first API call, so those calls all share one guest (the row is created lazily by
+ *   `resolveGuest`; visitors that never call the API leave nothing behind). Each visit renews
+ *   the cookie, so an active guest keeps its work;
+ * - a visit from an ad or a tagged link (UTM parameters, ChatGPT's `oppref`) is remembered in
+ *   the attribution cookie (src/lib/marketing/attribution.ts).
  */
 function pageResponse(request: NextRequest): NextResponse {
     const response = NextResponse.next();
-    if (!isCommercialEdition() || readCookie(request, sessionCookieName())) return response;
-    const current = readCookie(request, guestCookieName());
-    const token = isGuestToken(current) ? current : newGuestToken();
-    response.headers.append('Set-Cookie', serializeCookie(guestCookieName(), token, GUEST_COOKIE_MAX_AGE_SECONDS));
+    if (!isCommercialEdition()) return response;
+
+    if (!readCookie(request, sessionCookieName())) {
+        const current = readCookie(request, guestCookieName());
+        const token = isGuestToken(current) ? current : newGuestToken();
+        response.headers.append('Set-Cookie', serializeCookie(guestCookieName(), token, GUEST_COOKIE_MAX_AGE_SECONDS));
+    }
+    const attribution = attributionFromUrl(request.nextUrl);
+    if (attribution) {
+        response.headers.append('Set-Cookie', serializeCookie(attributionCookieName(), encodeAttribution(attribution), ATTRIBUTION_MAX_AGE_SECONDS));
+    }
     return response;
 }
 

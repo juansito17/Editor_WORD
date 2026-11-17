@@ -4,6 +4,7 @@ import { completeGoogleLogin, LoginRejectedError, parsePendingLogin } from '@/li
 import { finishGuestLogin } from '@/lib/auth/guests';
 import { appBaseUrl, assertCommercialStorage, clearCookie, oauthCookieName, readCookie, serializeCookie, sessionCookieName } from '@/lib/auth/session';
 import { isCommercialEdition } from '@/lib/edition';
+import { recordSignUp } from '@/lib/marketing/conversions';
 import { warn } from '@/lib/logger';
 
 export const runtime = 'nodejs';
@@ -33,6 +34,7 @@ export const GET = apiRoute(async (req: Request) => {
         const user = await upsertUser(identity);
         const { token } = await createLoginSession(user.id);
         const clearGuest = await finishGuestLogin(req, user.id);
+        if (user.created) await recordSignUp(req, user.id);
         return redirect(`${appBaseUrl()}${pending.returnTo}`, [
             clearCookie(oauthCookieName()),
             serializeCookie(sessionCookieName(), token, SESSION_TTL_MS / 1000),

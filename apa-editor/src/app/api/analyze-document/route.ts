@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { CreditsExhaustedError } from '@/lib/billing/meter';
 import { jsonrepair } from 'jsonrepair';
 import type { AiProviderId } from '@/lib/llm';
 import type { LLMProvider } from '@/lib/llm/types';
@@ -15,7 +16,8 @@ import {
     type AnalysisFinding,
     type DocumentAnalysis,
 } from '@/lib/documentAnalysis';
-import { automaticAccessConfig, searchRuntimeCredentials } from '@/lib/media/selectedAccess';
+import { automaticAccessConfig } from '@/lib/media/selectedAccess';
+import { searchRuntimeCredentials } from '@/lib/media/searchCredentials';
 import { isDoiRegistered, lookupCrossRefBibliographic, resolveDoi, verifyUrls } from '@/lib/referenceTools';
 import {
     referenceChecksToFindings,
@@ -207,6 +209,8 @@ async function handlePOST(req: Request) {
             analyzedAt: Date.now(),
         });
     } catch (error: any) {
+        // Out of AI credit: `apiRoute` answers 402, which the client turns into the plans offer.
+        if (error instanceof CreditsExhaustedError) throw error;
         if (error?.name === 'AbortError') {
             return NextResponse.json({ error: 'Análisis cancelado.' }, { status: 499 });
         }

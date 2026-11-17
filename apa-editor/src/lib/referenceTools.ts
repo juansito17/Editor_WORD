@@ -1,3 +1,4 @@
+import { chargeRawUsage, chargeSearch, isServerKey, serverApiKey } from '@/lib/billing/meter';
 import { GeminiCliClient } from './gemini-cli';
 import { buildCrossrefRequest } from './crossrefRequest';
 import { WEB_SEARCH_MODEL_OPTIONS, DEFAULT_WEB_SEARCH_PRIMARY_MODEL } from './llm/modelCatalog';
@@ -546,7 +547,7 @@ export async function searchViaGeminiCli(query: string, preferredModel?: string)
 export async function webSearch(query: string, userApiKey?: string, preferredModel?: WebSearchModelId): Promise<WebSearchResult> {
   if (!query.trim()) throw new Error('La consulta de búsqueda no puede estar vacía.');
   if (geminiSearchCooldownUntil > Date.now()) throw new Error('Gemini Search cooldown activo por cuota agotada');
-  const apiKeys = collectGeminiApiKeys(userApiKey || process.env.GEMINI_SEARCH_API_KEY, {} as NodeJS.ProcessEnv).slice(0, 1);
+  const apiKeys = collectGeminiApiKeys(userApiKey || serverApiKey('GEMINI_SEARCH_API_KEY'), {} as NodeJS.ProcessEnv).slice(0, 1);
   if (apiKeys.length === 0) throw new Error('GEMINI_SEARCH_API_KEY no configurada para búsqueda');
   const authHeaders = parseGeminiAuth(apiKeys[0]!).headers;
   const models = preferredModel
@@ -572,6 +573,10 @@ export async function webSearch(query: string, userApiKey?: string, preferredMod
         throw error;
       }
       const json = await res.json();
+      if (isServerKey(apiKeys[0])) {
+        chargeRawUsage(model, json.usageMetadata);
+        chargeSearch('gemini-grounding');
+      }
       const text = json.candidates?.[0]?.content?.parts?.map((p: any) => p.text || '').join('') || '';
       const sources = (json.candidates?.[0]?.groundingMetadata?.groundingChunks || [])
         .filter((c: any) => c.web?.uri)

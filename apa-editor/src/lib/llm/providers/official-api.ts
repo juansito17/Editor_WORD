@@ -1,3 +1,4 @@
+import { serverApiKey } from '@/lib/billing/meter';
 import type { LLMMessage, LLMProvider, LLMStreamOptions } from '../types';
 import { collectStream } from '../types';
 import { FunctionCallAccumulator, normalizeFunctionTools } from '../toolPayloads';
@@ -54,7 +55,7 @@ export class OfficialApiProvider implements LLMProvider {
     constructor(private readonly provider: 'openai-api' | 'anthropic-api', private readonly apiKey?: string, private readonly model?: string, private readonly nativeSearch = false) {}
     async *stream(system: string, messages: LLMMessage[], options?: LLMStreamOptions): AsyncGenerator<string> {
         const anthropic = this.provider === 'anthropic-api';
-        const key = this.apiKey?.trim() || (anthropic ? process.env.ANTHROPIC_API_KEY : process.env.OPENAI_API_KEY);
+        const key = this.apiKey?.trim() || serverApiKey(anthropic ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY');
         if (!key) throw new Error(`${anthropic ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY'} no configurada.`);
         const model = this.model || (anthropic ? ANTHROPIC_API_MODELS[0] : OPENAI_API_MODELS[0]);
         const tools = normalizeFunctionTools(options?.tools).filter(tool => !this.nativeSearch || tool.name !== 'web_search');

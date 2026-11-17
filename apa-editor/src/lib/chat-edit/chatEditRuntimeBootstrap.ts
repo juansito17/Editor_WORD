@@ -16,7 +16,7 @@ import {
 } from './providerGeneration';
 import { PLAN_MODE_INSTRUCTION } from './taskIntentUtils';
 import { getDocumentTitle } from './documentContextUtils';
-import { searchRuntimeCredentials } from '@/lib/media/selectedAccess';
+import { searchRuntimeCredentials } from '@/lib/media/searchCredentials';
 
 export interface ChatEditRuntime {
     providerGenerationConfig: ProviderGenerationConfig;

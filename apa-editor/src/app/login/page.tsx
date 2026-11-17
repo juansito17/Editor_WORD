@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
-import { isCommercialEdition } from '@/lib/edition';
+import { editorPath, isCommercialEdition } from '@/lib/edition';
+import { BRAND } from '@/lib/brand';
 import { isDevLoginEnabled } from '@/lib/auth/apiRoute';
 import { isGoogleLoginConfigured } from '@/lib/auth/google';
 import { safeReturnPath } from '@/lib/auth/cookies';
 import { DevLoginForm } from './DevLoginForm';
 
-export const metadata: Metadata = { title: 'Iniciar sesión · APA Editor' };
+export const metadata: Metadata = { title: 'Iniciar sesión', robots: { index: false } };
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   if (!isCommercialEdition()) redirect('/');
@@ -14,12 +15,12 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const next = safeReturnPath(typeof params.next === 'string' ? params.next : null);
   const error = typeof params.error === 'string' ? params.error.slice(0, 200) : null;
   const googleReady = isGoogleLoginConfigured();
-  const googleHref = `/api/auth/google${next === '/' ? '' : `?next=${encodeURIComponent(next)}`}`;
+  const googleHref = `/api/auth/google${next === editorPath() ? '' : `?next=${encodeURIComponent(next)}`}`;
 
   return (
     <main className="min-h-screen bg-neutral-50 flex items-center justify-center px-4">
       <div className="w-full max-w-sm rounded-2xl border border-neutral-200 bg-white p-8 shadow-sm">
-        <h1 className="text-xl font-semibold text-neutral-900">APA Editor</h1>
+        <h1 className="text-xl font-semibold text-neutral-900">{BRAND.name}</h1>
         <p className="mt-1 text-sm text-neutral-500">Inicia sesión para guardar tus documentos en tu cuenta. Lo que hiciste como invitado pasa a tu cuenta.</p>
 
         {error && (

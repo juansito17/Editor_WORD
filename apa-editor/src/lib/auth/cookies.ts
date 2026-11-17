@@ -1,4 +1,4 @@
-import { isCommercialEdition } from '@/lib/edition';
+import { editorPath, isCommercialEdition } from '@/lib/edition';
 
 /**
  * Login cookies of the commercial edition. Over HTTPS they use the `__Host-` prefix, which the
@@ -81,9 +81,13 @@ export function clearCookie(name: string): string {
     return serializeCookie(name, '', 0);
 }
 
-/** Only relative paths of this app, so a crafted `next` cannot send the user to another site (or back to /login). */
+/**
+ * Only relative paths of this app, so a crafted `next` cannot send the user to another site (or
+ * back to /login). Anything else returns to the editor (`/editor` in the commercial edition).
+ */
 export function safeReturnPath(value: string | null | undefined): string {
-    if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/';
-    if (/^\/login(?:[/?#]|$)/.test(value)) return '/';
-    return value.length > 500 ? '/' : value;
+    const fallback = editorPath();
+    if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return fallback;
+    if (/^\/login(?:[/?#]|$)/.test(value)) return fallback;
+    return value.length > 500 ? fallback : value;
 }

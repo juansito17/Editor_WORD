@@ -1,3 +1,4 @@
+import { chargeRawUsage, creditsExhaustedPayload, isServerKey } from '@/lib/billing/meter';
 import { NextResponse } from 'next/server';
 import { jsonrepair } from 'jsonrepair';
 import { enrichReference } from '@/lib/crossrefAgent';
@@ -232,6 +233,7 @@ async function invokeModelWithConfig(
         });
         if (!res.ok) throw withStatus(new Error(`Gemini API ${res.status}`), res.status);
         const json = await res.json();
+        if (isServerKey(apiKey)) chargeRawUsage(model, json.usageMetadata);
         const finishReason = json.candidates?.[0]?.finishReason;
         if (json.promptFeedback?.blockReason || finishReason && finishReason !== 'STOP') throw new Error(`Gemini: ${json.promptFeedback?.blockReason || finishReason}. La respuesta no se completó.`);
         return json.candidates?.[0]?.content?.parts?.map((part: any) => part.text ?? '').join('') ?? '';
@@ -856,8 +858,9 @@ Responde SOLO con un objeto JSON con esta forma exacta:
                 });
 
             } catch (error: unknown) {
-                console.error('Error formatting APA:', error);
-                sendEvent({ error: getErrorMessage(error) });
+                const credits = creditsExhaustedPayload(error);
+                if (!credits) console.error('Error formatting APA:', error);
+                sendEvent(credits ?? { error: getErrorMessage(error) });
             } finally {
                 controller.close();
             }

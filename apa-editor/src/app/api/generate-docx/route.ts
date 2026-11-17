@@ -5,6 +5,8 @@ import { getDocumentFormatProfile, resolveFormatSelection } from '@/lib/document
 import { validateFormatting } from '@/lib/formatValidation';
 import { readJsonBodyWithLimit, RequestBodyTooLargeError } from '@/lib/requestLimits';
 import { apiRoute } from '@/lib/auth/apiRoute';
+import { currentOwnerId } from '@/lib/auth/owner';
+import { recordFirstExport } from '@/lib/marketing/conversions';
 
 const MAX_DOCX_REQUEST_BYTES = 15 * 1024 * 1024;
 const MAX_BLOCKS = 5_000;
@@ -53,6 +55,8 @@ async function handlePOST(req: Request) {
         const buffer = Array.isArray(comments)
             ? await generateDocxBuffer(blocks, comments, options)
             : await generateDocxBuffer(blocks, undefined, options);
+        // Commercial edition: the funnel's activation step (a no-op in the personal edition).
+        await recordFirstExport(req, currentOwnerId());
 
         return new Response(new Uint8Array(buffer), {
             headers: {

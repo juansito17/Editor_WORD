@@ -20,6 +20,14 @@ export function isCommercialEdition(): boolean {
     return getEdition() === 'commercial';
 }
 
+/**
+ * Where the editor is. The commercial edition shows its landing page at `/` and the editor at
+ * `/editor` (src/proxy.ts rewrites both); the personal edition opens the editor at `/`.
+ */
+export function editorPath(): '/' | '/editor' {
+    return isCommercialEdition() ? '/editor' : '/';
+}
+
 /** Providers reached with an API key through the vendor's official, documented API. */
 export const COMMERCIAL_PROVIDER_IDS: readonly string[] = ['gemini-api', 'zai', 'deepseek', 'openai-api', 'anthropic-api'];
 
