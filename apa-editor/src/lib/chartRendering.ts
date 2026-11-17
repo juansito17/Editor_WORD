@@ -113,7 +113,9 @@ export async function renderChartRequestBlocks(
     for (let index = 0; index < next.length; index++) {
         const block = next[index];
         if (block?.type !== 'chart-request') continue;
-        const { type: _type, spec: rawSpec, metadata: rawMetadata, ...rest } = block;
+        // A Figure shows no `text` (caption and note live in metadata), so any text on the request
+        // or left over from the Figure it replaces is dropped, as the client does.
+        const { type: _type, spec: rawSpec, metadata: rawMetadata, text: _text, ...rest } = block;
         const spec = rawSpec && typeof rawSpec === 'object' && !Array.isArray(rawSpec) ? rawSpec as Record<string, unknown> : null;
         const metadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata) ? rawMetadata : {};
         const presentation = metadata.presentation && typeof metadata.presentation === 'object' && !Array.isArray(metadata.presentation)
